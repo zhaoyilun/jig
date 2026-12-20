@@ -38,6 +38,9 @@ pub const TokenKind = enum {
     kw_result,
     kw_old,
     kw_anytype,
+    kw_error,
+    kw_try,
+    kw_interface,
     kw_as_builtin, // @as
 
     // Punctuation / Operators
@@ -304,5 +307,8 @@ fn keywordKind(s: []const u8) TokenKind {
     if (std.mem.eql(u8, s, "result")) return .kw_result;
     if (std.mem.eql(u8, s, "old")) return .kw_old;
     if (std.mem.eql(u8, s, "anytype")) return .kw_anytype;
+    if (std.mem.eql(u8, s, "error")) return .kw_error;
+    if (std.mem.eql(u8, s, "try")) return .kw_try;
+    if (std.mem.eql(u8, s, "interface")) return .kw_interface;
     return .ident;
 }

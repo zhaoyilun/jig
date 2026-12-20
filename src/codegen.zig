@@ -134,14 +134,18 @@ pub fn emitZig(allocator: std.mem.Allocator, jm: *const jir.JirModule) ![]const 
 
     var has_main = false;
     var main_returns_void = true;
+    var main_is_err = false;
     for (jm.impls) |f| {
         const is_main = std.mem.eql(u8, f.name, "main");
         if (is_main) {
             has_main = true;
+            main_is_err = (f.ret_type.kind == .error_union);
             main_returns_void = (f.ret_type.kind == .primitive and std.mem.eql(u8, f.ret_type.name, "void"));
             try w.writeAll("fn jig_user_main(");
         } else {
-            try w.print("fn {s}(", .{f.name});
+            try w.writeAll("fn ");
+            try emitMangled(w, f.name);
+            try w.writeByte('(');
         }
         for (f.params, 0..) |p, i| {
             if (i > 0) try w.writeAll(", ");
@@ -159,7 +163,9 @@ pub fn emitZig(allocator: std.mem.Allocator, jm: *const jir.JirModule) ![]const 
     }
 
     if (has_main) {
-        if (main_returns_void) {
+        if (main_is_err) {
+            try w.writeAll("pub fn main() !void {\n    try jig_user_main();\n}\n");
+        } else if (main_returns_void) {
             try w.writeAll("pub fn main() void {\n    jig_user_main();\n}\n");
         } else {
             try w.writeAll("pub fn main() void {\n    const code = jig_user_main();\n    if (code != 0) std.process.exit(@intCast(code));\n}\n");
@@ -167,6 +173,12 @@ pub fn emitZig(allocator: std.mem.Allocator, jm: *const jir.JirModule) ![]const 
     }
 
     return try buf.toOwnedSlice();
+}
+
+fn emitMangled(w: anytype, name: []const u8) !void {
+    for (name) |ch| {
+        if (ch == '.') try w.writeByte('_') else try w.writeByte(ch);
+    }
 }
 
 fn emitType(w: anytype, t: *const ast.TypeExpr) !void {
@@ -179,6 +191,10 @@ fn emitType(w: anytype, t: *const ast.TypeExpr) !void {
         },
         .optional => {
             try w.writeByte('?');
+            if (t.inner) |inn| try emitType(w, inn);
+        },
+        .error_union => {
+            try w.writeByte('!');
             if (t.inner) |inn| try emitType(w, inn);
         },
         .arena => try w.writeAll("std.heap.ArenaAllocator"),
@@ -312,7 +328,30 @@ fn emitExpr(w: anytype, e: *const ast.Expr) anyerror!void {
             try w.writeByte(if (u.op == .neg) '-' else '!');
             try emitExpr(w, u.operand);
         },
+        .try_expr => |t| {
+            try w.writeAll("try ");
+            try emitExpr(w, t.operand);
+        },
+        .error_val => |ev| {
+            try w.print("error.{s}", .{ev.name});
+        },
         .binary => |b| {
+            if (b.op == .div) {
+                try w.writeAll("@divTrunc(");
+                try emitExpr(w, b.left);
+                try w.writeAll(", ");
+                try emitExpr(w, b.right);
+                try w.writeByte(')');
+                return;
+            }
+            if (b.op == .mod) {
+                try w.writeAll("@rem(");
+                try emitExpr(w, b.left);
+                try w.writeAll(", ");
+                try emitExpr(w, b.right);
+                try w.writeByte(')');
+                return;
+            }
             try w.writeByte('(');
             try emitExpr(w, b.left);
             const op_s = switch (b.op) {
@@ -327,8 +366,7 @@ fn emitExpr(w: anytype, e: *const ast.Expr) anyerror!void {
                 .add => " + ",
                 .sub => " - ",
                 .mul => " * ",
-                .div => " / ",
-                .mod => " % ",
+                .div, .mod => unreachable,
             };
             try w.writeAll(op_s);
             try emitExpr(w, b.right);
@@ -369,7 +407,7 @@ fn emitExpr(w: anytype, e: *const ast.Expr) anyerror!void {
             } else if (std.mem.eql(u8, c.callee, "arena_node_demo")) {
                 try w.writeAll("jig_arena_node_demo");
             } else {
-                try w.writeAll(c.callee);
+                try emitMangled(w, c.callee);
             }
             try w.writeByte('(');
             for (c.args, 0..) |a, i| {

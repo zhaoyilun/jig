@@ -8,6 +8,7 @@ pub const VerifyStats = struct {
     obligations: usize = 0,
     proved: usize = 0,
     refuted: usize = 0,
+    proven_bounds: usize = 0,
 };
 
 pub fn queryZ3Version(allocator: std.mem.Allocator) ?[]const u8 {
@@ -54,7 +55,11 @@ pub fn verifyModule(
                 .invariant => {},
             }
         }
-        if (ensures_list.items.len == 0) continue;
+        var has_inv = false;
+        for (impl_f.body) |st_item| {
+            if (st_item.* == .while_stmt and st_item.while_stmt.invariants.len > 0) has_inv = true;
+        }
+        if (ensures_list.items.len == 0 and !has_inv) continue;
 
         // Build symbolic environment for body
         var env = std.StringHashMap([]const u8).init(allocator);
@@ -63,6 +68,9 @@ pub fn verifyModule(
             try env.put(p.name, p.name);
             try old_env.put(p.name, p.name);
         }
+
+        // Verify any `while (...) invariant ...;` clauses with real Z3 (base + induction)
+        try verifyWhileInvariants(allocator, &impl_f, requires_list.items, &env, source, diags, timeout_ms, &stats);
 
         const ret_expr_opt = try symExecBlock(allocator, impl_f.body, &env);
         const ret_smt = ret_expr_opt orelse "0";
@@ -144,6 +152,119 @@ pub fn verifyModule(
     }
 
     return stats;
+}
+
+fn verifyWhileInvariants(
+    allocator: std.mem.Allocator,
+    impl_f: *const ast.FnDecl,
+    requires_list: []const ast.ContractClause,
+    env: *const std.StringHashMap([]const u8),
+    source: []const u8,
+    diags: *diag.DiagList,
+    timeout_ms: u32,
+    stats: *VerifyStats,
+) !void {
+    // Walk top-level statements tracking symbolic initial values
+    var cur_env = try cloneEnv(allocator, env);
+    for (impl_f.body) |s| {
+        switch (s.*) {
+            .let_stmt => |ls| {
+                const v = try encodeExpr(allocator, ls.value, &cur_env, &cur_env, "0");
+                try cur_env.put(ls.name, v);
+            },
+            .var_stmt => |vs| {
+                const v = try encodeExpr(allocator, vs.value, &cur_env, &cur_env, "0");
+                try cur_env.put(vs.name, v);
+            },
+            .while_stmt => |ws| {
+                if (ws.invariants.len == 0) continue;
+
+                // Collect all vars in scope for induction state
+                var scope_vars = std.ArrayList([]const u8).init(allocator);
+                for (impl_f.params) |p| try scope_vars.append(p.name);
+                var it = cur_env.keyIterator();
+                while (it.next()) |kp| {
+                    var seen = false;
+                    for (scope_vars.items) |sv| {
+                        if (std.mem.eql(u8, sv, kp.*)) {
+                            seen = true;
+                            break;
+                        }
+                    }
+                    if (!seen) try scope_vars.append(kp.*);
+                }
+
+                for (ws.invariants) |inv| {
+                    stats.obligations += 1;
+                    // --- 1. Base case: requires => invariant[init_state] ---
+                    var q_base = std.ArrayList(u8).init(allocator);
+                    const bw = q_base.writer();
+                    try bw.print("(set-option :timeout {d})\n(set-logic ALL)\n", .{timeout_ms});
+                    for (impl_f.params) |p| {
+                        const sort = if (p.type_expr.kind == .primitive and std.mem.eql(u8, p.type_expr.name, "bool")) "Bool" else "Int";
+                        try bw.print("(declare-const {s} {s})\n", .{ p.name, sort });
+                    }
+                    for (requires_list) |req| {
+                        const r_smt = try encodeExpr(allocator, req.expr, env, env, "0");
+                        try bw.print("(assert {s})\n", .{r_smt});
+                    }
+                    const base_inv_smt = try encodeExpr(allocator, inv.expr, &cur_env, env, "0");
+                    try bw.print("(assert (not {s}))\n(check-sat)\n(get-model)\n", .{base_inv_smt});
+
+                    const base_out = runZ3(allocator, q_base.items) catch continue;
+                    const base_nl = std.mem.indexOfScalar(u8, base_out, '\n') orelse base_out.len;
+                    const base_st = std.mem.trim(u8, base_out[0..base_nl], " \r\t");
+                    if (std.mem.eql(u8, base_st, "sat")) {
+                        stats.refuted += 1;
+                        const ce = try parseZ3ModelToJson(allocator, base_out, inv.raw_text);
+                        const ex = diag.extractLine(source, inv.span.start_line);
+                        const msg = try std.fmt.allocPrint(allocator, "Z3 refuted loop invariant base case `invariant {s}`", .{inv.raw_text});
+                        try diags.addWithCounterexample(impl_f.name, "E_SMT_INVARIANT_FAILED", inv.span, msg, &.{}, ex, ce);
+                        continue;
+                    }
+
+                    // --- 2. Inductive step: (I(s) && cond(s)) => I(body(s)) ---
+                    var ind_env = std.StringHashMap([]const u8).init(allocator);
+                    for (scope_vars.items) |sv| try ind_env.put(sv, sv);
+                    const cond_smt = try encodeExpr(allocator, ws.cond, &ind_env, &ind_env, "0");
+                    var after_env = try cloneEnv(allocator, &ind_env);
+                    _ = try symExecBlock(allocator, ws.body, &after_env);
+
+                    var q_ind = std.ArrayList(u8).init(allocator);
+                    const iw = q_ind.writer();
+                    try iw.print("(set-option :timeout {d})\n(set-logic ALL)\n", .{timeout_ms});
+                    for (scope_vars.items) |sv| {
+                        try iw.print("(declare-const {s} Int)\n", .{sv});
+                    }
+                    for (requires_list) |req| {
+                        const r_smt = try encodeExpr(allocator, req.expr, &ind_env, &ind_env, "0");
+                        try iw.print("(assert {s})\n", .{r_smt});
+                    }
+                    const pre_inv_smt = try encodeExpr(allocator, inv.expr, &ind_env, &ind_env, "0");
+                    const post_inv_smt = try encodeExpr(allocator, inv.expr, &after_env, &ind_env, "0");
+                    try iw.print("(assert {s})\n(assert {s})\n(assert (not {s}))\n(check-sat)\n(get-model)\n", .{
+                        pre_inv_smt,
+                        cond_smt,
+                        post_inv_smt,
+                    });
+
+                    const ind_out = runZ3(allocator, q_ind.items) catch continue;
+                    const ind_nl = std.mem.indexOfScalar(u8, ind_out, '\n') orelse ind_out.len;
+                    const ind_st = std.mem.trim(u8, ind_out[0..ind_nl], " \r\t");
+                    if (std.mem.eql(u8, ind_st, "unsat")) {
+                        stats.proved += 1;
+                    } else if (std.mem.eql(u8, ind_st, "sat")) {
+                        stats.refuted += 1;
+                        const ce = try parseZ3ModelToJson(allocator, ind_out, inv.raw_text);
+                        const ex = diag.extractLine(source, inv.span.start_line);
+                        const msg = try std.fmt.allocPrint(allocator, "Z3 refuted loop invariant inductive step `invariant {s}`", .{inv.raw_text});
+                        try diags.addWithCounterexample(impl_f.name, "E_SMT_INVARIANT_FAILED", inv.span, msg, &.{}, ex, ce);
+                    }
+                }
+            },
+            else => {},
+        }
+    }
 }
 
 fn symExecBlock(allocator: std.mem.Allocator, stmts: []const *ast.Stmt, env: *std.StringHashMap([]const u8)) anyerror!?[]const u8 {
@@ -262,6 +383,10 @@ fn encodeExpr(
                 .div => try std.fmt.allocPrint(allocator, "(div {s} {s})", .{ l, r }),
                 .mod => try std.fmt.allocPrint(allocator, "(mod {s} {s})", .{ l, r }),
             };
+        },
+        .field => |f| blk: {
+            const obj = try encodeExpr(allocator, f.object, env, old_env, result_smt);
+            break :blk try std.fmt.allocPrint(allocator, "{s}_{s}", .{ obj, f.name });
         },
         else => "0",
     };

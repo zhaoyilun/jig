@@ -76,6 +76,7 @@ pub const Sema = struct {
                 .impl_fn => |f| try self.impl_map.put(f.name, f),
                 .struct_decl => |s| try self.struct_map.put(s.name, s),
                 .const_decl => |c| try self.const_map.put(c.name, c),
+                .interface_decl => {},
                 .global_var => |gv| {
                     if (!gv.is_unsafe) {
                         const excerpt = diag.extractLine(self.module.source, gv.span.start_line);
@@ -237,6 +238,7 @@ pub const Sema = struct {
                 },
                 .while_stmt => |ws| {
                     try self.checkExpr(ws.cond);
+                    for (ws.invariants) |inv| try self.checkExpr(inv.expr);
                     try self.checkBlock(ws.body);
                 },
                 .return_stmt => |rs| {
@@ -283,7 +285,7 @@ pub const Sema = struct {
 
         fn checkExpr(self: *BodyCtx, e: *const ast.Expr) anyerror!void {
             switch (e.*) {
-                .int_lit, .string_lit, .bool_lit, .result_ref => {},
+                .int_lit, .string_lit, .bool_lit, .result_ref, .error_val => {},
                 .ident => |id| {
                     if (!self.local_names.contains(id.name) and !self.sema.const_map.contains(id.name)) {
                         const excerpt = diag.extractLine(self.sema.module.source, id.span.start_line);
@@ -294,6 +296,7 @@ pub const Sema = struct {
                 .old_expr => |o| try self.checkExpr(o.inner),
                 .as_expr => |a| try self.checkExpr(a.value),
                 .unary => |u| try self.checkExpr(u.operand),
+                .try_expr => |t| try self.checkExpr(t.operand),
                 .binary => |b| {
                     try self.checkExpr(b.left);
                     try self.checkExpr(b.right);

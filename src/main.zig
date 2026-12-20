@@ -7,6 +7,7 @@ const jir = @import("jir.zig");
 const codegen = @import("codegen.zig");
 const smt = @import("smt/verifier.zig");
 const agent_server = @import("agent/server.zig");
+const loader = @import("loader.zig");
 
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -65,6 +66,13 @@ pub fn main() !void {
     var diags = diag.DiagList.init(allocator);
     var p = try parser.Parser.init(allocator, file_path, source, &diags);
     const module = try p.parseModule();
+    if (module.imports.len > 0) {
+        _ = try loader.loadModuleGraph(allocator, file_path, &diags);
+        if (diags.hasErrors()) {
+            try emitDiags(&diags, format_json, command, 0, timer);
+            std.process.exit(1);
+        }
+    }
 
     var sem = sema.Sema.init(allocator, &module, &diags, .{ .forbid_unsafe = forbid_unsafe });
     if (!p.had_error) {

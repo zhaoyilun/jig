@@ -29,6 +29,7 @@ pub fn lowerFromAst(allocator: std.mem.Allocator, module: *const ast.Module) !Ji
             },
             .impl_fn => |f| try impls.append(f),
             .spec_fn => |f| try specs.append(f),
+            .interface_decl => {},
         }
     }
 

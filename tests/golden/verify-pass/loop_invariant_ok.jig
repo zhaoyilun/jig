@@ -1,0 +1,19 @@
+//@ expect-stdout: 5
+spec fn count_up(in n: i64) -> i64 caps(pure)
+    requires n >= 0;
+;
+
+impl fn count_up(in n: i64) -> i64 caps(pure) {
+    var i: i64 = 0;
+    while (i < n)
+        invariant i >= 0;
+        invariant i <= n;
+    {
+        i += 1;
+    }
+    return i;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    println_i64(count_up(5));
+}

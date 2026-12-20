@@ -1,0 +1,15 @@
+//@ expect-error: E_SMT_INVARIANT_FAILED
+spec fn bad_step(in n: i64) -> i64 caps(pure)
+    requires n >= 0;
+;
+
+impl fn bad_step(in n: i64) -> i64 caps(pure) {
+    var i: i64 = 0;
+    while (i < n)
+        invariant i <= n;
+    {
+        // Bug: jumps by 2, can overshoot n when i == n - 1
+        i += 2;
+    }
+    return i;
+}

@@ -1,0 +1,37 @@
+//@ expect-stdout: 6
+//@ expect-stdout: 10
+//@ expect-stdout: 7
+struct RingBuf {
+    len: i64,
+    cap: i64,
+}
+
+spec fn RingBuf.freeSpace(in rb: RingBuf) -> i64 caps(pure);
+impl fn RingBuf.freeSpace(in rb: RingBuf) -> i64 caps(pure) {
+    return rb.cap - rb.len;
+}
+
+spec fn RingBuf.pushSlice(in rb: RingBuf, in n: i64) -> !RingBuf caps(pure);
+impl fn RingBuf.pushSlice(in rb: RingBuf, in n: i64) -> !RingBuf caps(pure) {
+    if (n < 0 || rb.len + n > rb.cap) {
+        return error.BufferFull;
+    }
+    return RingBuf { .len = rb.len + n, .cap = rb.cap };
+}
+
+spec fn RingBuf.pop(in rb: RingBuf, in n: i64) -> !RingBuf caps(pure);
+impl fn RingBuf.pop(in rb: RingBuf, in n: i64) -> !RingBuf caps(pure) {
+    if (n < 0 || n > rb.len) {
+        return error.BufferEmpty;
+    }
+    return RingBuf { .len = rb.len - n, .cap = rb.cap };
+}
+
+impl fn main() -> !void caps(io.stdout) {
+    let rb0: RingBuf = RingBuf { .len = 4, .cap = 16 };
+    let rb1: RingBuf = try RingBuf.pushSlice(rb0, 6);
+    println_i64(RingBuf.freeSpace(rb1));
+    println_i64(rb1.len);
+    let rb2: RingBuf = try RingBuf.pop(rb1, 3);
+    println_i64(rb2.len);
+}

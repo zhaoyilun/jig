@@ -21,6 +21,7 @@ pub const TypeKind = enum {
     primitive,
     slice,
     optional,
+    error_union,
     named,
     arena,
     handle,
@@ -49,6 +50,10 @@ pub const TypeExpr = struct {
                 try buf.append('?');
                 if (self.inner) |inn| try inn.formatCanonical(buf);
             },
+            .error_union => {
+                try buf.append('!');
+                if (self.inner) |inn| try inn.formatCanonical(buf);
+            },
             .arena => {
                 try buf.appendSlice("Arena(");
                 if (self.inner) |inn| try inn.formatCanonical(buf);
@@ -67,7 +72,7 @@ pub const TypeExpr = struct {
         if (a.is_const != b.is_const) return false;
         switch (a.kind) {
             .primitive, .named => return std.mem.eql(u8, a.name, b.name),
-            .slice, .optional, .arena, .handle => {
+            .slice, .optional, .error_union, .arena, .handle => {
                 if (a.inner == null or b.inner == null) return a.inner == b.inner;
                 return TypeExpr.eql(a.inner.?, b.inner.?);
             },
@@ -136,6 +141,8 @@ pub const Expr = union(enum) {
     old_expr: struct { inner: *Expr, span: diag.Span },
     as_expr: struct { target: *TypeExpr, value: *Expr, span: diag.Span },
     unary: struct { op: UnOp, operand: *Expr, span: diag.Span },
+    try_expr: struct { operand: *Expr, span: diag.Span },
+    error_val: struct { name: []const u8, span: diag.Span },
     binary: struct { op: BinOp, left: *Expr, right: *Expr, span: diag.Span },
     call: struct { callee: []const u8, args: []const *Expr, span: diag.Span },
     field: struct { object: *Expr, name: []const u8, span: diag.Span },
@@ -152,6 +159,8 @@ pub const Expr = union(enum) {
             .old_expr => |v| v.span,
             .as_expr => |v| v.span,
             .unary => |v| v.span,
+            .try_expr => |v| v.span,
+            .error_val => |v| v.span,
             .binary => |v| v.span,
             .call => |v| v.span,
             .field => |v| v.span,
@@ -174,7 +183,7 @@ pub const Stmt = union(enum) {
     var_stmt: struct { name: []const u8, type_expr: ?*TypeExpr, value: *Expr, span: diag.Span },
     assign_stmt: struct { target: *Expr, op: AssignOp, value: *Expr, span: diag.Span },
     if_stmt: struct { cond: *Expr, then_block: []const *Stmt, else_block: []const *Stmt, span: diag.Span },
-    while_stmt: struct { cond: *Expr, body: []const *Stmt, span: diag.Span },
+    while_stmt: struct { cond: *Expr, invariants: []const ContractClause, body: []const *Stmt, span: diag.Span },
     return_stmt: struct { value: ?*Expr, span: diag.Span },
     break_stmt: struct { span: diag.Span },
     continue_stmt: struct { span: diag.Span },
@@ -225,10 +234,32 @@ pub const TopDecl = union(enum) {
     struct_decl: StructDecl,
     const_decl: ConstDecl,
     global_var: GlobalVarDecl,
+    interface_decl: InterfaceDecl,
+};
+
+pub const ImportDecl = struct {
+    alias: []const u8,
+    path: []const u8,
+    span: diag.Span,
+};
+
+pub const InterfaceMethod = struct {
+    name: []const u8,
+    params: []const Param,
+    ret_type: *TypeExpr,
+    caps: []const []const u8,
+    span: diag.Span,
+};
+
+pub const InterfaceDecl = struct {
+    name: []const u8,
+    methods: []const InterfaceMethod,
+    span: diag.Span,
 };
 
 pub const Module = struct {
     file: []const u8,
     source: []const u8,
+    imports: []const ImportDecl = &.{},
     decls: []const TopDecl,
 };

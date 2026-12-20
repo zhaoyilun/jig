@@ -1,0 +1,12 @@
+//@ expect-stdout: 6
+impl fn safe_div(in a: i64, in b: i64) -> !i64 caps(pure) {
+    if (b == 0) {
+        return error.DivByZero;
+    }
+    return a / b;
+}
+
+impl fn main() -> !void caps(io.stdout) {
+    let q: i64 = try safe_div(42, 7);
+    println_i64(q);
+}

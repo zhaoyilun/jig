@@ -1,0 +1,2 @@
+import a = "../13_circular_import.jig";
+impl fn fb() -> i64 caps(pure) { return 2; }
