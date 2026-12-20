@@ -6,6 +6,7 @@ const spec_lock = @import("spec_lock.zig");
 const jir = @import("jir.zig");
 const codegen = @import("codegen.zig");
 const smt = @import("smt/verifier.zig");
+const agent_server = @import("agent/server.zig");
 
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -19,6 +20,10 @@ pub fn main() !void {
     }
 
     const command = args[1];
+    if (std.mem.eql(u8, command, "serve")) {
+        try agent_server.runStdioServer(allocator);
+        return;
+    }
     var format_json = false;
     var forbid_unsafe = false;
     var lock_specs_path: ?[]const u8 = null;
