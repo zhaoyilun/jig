@@ -1,0 +1,12 @@
+//@ expect-error: E_CAP_VIOLATION
+impl fn do_io() -> void caps(io.stdout) {
+    println_i64(1);
+}
+
+impl fn uncalled_pure_caller() -> void caps(pure) {
+    do_io();
+}
+
+impl fn main() -> void caps(pure) {
+    return;
+}

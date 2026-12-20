@@ -1,0 +1,7 @@
+//@ expect-error: E_UNSAFE_FORBIDDEN
+//@ flags: --forbid-unsafe
+unsafe var g_state: i64 = 0;
+
+impl fn main() -> void caps(pure) {
+    return;
+}

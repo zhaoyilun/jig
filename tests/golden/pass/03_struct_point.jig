@@ -1,0 +1,10 @@
+//@ expect-stdout: 15
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+impl fn main() -> void caps(io.stdout) {
+    let p: Point = Point { .x = 7, .y = 8 };
+    println_i64(p.x + p.y);
+}

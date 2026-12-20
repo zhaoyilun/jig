@@ -1,0 +1,8 @@
+//@ expect-stdout: 7
+impl fn emit(in v: i64) -> void caps(io.stdout) {
+    println_i64(v);
+}
+
+impl fn main() -> void caps(io.stdout) {
+    emit(7);
+}

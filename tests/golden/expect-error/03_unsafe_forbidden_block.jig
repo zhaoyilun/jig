@@ -1,0 +1,7 @@
+//@ expect-error: E_UNSAFE_FORBIDDEN
+//@ flags: --forbid-unsafe
+impl fn main() -> void caps(pure) {
+    unsafe {
+        let x: i64 = 1;
+    }
+}

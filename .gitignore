@@ -1,0 +1,7 @@
+zig-out/
+.zig-cache/
+*.o
+*.tmp.zig
+*.lock.tmp
+__pycache__/
+*.pyc

@@ -1,0 +1,218 @@
+(* ========================================================================== *)
+(* Jig Programming Language — Frozen Minimal Grammar (v0.1, EBNF)             *)
+(* Design: Zig-like explicit syntax, zero-GC, capability-tracked,             *)
+(*         second-class references, physical spec/impl separation.            *)
+(* Non-goals: No exceptions, no implicit control flow, no operator            *)
+(*            overloading, no implicit conversions, no cyclic imports,        *)
+(*            no bare `anytype` in Safe code, no module-level `var` in Safe.  *)
+(* ========================================================================== *)
+
+(* --- 1. Lexical Elements --- *)
+
+ident           = ( letter | "_" ) , { letter | digit | "_" } ;
+int_lit         = dec_int | hex_int | bin_int ;
+dec_int         = digit , { digit | "_" } ;
+hex_int         = "0x" , hex_digit , { hex_digit | "_" } ;
+bin_int         = "0b" , ( "0" | "1" ) , { "0" | "1" | "_" } ;
+float_lit       = dec_int , "." , dec_int , [ ( "e" | "E" ) , [ "+" | "-" ] , dec_int ] ;
+string_lit      = '"' , { string_char | escape_seq } , '"' ;
+bool_lit        = "true" | "false" ;
+null_lit        = "null" ;
+
+(* Comments: // line comment (excluded from token stream, except doc ///) *)
+
+(* --- 2. Compilation Unit & Imports (Acyclic Only) --- *)
+
+module          = { import_decl } , { top_decl } , EOF ;
+
+import_decl     = [ "pub" ] , "import" , ident , "=" , string_lit , ";" ;
+
+top_decl        = [ doc_comment ] , [ "pub" ] , (
+                    const_decl
+                  | struct_decl
+                  | enum_decl
+                  | spec_fn_decl
+                  | impl_fn_decl
+                  | unsafe_var_decl
+                  ) ;
+
+(* Safe code strictly forbids module-level mutable `var`.                     *)
+(* Allowed only with explicit `unsafe` wrapper; rejected by `--forbid-unsafe`.*)
+unsafe_var_decl = "unsafe" , "var" , ident , ":" , type_expr , "=" , expr , ";" ;
+
+const_decl      = "const" , ident , [ ":" , type_expr ] , "=" , expr , ";" ;
+
+(* --- 3. Aggregate Type Declarations --- *)
+
+struct_decl     = "struct" , ident , [ generic_params ] , "{" ,
+                    { struct_field | const_decl } ,
+                  "}" ;
+
+struct_field    = [ "pub" ] , ident , ":" , type_expr , [ "=" , expr ] , "," ;
+
+enum_decl       = "enum" , ident , [ "(" , int_type , ")" ] , "{" ,
+                    { enum_variant } ,
+                  "}" ;
+
+enum_variant    = ident , [ ":" , type_expr ] , [ "=" , expr ] , "," ;
+
+(* Bounded comptime generics only — NO bare `anytype` in Safe code. *)
+generic_params  = "<" , generic_param , { "," , generic_param } , [ "," ] , ">" ;
+generic_param   = ident , ":" , trait_bound ;
+trait_bound     = "Type" | "Int" | "Float" | "Ord" | "Eq" | "Copy" ;
+
+(* --- 4. Physical Spec / Impl Separation & Capabilities --- *)
+
+spec_fn_decl    = "spec" , "fn" , ident , [ generic_params ] ,
+                    "(" , [ param_list ] , ")" ,
+                    "->" , type_expr ,
+                    cap_clause ,
+                    { contract_clause } ,
+                    ";" ;
+
+impl_fn_decl    = "impl" , "fn" , ident , [ generic_params ] ,
+                    "(" , [ param_list ] , ")" ,
+                    "->" , type_expr ,
+                    cap_clause ,
+                    { contract_clause } ,
+                    block ;
+
+(* Capability clause is mandatory on every spec/impl function. *)
+cap_clause      = "caps" , "(" , [ cap_list ] , ")" ;
+cap_list        = cap_item , { "," , cap_item } , [ "," ] ;
+cap_item        = "pure"
+                | "alloc"
+                | "io" , "." , ( "fs" | "net" | "stdin" | "stdout" | "stderr" )
+                | "clock"
+                | "env"
+                | "unsafe_ffi" ;
+
+contract_clause = "requires" , expr , ";"
+                | "ensures"  , expr , ";"
+                | "invariant", expr , ";" ;
+
+(* Second-class reference parameter passing modes *)
+param_list      = param , { "," , param } , [ "," ] ;
+param           = [ pass_mode ] , ident , ":" , type_expr ;
+pass_mode       = "in" | "inout" | "sink" ;
+
+(* --- 5. Types --- *)
+
+type_expr       = primitive_type
+                | error_union_type
+                | optional_type
+                | slice_type
+                | array_type
+                | arena_type
+                | handle_type
+                | named_type ;
+
+primitive_type  = "void" | "bool" | "usize" | "isize"
+                | int_type | float_type ;
+int_type        = "i8" | "i16" | "i32" | "i64" | "i128"
+                | "u8" | "u16" | "u32" | "u64" | "u128" ;
+float_type      = "f32" | "f64" ;
+
+(* Only explicit error unions & optionals; no implicit null or exceptions. *)
+optional_type   = "?" , type_expr ;
+error_union_type= named_type , "!" , type_expr ;
+slice_type      = "[]" , [ "const" ] , type_expr ;
+array_type      = "[" , expr , "]" , type_expr ;
+
+(* Safe escape hatches for otherwise forbidden reference/slice escapes *)
+arena_type      = "Arena" , "(" , type_expr , ")" ;
+handle_type     = "Handle" , "(" , type_expr , ")" ;
+
+named_type      = ident , { "." , ident } , [ type_args ] ;
+type_args       = "<" , type_expr , { "," , type_expr } , [ "," ] , ">" ;
+
+(* --- 6. Statements --- *)
+
+block           = "{" , { stmt } , "}" ;
+
+stmt            = local_let_stmt
+                | local_var_stmt
+                | assign_stmt
+                | if_stmt
+                | while_stmt
+                | for_stmt
+                | match_stmt
+                | return_stmt
+                | break_stmt
+                | continue_stmt
+                | unsafe_block
+                | assert_stmt
+                | expr_stmt ;
+
+local_let_stmt  = "let" , ident , [ ":" , type_expr ] , "=" , expr , ";" ;
+local_var_stmt  = "var" , ident , [ ":" , type_expr ] , "=" , expr , ";" ;
+assign_stmt     = lvalue , ( "=" | "+=" | "-=" | "*=" | "/=" ) , expr , ";" ;
+
+if_stmt         = "if" , "(" , expr , ")" , block ,
+                    [ "else" , ( if_stmt | block ) ] ;
+
+while_stmt      = "while" , "(" , expr , ")" ,
+                    { loop_invariant } ,
+                    block ;
+
+for_stmt        = "for" , "(" , ident , "in" , expr , ")" ,
+                    { loop_invariant } ,
+                    block ;
+
+loop_invariant  = "invariant" , expr , ";" ;
+
+match_stmt      = "match" , "(" , expr , ")" , "{" ,
+                    { match_arm } ,
+                  "}" ;
+match_arm       = pattern , "=>" , ( expr , "," | block ) ;
+pattern         = "_" | bool_lit | int_lit | "." , ident , [ "(" , ident , ")" ] ;
+
+return_stmt     = "return" , [ expr ] , ";" ;
+break_stmt      = "break" , ";" ;
+continue_stmt   = "continue" , ";" ;
+
+(* Explicit unsafe fence — rejected globally under `--forbid-unsafe` *)
+unsafe_block    = "unsafe" , block ;
+
+assert_stmt     = "assert" , "(" , expr , ")" , ";" ;
+expr_stmt       = expr , ";" ;
+
+(* --- 7. Expressions (Explicit Precedence, No Operator Overloading) --- *)
+
+expr            = logic_or_expr ;
+logic_or_expr   = logic_and_expr , { "||" , logic_and_expr } ;
+logic_and_expr  = equality_expr  , { "&&" , equality_expr } ;
+equality_expr   = rel_expr       , { ( "==" | "!=" ) , rel_expr } ;
+rel_expr        = add_expr       , { ( "<" | "<=" | ">" | ">=" ) , add_expr } ;
+add_expr        = mul_expr       , { ( "+" | "-" ) , mul_expr } ;
+mul_expr        = unary_expr     , { ( "*" | "/" | "%" ) , unary_expr } ;
+
+unary_expr      = ( "!" | "-" | "try" ) , unary_expr
+                | postfix_expr ;
+
+postfix_expr    = primary_expr , { call_suffix | index_suffix | field_suffix | catch_suffix } ;
+call_suffix     = "(" , [ arg_list ] , ")" ;
+index_suffix    = "[" , expr , [ ".." , expr ] , "]" ;
+field_suffix    = "." , ident ;
+catch_suffix    = "catch" , [ "|" , ident , "|" ] , ( block | unary_expr ) ;
+
+arg_list        = expr , { "," , expr } , [ "," ] ;
+
+primary_expr    = int_lit
+                | float_lit
+                | string_lit
+                | bool_lit
+                | null_lit
+                | "result"
+                | "old" , "(" , expr , ")"
+                | "comptime" , "(" , expr , ")"
+                | "@as" , "(" , type_expr , "," , expr , ")"
+                | ident
+                | struct_init
+                | "(" , expr , ")" ;
+
+struct_init     = named_type , "{" , [ field_init_list ] , "}" ;
+field_init_list = field_init , { "," , field_init } , [ "," ] ;
+field_init      = "." , ident , "=" , expr ;
+
+lvalue          = ident , { "." , ident | "[" , expr , "]" } ;

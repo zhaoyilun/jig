@@ -1,0 +1,14 @@
+//@ expect-stdout: 42
+spec fn add(in a: i64, in b: i64) -> i64 caps(pure)
+    requires a >= 0;
+    ensures result == a + b;
+;
+
+impl fn add(in a: i64, in b: i64) -> i64 caps(pure) {
+    return a + b;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    let ans: i64 = add(19, 23);
+    println_i64(ans);
+}

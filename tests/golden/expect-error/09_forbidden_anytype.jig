@@ -1,0 +1,4 @@
+//@ expect-error: E_FORBIDDEN_ANYTYPE
+impl fn bad_generic(x: anytype) -> i64 caps(pure) {
+    return 0;
+}

@@ -1,0 +1,4 @@
+//@ expect-error: E_REF_ESCAPE_RETURN
+impl fn leak_slice(in buf: []u8) -> []u8 caps(pure) {
+    return buf;
+}

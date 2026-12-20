@@ -1,0 +1,4 @@
+//@ expect-error: E_UNSAFE_REQUIRED
+impl fn peek_mem(in addr: usize) -> u64 caps(pure) {
+    return raw_ptr_read(addr);
+}

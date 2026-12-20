@@ -1,0 +1,4 @@
+//@ expect-stdout: hello jig
+impl fn main() -> void caps(io.stdout) {
+    println_str("hello jig");
+}

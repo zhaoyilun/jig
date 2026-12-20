@@ -1,0 +1,167 @@
+const std = @import("std");
+const diag = @import("diag.zig");
+const parser = @import("parser.zig");
+const sema = @import("sema.zig");
+const spec_lock = @import("spec_lock.zig");
+const jir = @import("jir.zig");
+const codegen = @import("codegen.zig");
+
+pub fn main() !void {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const args = try std.process.argsAlloc(allocator);
+    if (args.len < 2) {
+        try printUsage();
+        std.process.exit(1);
+    }
+
+    const command = args[1];
+    var format_json = false;
+    var forbid_unsafe = false;
+    var lock_specs_path: ?[]const u8 = null;
+    var out_path: ?[]const u8 = null;
+    var input_file: ?[]const u8 = null;
+
+    var i: usize = 2;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.eql(u8, a, "--format=json")) {
+            format_json = true;
+        } else if (std.mem.eql(u8, a, "--forbid-unsafe")) {
+            forbid_unsafe = true;
+        } else if (std.mem.startsWith(u8, a, "--lock-specs=")) {
+            lock_specs_path = a["--lock-specs=".len..];
+        } else if (std.mem.eql(u8, a, "--lock-specs") and i + 1 < args.len) {
+            i += 1;
+            lock_specs_path = args[i];
+        } else if (std.mem.eql(u8, a, "-o") and i + 1 < args.len) {
+            i += 1;
+            out_path = args[i];
+        } else if (!std.mem.startsWith(u8, a, "-")) {
+            input_file = a;
+        }
+    }
+
+    if (input_file == null) {
+        try printUsage();
+        std.process.exit(1);
+    }
+
+    const file_path = input_file.?;
+    const timer = std.time.milliTimestamp();
+    const source = std.fs.cwd().readFileAlloc(allocator, file_path, 8 * 1024 * 1024) catch |err| {
+        std.debug.print("jig: failed to read '{s}': {s}\n", .{ file_path, @errorName(err) });
+        std.process.exit(1);
+    };
+
+    var diags = diag.DiagList.init(allocator);
+    var p = try parser.Parser.init(allocator, file_path, source, &diags);
+    const module = try p.parseModule();
+
+    var sem = sema.Sema.init(allocator, &module, &diags, .{ .forbid_unsafe = forbid_unsafe });
+    if (!p.had_error) {
+        try sem.analyze();
+    }
+
+    if (std.mem.eql(u8, command, "lock-specs")) {
+        if (diags.hasErrors()) {
+            try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+            std.process.exit(1);
+        }
+        const manifest = out_path orelse "specs.lock.json";
+        const count = try spec_lock.writeLockManifest(allocator, &module, manifest);
+        if (format_json) {
+            const out = std.io.getStdOut().writer();
+            try out.print("{{\"protocol_version\":\"0.1.0\",\"command\":\"lock-specs\",\"ok\":true,\"manifest\":\"{s}\",\"specs_locked\":{d}}}\n", .{ manifest, count });
+        } else {
+            const out = std.io.getStdOut().writer();
+            try out.print("locked {d} spec(s) -> {s}\n", .{ count, manifest });
+        }
+        return;
+    }
+
+    if (lock_specs_path) |lp| {
+        try spec_lock.verifyLockManifest(allocator, &module, lp, &diags);
+    }
+
+    if (std.mem.eql(u8, command, "check")) {
+        try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+        if (diags.hasErrors()) std.process.exit(1);
+        return;
+    }
+
+    if (diags.hasErrors()) {
+        try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+        std.process.exit(1);
+    }
+
+    if (std.mem.eql(u8, command, "build") or std.mem.eql(u8, command, "run")) {
+        const jm = try jir.lowerFromAst(allocator, &module);
+        const zig_code = try codegen.emitZig(allocator, &jm);
+
+        const tmp_zig = try std.fmt.allocPrint(allocator, "/tmp/jig_out_{d}.zig", .{std.time.milliTimestamp()});
+        try std.fs.cwd().writeFile(.{ .sub_path = tmp_zig, .data = zig_code });
+
+        const exe_path = out_path orelse try std.fmt.allocPrint(allocator, "/tmp/jig_bin_{d}", .{std.time.milliTimestamp()});
+        codegen.compileZigToExe(allocator, tmp_zig, exe_path) catch {
+            try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "zig backend failed to compile lowered code", &.{}, "");
+            try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+            std.process.exit(1);
+        };
+
+        if (std.mem.eql(u8, command, "build")) {
+            try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+            return;
+        }
+
+        // run
+        var child = std.process.Child.init(&[_][]const u8{exe_path}, allocator);
+        child.stdout_behavior = .Inherit;
+        child.stderr_behavior = .Inherit;
+        try child.spawn();
+        const term = try child.wait();
+        switch (term) {
+            .Exited => |code| if (code != 0) std.process.exit(code),
+            else => std.process.exit(1),
+        }
+        return;
+    }
+
+    try printUsage();
+    std.process.exit(1);
+}
+
+fn emitDiags(diags: *const diag.DiagList, format_json: bool, command: []const u8, decls: usize, start_ms: i64) !void {
+    const elapsed = @as(f64, @floatFromInt(std.time.milliTimestamp() - start_ms));
+    const stats = diag.Stats{
+        .files_checked = 1,
+        .decls_analyzed = decls,
+        .elapsed_ms = if (elapsed < 0) 0 else elapsed,
+    };
+    if (format_json) {
+        try diags.writeJson(std.io.getStdOut().writer(), command, stats);
+    } else if (diags.hasErrors()) {
+        try diags.writeHuman(std.io.getStdErr().writer());
+    }
+}
+
+fn printUsage() !void {
+    const err_w = std.io.getStdErr().writer();
+    try err_w.writeAll(
+        \\Usage:
+        \\  jig check <file.jig> [--format=json] [--forbid-unsafe] [--lock-specs=<manifest>]
+        \\  jig build <file.jig> [-o <output>] [--format=json] [--forbid-unsafe] [--lock-specs=<manifest>]
+        \\  jig run <file.jig> [--forbid-unsafe] [--lock-specs=<manifest>]
+        \\  jig lock-specs <file.jig> [-o <specs.lock.json>] [--format=json]
+        \\
+    );
+}
+
+test "lexer tokenizes spec fn" {
+    var lex = @import("lexer.zig").Lexer.init("test.jig", "spec fn add(x: i64) -> i64 caps(pure);");
+    try std.testing.expectEqual(@import("lexer.zig").TokenKind.kw_spec, lex.next().kind);
+    try std.testing.expectEqual(@import("lexer.zig").TokenKind.kw_fn, lex.next().kind);
+    try std.testing.expectEqualStrings("add", lex.next().lexeme);
+}

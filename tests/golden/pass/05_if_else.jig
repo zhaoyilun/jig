@@ -1,0 +1,12 @@
+//@ expect-stdout: 100
+impl fn clamp_min(in x: i64, in lo: i64) -> i64 caps(pure) {
+    if (x < lo) {
+        return lo;
+    } else {
+        return x;
+    }
+}
+
+impl fn main() -> void caps(io.stdout) {
+    println_i64(clamp_min(12, 100));
+}

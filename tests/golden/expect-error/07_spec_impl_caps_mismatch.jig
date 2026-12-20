@@ -1,0 +1,7 @@
+//@ expect-error: E_SPEC_IMPL_MISMATCH
+spec fn compute(in x: i64) -> i64 caps(pure);
+
+impl fn compute(in x: i64) -> i64 caps(io.stdout) {
+    println_i64(x);
+    return x;
+}

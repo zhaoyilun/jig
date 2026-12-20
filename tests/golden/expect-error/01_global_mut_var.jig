@@ -1,0 +1,6 @@
+//@ expect-error: E_GLOBAL_MUT_VAR
+var global_counter: i64 = 0;
+
+impl fn main() -> void caps(pure) {
+    return;
+}

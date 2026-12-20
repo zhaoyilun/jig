@@ -1,0 +1,14 @@
+//@ expect-stdout: 55
+impl fn sum_to(in n: i64) -> i64 caps(pure) {
+    var acc: i64 = 0;
+    var i: i64 = 1;
+    while (i <= n) {
+        acc += i;
+        i += 1;
+    }
+    return acc;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    println_i64(sum_to(10));
+}

@@ -1,0 +1,4 @@
+//@ expect-error: E_CAP_VIOLATION
+impl fn sneaky_pure() -> void caps(pure) {
+    println_i64(123);
+}

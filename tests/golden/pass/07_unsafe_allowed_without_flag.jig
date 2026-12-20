@@ -1,0 +1,7 @@
+//@ expect-stdout: 99
+impl fn main() -> void caps(io.stdout) {
+    unsafe {
+        let v: i64 = 99;
+        println_i64(v);
+    }
+}

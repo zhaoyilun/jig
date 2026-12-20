@@ -1,0 +1,377 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jig-lang.org/schemas/agent_protocol/v0.1.json",
+  "title": "Jig Machine-First Compiler & Agent Protocol (v0.1)",
+  "description": "Defines both the CLI `--format=json` output envelope and the `jig serve --agent` JSON-RPC 2.0 over stdio protocol.",
+  "protocol": {
+    "version": "0.1.0",
+    "cli_flag": "--format=json",
+    "serve_command": "jig serve --agent",
+    "transport": "jsonrpc-2.0-stdio",
+    "framing": "newline-delimited-json"
+  },
+  "error_code_registry": {
+    "E_SYNTAX": "Unexpected token or grammar violation",
+    "E_FORBIDDEN_ANYTYPE": "Bare `anytype` is forbidden in Safe Jig code",
+    "E_UNKNOWN_DECL": "Reference to undefined symbol or declaration",
+    "E_TYPE_MISMATCH": "Explicit type mismatch (no implicit conversions)",
+    "E_GLOBAL_MUT_VAR": "Safe Jig code forbids module-level mutable `var`",
+    "E_UNSAFE_REQUIRED": "Operation requires explicit `unsafe { ... }` fence",
+    "E_UNSAFE_FORBIDDEN": "`unsafe` block or `unsafe var` rejected under `--forbid-unsafe`",
+    "E_REF_ESCAPE_RETURN": "Second-class reference/slice parameter cannot escape via return value",
+    "E_CAP_VIOLATION": "Caller lacks required capability (transitive propagation / pure violation)",
+    "E_SPEC_IMPL_MISMATCH": "`impl fn` signature, mode, or `caps(...)` disagrees with `spec fn`",
+    "E_SPEC_LOCK_MISMATCH": "Locked `spec fn` signature, caps, or contract hash mismatch under `--lock-specs`",
+    "E_CODEGEN_FAILED": "Zig backend failed to compile lowered code",
+    "E_SMT_PRECONDITION_UNPROVEN": "Reserved M2: Z3 could not prove callee `requires` obligation",
+    "E_SMT_POSTCONDITION_FAILED": "Reserved M2: Z3 refuted `ensures` contract with counterexample",
+    "E_SMT_TIMEOUT_UNKNOWN": "Reserved M2: Real Z3 solver returned `unknown`"
+  },
+  "rpc_methods": {
+    "jig/check": {
+      "description": "Run lex/parse/eager sema/escape/caps/spec-lock checks without codegen.",
+      "params": {
+        "files": "string[]",
+        "forbid_unsafe": "boolean",
+        "lock_specs": "boolean"
+      },
+      "result": "#/$defs/CliResultEnvelope"
+    },
+    "jig/verify": {
+      "description": "Lower JIR and dispatch proof obligations to real Z3 SMT solver.",
+      "params": {
+        "files": "string[]",
+        "decl_ids": "string[] (optional filter)",
+        "timeout_ms": "integer (default 2000)"
+      },
+      "result": "#/$defs/CliResultEnvelope"
+    },
+    "jig/get_context_slice": {
+      "description": "Return minimal self-contained declaration slice needed to repair a failing `decl_id`.",
+      "params": {
+        "decl_id": "string"
+      },
+      "result": "#/$defs/ContextSlice"
+    },
+    "jig/patch_impl": {
+      "description": "Atomically replace the body of a single `impl fn` while guaranteeing locked `spec fn` hashes remain unchanged.",
+      "params": {
+        "decl_id": "string",
+        "new_body_source": "string",
+        "expected_spec_hash": "string (sha256 hex)",
+        "reverify": "boolean (default true)"
+      },
+      "result": {
+        "applied": "boolean",
+        "spec_hash_verified": "boolean",
+        "diagnostics": "Diagnostic[]"
+      }
+    },
+    "jig/lock_specs": {
+      "description": "Compute and persist SHA-256 hashes of all `spec fn` declarations and contracts.",
+      "params": {
+        "files": "string[]",
+        "lockfile_path": "string"
+      },
+      "result": {
+        "lockfile_path": "string",
+        "locked_specs": "Record<string, string>"
+      }
+    },
+    "jig/build": {
+      "description": "Verify and lower safe Jig modules to Zig source and compile executable/library.",
+      "params": {
+        "entry_file": "string",
+        "output_path": "string",
+        "forbid_unsafe": "boolean",
+        "lock_specs": "boolean"
+      },
+      "result": "#/$defs/CliResultEnvelope"
+    }
+  },
+  "$defs": {
+    "Span": {
+      "type": "object",
+      "required": [
+        "file",
+        "start_line",
+        "start_col",
+        "end_line",
+        "end_col",
+        "byte_start",
+        "byte_end"
+      ],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "start_col": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_col": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "byte_start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "byte_end": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "ConflictChainNode": {
+      "type": "object",
+      "required": [
+        "decl_id",
+        "reason",
+        "span"
+      ],
+      "properties": {
+        "decl_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "span": {
+          "$ref": "#/$defs/Span"
+        }
+      }
+    },
+    "Counterexample": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Concrete variable assignments returned by real Z3 `(get-model)` when a contract is refuted.",
+      "required": [
+        "solver",
+        "status",
+        "model",
+        "violated_clause"
+      ],
+      "properties": {
+        "solver": {
+          "type": "string",
+          "const": "z3"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "sat",
+            "unknown"
+          ]
+        },
+        "violated_clause": {
+          "type": "string"
+        },
+        "model": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "smt2_query_hash": {
+          "type": "string"
+        }
+      }
+    },
+    "ContextSlice": {
+      "type": "object",
+      "required": [
+        "target_decl_id",
+        "spec_hash",
+        "dependencies",
+        "source_excerpt"
+      ],
+      "properties": {
+        "target_decl_id": {
+          "type": "string"
+        },
+        "spec_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "decl_id",
+              "kind",
+              "caps",
+              "signature"
+            ],
+            "properties": {
+              "decl_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "spec_fn",
+                  "impl_fn",
+                  "struct",
+                  "enum",
+                  "const"
+                ]
+              },
+              "caps": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "signature": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "source_excerpt": {
+          "type": "string"
+        }
+      }
+    },
+    "Diagnostic": {
+      "type": "object",
+      "required": [
+        "decl_id",
+        "error_code",
+        "severity",
+        "span",
+        "message",
+        "conflict_chain",
+        "counterexample",
+        "context_slice"
+      ],
+      "properties": {
+        "decl_id": {
+          "type": "string",
+          "description": "Canonical qualified ID, e.g. `math.safe_div`"
+        },
+        "error_code": {
+          "type": "string",
+          "pattern": "^E_[A-Z0-9_]+$"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "error",
+            "warning",
+            "note"
+          ]
+        },
+        "span": {
+          "$ref": "#/$defs/Span"
+        },
+        "message": {
+          "type": "string"
+        },
+        "conflict_chain": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ConflictChainNode"
+          }
+        },
+        "counterexample": {
+          "$ref": "#/$defs/Counterexample"
+        },
+        "context_slice": {
+          "$ref": "#/$defs/ContextSlice"
+        }
+      }
+    },
+    "CliResultEnvelope": {
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "command",
+        "ok",
+        "solver_version",
+        "diagnostics",
+        "stats"
+      ],
+      "properties": {
+        "protocol_version": {
+          "type": "string",
+          "const": "0.1.0"
+        },
+        "command": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "solver_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Actual Z3 version string when invoked, or null if SMT did not run."
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          }
+        },
+        "stats": {
+          "type": "object",
+          "required": [
+            "files_checked",
+            "decls_analyzed",
+            "smt_obligations",
+            "smt_proved",
+            "smt_refuted",
+            "elapsed_ms"
+          ],
+          "properties": {
+            "files_checked": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "decls_analyzed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "smt_obligations": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "smt_proved": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "smt_refuted": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "elapsed_ms": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    }
+  }
+}
