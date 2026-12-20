@@ -22,6 +22,7 @@ const builtins = [_]BuiltinSig{
     .{ .name = "net_send", .req_cap = "io.net", .req_unsafe = false },
     .{ .name = "raw_ptr_read", .req_cap = null, .req_unsafe = true },
     .{ .name = "raw_ptr_write", .req_cap = null, .req_unsafe = true },
+    .{ .name = "arena_node_demo", .req_cap = "alloc", .req_unsafe = false },
 };
 
 fn findBuiltin(name: []const u8) ?BuiltinSig {
@@ -159,11 +160,18 @@ pub const Sema = struct {
         for (f.params) |p| {
             try local_names.put(p.name, {});
         }
+        var local_slices = std.StringHashMap(void).init(self.allocator);
+        for (f.params) |p| {
+            if (p.type_expr.isSlice() or p.mode == .inout) {
+                try local_slices.put(p.name, {});
+            }
+        }
         var ctx = BodyCtx{
             .sema = self,
             .fn_decl = f,
             .local_names = &local_names,
             .param_map = &locals,
+            .local_slices = &local_slices,
             .in_unsafe = false,
         };
         try ctx.checkBlock(f.body);
@@ -174,6 +182,7 @@ pub const Sema = struct {
         fn_decl: *const ast.FnDecl,
         local_names: *std.StringHashMap(void),
         param_map: *std.StringHashMap(ast.Param),
+        local_slices: *std.StringHashMap(void),
         in_unsafe: bool,
 
         fn checkBlock(self: *BodyCtx, stmts: []const *ast.Stmt) anyerror!void {
@@ -187,14 +196,39 @@ pub const Sema = struct {
                 .let_stmt => |ls| {
                     try self.checkExpr(ls.value);
                     try self.local_names.put(ls.name, {});
+                    if (ls.type_expr) |te| {
+                        if (te.isSlice()) try self.local_slices.put(ls.name, {});
+                    }
+                    if (ls.value.* == .ident and self.local_slices.contains(ls.value.ident.name)) {
+                        try self.local_slices.put(ls.name, {});
+                    }
                 },
                 .var_stmt => |vs| {
                     try self.checkExpr(vs.value);
                     try self.local_names.put(vs.name, {});
+                    if (vs.type_expr) |te| {
+                        if (te.isSlice()) try self.local_slices.put(vs.name, {});
+                    }
+                    if (vs.value.* == .ident and self.local_slices.contains(vs.value.ident.name)) {
+                        try self.local_slices.put(vs.name, {});
+                    }
                 },
                 .assign_stmt => |as| {
                     try self.checkExpr(as.target);
                     try self.checkExpr(as.value);
+                    if (as.target.* == .field and as.value.* == .ident) {
+                        if (self.local_slices.contains(as.value.ident.name)) {
+                            const excerpt = diag.extractLine(self.sema.module.source, as.value.span().start_line);
+                            try self.sema.diags.add(
+                                self.fn_decl.name,
+                                "E_REF_ESCAPE_FIELD",
+                                as.value.span(),
+                                "second-class reference/slice cannot escape into struct field; use `Arena(T)`/`Handle(T)`",
+                                &.{},
+                                excerpt,
+                            );
+                        }
+                    }
                 },
                 .if_stmt => |ifs| {
                     try self.checkExpr(ifs.cond);
@@ -210,18 +244,16 @@ pub const Sema = struct {
                         try self.checkExpr(v);
                         // Second-class reference escape check: cannot return a slice/inout param
                         if (v.* == .ident) {
-                            if (self.param_map.get(v.ident.name)) |p| {
-                                if (p.type_expr.isSlice() or p.mode == .inout) {
-                                    const excerpt = diag.extractLine(self.sema.module.source, v.span().start_line);
-                                    try self.sema.diags.add(
-                                        self.fn_decl.name,
-                                        "E_REF_ESCAPE_RETURN",
-                                        v.span(),
-                                        "second-class reference/slice parameter cannot escape via return value; use `Arena(T)`/`Handle(T)`",
-                                        &.{},
-                                        excerpt,
-                                    );
-                                }
+                            if (self.local_slices.contains(v.ident.name)) {
+                                const excerpt = diag.extractLine(self.sema.module.source, v.span().start_line);
+                                try self.sema.diags.add(
+                                    self.fn_decl.name,
+                                    "E_REF_ESCAPE_RETURN",
+                                    v.span(),
+                                    "second-class reference/slice cannot escape via return value; use `Arena(T)`/`Handle(T)`",
+                                    &.{},
+                                    excerpt,
+                                );
                             }
                         }
                     }
@@ -272,12 +304,59 @@ pub const Sema = struct {
                     try self.checkExpr(ix.idx);
                 },
                 .struct_init => |si| {
-                    for (si.fields) |fi| try self.checkExpr(fi.value);
+                    for (si.fields) |fi| {
+                        try self.checkExpr(fi.value);
+                        if (fi.value.* == .ident and self.local_slices.contains(fi.value.ident.name)) {
+                            const excerpt = diag.extractLine(self.sema.module.source, fi.value.span().start_line);
+                            try self.sema.diags.add(
+                                self.fn_decl.name,
+                                "E_REF_ESCAPE_FIELD",
+                                fi.value.span(),
+                                "second-class reference/slice cannot escape into struct field; use `Arena(T)`/`Handle(T)`",
+                                &.{},
+                                excerpt,
+                            );
+                        }
+                    }
                 },
                 .call => |c| {
                     for (c.args) |a| try self.checkExpr(a);
+                    try self.checkCallArgsAliasing(c.callee, c.args, c.span);
                     try self.checkCall(c.callee, c.span);
                 },
+            }
+        }
+
+        fn rootIdentName(e: *const ast.Expr) ?[]const u8 {
+            return switch (e.*) {
+                .ident => |id| id.name,
+                .field => |f| rootIdentName(f.object),
+                else => null,
+            };
+        }
+
+        fn checkCallArgsAliasing(self: *BodyCtx, callee: []const u8, args: []const *ast.Expr, span: diag.Span) anyerror!void {
+            const callee_decl: ?ast.FnDecl = self.sema.impl_map.get(callee) orelse self.sema.spec_map.get(callee);
+            const cf = callee_decl orelse return;
+            if (cf.params.len != args.len) return;
+            for (cf.params, args, 0..) |p_i, a_i, i| {
+                if (p_i.mode != .inout) continue;
+                const root_i = rootIdentName(a_i) orelse continue;
+                for (cf.params, args, 0..) |p_j, a_j, j| {
+                    if (i == j) continue;
+                    if (p_j.mode != .inout and p_j.mode != .in and !p_j.type_expr.isSlice()) continue;
+                    const root_j = rootIdentName(a_j) orelse continue;
+                    if (std.mem.eql(u8, root_i, root_j)) {
+                        const excerpt = diag.extractLine(self.sema.module.source, span.start_line);
+                        const msg = try std.fmt.allocPrint(
+                            self.sema.allocator,
+                            "mutable aliasing violation: `{s}` passed as `inout` conflicts with another borrow in call to `{s}`",
+                            .{ root_i, callee },
+                        );
+                        try self.sema.diags.add(self.fn_decl.name, "E_MUT_ALIAS", span, msg, &.{}, excerpt);
+                        return;
+                    }
+                }
             }
         }
 

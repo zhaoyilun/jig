@@ -1,0 +1,9 @@
+//@ expect-error: E_REF_ESCAPE_FIELD
+struct Holder {
+    buf: []u8,
+}
+
+impl fn leak_to_field(in s: []u8) -> i64 caps(pure) {
+    let h: Holder = Holder { .buf = s };
+    return 0;
+}

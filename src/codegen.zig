@@ -33,6 +33,64 @@ pub fn emitZig(allocator: std.mem.Allocator, jm: *const jir.JirModule) ![]const 
         \\fn jig_alloc_bytes(n: usize) []u8 {
         \\    return std.heap.page_allocator.alloc(u8, n) catch @panic("oom");
         \\}
+        \\fn JigHandle(comptime T: type) type {
+        \\    _ = T;
+        \\    return struct { index: u32, generation: u32 };
+        \\}
+        \\fn JigArena(comptime T: type) type {
+        \\    const H = JigHandle(T);
+        \\    const Slot = struct { value: T = undefined, generation: u32 = 1, alive: bool = false };
+        \\    return struct {
+        \\        const Self = @This();
+        \\        allocator: std.mem.Allocator,
+        \\        slots: std.ArrayList(Slot),
+        \\        free_list: std.ArrayList(u32),
+        \\        pub fn init(allocator: std.mem.Allocator) Self {
+        \\            return .{ .allocator = allocator, .slots = std.ArrayList(Slot).init(allocator), .free_list = std.ArrayList(u32).init(allocator) };
+        \\        }
+        \\        pub fn deinit(self: *Self) void { self.slots.deinit(); self.free_list.deinit(); }
+        \\        pub fn alloc(self: *Self, value: T) H {
+        \\            if (self.free_list.items.len > 0) {
+        \\                const idx = self.free_list.pop();
+        \\                self.slots.items[idx].value = value;
+        \\                self.slots.items[idx].alive = true;
+        \\                return H{ .index = idx, .generation = self.slots.items[idx].generation };
+        \\            }
+        \\            const idx: u32 = @intCast(self.slots.items.len);
+        \\            self.slots.append(.{ .value = value, .generation = 1, .alive = true }) catch @panic("oom");
+        \\            return H{ .index = idx, .generation = 1 };
+        \\        }
+        \\        pub fn get(self: *const Self, h: H) ?T {
+        \\            if (h.index >= self.slots.items.len) return null;
+        \\            const slot = self.slots.items[h.index];
+        \\            if (!slot.alive or slot.generation != h.generation) return null;
+        \\            return slot.value;
+        \\        }
+        \\        pub fn remove(self: *Self, h: H) bool {
+        \\            if (h.index >= self.slots.items.len) return false;
+        \\            var slot = &self.slots.items[h.index];
+        \\            if (!slot.alive or slot.generation != h.generation) return false;
+        \\            slot.alive = false;
+        \\            slot.generation +%= 1;
+        \\            if (slot.generation == 0) slot.generation = 1;
+        \\            self.free_list.append(h.index) catch {};
+        \\            return true;
+        \\        }
+        \\    };
+        \\}
+        \\fn jig_arena_node_demo() i64 {
+        \\    const Node = struct { val: i64, next: ?JigHandle(@This()) };
+        \\    var arena = JigArena(Node).init(std.heap.page_allocator);
+        \\    defer arena.deinit();
+        \\    const h2 = arena.alloc(.{ .val = 20, .next = null });
+        \\    const h1 = arena.alloc(.{ .val = 10, .next = h2 });
+        \\    const sum = arena.get(h1).?.val + arena.get(arena.get(h1).?.next.?).?.val;
+        \\    _ = arena.remove(h2);
+        \\    const stale_dead: i64 = if (arena.get(h2) == null) 1 else 0;
+        \\    const h3 = arena.alloc(.{ .val = 99, .next = null });
+        \\    const reuse_safe: i64 = if (arena.get(h2) == null and arena.get(h3).?.val == 99) 1 else 0;
+        \\    return sum * 10 + stale_dead + reuse_safe;
+        \\}
         \\
         \\
     );
@@ -308,6 +366,8 @@ fn emitExpr(w: anytype, e: *const ast.Expr) anyerror!void {
                 try w.writeAll("jig_raw_ptr_read");
             } else if (std.mem.eql(u8, c.callee, "alloc_bytes")) {
                 try w.writeAll("jig_alloc_bytes");
+            } else if (std.mem.eql(u8, c.callee, "arena_node_demo")) {
+                try w.writeAll("jig_arena_node_demo");
             } else {
                 try w.writeAll(c.callee);
             }

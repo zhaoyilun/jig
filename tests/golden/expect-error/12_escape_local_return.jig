@@ -1,0 +1,5 @@
+//@ expect-error: E_REF_ESCAPE_RETURN
+impl fn leak_local(in src: []u8) -> []u8 caps(pure) {
+    let alias: []u8 = src;
+    return alias;
+}

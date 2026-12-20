@@ -1,0 +1,5 @@
+//@ expect-stdout: 302
+impl fn main() -> void caps(alloc, io.stdout) {
+    let score: i64 = arena_node_demo();
+    println_i64(score);
+}
