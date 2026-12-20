@@ -129,6 +129,55 @@ def run_spec_lock_test() -> tuple[int, int]:
         return 0, 1
 
 
+
+def run_verify_tests() -> tuple[int, int]:
+    passed = 0
+    failed = 0
+    for f in sorted((GOLDEN_DIR / "verify-pass").glob("*.jig")):
+        dirs = parse_directives(f)
+        expected_out = "\n".join(dirs.get("expect-stdout", []))
+        if expected_out:
+            expected_out += "\n"
+        rv = subprocess.run([str(JIG_BIN), "verify", "--format=json", str(f)], capture_output=True, text=True)
+        try:
+            vp = json.loads(rv.stdout)
+        except json.JSONDecodeError:
+            print(f"[FAIL] {f.relative_to(ROOT)} (invalid verify JSON: {rv.stdout!r})")
+            failed += 1
+            continue
+        if rv.returncode != 0 or vp.get("ok") is not True or vp.get("stats", {}).get("smt_proved", 0) < 1:
+            print(f"[FAIL] {f.relative_to(ROOT)} (verify failed: {rv.stdout.strip()})")
+            failed += 1
+            continue
+        rr = subprocess.run([str(JIG_BIN), "run", str(f)], capture_output=True, text=True)
+        if rr.returncode == 0 and rr.stdout == expected_out:
+            print(f"[PASS] {f.relative_to(ROOT)} (Z3 proved={vp['stats']['smt_proved']}, stdout OK)")
+            passed += 1
+        else:
+            print(f"[FAIL] {f.relative_to(ROOT)} (run failed: exit={rr.returncode}, out={rr.stdout!r})")
+            failed += 1
+
+    for f in sorted((GOLDEN_DIR / "verify-fail").glob("*.jig")):
+        dirs = parse_directives(f)
+        expected_code = dirs["expect-error"][0]
+        rv = subprocess.run([str(JIG_BIN), "verify", "--format=json", str(f)], capture_output=True, text=True)
+        try:
+            vp = json.loads(rv.stdout)
+        except json.JSONDecodeError:
+            print(f"[FAIL] {f.relative_to(ROOT)} (invalid verify JSON: {rv.stdout!r})")
+            failed += 1
+            continue
+        diags = vp.get("diagnostics", [])
+        matching = [d for d in diags if d.get("error_code") == expected_code and isinstance(d.get("counterexample"), dict) and d["counterexample"].get("solver") == "z3" and d["counterexample"].get("model")]
+        if rv.returncode != 0 and vp.get("ok") is False and matching:
+            ce = matching[0]["counterexample"]["model"]
+            print(f"[PASS] {f.relative_to(ROOT)} -> {expected_code} (counterexample={ce})")
+            passed += 1
+        else:
+            print(f"[FAIL] {f.relative_to(ROOT)} (expected {expected_code} with Z3 counterexample, got: {rv.stdout.strip()})")
+            failed += 1
+    return passed, failed
+
 def main() -> int:
     if not JIG_BIN.exists():
         print(f"error: jig binary not found at {JIG_BIN}", file=sys.stderr)
@@ -136,8 +185,9 @@ def main() -> int:
     p1, f1 = run_pass_tests()
     p2, f2 = run_error_tests()
     p3, f3 = run_spec_lock_test()
-    total_p = p1 + p2 + p3
-    total_f = f1 + f2 + f3
+    p4, f4 = run_verify_tests()
+    total_p = p1 + p2 + p3 + p4
+    total_f = f1 + f2 + f3 + f4
     print(f"\nGolden Test Summary: {total_p}/{total_p + total_f} passed, {total_f} failed")
     return 0 if total_f == 0 else 1
 

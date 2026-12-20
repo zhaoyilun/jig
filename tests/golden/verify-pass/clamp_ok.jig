@@ -1,0 +1,16 @@
+//@ expect-stdout: 5
+spec fn clamp_nonneg(in x: i64) -> i64 caps(pure)
+    ensures result >= 0;
+;
+
+impl fn clamp_nonneg(in x: i64) -> i64 caps(pure) {
+    if (x < 0) {
+        return 0;
+    } else {
+        return x;
+    }
+}
+
+impl fn main() -> void caps(io.stdout) {
+    println_i64(clamp_nonneg(5));
+}

@@ -1,0 +1,22 @@
+//@ expect-stdout: 10
+spec fn ringbuf_push_slice(in len: i64, in cap: i64, in n: i64) -> i64 caps(pure)
+    requires len >= 0;
+    requires cap >= 0;
+    requires n >= 0;
+    requires len + n <= cap;
+    ensures result == old(len) + n;
+    ensures result <= cap;
+;
+
+impl fn ringbuf_push_slice(in len: i64, in cap: i64, in n: i64) -> i64 caps(pure) {
+    let next_len: i64 = len + n;
+    if (next_len > cap) {
+        return cap;
+    } else {
+        return next_len;
+    }
+}
+
+impl fn main() -> void caps(io.stdout) {
+    println_i64(ringbuf_push_slice(3, 16, 7));
+}

@@ -1,0 +1,15 @@
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+spec fn ringbuf_push_slice(in len: i64, in cap: i64, in n: i64) -> i64 caps(pure)
+    requires len >= 0;
+    requires cap >= 0;
+    requires n >= 0;
+    requires len + n <= cap;
+    ensures result == old(len) + n;
+    ensures result <= cap;
+;
+
+impl fn ringbuf_push_slice(in len: i64, in cap: i64, in n: i64) -> i64 caps(pure) {
+    // Intentional off-by-one bug: violates both postconditions
+    let next_len: i64 = len + n + 1;
+    return next_len;
+}

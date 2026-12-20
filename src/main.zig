@@ -5,6 +5,7 @@ const sema = @import("sema.zig");
 const spec_lock = @import("spec_lock.zig");
 const jir = @import("jir.zig");
 const codegen = @import("codegen.zig");
+const smt = @import("smt/verifier.zig");
 
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -97,6 +98,14 @@ pub fn main() !void {
         std.process.exit(1);
     }
 
+    if (std.mem.eql(u8, command, "verify")) {
+        const jm = try jir.lowerFromAst(allocator, &module);
+        const vs = try smt.verifyModule(allocator, &jm, source, &diags, 500);
+        try emitDiagsWithStats(&diags, format_json, command, sem.decls_analyzed, timer, vs);
+        if (diags.hasErrors()) std.process.exit(1);
+        return;
+    }
+
     if (std.mem.eql(u8, command, "build") or std.mem.eql(u8, command, "run")) {
         const jm = try jir.lowerFromAst(allocator, &module);
         const zig_code = try codegen.emitZig(allocator, &jm);
@@ -134,11 +143,19 @@ pub fn main() !void {
 }
 
 fn emitDiags(diags: *const diag.DiagList, format_json: bool, command: []const u8, decls: usize, start_ms: i64) !void {
+    try emitDiagsWithStats(diags, format_json, command, decls, start_ms, .{});
+}
+
+fn emitDiagsWithStats(diags: *const diag.DiagList, format_json: bool, command: []const u8, decls: usize, start_ms: i64, vs: smt.VerifyStats) !void {
     const elapsed = @as(f64, @floatFromInt(std.time.milliTimestamp() - start_ms));
     const stats = diag.Stats{
         .files_checked = 1,
         .decls_analyzed = decls,
+        .smt_obligations = vs.obligations,
+        .smt_proved = vs.proved,
+        .smt_refuted = vs.refuted,
         .elapsed_ms = if (elapsed < 0) 0 else elapsed,
+        .solver_version = vs.solver_version,
     };
     if (format_json) {
         try diags.writeJson(std.io.getStdOut().writer(), command, stats);

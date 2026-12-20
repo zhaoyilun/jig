@@ -1,0 +1,8 @@
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+spec fn clamp_nonneg(in x: i64) -> i64 caps(pure)
+    ensures result >= 0;
+;
+
+impl fn clamp_nonneg(in x: i64) -> i64 caps(pure) {
+    return x;
+}

@@ -62,6 +62,7 @@ pub const Stats = struct {
     smt_proved: usize = 0,
     smt_refuted: usize = 0,
     elapsed_ms: f64 = 0.0,
+    solver_version: ?[]const u8 = null,
 };
 
 pub const DiagList = struct {
@@ -101,6 +102,33 @@ pub const DiagList = struct {
         });
     }
 
+    pub fn addWithCounterexample(
+        self: *DiagList,
+        decl_id: []const u8,
+        error_code: []const u8,
+        span: Span,
+        message: []const u8,
+        conflict_chain: []const ConflictNode,
+        source_excerpt: []const u8,
+        counterexample_json: []const u8,
+    ) !void {
+        try self.items.append(.{
+            .decl_id = decl_id,
+            .error_code = error_code,
+            .severity = .@"error",
+            .span = span,
+            .message = message,
+            .conflict_chain = conflict_chain,
+            .counterexample = counterexample_json,
+            .context_slice = .{
+                .target_decl_id = decl_id,
+                .spec_hash = null,
+                .dependencies = &.{},
+                .source_excerpt = source_excerpt,
+            },
+        });
+    }
+
     pub fn hasErrors(self: *const DiagList) bool {
         for (self.items.items) |d| {
             if (d.severity == .@"error") return true;
@@ -112,7 +140,13 @@ pub const DiagList = struct {
         const ok = !self.hasErrors();
         try writer.writeAll("{\"protocol_version\":\"0.1.0\",\"command\":");
         try writeJsonString(writer, command);
-        try writer.print(",\"ok\":{s},\"solver_version\":null,\"diagnostics\":[", .{if (ok) "true" else "false"});
+        try writer.print(",\"ok\":{s},\"solver_version\":", .{if (ok) "true" else "false"});
+        if (stats.solver_version) |sv| {
+            try writeJsonString(writer, sv);
+        } else {
+            try writer.writeAll("null");
+        }
+        try writer.writeAll(",\"diagnostics\":[");
         for (self.items.items, 0..) |d, i| {
             if (i > 0) try writer.writeByte(',');
             try writer.writeAll("{\"decl_id\":");
@@ -136,7 +170,13 @@ pub const DiagList = struct {
                 try writeSpanJson(writer, c.span);
                 try writer.writeByte('}');
             }
-            try writer.writeAll("],\"counterexample\":null,\"context_slice\":{\"target_decl_id\":");
+            try writer.writeAll("],\"counterexample\":");
+            if (d.counterexample) |ce| {
+                try writer.writeAll(ce);
+            } else {
+                try writer.writeAll("null");
+            }
+            try writer.writeAll(",\"context_slice\":{\"target_decl_id\":");
             try writeJsonString(writer, d.context_slice.target_decl_id);
             try writer.writeAll(",\"spec_hash\":");
             if (d.context_slice.spec_hash) |sh| {
@@ -173,6 +213,9 @@ pub const DiagList = struct {
                     c.span.start_line,
                     c.span.start_col,
                 });
+            }
+            if (d.counterexample) |ce| {
+                try writer.print("  counterexample: {s}\n", .{ce});
             }
         }
     }
