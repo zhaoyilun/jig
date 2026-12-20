@@ -1,0 +1,8 @@
+spec fn double_add(in a: i64, in b: i64) -> i64 caps(pure)
+    requires a >= 0;
+    requires b >= 0;
+;
+
+impl fn double_add(in a: i64, in b: i64) -> i64 caps(pure) {
+    return a + a + b;
+}

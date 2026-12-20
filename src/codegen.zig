@@ -3,6 +3,15 @@ const ast = @import("ast.zig");
 const jir = @import("jir.zig");
 
 pub fn emitZig(allocator: std.mem.Allocator, jm: *const jir.JirModule) ![]const u8 {
+    return emitZigWithOptions(allocator, jm, &.{}, false);
+}
+
+pub fn emitZigWithOptions(
+    allocator: std.mem.Allocator,
+    jm: *const jir.JirModule,
+    imports: []const ast.ImportDecl,
+    export_pubs: bool,
+) ![]const u8 {
     var buf = std.ArrayList(u8).init(allocator);
     const w = buf.writer();
 
@@ -95,15 +104,31 @@ pub fn emitZig(allocator: std.mem.Allocator, jm: *const jir.JirModule) ![]const 
         \\
     );
 
+    for (imports) |imp| {
+        const stem = std.fs.path.stem(imp.path);
+        try w.print("const {s} = @import(\"{s}.zig\");\n", .{ imp.alias, stem });
+    }
+    try w.writeByte('\n');
+
     // Emit structs
     for (jm.structs) |s| {
-        try w.print("const {s} = struct {{\n", .{s.name});
-        for (s.fields) |f| {
-            try w.print("    {s}: ", .{f.name});
-            try emitType(w, f.type_expr);
-            try w.writeAll(",\n");
+        if (s.generic_param) |gp| {
+            try w.print("fn {s}(comptime {s}: type) type {{\n    return struct {{\n", .{ s.name, gp.name });
+            for (s.fields) |f| {
+                try w.print("        {s}: ", .{f.name});
+                try emitType(w, f.type_expr);
+                try w.writeAll(",\n");
+            }
+            try w.writeAll("    };\n}\n\n");
+        } else {
+            try w.print("const {s} = struct {{\n", .{s.name});
+            for (s.fields) |f| {
+                try w.print("    {s}: ", .{f.name});
+                try emitType(w, f.type_expr);
+                try w.writeAll(",\n");
+            }
+            try w.writeAll("};\n\n");
         }
-        try w.writeAll("};\n\n");
     }
 
     // Emit consts
@@ -114,7 +139,7 @@ pub fn emitZig(allocator: std.mem.Allocator, jm: *const jir.JirModule) ![]const 
             try emitType(w, te);
         }
         try w.writeAll(" = ");
-        try emitExpr(w, c.value);
+        try emitExpr(w, c.value, imports);
         try w.writeAll(";\n");
     }
 
@@ -126,7 +151,7 @@ pub fn emitZig(allocator: std.mem.Allocator, jm: *const jir.JirModule) ![]const 
             try emitType(w, te);
         }
         try w.writeAll(" = ");
-        try emitExpr(w, gv.value);
+        try emitExpr(w, gv.value, imports);
         try w.writeAll(";\n");
     }
 
@@ -143,9 +168,14 @@ pub fn emitZig(allocator: std.mem.Allocator, jm: *const jir.JirModule) ![]const 
             main_returns_void = (f.ret_type.kind == .primitive and std.mem.eql(u8, f.ret_type.name, "void"));
             try w.writeAll("fn jig_user_main(");
         } else {
+            if (export_pubs) try w.writeAll("pub ");
             try w.writeAll("fn ");
             try emitMangled(w, f.name);
             try w.writeByte('(');
+        }
+        if (f.generic_param) |gp| {
+            try w.print("comptime {s}: type", .{gp.name});
+            if (f.params.len > 0) try w.writeAll(", ");
         }
         for (f.params, 0..) |p, i| {
             if (i > 0) try w.writeAll(", ");
@@ -157,7 +187,7 @@ pub fn emitZig(allocator: std.mem.Allocator, jm: *const jir.JirModule) ![]const 
         try emitType(w, f.ret_type);
         try w.writeAll(" {\n");
         for (f.body) |s| {
-            try emitStmt(w, s, 1);
+            try emitStmt(w, s, 1, imports);
         }
         try w.writeAll("}\n\n");
     }
@@ -173,6 +203,15 @@ pub fn emitZig(allocator: std.mem.Allocator, jm: *const jir.JirModule) ![]const 
     }
 
     return try buf.toOwnedSlice();
+}
+
+fn isImportedCall(callee: []const u8, imports: []const ast.ImportDecl) bool {
+    const dot = std.mem.indexOfScalar(u8, callee, '.') orelse return false;
+    const alias = callee[0..dot];
+    for (imports) |imp| {
+        if (std.mem.eql(u8, imp.alias, alias)) return true;
+    }
+    return false;
 }
 
 fn emitMangled(w: anytype, name: []const u8) !void {
@@ -209,7 +248,7 @@ fn emitIndent(w: anytype, depth: usize) !void {
     }
 }
 
-fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize) anyerror!void {
+fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize, import_aliases: []const ast.ImportDecl) anyerror!void {
     switch (s.*) {
         .let_stmt => |ls| {
             try emitIndent(w, depth);
@@ -219,7 +258,7 @@ fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize) anyerror!void {
                 try emitType(w, te);
             }
             try w.writeAll(" = ");
-            try emitExpr(w, ls.value);
+            try emitExpr(w, ls.value, import_aliases);
             try w.writeAll(";\n");
         },
         .var_stmt => |vs| {
@@ -230,12 +269,12 @@ fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize) anyerror!void {
                 try emitType(w, te);
             }
             try w.writeAll(" = ");
-            try emitExpr(w, vs.value);
+            try emitExpr(w, vs.value, import_aliases);
             try w.writeAll(";\n");
         },
         .assign_stmt => |as| {
             try emitIndent(w, depth);
-            try emitExpr(w, as.target);
+            try emitExpr(w, as.target, import_aliases);
             const op_str = switch (as.op) {
                 .assign => " = ",
                 .add_assign => " += ",
@@ -244,20 +283,20 @@ fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize) anyerror!void {
                 .div_assign => " /= ",
             };
             try w.writeAll(op_str);
-            try emitExpr(w, as.value);
+            try emitExpr(w, as.value, import_aliases);
             try w.writeAll(";\n");
         },
         .if_stmt => |ifs| {
             try emitIndent(w, depth);
             try w.writeAll("if (");
-            try emitExpr(w, ifs.cond);
+            try emitExpr(w, ifs.cond, import_aliases);
             try w.writeAll(") {\n");
-            for (ifs.then_block) |ts| try emitStmt(w, ts, depth + 1);
+            for (ifs.then_block) |ts| try emitStmt(w, ts, depth + 1, import_aliases);
             try emitIndent(w, depth);
             try w.writeByte('}');
             if (ifs.else_block.len > 0) {
                 try w.writeAll(" else {\n");
-                for (ifs.else_block) |es| try emitStmt(w, es, depth + 1);
+                for (ifs.else_block) |es| try emitStmt(w, es, depth + 1, import_aliases);
                 try emitIndent(w, depth);
                 try w.writeByte('}');
             }
@@ -266,9 +305,9 @@ fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize) anyerror!void {
         .while_stmt => |ws| {
             try emitIndent(w, depth);
             try w.writeAll("while (");
-            try emitExpr(w, ws.cond);
+            try emitExpr(w, ws.cond, import_aliases);
             try w.writeAll(") {\n");
-            for (ws.body) |bs| try emitStmt(w, bs, depth + 1);
+            for (ws.body) |bs| try emitStmt(w, bs, depth + 1, import_aliases);
             try emitIndent(w, depth);
             try w.writeAll("}\n");
         },
@@ -276,7 +315,7 @@ fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize) anyerror!void {
             try emitIndent(w, depth);
             if (rs.value) |v| {
                 try w.writeAll("return ");
-                try emitExpr(w, v);
+                try emitExpr(w, v, import_aliases);
                 try w.writeAll(";\n");
             } else {
                 try w.writeAll("return;\n");
@@ -293,44 +332,44 @@ fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize) anyerror!void {
         .unsafe_block => |ub| {
             try emitIndent(w, depth);
             try w.writeAll("// jig:unsafe\n");
-            for (ub.body) |bs| try emitStmt(w, bs, depth);
+            for (ub.body) |bs| try emitStmt(w, bs, depth, import_aliases);
         },
         .assert_stmt => |a| {
             try emitIndent(w, depth);
             try w.writeAll("std.debug.assert(");
-            try emitExpr(w, a.cond);
+            try emitExpr(w, a.cond, import_aliases);
             try w.writeAll(");\n");
         },
         .expr_stmt => |es| {
             try emitIndent(w, depth);
-            try emitExpr(w, es.expr);
+            try emitExpr(w, es.expr, import_aliases);
             try w.writeAll(";\n");
         },
     }
 }
 
-fn emitExpr(w: anytype, e: *const ast.Expr) anyerror!void {
+fn emitExpr(w: anytype, e: *const ast.Expr, import_aliases: []const ast.ImportDecl) anyerror!void {
     switch (e.*) {
         .int_lit => |v| try w.writeAll(v.raw),
         .string_lit => |v| try w.writeAll(v.raw),
         .bool_lit => |v| try w.writeAll(if (v.value) "true" else "false"),
         .ident => |id| try w.writeAll(id.name),
         .result_ref => try w.writeAll("result"),
-        .old_expr => |o| try emitExpr(w, o.inner),
+        .old_expr => |o| try emitExpr(w, o.inner, import_aliases),
         .as_expr => |a| {
             try w.writeAll("@as(");
             try emitType(w, a.target);
             try w.writeAll(", ");
-            try emitExpr(w, a.value);
+            try emitExpr(w, a.value, import_aliases);
             try w.writeByte(')');
         },
         .unary => |u| {
             try w.writeByte(if (u.op == .neg) '-' else '!');
-            try emitExpr(w, u.operand);
+            try emitExpr(w, u.operand, import_aliases);
         },
         .try_expr => |t| {
             try w.writeAll("try ");
-            try emitExpr(w, t.operand);
+            try emitExpr(w, t.operand, import_aliases);
         },
         .error_val => |ev| {
             try w.print("error.{s}", .{ev.name});
@@ -338,22 +377,30 @@ fn emitExpr(w: anytype, e: *const ast.Expr) anyerror!void {
         .binary => |b| {
             if (b.op == .div) {
                 try w.writeAll("@divTrunc(");
-                try emitExpr(w, b.left);
+                try emitExpr(w, b.left, import_aliases);
                 try w.writeAll(", ");
-                try emitExpr(w, b.right);
+                try emitExpr(w, b.right, import_aliases);
                 try w.writeByte(')');
                 return;
             }
             if (b.op == .mod) {
                 try w.writeAll("@rem(");
-                try emitExpr(w, b.left);
+                try emitExpr(w, b.left, import_aliases);
                 try w.writeAll(", ");
-                try emitExpr(w, b.right);
+                try emitExpr(w, b.right, import_aliases);
                 try w.writeByte(')');
                 return;
             }
+            if (b.op == .shl or b.op == .shr) {
+                try w.writeByte('(');
+                try emitExpr(w, b.left, import_aliases);
+                try w.writeAll(if (b.op == .shl) " << @intCast(" else " >> @intCast(");
+                try emitExpr(w, b.right, import_aliases);
+                try w.writeAll("))");
+                return;
+            }
             try w.writeByte('(');
-            try emitExpr(w, b.left);
+            try emitExpr(w, b.left, import_aliases);
             const op_s = switch (b.op) {
                 .or_op => " or ",
                 .and_op => " and ",
@@ -366,20 +413,26 @@ fn emitExpr(w: anytype, e: *const ast.Expr) anyerror!void {
                 .add => " + ",
                 .sub => " - ",
                 .mul => " * ",
-                .div, .mod => unreachable,
+                .add_wrap => " +% ",
+                .sub_wrap => " -% ",
+                .mul_wrap => " *% ",
+                .bit_and => " & ",
+                .bit_or => " | ",
+                .bit_xor => " ^ ",
+                .div, .mod, .shl, .shr => unreachable,
             };
             try w.writeAll(op_s);
-            try emitExpr(w, b.right);
+            try emitExpr(w, b.right, import_aliases);
             try w.writeByte(')');
         },
         .field => |f| {
-            try emitExpr(w, f.object);
+            try emitExpr(w, f.object, import_aliases);
             try w.print(".{s}", .{f.name});
         },
         .index => |ix| {
-            try emitExpr(w, ix.object);
+            try emitExpr(w, ix.object, import_aliases);
             try w.writeAll("[@intCast(");
-            try emitExpr(w, ix.idx);
+            try emitExpr(w, ix.idx, import_aliases);
             try w.writeAll(")]");
         },
         .struct_init => |si| {
@@ -387,7 +440,7 @@ fn emitExpr(w: anytype, e: *const ast.Expr) anyerror!void {
             for (si.fields, 0..) |fi, i| {
                 if (i > 0) try w.writeAll(", ");
                 try w.print(".{s} = ", .{fi.name});
-                try emitExpr(w, fi.value);
+                try emitExpr(w, fi.value, import_aliases);
             }
             try w.writeAll(" }");
         },
@@ -406,13 +459,19 @@ fn emitExpr(w: anytype, e: *const ast.Expr) anyerror!void {
                 try w.writeAll("jig_alloc_bytes");
             } else if (std.mem.eql(u8, c.callee, "arena_node_demo")) {
                 try w.writeAll("jig_arena_node_demo");
+            } else if (isImportedCall(c.callee, import_aliases)) {
+                try w.writeAll(c.callee);
             } else {
                 try emitMangled(w, c.callee);
             }
             try w.writeByte('(');
+            if (c.type_arg) |targ| {
+                try w.writeAll(targ);
+                if (c.args.len > 0) try w.writeAll(", ");
+            }
             for (c.args, 0..) |a, i| {
                 if (i > 0) try w.writeAll(", ");
-                try emitExpr(w, a);
+                try emitExpr(w, a, import_aliases);
             }
             try w.writeByte(')');
         },

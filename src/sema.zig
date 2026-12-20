@@ -1,9 +1,11 @@
 const std = @import("std");
 const ast = @import("ast.zig");
 const diag = @import("diag.zig");
+const iface_sum = @import("interface_summary.zig");
 
 pub const Options = struct {
     forbid_unsafe: bool = false,
+    imported_summaries: ?*const std.StringHashMap(iface_sum.ModuleInterfaceSummary) = null,
 };
 
 pub const BuiltinSig = struct {
@@ -54,6 +56,7 @@ pub const Sema = struct {
     const_map: std.StringHashMap(ast.ConstDecl),
     iface_map: std.StringHashMap(ast.InterfaceDecl),
     decls_analyzed: usize = 0,
+    generic_defs_checked: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator, module: *const ast.Module, diags: *diag.DiagList, opts: Options) Sema {
         return .{
@@ -110,6 +113,7 @@ pub const Sema = struct {
             switch (d) {
                 .impl_fn => |f| {
                     try self.checkSpecImplMatch(&f);
+                    if (f.generic_param != null) self.generic_defs_checked += 1;
                     try self.checkFnCapsAndBody(&f);
                 },
                 else => {},
@@ -326,6 +330,9 @@ pub const Sema = struct {
                 },
                 .call => |c| {
                     for (c.args) |a| try self.checkExpr(a);
+                    if (c.type_arg) |targ| {
+                        try self.checkGenericInstantiation(c.callee, targ, c.span);
+                    }
                     try self.checkInterfaceSatisfaction(c.callee, c.args, c.span);
                     try self.checkCallArgsAliasing(c.callee, c.args, c.span);
                     try self.checkCall(c.callee, c.span);
@@ -339,6 +346,32 @@ pub const Sema = struct {
                 .field => |f| rootIdentName(f.object),
                 else => null,
             };
+        }
+
+        fn checkGenericInstantiation(self: *BodyCtx, callee: []const u8, type_arg: []const u8, span: diag.Span) anyerror!void {
+            const callee_decl: ?ast.FnDecl = self.sema.impl_map.get(callee) orelse self.sema.spec_map.get(callee);
+            const cf = callee_decl orelse return;
+            const gp = cf.generic_param orelse return;
+            const ifc = self.sema.iface_map.get(gp.iface_name) orelse return;
+            for (ifc.methods) |req_m| {
+                const m_qual = try std.fmt.allocPrint(self.sema.allocator, "{s}.{s}", .{ type_arg, req_m.name });
+                const found = self.sema.impl_map.get(m_qual) orelse self.sema.spec_map.get(m_qual);
+                if (found == null) {
+                    const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
+                    chain[0] = .{
+                        .decl_id = ifc.name,
+                        .reason = try std.fmt.allocPrint(self.sema.allocator, "requires method `{s}`", .{req_m.name}),
+                        .span = req_m.span,
+                    };
+                    const ex = diag.extractLine(self.sema.module.source, span.start_line);
+                    const msg = try std.fmt.allocPrint(
+                        self.sema.allocator,
+                        "generic instantiation `{s}({s})` failed: type `{s}` does not satisfy interface `{s}` (missing `{s}`)",
+                        .{ callee, type_arg, type_arg, ifc.name, m_qual },
+                    );
+                    try self.sema.diags.add(self.fn_decl.name, "E_INTERFACE_VIOLATION", span, msg, chain, ex);
+                }
+            }
         }
 
         fn checkInterfaceSatisfaction(self: *BodyCtx, callee: []const u8, args: []const *ast.Expr, span: diag.Span) anyerror!void {
@@ -458,6 +491,36 @@ pub const Sema = struct {
                     }
                 }
                 return;
+            }
+
+            // 3. Check opaque imported ModuleInterfaceSummary for qualified `alias.func()` calls
+            if (std.mem.indexOfScalar(u8, callee, '.')) |dot_idx| {
+                const alias = callee[0..dot_idx];
+                const decl_name = callee[dot_idx + 1 ..];
+                if (self.sema.opts.imported_summaries) |sums| {
+                    if (sums.get(alias)) |summary| {
+                        if (summary.hasSpec(decl_name)) |sp| {
+                            for (sp.caps) |cc| {
+                                if (std.mem.eql(u8, cc, "pure")) continue;
+                                if (!hasCap(self.fn_decl.caps, cc)) {
+                                    const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
+                                    chain[0] = .{
+                                        .decl_id = callee,
+                                        .reason = try std.fmt.allocPrint(self.sema.allocator, "imported spec declares `{s}`", .{cc}),
+                                        .span = span,
+                                    };
+                                    const msg = try std.fmt.allocPrint(
+                                        self.sema.allocator,
+                                        "capability violation: `{s}` cannot call imported `{s}` without capability `{s}`",
+                                        .{ self.fn_decl.name, callee, cc },
+                                    );
+                                    try self.sema.diags.add(self.fn_decl.name, "E_CAP_VIOLATION", span, msg, chain, excerpt);
+                                }
+                            }
+                            return;
+                        }
+                    }
+                }
             }
 
             const msg = try std.fmt.allocPrint(self.sema.allocator, "call to undefined function `{s}`", .{callee});

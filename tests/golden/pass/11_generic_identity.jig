@@ -1,0 +1,23 @@
+//@ expect-stdout: 42
+interface HasVal {
+    fn get(in self: i64) -> i64 caps(pure);
+}
+
+struct GoodVal {
+    v: i64,
+}
+
+impl fn GoodVal.get(in v: i64) -> i64 caps(pure) {
+    return v;
+}
+
+spec fn id(T: HasVal)(in x: T) -> T caps(pure);
+impl fn id(T: HasVal)(in x: T) -> T caps(pure) {
+    return x;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    let a: GoodVal = id(GoodVal)(GoodVal { .v = 42 });
+    let b: GoodVal = id(GoodVal)(a);
+    println_i64(b.v);
+}

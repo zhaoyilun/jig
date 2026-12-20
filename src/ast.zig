@@ -120,6 +120,14 @@ pub const BinOp = enum {
     mul,
     div,
     mod,
+    bit_and,
+    bit_or,
+    bit_xor,
+    shl,
+    shr,
+    add_wrap,
+    sub_wrap,
+    mul_wrap,
 };
 
 pub const UnOp = enum {
@@ -144,7 +152,7 @@ pub const Expr = union(enum) {
     try_expr: struct { operand: *Expr, span: diag.Span },
     error_val: struct { name: []const u8, span: diag.Span },
     binary: struct { op: BinOp, left: *Expr, right: *Expr, span: diag.Span },
-    call: struct { callee: []const u8, args: []const *Expr, span: diag.Span },
+    call: struct { callee: []const u8, type_arg: ?[]const u8 = null, args: []const *Expr, span: diag.Span },
     field: struct { object: *Expr, name: []const u8, span: diag.Span },
     index: struct { object: *Expr, idx: *Expr, span: diag.Span },
     struct_init: struct { type_name: []const u8, fields: []const FieldInit, span: diag.Span },
@@ -192,10 +200,16 @@ pub const Stmt = union(enum) {
     expr_stmt: struct { expr: *Expr, span: diag.Span },
 };
 
+pub const GenericParam = struct {
+    name: []const u8,
+    iface_name: []const u8,
+};
+
 pub const FnDecl = struct {
     is_spec: bool,
     is_pub: bool,
     name: []const u8,
+    generic_param: ?GenericParam = null,
     params: []const Param,
     ret_type: *TypeExpr,
     caps: []const []const u8,
@@ -207,6 +221,7 @@ pub const FnDecl = struct {
 pub const StructDecl = struct {
     is_pub: bool,
     name: []const u8,
+    generic_param: ?GenericParam = null,
     fields: []const StructField,
     span: diag.Span,
 };

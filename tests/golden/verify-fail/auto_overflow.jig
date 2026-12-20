@@ -1,0 +1,10 @@
+//@ expect-error: E_SMT_OVERFLOW
+spec fn unchecked_add(in a: i32, in b: i32) -> i32 caps(pure)
+    requires a >= 0;
+    requires b >= 0;
+;
+
+impl fn unchecked_add(in a: i32, in b: i32) -> i32 caps(pure) {
+    // No manual upper-bound requires — auto-obligation catches i32 overflow!
+    return a + b;
+}

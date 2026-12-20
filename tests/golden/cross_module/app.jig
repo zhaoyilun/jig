@@ -1,0 +1,5 @@
+const m = @import("math_mod.jig");
+
+impl fn main() -> void caps(io.stdout) {
+    println_i64(m.double_add(10, 5));
+}

@@ -1,0 +1,7 @@
+//@ expect-error: E_SMT_SHIFT_OOB
+spec fn bad_shift(in x: u32, in s: u32) -> u32 caps(pure);
+
+impl fn bad_shift(in x: u32, in s: u32) -> u32 caps(pure) {
+    // Missing `requires s < 32;` — lazy BitVec(32) catches shift OOB!
+    return x << s;
+}

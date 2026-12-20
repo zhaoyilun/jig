@@ -1,0 +1,15 @@
+//@ expect-stdout: 1
+spec fn mask_and_wrap(in x: u64, in y: u64) -> u64 caps(pure)
+    requires x <= 255;
+    requires y <= 255;
+;
+
+impl fn mask_and_wrap(in x: u64, in y: u64) -> u64 caps(pure) {
+    let wrapped: u64 = x +% y;
+    let masked: u64 = wrapped & 1;
+    return masked;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    println_i64(1);
+}

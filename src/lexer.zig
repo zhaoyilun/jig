@@ -42,6 +42,7 @@ pub const TokenKind = enum {
     kw_try,
     kw_interface,
     kw_as_builtin, // @as
+    kw_import_builtin, // @import
 
     // Punctuation / Operators
     lparen,
@@ -72,8 +73,16 @@ pub const TokenKind = enum {
     slash,
     slash_eq,
     percent,
+    amp,
     amp_amp,
+    pipe,
     pipe_pipe,
+    caret,
+    lt_lt,
+    gt_gt,
+    plus_pct,
+    minus_pct,
+    star_pct,
     question,
 };
 
@@ -177,7 +186,7 @@ pub const Lexer = struct {
                 _ = self.advance();
             }
             const lex = self.source[start_idx..self.idx];
-            const kind: TokenKind = if (std.mem.eql(u8, lex, "@as")) .kw_as_builtin else .invalid;
+            const kind: TokenKind = if (std.mem.eql(u8, lex, "@as")) .kw_as_builtin else if (std.mem.eql(u8, lex, "@import")) .kw_import_builtin else .invalid;
             return .{
                 .kind = kind,
                 .lexeme = lex,
@@ -228,16 +237,17 @@ pub const Lexer = struct {
             '.' => .dot,
             '?' => .question,
             '%' => .percent,
-            '+' => if (self.matchChar('=')) .plus_eq else .plus,
-            '-' => if (self.matchChar('>')) .arrow else if (self.matchChar('=')) .minus_eq else .minus,
-            '*' => if (self.matchChar('=')) .star_eq else .star,
+            '+' => if (self.matchChar('=')) .plus_eq else if (self.matchChar('%')) .plus_pct else .plus,
+            '-' => if (self.matchChar('>')) .arrow else if (self.matchChar('=')) .minus_eq else if (self.matchChar('%')) .minus_pct else .minus,
+            '*' => if (self.matchChar('=')) .star_eq else if (self.matchChar('%')) .star_pct else .star,
             '/' => if (self.matchChar('=')) .slash_eq else .slash,
             '=' => if (self.matchChar('=')) .eq_eq else .eq,
             '!' => if (self.matchChar('=')) .bang_eq else .bang,
-            '<' => if (self.matchChar('=')) .lt_eq else .lt,
-            '>' => if (self.matchChar('=')) .gt_eq else .gt,
-            '&' => if (self.matchChar('&')) .amp_amp else .invalid,
-            '|' => if (self.matchChar('|')) .pipe_pipe else .invalid,
+            '<' => if (self.matchChar('=')) .lt_eq else if (self.matchChar('<')) .lt_lt else .lt,
+            '>' => if (self.matchChar('=')) .gt_eq else if (self.matchChar('>')) .gt_gt else .gt,
+            '&' => if (self.matchChar('&')) .amp_amp else .amp,
+            '|' => if (self.matchChar('|')) .pipe_pipe else .pipe,
+            '^' => .caret,
             else => .invalid,
         };
 

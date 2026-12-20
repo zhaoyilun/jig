@@ -1,0 +1,7 @@
+//@ expect-error: E_SMT_DIV_BY_ZERO
+spec fn raw_div(in a: i64, in b: i64) -> i64 caps(pure);
+
+impl fn raw_div(in a: i64, in b: i64) -> i64 caps(pure) {
+    // No manual `requires b != 0;` — auto-obligation MUST catch this!
+    return a / b;
+}

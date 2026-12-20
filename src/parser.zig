@@ -75,6 +75,23 @@ pub const Parser = struct {
         var imports = std.ArrayList(ast.ImportDecl).init(self.allocator);
         var decls = std.ArrayList(ast.TopDecl).init(self.allocator);
         while (!self.check(.eof)) {
+            if (self.check(.kw_const) and self.peekAt(1).kind == .ident and self.peekAt(2).kind == .eq and self.peekAt(3).kind == .kw_import_builtin) {
+                const c_tok = self.advance(); // const
+                const alias_tok = self.advance(); // alias
+                _ = self.advance(); // =
+                _ = self.advance(); // @import
+                _ = try self.expect("<import>", .lparen, "expected '(' after @import");
+                const path_tok = try self.expect("<import>", .string_lit, "expected string path in @import");
+                _ = try self.expect("<import>", .rparen, "expected ')' after @import path");
+                _ = try self.expect("<import>", .semicolon, "expected ';' after @import");
+                const raw_p = path_tok.lexeme;
+                const clean_p = if (raw_p.len >= 2 and raw_p[0] == '"' and raw_p[raw_p.len - 1] == '"')
+                    raw_p[1 .. raw_p.len - 1]
+                else
+                    raw_p;
+                try imports.append(.{ .alias = alias_tok.lexeme, .path = clean_p, .span = c_tok.span });
+                continue;
+            }
             if (self.check(.kw_import) or (self.check(.kw_pub) and self.peekAt(1).kind == .kw_import)) {
                 _ = self.match(.kw_pub);
                 const imp_tok = self.advance(); // import
@@ -185,6 +202,14 @@ pub const Parser = struct {
 
     fn parseStructDecl(self: *Parser, is_pub: bool) !ast.StructDecl {
         const name_tok = try self.expect("<struct>", .ident, "expected struct name");
+        var gparam: ?ast.GenericParam = null;
+        if (self.match(.lparen)) {
+            const gp_name = try self.expect(name_tok.lexeme, .ident, "expected generic type parameter name");
+            _ = try self.expect(name_tok.lexeme, .colon, "expected ':' before interface constraint");
+            const gp_iface = try self.expect(name_tok.lexeme, .ident, "expected interface constraint name");
+            _ = try self.expect(name_tok.lexeme, .rparen, "expected ')' after generic parameter");
+            gparam = .{ .name = gp_name.lexeme, .iface_name = gp_iface.lexeme };
+        }
         _ = try self.expect(name_tok.lexeme, .lbrace, "expected '{' in struct declaration");
         var fields = std.ArrayList(ast.StructField).init(self.allocator);
         while (!self.check(.rbrace) and !self.check(.eof)) {
@@ -203,6 +228,7 @@ pub const Parser = struct {
         return .{
             .is_pub = is_pub,
             .name = name_tok.lexeme,
+            .generic_param = gparam,
             .fields = try fields.toOwnedSlice(),
             .span = name_tok.span,
         };
@@ -272,6 +298,15 @@ pub const Parser = struct {
             decl_id = try std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ name_tok.lexeme, m_tok.lexeme });
         }
 
+        var gparam: ?ast.GenericParam = null;
+        if (self.check(.lparen) and self.peekAt(1).kind == .ident and self.peekAt(2).kind == .colon and self.peekAt(3).kind == .ident and self.peekAt(4).kind == .rparen and self.peekAt(5).kind == .lparen) {
+            _ = self.advance(); // (
+            const gp_name = self.advance();
+            _ = self.advance(); // :
+            const gp_iface = self.advance();
+            _ = self.advance(); // )
+            gparam = .{ .name = gp_name.lexeme, .iface_name = gp_iface.lexeme };
+        }
         _ = try self.expect(decl_id, .lparen, "expected '(' after function name");
         var params = std.ArrayList(ast.Param).init(self.allocator);
         if (!self.check(.rparen)) {
@@ -357,6 +392,7 @@ pub const Parser = struct {
             .is_spec = is_spec,
             .is_pub = is_pub,
             .name = decl_id,
+            .generic_param = gparam,
             .params = try params.toOwnedSlice(),
             .ret_type = ret_type,
             .caps = try caps.toOwnedSlice(),
@@ -591,8 +627,19 @@ pub const Parser = struct {
 
     fn parseAdd(self: *Parser, decl_id: []const u8) anyerror!*ast.Expr {
         var left = try self.parseMul(decl_id);
-        while (self.check(.plus) or self.check(.minus)) {
-            const op: ast.BinOp = if (self.advance().kind == .plus) .add else .sub;
+        while (self.check(.plus) or self.check(.minus) or self.check(.plus_pct) or self.check(.minus_pct) or self.check(.lt_lt) or self.check(.gt_gt) or self.check(.amp) or self.check(.pipe) or self.check(.caret)) {
+            const op: ast.BinOp = switch (self.advance().kind) {
+                .plus => .add,
+                .minus => .sub,
+                .plus_pct => .add_wrap,
+                .minus_pct => .sub_wrap,
+                .lt_lt => .shl,
+                .gt_gt => .shr,
+                .amp => .bit_and,
+                .pipe => .bit_or,
+                .caret => .bit_xor,
+                else => unreachable,
+            };
             const right = try self.parseMul(decl_id);
             left = try self.makeBin(op, left, right);
         }
@@ -601,9 +648,10 @@ pub const Parser = struct {
 
     fn parseMul(self: *Parser, decl_id: []const u8) anyerror!*ast.Expr {
         var left = try self.parseUnary(decl_id);
-        while (self.check(.star) or self.check(.slash) or self.check(.percent)) {
+        while (self.check(.star) or self.check(.star_pct) or self.check(.slash) or self.check(.percent)) {
             const op: ast.BinOp = switch (self.advance().kind) {
                 .star => .mul,
+                .star_pct => .mul_wrap,
                 .slash => .div,
                 .percent => .mod,
                 else => unreachable,
@@ -728,6 +776,24 @@ pub const Parser = struct {
                 _ = try self.expect(decl_id, .rparen, "expected ')' after argument list");
                 const qname = try std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ tok.lexeme, mname.lexeme });
                 e.* = .{ .call = .{ .callee = qname, .args = try args.toOwnedSlice(), .span = tok.span } };
+                return e;
+            }
+            // Generic instantiation call: foo(ConcreteType)(args...)
+            if (self.check(.lparen) and self.peekAt(1).kind == .ident and self.peekAt(2).kind == .rparen and self.peekAt(3).kind == .lparen) {
+                _ = self.advance(); // (
+                const targ = self.advance(); // ConcreteType
+                _ = self.advance(); // )
+                _ = self.advance(); // (
+                var args = std.ArrayList(*ast.Expr).init(self.allocator);
+                if (!self.check(.rparen)) {
+                    while (true) {
+                        try args.append(try self.parseExpr(decl_id));
+                        if (!self.match(.comma)) break;
+                        if (self.check(.rparen)) break;
+                    }
+                }
+                _ = try self.expect(decl_id, .rparen, "expected ')' after argument list");
+                e.* = .{ .call = .{ .callee = tok.lexeme, .type_arg = targ.lexeme, .args = try args.toOwnedSlice(), .span = tok.span } };
                 return e;
             }
             // Function call

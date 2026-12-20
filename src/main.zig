@@ -8,6 +8,7 @@ const codegen = @import("codegen.zig");
 const smt = @import("smt/verifier.zig");
 const agent_server = @import("agent/server.zig");
 const loader = @import("loader.zig");
+const iface_sum = @import("interface_summary.zig");
 
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -77,7 +78,31 @@ pub fn main() !void {
         }
     }
 
-    var sem = sema.Sema.init(allocator, &module, &diags, .{ .forbid_unsafe = forbid_unsafe });
+    if (std.mem.eql(u8, command, "interface-summary")) {
+        const sum = try iface_sum.buildSummary(allocator, &module);
+        const out = std.io.getStdOut().writer();
+        try sum.writeJson(out);
+        try out.writeByte('\n');
+        return;
+    }
+
+    // Load opaque Module Interface Summaries for imports (NEVER merge imported ASTs!)
+    var imported_summaries = std.StringHashMap(iface_sum.ModuleInterfaceSummary).init(allocator);
+    const mod_dir = std.fs.path.dirname(file_path) orelse ".";
+    for (module.imports) |imp| {
+        const imp_path = try std.fs.path.resolve(allocator, &[_][]const u8{ mod_dir, imp.path });
+        const imp_src = std.fs.cwd().readFileAlloc(allocator, imp_path, 8 * 1024 * 1024) catch continue;
+        var dummy_diags = diag.DiagList.init(allocator);
+        var ip = try parser.Parser.init(allocator, imp_path, imp_src, &dummy_diags);
+        const imod = try ip.parseModule();
+        const isum = try iface_sum.buildSummary(allocator, &imod);
+        try imported_summaries.put(imp.alias, isum);
+    }
+
+    var sem = sema.Sema.init(allocator, &module, &diags, .{
+        .forbid_unsafe = forbid_unsafe,
+        .imported_summaries = &imported_summaries,
+    });
     if (!p.had_error) {
         try sem.analyze();
     }
@@ -123,10 +148,23 @@ pub fn main() !void {
     }
 
     if (std.mem.eql(u8, command, "build") or std.mem.eql(u8, command, "run")) {
+        const build_dir = try std.fmt.allocPrint(allocator, "/tmp/jig_cu_{d}", .{std.time.milliTimestamp()});
+        try std.fs.cwd().makePath(build_dir);
+        for (module.imports) |imp| {
+            const imp_path = try std.fs.path.resolve(allocator, &[_][]const u8{ mod_dir, imp.path });
+            const imp_src = try std.fs.cwd().readFileAlloc(allocator, imp_path, 8 * 1024 * 1024);
+            var id2 = diag.DiagList.init(allocator);
+            var ip2 = try parser.Parser.init(allocator, imp_path, imp_src, &id2);
+            const imod2 = try ip2.parseModule();
+            const ijm = try jir.lowerFromAst(allocator, &imod2);
+            const izig = try codegen.emitZigWithOptions(allocator, &ijm, imod2.imports, true);
+            const istem = std.fs.path.stem(imp.path);
+            const izig_path = try std.fmt.allocPrint(allocator, "{s}/{s}.zig", .{ build_dir, istem });
+            try std.fs.cwd().writeFile(.{ .sub_path = izig_path, .data = izig });
+        }
         const jm = try jir.lowerFromAst(allocator, &module);
-        const zig_code = try codegen.emitZig(allocator, &jm);
-
-        const tmp_zig = try std.fmt.allocPrint(allocator, "/tmp/jig_out_{d}.zig", .{std.time.milliTimestamp()});
+        const zig_code = try codegen.emitZigWithOptions(allocator, &jm, module.imports, false);
+        const tmp_zig = try std.fmt.allocPrint(allocator, "{s}/main.zig", .{build_dir});
         try std.fs.cwd().writeFile(.{ .sub_path = tmp_zig, .data = zig_code });
 
         const exe_path = out_path orelse try std.fmt.allocPrint(allocator, "/tmp/jig_bin_{d}", .{std.time.milliTimestamp()});

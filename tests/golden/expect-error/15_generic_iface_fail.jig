@@ -1,0 +1,17 @@
+//@ expect-error: E_INTERFACE_VIOLATION
+interface HasVal {
+    fn get(in self: i64) -> i64 caps(pure);
+}
+
+struct BadVal {
+    v: i64,
+}
+
+spec fn id(T: HasVal)(in x: T) -> T caps(pure);
+impl fn id(T: HasVal)(in x: T) -> T caps(pure) {
+    return x;
+}
+
+impl fn main() -> void caps(pure) {
+    let a: BadVal = id(BadVal)(BadVal { .v = 1 });
+}

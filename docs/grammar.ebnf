@@ -216,3 +216,16 @@ field_init_list = field_init , { "," , field_init } , [ "," ] ;
 field_init      = "." , ident , "=" , expr ;
 
 lvalue          = ident , { "." , ident | "[" , expr , "]" } ;
+
+(* --- 8. Milestone 8 Extensions --- *)
+(* Qualified import syntax (both forms supported) *)
+const_import_decl = "const" , ident , "=" , "@import" , "(" , string_lit , ")" , ";" ;
+
+(* Definition-site constrained generics (NO bare `anytype` in Safe code) *)
+iface_param       = ident , ":" , ident ;
+generic_struct    = "struct" , ident , "(" , iface_param , ")" , "{" , { struct_field } , "}" ;
+generic_spec_fn   = "spec" , "fn" , ident , "(" , iface_param , ")" , "(" , [ param_list ] , ")" , "->" , type_expr , cap_clause , { contract_clause } , ";" ;
+generic_impl_fn   = "impl" , "fn" , ident , "(" , iface_param , ")" , "(" , [ param_list ] , ")" , "->" , type_expr , cap_clause , { contract_clause } , block ;
+
+(* Bitwise & explicit wrapping arithmetic operators (trigger lazy BitVec(N) SMT mode) *)
+(* Bitwise: &  |  ^  <<  >>    Wrapping: +%  -%  *% *)

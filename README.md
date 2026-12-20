@@ -13,6 +13,7 @@ Jig is a minimal, explicit, zero-GC systems programming language designed for AI
 | M5 | Multi-file `import` + `E_CIRCULAR_IMPORT`, struct methods (`Type.method`), `!T`/`try`/`error.X`, real Z3 `while` loop invariants | Complete (`30/30` golden) |
 | M6 | Constrained `interface` checking (`E_INTERFACE_VIOLATION`) + real Z3 `(Array Int Int)` slice bounds (`E_SMT_BOUNDS_FAILED`, `proven_bounds`) | Complete (`33/33` golden) |
 | M7 | End-to-end verified `examples/frame_decoder.jig` (`--forbid-unsafe` + `--lock-specs` + Z3 `4/4` proved + native run) | Complete |
+| M8 | Hybrid `Int` auto-obligations (`E_SMT_OVERFLOW`, `E_SMT_DIV_BY_ZERO`) + lazy `BitVec(N)` (`E_SMT_SHIFT_OOB`), definition-site generics (`comptime T: type`), opaque cross-module `alias.func()` + `interface-summary` | Complete (`40/40` golden) |
 
 ## CLI Commands
 
@@ -22,6 +23,7 @@ jig verify     <file.jig> [--format=json] [--forbid-unsafe] [--lock-specs=<manif
 jig build      <file.jig> [-o <output>]   [--format=json] [--forbid-unsafe] [--lock-specs=<manifest>]
 jig run        <file.jig>                 [--forbid-unsafe] [--lock-specs=<manifest>]
 jig lock-specs <file.jig> [-o <specs.lock.json>] [--format=json]
+jig interface-summary <file.jig>
 jig serve --agent
 ```
 
