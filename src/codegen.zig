@@ -378,9 +378,9 @@ fn emitExpr(w: anytype, e: *const ast.Expr) anyerror!void {
         },
         .index => |ix| {
             try emitExpr(w, ix.object);
-            try w.writeByte('[');
+            try w.writeAll("[@intCast(");
             try emitExpr(w, ix.idx);
-            try w.writeByte(']');
+            try w.writeAll(")]");
         },
         .struct_init => |si| {
             try w.print("{s}{{ ", .{si.type_name});

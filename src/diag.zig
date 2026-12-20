@@ -61,6 +61,7 @@ pub const Stats = struct {
     smt_obligations: usize = 0,
     smt_proved: usize = 0,
     smt_refuted: usize = 0,
+    proven_bounds: usize = 0,
     elapsed_ms: f64 = 0.0,
     solver_version: ?[]const u8 = null,
 };
@@ -189,8 +190,8 @@ pub const DiagList = struct {
             try writer.writeAll("}}");
         }
         try writer.print(
-            "],\"stats\":{{\"files_checked\":{d},\"decls_analyzed\":{d},\"smt_obligations\":{d},\"smt_proved\":{d},\"smt_refuted\":{d},\"elapsed_ms\":{d:.2}}}}}\n",
-            .{ stats.files_checked, stats.decls_analyzed, stats.smt_obligations, stats.smt_proved, stats.smt_refuted, stats.elapsed_ms },
+            "],\"stats\":{{\"files_checked\":{d},\"decls_analyzed\":{d},\"smt_obligations\":{d},\"smt_proved\":{d},\"smt_refuted\":{d},\"proven_bounds\":{d},\"elapsed_ms\":{d:.2}}}}}\n",
+            .{ stats.files_checked, stats.decls_analyzed, stats.smt_obligations, stats.smt_proved, stats.smt_refuted, stats.proven_bounds, stats.elapsed_ms },
         );
     }
 

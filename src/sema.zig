@@ -52,6 +52,7 @@ pub const Sema = struct {
     impl_map: std.StringHashMap(ast.FnDecl),
     struct_map: std.StringHashMap(ast.StructDecl),
     const_map: std.StringHashMap(ast.ConstDecl),
+    iface_map: std.StringHashMap(ast.InterfaceDecl),
     decls_analyzed: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator, module: *const ast.Module, diags: *diag.DiagList, opts: Options) Sema {
@@ -64,6 +65,7 @@ pub const Sema = struct {
             .impl_map = std.StringHashMap(ast.FnDecl).init(allocator),
             .struct_map = std.StringHashMap(ast.StructDecl).init(allocator),
             .const_map = std.StringHashMap(ast.ConstDecl).init(allocator),
+            .iface_map = std.StringHashMap(ast.InterfaceDecl).init(allocator),
         };
     }
 
@@ -76,7 +78,7 @@ pub const Sema = struct {
                 .impl_fn => |f| try self.impl_map.put(f.name, f),
                 .struct_decl => |s| try self.struct_map.put(s.name, s),
                 .const_decl => |c| try self.const_map.put(c.name, c),
-                .interface_decl => {},
+                .interface_decl => |ifc| try self.iface_map.put(ifc.name, ifc),
                 .global_var => |gv| {
                     if (!gv.is_unsafe) {
                         const excerpt = diag.extractLine(self.module.source, gv.span.start_line);
@@ -324,6 +326,7 @@ pub const Sema = struct {
                 },
                 .call => |c| {
                     for (c.args) |a| try self.checkExpr(a);
+                    try self.checkInterfaceSatisfaction(c.callee, c.args, c.span);
                     try self.checkCallArgsAliasing(c.callee, c.args, c.span);
                     try self.checkCall(c.callee, c.span);
                 },
@@ -336,6 +339,44 @@ pub const Sema = struct {
                 .field => |f| rootIdentName(f.object),
                 else => null,
             };
+        }
+
+        fn checkInterfaceSatisfaction(self: *BodyCtx, callee: []const u8, args: []const *ast.Expr, span: diag.Span) anyerror!void {
+            const callee_decl: ?ast.FnDecl = self.sema.impl_map.get(callee) orelse self.sema.spec_map.get(callee);
+            const cf = callee_decl orelse return;
+            if (cf.params.len != args.len) return;
+            for (cf.params, args) |p, a| {
+                const ifc = self.sema.iface_map.get(p.type_expr.name) orelse continue;
+                // Infer concrete struct name if struct_init or known param type
+                var concrete_type: ?[]const u8 = null;
+                if (a.* == .struct_init) {
+                    concrete_type = a.struct_init.type_name;
+                } else if (a.* == .ident) {
+                    if (self.param_map.get(a.ident.name)) |ap| {
+                        concrete_type = ap.type_expr.name;
+                    }
+                }
+                const ctype = concrete_type orelse continue;
+                for (ifc.methods) |req_m| {
+                    const m_qual = try std.fmt.allocPrint(self.sema.allocator, "{s}.{s}", .{ ctype, req_m.name });
+                    const found = self.sema.impl_map.get(m_qual) orelse self.sema.spec_map.get(m_qual);
+                    if (found == null) {
+                        const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
+                        chain[0] = .{
+                            .decl_id = ifc.name,
+                            .reason = try std.fmt.allocPrint(self.sema.allocator, "requires method `{s}`", .{req_m.name}),
+                            .span = req_m.span,
+                        };
+                        const ex = diag.extractLine(self.sema.module.source, span.start_line);
+                        const msg = try std.fmt.allocPrint(
+                            self.sema.allocator,
+                            "type `{s}` does not satisfy interface `{s}`: missing method `{s}`",
+                            .{ ctype, ifc.name, m_qual },
+                        );
+                        try self.sema.diags.add(self.fn_decl.name, "E_INTERFACE_VIOLATION", span, msg, chain, ex);
+                    }
+                }
+            }
         }
 
         fn checkCallArgsAliasing(self: *BodyCtx, callee: []const u8, args: []const *ast.Expr, span: diag.Span) anyerror!void {

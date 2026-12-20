@@ -1,0 +1,17 @@
+//@ expect-error: E_INTERFACE_VIOLATION
+interface Hashable {
+    fn hash(in self: i64) -> i64 caps(pure);
+}
+
+struct BadKey {
+    id: i64,
+}
+
+impl fn use_hash(in k: Hashable) -> i64 caps(pure) {
+    return 0;
+}
+
+impl fn main() -> void caps(pure) {
+    let k: BadKey = BadKey { .id = 1 };
+    let r: i64 = use_hash(BadKey { .id = 1 });
+}

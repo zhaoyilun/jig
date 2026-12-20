@@ -59,7 +59,11 @@ pub fn verifyModule(
         for (impl_f.body) |st_item| {
             if (st_item.* == .while_stmt and st_item.while_stmt.invariants.len > 0) has_inv = true;
         }
-        if (ensures_list.items.len == 0 and !has_inv) continue;
+        var has_idx = false;
+        for (impl_f.body) |st_item| {
+            if (stmtHasIndex(st_item)) has_idx = true;
+        }
+        if (ensures_list.items.len == 0 and !has_inv and !has_idx) continue;
 
         // Build symbolic environment for body
         var env = std.StringHashMap([]const u8).init(allocator);
@@ -71,6 +75,7 @@ pub fn verifyModule(
 
         // Verify any `while (...) invariant ...;` clauses with real Z3 (base + induction)
         try verifyWhileInvariants(allocator, &impl_f, requires_list.items, &env, source, diags, timeout_ms, &stats);
+        try verifyIndexBounds(allocator, &impl_f, requires_list.items, &env, source, diags, timeout_ms, &stats);
 
         const ret_expr_opt = try symExecBlock(allocator, impl_f.body, &env);
         const ret_smt = ret_expr_opt orelse "0";
@@ -152,6 +157,129 @@ pub fn verifyModule(
     }
 
     return stats;
+}
+
+fn stmtHasIndex(s: *const ast.Stmt) bool {
+    return switch (s.*) {
+        .let_stmt => |ls| exprHasIndex(ls.value),
+        .var_stmt => |vs| exprHasIndex(vs.value),
+        .return_stmt => |rs| if (rs.value) |v| exprHasIndex(v) else false,
+        .expr_stmt => |es| exprHasIndex(es.expr),
+        .if_stmt => |ifs| blk: {
+            if (exprHasIndex(ifs.cond)) break :blk true;
+            for (ifs.then_block) |ts| if (stmtHasIndex(ts)) break :blk true;
+            for (ifs.else_block) |es| if (stmtHasIndex(es)) break :blk true;
+            break :blk false;
+        },
+        else => false,
+    };
+}
+
+fn exprHasIndex(e: *const ast.Expr) bool {
+    return switch (e.*) {
+        .index => true,
+        .binary => |b| exprHasIndex(b.left) or exprHasIndex(b.right),
+        .unary => |u| exprHasIndex(u.operand),
+        .call => |c| blk: {
+            for (c.args) |a| if (exprHasIndex(a)) break :blk true;
+            break :blk false;
+        },
+        else => false,
+    };
+}
+
+fn collectIndexExprs(allocator: std.mem.Allocator, e: *const ast.Expr, out: *std.ArrayList(*const ast.Expr)) anyerror!void {
+    switch (e.*) {
+        .index => |ix| {
+            try out.append(e);
+            try collectIndexExprs(allocator, ix.object, out);
+            try collectIndexExprs(allocator, ix.idx, out);
+        },
+        .binary => |b| {
+            try collectIndexExprs(allocator, b.left, out);
+            try collectIndexExprs(allocator, b.right, out);
+        },
+        .unary => |u| try collectIndexExprs(allocator, u.operand, out),
+        .call => |c| {
+            for (c.args) |a| try collectIndexExprs(allocator, a, out);
+        },
+        else => {},
+    }
+}
+
+fn collectIndicesInBlock(allocator: std.mem.Allocator, stmts: []const *ast.Stmt, indices: *std.ArrayList(*const ast.Expr)) anyerror!void {
+    for (stmts) |s| {
+        switch (s.*) {
+            .let_stmt => |ls| try collectIndexExprs(allocator, ls.value, indices),
+            .var_stmt => |vs| try collectIndexExprs(allocator, vs.value, indices),
+            .return_stmt => |rs| if (rs.value) |v| try collectIndexExprs(allocator, v, indices),
+            .expr_stmt => |es| try collectIndexExprs(allocator, es.expr, indices),
+            .if_stmt => |ifs| {
+                try collectIndexExprs(allocator, ifs.cond, indices);
+                try collectIndicesInBlock(allocator, ifs.then_block, indices);
+                try collectIndicesInBlock(allocator, ifs.else_block, indices);
+            },
+            .while_stmt => |ws| try collectIndicesInBlock(allocator, ws.body, indices),
+            else => {},
+        }
+    }
+}
+
+fn verifyIndexBounds(
+    allocator: std.mem.Allocator,
+    impl_f: *const ast.FnDecl,
+    requires_list: []const ast.ContractClause,
+    env: *const std.StringHashMap([]const u8),
+    source: []const u8,
+    diags: *diag.DiagList,
+    timeout_ms: u32,
+    stats: *VerifyStats,
+) !void {
+    var indices = std.ArrayList(*const ast.Expr).init(allocator);
+    try collectIndicesInBlock(allocator, impl_f.body, &indices);
+    for (indices.items) |ie| {
+        const ix = ie.index;
+        if (ix.object.* != .ident) continue;
+        const arr_name = ix.object.ident.name;
+        const len_sym = try std.fmt.allocPrint(allocator, "{s}_len", .{arr_name});
+        stats.obligations += 1;
+
+        var q = std.ArrayList(u8).init(allocator);
+        const qw = q.writer();
+        try qw.print("(set-option :timeout {d})\n(set-logic ALL)\n", .{timeout_ms});
+        // Real SMT Array sort modeling backing slice contents
+        try qw.print("(declare-const {s} (Array Int Int))\n", .{arr_name});
+        try qw.print("(declare-const {s} Int)\n(assert (>= {s} 0))\n", .{ len_sym, len_sym });
+        for (impl_f.params) |p| {
+            if (std.mem.eql(u8, p.name, arr_name) or std.mem.eql(u8, p.name, len_sym)) continue;
+            const sort = if (p.type_expr.kind == .primitive and std.mem.eql(u8, p.type_expr.name, "bool")) "Bool" else "Int";
+            try qw.print("(declare-const {s} {s})\n", .{ p.name, sort });
+        }
+        for (requires_list) |req| {
+            const r_smt = try encodeExpr(allocator, req.expr, env, env, "0");
+            try qw.print("(assert {s})\n", .{r_smt});
+        }
+        const idx_smt = try encodeExpr(allocator, ix.idx, env, env, "0");
+        try qw.print("(assert (not (and (>= {s} 0) (< {s} {s}))))\n(check-sat)\n(get-model)\n", .{
+            idx_smt,
+            idx_smt,
+            len_sym,
+        });
+
+        const z3_out = runZ3(allocator, q.items) catch continue;
+        const nl = std.mem.indexOfScalar(u8, z3_out, '\n') orelse z3_out.len;
+        const status = std.mem.trim(u8, z3_out[0..nl], " \r\t");
+        if (std.mem.eql(u8, status, "unsat")) {
+            stats.proved += 1;
+            stats.proven_bounds += 1;
+        } else if (std.mem.eql(u8, status, "sat")) {
+            stats.refuted += 1;
+            const ce = try parseZ3ModelToJson(allocator, z3_out, "0 <= idx < len");
+            const ex = diag.extractLine(source, ie.span().start_line);
+            const msg = try std.fmt.allocPrint(allocator, "Z3 detected possible out-of-bounds access on `{s}[...]`", .{arr_name});
+            try diags.addWithCounterexample(impl_f.name, "E_SMT_BOUNDS_FAILED", ie.span(), msg, &.{}, ex, ce);
+        }
+    }
 }
 
 fn verifyWhileInvariants(

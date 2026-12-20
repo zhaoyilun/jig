@@ -29,6 +29,7 @@ pub fn main() !void {
     var forbid_unsafe = false;
     var lock_specs_path: ?[]const u8 = null;
     var out_path: ?[]const u8 = null;
+    var smt_timeout_ms: u32 = 500;
     var input_file: ?[]const u8 = null;
 
     var i: usize = 2;
@@ -43,6 +44,8 @@ pub fn main() !void {
         } else if (std.mem.eql(u8, a, "--lock-specs") and i + 1 < args.len) {
             i += 1;
             lock_specs_path = args[i];
+        } else if (std.mem.startsWith(u8, a, "--timeout-ms=")) {
+            smt_timeout_ms = std.fmt.parseInt(u32, a["--timeout-ms=".len..], 10) catch 500;
         } else if (std.mem.eql(u8, a, "-o") and i + 1 < args.len) {
             i += 1;
             out_path = args[i];
@@ -113,7 +116,7 @@ pub fn main() !void {
 
     if (std.mem.eql(u8, command, "verify")) {
         const jm = try jir.lowerFromAst(allocator, &module);
-        const vs = try smt.verifyModule(allocator, &jm, source, &diags, 500);
+        const vs = try smt.verifyModule(allocator, &jm, source, &diags, smt_timeout_ms);
         try emitDiagsWithStats(&diags, format_json, command, sem.decls_analyzed, timer, vs);
         if (diags.hasErrors()) std.process.exit(1);
         return;
@@ -167,6 +170,7 @@ fn emitDiagsWithStats(diags: *const diag.DiagList, format_json: bool, command: [
         .smt_obligations = vs.obligations,
         .smt_proved = vs.proved,
         .smt_refuted = vs.refuted,
+        .proven_bounds = vs.proven_bounds,
         .elapsed_ms = if (elapsed < 0) 0 else elapsed,
         .solver_version = vs.solver_version,
     };
