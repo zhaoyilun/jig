@@ -1,0 +1,888 @@
+const std = @import("std");
+const ast = @import("ast.zig");
+const diag = @import("diag.zig");
+const sema = @import("sema.zig");
+const tir = @import("tir.zig");
+const types = @import("types.zig");
+
+pub const FnContracts = struct {
+    requires: []const ast.ContractClause = &.{},
+    ensures: []const ast.ContractClause = &.{},
+};
+
+pub const LoopHeaderKey = struct {
+    fn_name: []const u8,
+    header_bb: tir.BlockId,
+};
+
+pub const LoopHeaderKeyCtx = struct {
+    pub fn hash(_: @This(), k: LoopHeaderKey) u64 {
+        var h = std.hash.Wyhash.init(0);
+        h.update(k.fn_name);
+        h.update(std.mem.asBytes(&k.header_bb));
+        return h.final();
+    }
+    pub fn eql(_: @This(), a: LoopHeaderKey, b: LoopHeaderKey) bool {
+        return a.header_bb == b.header_bb and std.mem.eql(u8, a.fn_name, b.fn_name);
+    }
+};
+
+pub const TirContractMap = struct {
+    fn_contracts: std.StringHashMap(FnContracts),
+    loop_invariants: std.HashMap(LoopHeaderKey, []const ast.ContractClause, LoopHeaderKeyCtx, 80),
+
+    pub fn init(allocator: std.mem.Allocator) TirContractMap {
+        return .{
+            .fn_contracts = std.StringHashMap(FnContracts).init(allocator),
+            .loop_invariants = std.HashMap(LoopHeaderKey, []const ast.ContractClause, LoopHeaderKeyCtx, 80).init(allocator),
+        };
+    }
+
+    pub fn getFnContracts(self: *const TirContractMap, name: []const u8) FnContracts {
+        return self.fn_contracts.get(name) orelse .{};
+    }
+
+    pub fn getLoopInvariants(self: *const TirContractMap, fn_name: []const u8, header_bb: tir.BlockId) []const ast.ContractClause {
+        return self.loop_invariants.get(.{ .fn_name = fn_name, .header_bb = header_bb }) orelse &.{};
+    }
+};
+
+pub const LoweredModule = struct {
+    tir_mod: tir.TirModule,
+    contracts: TirContractMap,
+    /// Per-function alias origins: local_id -> origin place (if `let b = a;` or `let b = a.f;`).
+    fn_alias_origins: std.StringHashMap([]const ?tir.Place),
+};
+
+const LoopCtx = struct {
+    header_bb: tir.BlockId,
+    exit_bb: tir.BlockId,
+    body_bbs: std.ArrayList(tir.BlockId),
+};
+
+const BlockBuilder = struct {
+    id: tir.BlockId,
+    stmts: std.ArrayList(tir.TirStmt),
+    terminator: ?tir.Terminator = null,
+};
+
+pub const FnLowerer = struct {
+    allocator: std.mem.Allocator,
+    typed: *const sema.TypedModule,
+    contracts: *TirContractMap,
+    fn_decl: *const ast.FnDecl,
+    locals: std.ArrayList(tir.LocalDecl),
+    alias_origins: std.ArrayList(?tir.Place),
+    scopes: std.ArrayList(std.StringHashMap(tir.LocalId)),
+    blocks: std.ArrayList(BlockBuilder),
+    loops: std.ArrayList(tir.LoopInfo),
+    loop_stack: std.ArrayList(LoopCtx),
+    cur_bb: tir.BlockId = 0,
+    ret_ty: types.TypeId,
+    fn_caps: types.CapSet,
+    is_err_ret: bool,
+
+    pub fn init(
+        allocator: std.mem.Allocator,
+        typed: *const sema.TypedModule,
+        contracts: *TirContractMap,
+        fn_decl: *const ast.FnDecl,
+    ) !FnLowerer {
+        const sig_id = typed.fn_sigs.get(fn_decl.name) orelse types.void_ty;
+        const sig_node = typed.pool.get(sig_id);
+        const ret_ty = if (sig_node == .fn_sig) sig_node.fn_sig.ret else types.void_ty;
+        const fn_caps = if (sig_node == .fn_sig) sig_node.fn_sig.caps else types.CapSet.pure;
+        const is_err_ret = typed.pool.get(ret_ty) == .error_union;
+
+        var self = FnLowerer{
+            .allocator = allocator,
+            .typed = typed,
+            .contracts = contracts,
+            .fn_decl = fn_decl,
+            .locals = std.ArrayList(tir.LocalDecl).init(allocator),
+            .alias_origins = std.ArrayList(?tir.Place).init(allocator),
+            .scopes = std.ArrayList(std.StringHashMap(tir.LocalId)).init(allocator),
+            .blocks = std.ArrayList(BlockBuilder).init(allocator),
+            .loops = std.ArrayList(tir.LoopInfo).init(allocator),
+            .loop_stack = std.ArrayList(LoopCtx).init(allocator),
+            .ret_ty = ret_ty,
+            .fn_caps = fn_caps,
+            .is_err_ret = is_err_ret,
+        };
+
+        // Local 0 is always the return slot.
+        _ = try self.addLocal("__ret", ret_ty, true, .value, .return_slot, fn_decl.span);
+        // Entry basic block 0.
+        self.cur_bb = try self.newBlock();
+        // Root scope.
+        try self.pushScope();
+
+        // Locals 1..N are parameters.
+        const sig_params: []const types.FnParamType = if (sig_node == .fn_sig) sig_node.fn_sig.params else &.{};
+        for (fn_decl.params, 0..) |p, idx| {
+            const pty = if (idx < sig_params.len) sig_params[idx].ty else self.resolveTypeExpr(p.type_expr);
+            const lid = try self.addLocal(p.name, pty, p.mode == .inout, p.mode, .param, p.span);
+            try self.bindLocal(p.name, lid);
+        }
+
+        return self;
+    }
+
+    fn pushScope(self: *FnLowerer) !void {
+        try self.scopes.append(std.StringHashMap(tir.LocalId).init(self.allocator));
+    }
+
+    fn popScope(self: *FnLowerer) void {
+        if (self.scopes.items.len > 0) {
+            _ = self.scopes.pop();
+        }
+    }
+
+    fn bindLocal(self: *FnLowerer, name: []const u8, lid: tir.LocalId) !void {
+        if (self.scopes.items.len > 0) {
+            try self.scopes.items[self.scopes.items.len - 1].put(name, lid);
+        }
+    }
+
+    fn lookupLocal(self: *const FnLowerer, name: []const u8) ?tir.LocalId {
+        var i = self.scopes.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.scopes.items[i].get(name)) |lid| return lid;
+        }
+        return null;
+    }
+
+    fn addLocal(
+        self: *FnLowerer,
+        name: []const u8,
+        ty: types.TypeId,
+        is_mutable: bool,
+        pass_mode: ast.PassMode,
+        kind: tir.LocalKind,
+        span: diag.Span,
+    ) !tir.LocalId {
+        const id: tir.LocalId = @intCast(self.locals.items.len);
+        try self.locals.append(.{
+            .id = id,
+            .name = name,
+            .ty = ty,
+            .is_mutable = is_mutable,
+            .pass_mode = pass_mode,
+            .kind = kind,
+            .span = span,
+        });
+        try self.alias_origins.append(null);
+        return id;
+    }
+
+    fn newTemp(self: *FnLowerer, ty: types.TypeId, span: diag.Span) !tir.LocalId {
+        const name = try std.fmt.allocPrint(self.allocator, "_t{d}", .{self.locals.items.len});
+        return self.addLocal(name, ty, true, .value, .temp, span);
+    }
+
+    fn newBlock(self: *FnLowerer) !tir.BlockId {
+        const id: tir.BlockId = @intCast(self.blocks.items.len);
+        try self.blocks.append(.{
+            .id = id,
+            .stmts = std.ArrayList(tir.TirStmt).init(self.allocator),
+            .terminator = null,
+        });
+        if (self.loop_stack.items.len > 0) {
+            try self.loop_stack.items[self.loop_stack.items.len - 1].body_bbs.append(id);
+        }
+        return id;
+    }
+
+    fn curBlock(self: *FnLowerer) *BlockBuilder {
+        return &self.blocks.items[self.cur_bb];
+    }
+
+    fn curTerminated(self: *const FnLowerer) bool {
+        return self.blocks.items[self.cur_bb].terminator != null;
+    }
+
+    fn emitStmt(self: *FnLowerer, st: tir.TirStmt) !void {
+        if (self.curTerminated()) return;
+        try self.curBlock().stmts.append(st);
+    }
+
+    fn setTerminator(self: *FnLowerer, term: tir.Terminator) void {
+        if (self.curTerminated()) return;
+        self.curBlock().terminator = term;
+    }
+
+    fn exprType(self: *const FnLowerer, expr: *const ast.Expr) types.TypeId {
+        return self.typed.expr_types.get(expr) orelse types.i64_ty;
+    }
+
+    fn resolveTypeExpr(self: *const FnLowerer, te: *const ast.TypeExpr) types.TypeId {
+        return switch (te.kind) {
+            .primitive => types.TypePool.lookupPrimitive(te.name) orelse types.i64_ty,
+            .named => {
+                if (self.typed.struct_ids.get(te.name)) |id| return id;
+                if (self.typed.enum_ids.get(te.name)) |id| return id;
+                return types.i64_ty;
+            },
+            else => types.i64_ty,
+        };
+    }
+
+    fn lookupFieldIndexAndType(self: *const FnLowerer, ty: types.TypeId, field_name: []const u8) struct { idx: u32, ty: types.TypeId } {
+        const node = self.typed.pool.get(ty);
+        if (node == .struct_type) {
+            for (node.struct_type.fields, 0..) |f, i| {
+                if (std.mem.eql(u8, f.name, field_name)) {
+                    return .{ .idx = @intCast(i), .ty = f.ty };
+                }
+            }
+        }
+        return .{ .idx = 0, .ty = types.i64_ty };
+    }
+
+    fn lowerPlace(self: *FnLowerer, expr: *const ast.Expr) anyerror!?tir.Place {
+        switch (expr.*) {
+            .ident => |id| {
+                const lid = self.lookupLocal(id.name) orelse return null;
+                return tir.Place{ .local = lid, .projections = &.{} };
+            },
+            .field => |f| {
+                const base = (try self.lowerPlace(f.object)) orelse return null;
+                const obj_ty = self.exprType(f.object);
+                if (self.typed.pool.get(obj_ty) == .slice and std.mem.eql(u8, f.name, "len")) {
+                    return null;
+                }
+                const info = self.lookupFieldIndexAndType(obj_ty, f.name);
+                var projs = try self.allocator.alloc(tir.Projection, base.projections.len + 1);
+                @memcpy(projs[0..base.projections.len], base.projections);
+                projs[base.projections.len] = .{ .field = .{
+                    .index = info.idx,
+                    .name = f.name,
+                    .ty = info.ty,
+                } };
+                return tir.Place{ .local = base.local, .projections = projs };
+            },
+            .index => |ix| {
+                const base = (try self.lowerPlace(ix.object)) orelse return null;
+                const idx_op = try self.lowerExprToOperand(ix.idx);
+                const idx_local = try self.ensureLocal(idx_op, self.exprType(ix.idx), ix.span);
+                const elem_ty = self.exprType(expr);
+                var projs = try self.allocator.alloc(tir.Projection, base.projections.len + 1);
+                @memcpy(projs[0..base.projections.len], base.projections);
+                projs[base.projections.len] = .{ .index = .{
+                    .idx_local = idx_local,
+                    .elem_ty = elem_ty,
+                } };
+                return tir.Place{ .local = base.local, .projections = projs };
+            },
+            else => return null,
+        }
+    }
+
+    fn ensureLocal(self: *FnLowerer, op: tir.Operand, ty: types.TypeId, span: diag.Span) !tir.LocalId {
+        switch (op) {
+            .copy => |p| if (p.projections.len == 0) return p.local,
+            .move_sink => |p| if (p.projections.len == 0) return p.local,
+            else => {},
+        }
+        const tmp = try self.newTemp(ty, span);
+        try self.emitStmt(.{ .assign = .{
+            .dst = .{ .local = tmp },
+            .src = .{ .use = op },
+            .span = span,
+        } });
+        return tmp;
+    }
+
+    fn lowerExprToOperand(self: *FnLowerer, expr: *const ast.Expr) anyerror!tir.Operand {
+        const ty = self.exprType(expr);
+        switch (expr.*) {
+            .int_lit => |il| return .{ .const_int = .{ .value = il.value, .ty = ty } },
+            .bool_lit => |bl| return .{ .const_bool = bl.value },
+            .string_lit => |sl| return .{ .const_str = sl.raw },
+            .null_lit => return .{ .null_val = ty },
+            .error_val => |ev| return .{ .error_val = .{ .tag = ev.name, .ty = ty } },
+            .ident => |id| {
+                if (self.lookupLocal(id.name)) |lid| {
+                    return .{ .copy = .{ .local = lid } };
+                }
+                // Global const or unknown identifier fallback to const_int 0 placeholder
+                // only when referencing a module-level symbol not in local scope.
+                return .{ .const_str = id.name };
+            },
+            .result_ref => return .{ .copy = .{ .local = 0 } },
+            .old_expr => |oe| return self.lowerExprToOperand(oe.inner),
+            .float_lit => |fl| return .{ .const_str = fl.raw },
+            .field => |f| {
+                const obj_ty = self.exprType(f.object);
+                if (self.typed.pool.get(obj_ty) == .slice and std.mem.eql(u8, f.name, "len")) {
+                    const base_place = (try self.lowerPlace(f.object)) orelse blk: {
+                        const obj_op = try self.lowerExprToOperand(f.object);
+                        const tmp_obj = try self.ensureLocal(obj_op, obj_ty, f.span);
+                        break :blk tir.Place{ .local = tmp_obj };
+                    };
+                    const tmp = try self.newTemp(types.usize_ty, f.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = tmp },
+                        .src = .{ .slice_len = base_place },
+                        .span = f.span,
+                    } });
+                    return .{ .copy = .{ .local = tmp } };
+                }
+                if (try self.lowerPlace(expr)) |p| {
+                    return .{ .copy = p };
+                }
+                const obj_op = try self.lowerExprToOperand(f.object);
+                const obj_l = try self.ensureLocal(obj_op, obj_ty, f.span);
+                const info = self.lookupFieldIndexAndType(obj_ty, f.name);
+                const projs = try self.allocator.alloc(tir.Projection, 1);
+                projs[0] = .{ .field = .{ .index = info.idx, .name = f.name, .ty = info.ty } };
+                return .{ .copy = .{ .local = obj_l, .projections = projs } };
+            },
+            .index => |ix| {
+                if (try self.lowerPlace(expr)) |p| {
+                    return .{ .copy = p };
+                }
+                const obj_ty = self.exprType(ix.object);
+                const obj_op = try self.lowerExprToOperand(ix.object);
+                const obj_l = try self.ensureLocal(obj_op, obj_ty, ix.span);
+                const idx_op = try self.lowerExprToOperand(ix.idx);
+                const idx_l = try self.ensureLocal(idx_op, self.exprType(ix.idx), ix.span);
+                const projs = try self.allocator.alloc(tir.Projection, 1);
+                projs[0] = .{ .index = .{ .idx_local = idx_l, .elem_ty = ty } };
+                return .{ .copy = .{ .local = obj_l, .projections = projs } };
+            },
+            .unary => |u| {
+                const op = try self.lowerExprToOperand(u.operand);
+                const tmp = try self.newTemp(ty, u.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .unary = .{ .op = u.op, .operand = op, .ty = ty } },
+                    .span = u.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .binary => |b| {
+                if (b.op == .and_op) {
+                    return self.lowerShortCircuit(b.left, b.right, true, b.span);
+                }
+                if (b.op == .or_op) {
+                    return self.lowerShortCircuit(b.left, b.right, false, b.span);
+                }
+                const l = try self.lowerExprToOperand(b.left);
+                const r = try self.lowerExprToOperand(b.right);
+                const tmp = try self.newTemp(ty, b.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .binary = .{ .op = b.op, .left = l, .right = r, .ty = ty } },
+                    .span = b.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .as_expr => |ae| {
+                const val = try self.lowerExprToOperand(ae.value);
+                const tmp = try self.newTemp(ty, ae.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .cast = .{ .operand = val, .target_ty = ty } },
+                    .span = ae.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .struct_init => |si| {
+                var field_ops = try self.allocator.alloc(tir.Operand, si.fields.len);
+                for (si.fields, 0..) |fi, i| {
+                    field_ops[i] = try self.lowerExprToOperand(fi.value);
+                }
+                const tmp = try self.newTemp(ty, si.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .aggregate_struct = .{ .ty = ty, .fields = field_ops } },
+                    .span = si.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .slice_expr => |se| {
+                // Keep slice lowering clean as a temp holding the sliced base.
+                const base = try self.lowerExprToOperand(se.object);
+                _ = try self.lowerExprToOperand(se.start);
+                _ = try self.lowerExprToOperand(se.end);
+                const tmp = try self.newTemp(ty, se.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .use = base },
+                    .span = se.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .try_expr => |te| {
+                if (te.operand.* == .call) {
+                    const tmp = try self.newTemp(ty, te.span);
+                    const err_bb = try self.newBlock();
+                    try self.lowerCallInto(te.operand, .{ .local = tmp }, err_bb);
+                    const saved_bb = self.cur_bb;
+                    self.cur_bb = err_bb;
+                    self.setTerminator(.{ .ret = .{ .value = null, .span = te.span } });
+                    self.cur_bb = saved_bb;
+                    return .{ .copy = .{ .local = tmp } };
+                }
+                return self.lowerExprToOperand(te.operand);
+            },
+            .call => {
+                const tmp = try self.newTemp(ty, expr.span());
+                try self.lowerCallInto(expr, .{ .local = tmp }, null);
+                return .{ .copy = .{ .local = tmp } };
+            },
+        }
+    }
+
+    fn lowerShortCircuit(
+        self: *FnLowerer,
+        left: *const ast.Expr,
+        right: *const ast.Expr,
+        is_and: bool,
+        span: diag.Span,
+    ) anyerror!tir.Operand {
+        const res_tmp = try self.newTemp(types.bool_ty, span);
+        const l_op = try self.lowerExprToOperand(left);
+
+        const rhs_bb = try self.newBlock();
+        const short_bb = try self.newBlock();
+        const merge_bb = try self.newBlock();
+
+        if (is_and) {
+            self.setTerminator(.{ .branch = .{
+                .cond = l_op,
+                .then_bb = rhs_bb,
+                .else_bb = short_bb,
+                .span = span,
+            } });
+        } else {
+            self.setTerminator(.{ .branch = .{
+                .cond = l_op,
+                .then_bb = short_bb,
+                .else_bb = rhs_bb,
+                .span = span,
+            } });
+        }
+
+        // Short-circuit branch.
+        self.cur_bb = short_bb;
+        try self.emitStmt(.{ .assign = .{
+            .dst = .{ .local = res_tmp },
+            .src = .{ .use = .{ .const_bool = !is_and } },
+            .span = span,
+        } });
+        self.setTerminator(.{ .goto = merge_bb });
+
+        // RHS branch.
+        self.cur_bb = rhs_bb;
+        const r_op = try self.lowerExprToOperand(right);
+        try self.emitStmt(.{ .assign = .{
+            .dst = .{ .local = res_tmp },
+            .src = .{ .use = r_op },
+            .span = span,
+        } });
+        self.setTerminator(.{ .goto = merge_bb });
+
+        self.cur_bb = merge_bb;
+        return .{ .copy = .{ .local = res_tmp } };
+    }
+
+    fn lowerCallInto(
+        self: *FnLowerer,
+        expr: *const ast.Expr,
+        dst: ?tir.Place,
+        unwind_err_bb: ?tir.BlockId,
+    ) anyerror!void {
+        const c = expr.call;
+        const call_info = self.typed.call_targets.get(expr);
+        var callee_mod: ?[]const u8 = null;
+        var callee_name: []const u8 = c.callee;
+        var type_args: []const types.TypeId = &.{};
+        var param_modes: []const ast.PassMode = &.{};
+
+        if (call_info) |ci| {
+            callee_mod = ci.module_alias;
+            callee_name = ci.decl_name;
+            type_args = ci.type_args;
+            const sig_node = self.typed.pool.get(ci.sig_id);
+            if (sig_node == .fn_sig) {
+                var modes = try self.allocator.alloc(ast.PassMode, sig_node.fn_sig.params.len);
+                for (sig_node.fn_sig.params, 0..) |sp, i| modes[i] = sp.mode;
+                param_modes = modes;
+            }
+        }
+
+        var args = try self.allocator.alloc(tir.Operand, c.args.len);
+        for (c.args, 0..) |arg_e, i| {
+            const mode: ast.PassMode = if (i < param_modes.len) param_modes[i] else .value;
+            if (mode == .sink) {
+                if (try self.lowerPlace(arg_e)) |p| {
+                    args[i] = .{ .move_sink = p };
+                    continue;
+                }
+            }
+            args[i] = try self.lowerExprToOperand(arg_e);
+        }
+
+        const next_bb = try self.newBlock();
+        self.setTerminator(.{ .call = .{
+            .dst = dst,
+            .callee_module = callee_mod,
+            .callee_name = callee_name,
+            .type_args = type_args,
+            .param_modes = param_modes,
+            .args = args,
+            .next_bb = next_bb,
+            .unwind_err_bb = unwind_err_bb,
+            .span = c.span,
+        } });
+        self.cur_bb = next_bb;
+    }
+
+    fn lowerBlock(self: *FnLowerer, stmts: []const *ast.Stmt) anyerror!void {
+        try self.pushScope();
+        defer self.popScope();
+        for (stmts) |st| {
+            if (self.curTerminated()) break;
+            try self.lowerStmt(st);
+        }
+    }
+
+    fn lowerStmt(self: *FnLowerer, stmt: *const ast.Stmt) anyerror!void {
+        switch (stmt.*) {
+            .let_stmt => |ls| {
+                const ty = self.typed.local_types.get(stmt) orelse self.exprType(ls.value);
+                const lid = try self.addLocal(ls.name, ty, false, .value, .user_let, ls.span);
+                // Track alias origin before binding.
+                if (try self.lowerPlace(ls.value)) |origin_place| {
+                    self.alias_origins.items[lid] = origin_place;
+                }
+                if (ls.value.* == .call) {
+                    try self.lowerCallInto(ls.value, .{ .local = lid }, null);
+                } else if (ls.value.* == .try_expr and ls.value.try_expr.operand.* == .call) {
+                    const err_bb = try self.newBlock();
+                    try self.lowerCallInto(ls.value.try_expr.operand, .{ .local = lid }, err_bb);
+                    const saved_bb = self.cur_bb;
+                    self.cur_bb = err_bb;
+                    self.setTerminator(.{ .ret = .{ .value = null, .span = ls.span } });
+                    self.cur_bb = saved_bb;
+                } else {
+                    const val = try self.lowerExprToOperand(ls.value);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = lid },
+                        .src = .{ .use = val },
+                        .span = ls.span,
+                    } });
+                }
+                try self.bindLocal(ls.name, lid);
+            },
+            .var_stmt => |vs| {
+                const ty = self.typed.local_types.get(stmt) orelse self.exprType(vs.value);
+                const lid = try self.addLocal(vs.name, ty, true, .value, .user_var, vs.span);
+                if (try self.lowerPlace(vs.value)) |origin_place| {
+                    self.alias_origins.items[lid] = origin_place;
+                }
+                if (vs.value.* == .call) {
+                    try self.lowerCallInto(vs.value, .{ .local = lid }, null);
+                } else if (vs.value.* == .try_expr and vs.value.try_expr.operand.* == .call) {
+                    const err_bb = try self.newBlock();
+                    try self.lowerCallInto(vs.value.try_expr.operand, .{ .local = lid }, err_bb);
+                    const saved_bb = self.cur_bb;
+                    self.cur_bb = err_bb;
+                    self.setTerminator(.{ .ret = .{ .value = null, .span = vs.span } });
+                    self.cur_bb = saved_bb;
+                } else {
+                    const val = try self.lowerExprToOperand(vs.value);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = lid },
+                        .src = .{ .use = val },
+                        .span = vs.span,
+                    } });
+                }
+                try self.bindLocal(vs.name, lid);
+            },
+            .assign_stmt => |as| {
+                const dst = (try self.lowerPlace(as.target)) orelse return;
+                const rhs_op = try self.lowerExprToOperand(as.value);
+                const dst_ty = self.exprType(as.target);
+                const rval: tir.Rvalue = switch (as.op) {
+                    .assign => .{ .use = rhs_op },
+                    .add_assign => .{ .binary = .{ .op = .add, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty } },
+                    .sub_assign => .{ .binary = .{ .op = .sub, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty } },
+                    .mul_assign => .{ .binary = .{ .op = .mul, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty } },
+                    .div_assign => .{ .binary = .{ .op = .div, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty } },
+                };
+                try self.emitStmt(.{ .assign = .{
+                    .dst = dst,
+                    .src = rval,
+                    .span = as.span,
+                } });
+            },
+            .if_stmt => |ifs| {
+                const cond_op = try self.lowerExprToOperand(ifs.cond);
+                const then_bb = try self.newBlock();
+                const else_bb = if (ifs.else_block.len > 0) try self.newBlock() else 0;
+                const merge_bb = try self.newBlock();
+
+                self.setTerminator(.{ .branch = .{
+                    .cond = cond_op,
+                    .then_bb = then_bb,
+                    .else_bb = if (ifs.else_block.len > 0) else_bb else merge_bb,
+                    .span = ifs.span,
+                } });
+
+                self.cur_bb = then_bb;
+                try self.lowerBlock(ifs.then_block);
+                if (!self.curTerminated()) {
+                    self.setTerminator(.{ .goto = merge_bb });
+                }
+
+                if (ifs.else_block.len > 0) {
+                    self.cur_bb = else_bb;
+                    try self.lowerBlock(ifs.else_block);
+                    if (!self.curTerminated()) {
+                        self.setTerminator(.{ .goto = merge_bb });
+                    }
+                }
+
+                self.cur_bb = merge_bb;
+            },
+            .while_stmt => |ws| {
+                const header_bb = try self.newBlock();
+                const body_bb = try self.newBlock();
+                const exit_bb = try self.newBlock();
+
+                // Jump into loop header.
+                self.setTerminator(.{ .goto = header_bb });
+
+                // Store loop header invariants.
+                if (ws.invariants.len > 0) {
+                    try self.contracts.loop_invariants.put(.{
+                        .fn_name = self.fn_decl.name,
+                        .header_bb = header_bb,
+                    }, ws.invariants);
+                }
+
+                // Lower header condition.
+                self.cur_bb = header_bb;
+                const cond_op = try self.lowerExprToOperand(ws.cond);
+                self.setTerminator(.{ .branch = .{
+                    .cond = cond_op,
+                    .then_bb = body_bb,
+                    .else_bb = exit_bb,
+                    .span = ws.span,
+                } });
+
+                // Push loop context to capture all blocks created inside body.
+                var ctx = LoopCtx{
+                    .header_bb = header_bb,
+                    .exit_bb = exit_bb,
+                    .body_bbs = std.ArrayList(tir.BlockId).init(self.allocator),
+                };
+                try ctx.body_bbs.append(body_bb);
+                try self.loop_stack.append(ctx);
+
+                self.cur_bb = body_bb;
+                try self.lowerBlock(ws.body);
+                if (!self.curTerminated()) {
+                    self.setTerminator(.{ .goto = header_bb });
+                }
+
+                var finished = self.loop_stack.pop();
+                // Also propagate body_bbs to enclosing loop if nested.
+                if (self.loop_stack.items.len > 0) {
+                    try self.loop_stack.items[self.loop_stack.items.len - 1].body_bbs.appendSlice(finished.body_bbs.items);
+                }
+
+                // Build temporary block slice for computeLoopModifies.
+                var tmp_blocks = try self.allocator.alloc(tir.BasicBlock, self.blocks.items.len);
+                for (self.blocks.items, 0..) |bb, idx| {
+                    tmp_blocks[idx] = .{
+                        .id = bb.id,
+                        .stmts = bb.stmts.items,
+                        .terminator = bb.terminator orelse .{ .goto = bb.id },
+                    };
+                }
+                const body_slice = try finished.body_bbs.toOwnedSlice();
+                const modifies = try tir.computeLoopModifies(self.allocator, tmp_blocks, body_slice);
+                try self.loops.append(.{
+                    .header_bb = header_bb,
+                    .body_bbs = body_slice,
+                    .exit_bb = exit_bb,
+                    .modifies_locals = modifies,
+                });
+
+                self.cur_bb = exit_bb;
+            },
+            .return_stmt => |rs| {
+                const val = if (rs.value) |ve| try self.lowerExprToOperand(ve) else null;
+                self.setTerminator(.{ .ret = .{ .value = val, .span = rs.span } });
+            },
+            .break_stmt => {
+                if (self.loop_stack.items.len > 0) {
+                    const exit_bb = self.loop_stack.items[self.loop_stack.items.len - 1].exit_bb;
+                    self.setTerminator(.{ .goto = exit_bb });
+                }
+            },
+            .continue_stmt => {
+                if (self.loop_stack.items.len > 0) {
+                    const header_bb = self.loop_stack.items[self.loop_stack.items.len - 1].header_bb;
+                    self.setTerminator(.{ .goto = header_bb });
+                }
+            },
+            .unsafe_block => |ub| {
+                try self.lowerBlock(ub.body);
+            },
+            .assert_stmt => |as| {
+                const cond = try self.lowerExprToOperand(as.cond);
+                try self.emitStmt(.{ .assert_stmt = .{ .cond = cond, .span = as.span } });
+            },
+            .expr_stmt => |es| {
+                if (es.expr.* == .call) {
+                    try self.lowerCallInto(es.expr, null, null);
+                } else if (es.expr.* == .try_expr and es.expr.try_expr.operand.* == .call) {
+                    const err_bb = try self.newBlock();
+                    try self.lowerCallInto(es.expr.try_expr.operand, null, err_bb);
+                    const saved_bb = self.cur_bb;
+                    self.cur_bb = err_bb;
+                    self.setTerminator(.{ .ret = .{ .value = null, .span = es.span } });
+                    self.cur_bb = saved_bb;
+                } else {
+                    _ = try self.lowerExprToOperand(es.expr);
+                }
+            },
+        }
+    }
+
+    pub fn finish(self: *FnLowerer) !tir.TirFn {
+        if (!self.curTerminated()) {
+            self.setTerminator(.{ .ret = .{ .value = null, .span = self.fn_decl.span } });
+        }
+
+        // Partition contracts into requires and ensures.
+        var reqs = std.ArrayList(ast.ContractClause).init(self.allocator);
+        var enss = std.ArrayList(ast.ContractClause).init(self.allocator);
+        for (self.fn_decl.contracts) |c| {
+            switch (c.kind) {
+                .requires => try reqs.append(c),
+                .ensures => try enss.append(c),
+                .invariant => {},
+            }
+        }
+        try self.contracts.fn_contracts.put(self.fn_decl.name, .{
+            .requires = try reqs.toOwnedSlice(),
+            .ensures = try enss.toOwnedSlice(),
+        });
+
+        var final_blocks = try self.allocator.alloc(tir.BasicBlock, self.blocks.items.len);
+        for (self.blocks.items, 0..) |*bb, idx| {
+            final_blocks[idx] = .{
+                .id = bb.id,
+                .stmts = try bb.stmts.toOwnedSlice(),
+                .terminator = bb.terminator orelse .{ .ret = .{ .value = null, .span = self.fn_decl.span } },
+            };
+        }
+
+        const tir_fn = tir.TirFn{
+            .name = self.fn_decl.name,
+            .is_pub = self.fn_decl.is_pub,
+            .locals = try self.locals.toOwnedSlice(),
+            .param_count = @intCast(self.fn_decl.params.len),
+            .ret_ty = self.ret_ty,
+            .caps = self.fn_caps,
+            .entry_bb = 0,
+            .blocks = final_blocks,
+            .loops = try self.loops.toOwnedSlice(),
+            .span = self.fn_decl.span,
+        };
+
+        std.debug.assert(try tir.validateCfg(self.allocator, &tir_fn));
+        return tir_fn;
+    }
+};
+
+pub fn lowerModule(allocator: std.mem.Allocator, typed: *const sema.TypedModule) !LoweredModule {
+    var contracts = TirContractMap.init(allocator);
+    var fn_alias_origins = std.StringHashMap([]const ?tir.Place).init(allocator);
+    var fns = std.ArrayList(tir.TirFn).init(allocator);
+
+    for (typed.module.decls) |decl| {
+        if (decl == .impl_fn) {
+            const fn_d = &decl.impl_fn;
+            var lowerer = try FnLowerer.init(allocator, typed, &contracts, fn_d);
+            try lowerer.lowerBlock(fn_d.body);
+            const tf = try lowerer.finish();
+            try fn_alias_origins.put(tf.name, try lowerer.alias_origins.toOwnedSlice());
+            try fns.append(tf);
+        }
+    }
+
+    const stem = std.fs.path.stem(typed.module.file);
+    return .{
+        .tir_mod = .{
+            .module_id = stem,
+            .source_file = typed.module.file,
+            .functions = try fns.toOwnedSlice(),
+        },
+        .contracts = contracts,
+        .fn_alias_origins = fn_alias_origins,
+    };
+}
+
+test "tir_lower short-circuit &&, nested while, and computeLoopModifies" {
+    const parser = @import("parser.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const src =
+        \\impl fn short_and(a: bool, b: bool) -> bool caps(pure) {
+        \\    let r: bool = a && b;
+        \\    return r;
+        \\}
+        \\impl fn nested(n: i64) -> i64 caps(pure) {
+        \\    var i: i64 = 0;
+        \\    var sum: i64 = 0;
+        \\    while (i < n) {
+        \\        var j: i64 = 0;
+        \\        while (j < i) {
+        \\            sum = sum + j;
+        \\            j = j + 1;
+        \\        }
+        \\        i = i + 1;
+        \\    }
+        \\    return sum;
+        \\}
+    ;
+    var diags = diag.DiagList.init(alloc);
+    var p = try parser.Parser.init(alloc, "test_tir_lower.jig", src, &diags);
+    const mod = try p.parseModule();
+    var sem = sema.Sema.init(alloc, &mod, &diags, .{});
+    try sem.analyze();
+    try std.testing.expect(!diags.hasErrors());
+
+    const typed = sem.asTypedModule();
+    const lm = try lowerModule(alloc, &typed);
+    try std.testing.expectEqual(@as(usize, 2), lm.tir_mod.functions.len);
+
+    // short_and must have >= 4 blocks (entry, rhs, short, merge).
+    const f_and = lm.tir_mod.functions[0];
+    try std.testing.expect(f_and.blocks.len >= 4);
+    try std.testing.expect(try tir.validateCfg(alloc, &f_and));
+
+    // nested must have 2 loops, and outer loop modifies must include i (local 2) and sum (local 3).
+    const f_nested = lm.tir_mod.functions[1];
+    try std.testing.expectEqual(@as(usize, 2), f_nested.loops.len);
+    const outer_loop = f_nested.loops[1];
+    var found_i = false;
+    var found_sum = false;
+    for (outer_loop.modifies_locals) |lid| {
+        if (lid == 2) found_i = true;
+        if (lid == 3) found_sum = true;
+    }
+    try std.testing.expect(found_i);
+    try std.testing.expect(found_sum);
+    try std.testing.expect(try tir.validateCfg(alloc, &f_nested));
+}

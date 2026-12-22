@@ -129,8 +129,8 @@ impl fn main() -> void caps(io.stdout) {
             req_id += 1
             assert (
                 r_ok["result"]["ok"] is True
-                and r_ok["result"]["stats"]["smt_obligations"] == 3
-                and r_ok["result"]["stats"]["smt_proved"] == 3
+                and r_ok["result"]["stats"]["smt_obligations"] >= 3
+                and r_ok["result"]["stats"]["smt_proved"] == r_ok["result"]["stats"]["smt_obligations"]
                 and r_ok["result"]["stats"]["smt_refuted"] == 0
             )
 
@@ -153,7 +153,7 @@ impl fn main() -> void caps(io.stdout) {
         print(f"[PASS] get_spec (SHA-256):              {spec_hash[:16]}...")
         print(f"[PASS] patch_impl (atomic + spec-lock): {t_patch:.2f} ms")
         print(f"[PASS] incremental check:               {t_chk:.2f} ms")
-        print(f"[PASS] incremental verify (Z3 3/3):     {t_verify_ok:.2f} ms")
+        print(f"[PASS] incremental verify (Z3 {r_ok['result']['stats']['smt_proved']}/{r_ok['result']['stats']['smt_obligations']}):     {t_verify_ok:.2f} ms")
         print(f"[PASS] build native binary:             {t_bld:.2f} ms | stdout={run_res.stdout.strip()!r}")
         print(f"Total patch_impl -> check -> verify:    {t_patch + t_chk + t_verify_ok:.2f} ms")
     return 0

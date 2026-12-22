@@ -6,7 +6,9 @@ pub const TokenKind = enum {
     invalid,
     ident,
     int_lit,
+    float_lit,
     string_lit,
+    doc_comment,
 
     // Keywords
     kw_spec,
@@ -20,6 +22,12 @@ pub const TokenKind = enum {
     kw_inout,
     kw_sink,
     kw_struct,
+    kw_enum,
+    kw_match,
+    kw_for,
+    kw_catch,
+    kw_null,
+    kw_comptime,
     kw_const,
     kw_let,
     kw_var,
@@ -43,6 +51,8 @@ pub const TokenKind = enum {
     kw_interface,
     kw_as_builtin, // @as
     kw_import_builtin, // @import
+    kw_sizeof_builtin, // @sizeOf
+    kw_alignof_builtin, // @alignOf
 
     // Punctuation / Operators
     lparen,
@@ -55,7 +65,9 @@ pub const TokenKind = enum {
     colon,
     semicolon,
     dot,
+    dot_dot, // ..
     arrow, // ->
+    fat_arrow, // =>
     eq,
     eq_eq,
     bang,
@@ -78,6 +90,7 @@ pub const TokenKind = enum {
     pipe,
     pipe_pipe,
     caret,
+    tilde, // ~
     lt_lt,
     gt_gt,
     plus_pct,
@@ -108,9 +121,13 @@ pub const Lexer = struct {
         return self.source[self.idx];
     }
 
+    fn peekAt(self: *const Lexer, offset: usize) u8 {
+        if (self.idx + offset >= self.source.len) return 0;
+        return self.source[self.idx + offset];
+    }
+
     fn peekNext(self: *const Lexer) u8 {
-        if (self.idx + 1 >= self.source.len) return 0;
-        return self.source[self.idx + 1];
+        return self.peekAt(1);
     }
 
     fn advance(self: *Lexer) u8 {
@@ -133,6 +150,10 @@ pub const Lexer = struct {
                 continue;
             }
             if (ch == '/' and self.peekNext() == '/') {
+                // Preserve `///` doc comments (but NOT `////`).
+                if (self.peekAt(2) == '/' and self.peekAt(3) != '/') {
+                    break;
+                }
                 while (self.idx < self.source.len and self.peek() != '\n') {
                     _ = self.advance();
                 }
@@ -165,6 +186,21 @@ pub const Lexer = struct {
             };
         }
 
+        // Doc comment (`/// ...` up to newline, excluding `////`).
+        if (self.peek() == '/' and self.peekNext() == '/' and self.peekAt(2) == '/' and self.peekAt(3) != '/') {
+            _ = self.advance();
+            _ = self.advance();
+            _ = self.advance();
+            while (self.idx < self.source.len and self.peek() != '\n') {
+                _ = self.advance();
+            }
+            return .{
+                .kind = .doc_comment,
+                .lexeme = self.source[start_idx..self.idx],
+                .span = self.makeSpan(start_line, start_col, start_idx),
+            };
+        }
+
         const ch = self.advance();
 
         // Identifiers & keywords
@@ -180,13 +216,22 @@ pub const Lexer = struct {
             };
         }
 
-        // Builtins (@as)
+        // Builtins (@as, @import, @sizeOf, @alignOf)
         if (ch == '@') {
             while (self.idx < self.source.len and isIdentCont(self.peek())) {
                 _ = self.advance();
             }
             const lex = self.source[start_idx..self.idx];
-            const kind: TokenKind = if (std.mem.eql(u8, lex, "@as")) .kw_as_builtin else if (std.mem.eql(u8, lex, "@import")) .kw_import_builtin else .invalid;
+            const kind: TokenKind = if (std.mem.eql(u8, lex, "@as"))
+                .kw_as_builtin
+            else if (std.mem.eql(u8, lex, "@import"))
+                .kw_import_builtin
+            else if (std.mem.eql(u8, lex, "@sizeOf"))
+                .kw_sizeof_builtin
+            else if (std.mem.eql(u8, lex, "@alignOf"))
+                .kw_alignof_builtin
+            else
+                .invalid;
             return .{
                 .kind = kind,
                 .lexeme = lex,
@@ -194,34 +239,14 @@ pub const Lexer = struct {
             };
         }
 
-        // Integer literals
+        // Numeric literals: hex (`0x`), binary (`0b`), decimal int, float.
         if (std.ascii.isDigit(ch)) {
-            while (self.idx < self.source.len and (std.ascii.isDigit(self.peek()) or self.peek() == '_')) {
-                _ = self.advance();
-            }
-            return .{
-                .kind = .int_lit,
-                .lexeme = self.source[start_idx..self.idx],
-                .span = self.makeSpan(start_line, start_col, start_idx),
-            };
+            return self.lexNumber(ch, start_line, start_col, start_idx);
         }
 
-        // String literals
+        // String literals with escape sequence validation.
         if (ch == '"') {
-            while (self.idx < self.source.len and self.peek() != '"') {
-                if (self.peek() == '\\' and self.idx + 1 < self.source.len) {
-                    _ = self.advance();
-                }
-                _ = self.advance();
-            }
-            if (self.idx < self.source.len and self.peek() == '"') {
-                _ = self.advance();
-            }
-            return .{
-                .kind = .string_lit,
-                .lexeme = self.source[start_idx..self.idx],
-                .span = self.makeSpan(start_line, start_col, start_idx),
-            };
+            return self.lexString(start_line, start_col, start_idx);
         }
 
         const kind: TokenKind = switch (ch) {
@@ -234,14 +259,15 @@ pub const Lexer = struct {
             ',' => .comma,
             ':' => .colon,
             ';' => .semicolon,
-            '.' => .dot,
+            '.' => if (self.matchChar('.')) .dot_dot else .dot,
             '?' => .question,
             '%' => .percent,
+            '~' => .tilde,
             '+' => if (self.matchChar('=')) .plus_eq else if (self.matchChar('%')) .plus_pct else .plus,
             '-' => if (self.matchChar('>')) .arrow else if (self.matchChar('=')) .minus_eq else if (self.matchChar('%')) .minus_pct else .minus,
             '*' => if (self.matchChar('=')) .star_eq else if (self.matchChar('%')) .star_pct else .star,
             '/' => if (self.matchChar('=')) .slash_eq else .slash,
-            '=' => if (self.matchChar('=')) .eq_eq else .eq,
+            '=' => if (self.matchChar('=')) .eq_eq else if (self.matchChar('>')) .fat_arrow else .eq,
             '!' => if (self.matchChar('=')) .bang_eq else .bang,
             '<' => if (self.matchChar('=')) .lt_eq else if (self.matchChar('<')) .lt_lt else .lt,
             '>' => if (self.matchChar('=')) .gt_eq else if (self.matchChar('>')) .gt_gt else .gt,
@@ -253,6 +279,242 @@ pub const Lexer = struct {
 
         return .{
             .kind = kind,
+            .lexeme = self.source[start_idx..self.idx],
+            .span = self.makeSpan(start_line, start_col, start_idx),
+        };
+    }
+
+    fn lexNumber(self: *Lexer, first: u8, start_line: usize, start_col: usize, start_idx: usize) Token {
+        var valid = true;
+        // Hexadecimal: 0x... / 0X...
+        if (first == '0' and (self.peek() == 'x' or self.peek() == 'X')) {
+            _ = self.advance();
+            var saw_digit = false;
+            var prev_underscore = false;
+            while (self.idx < self.source.len) {
+                const c = self.peek();
+                if (std.ascii.isHex(c)) {
+                    saw_digit = true;
+                    prev_underscore = false;
+                    _ = self.advance();
+                } else if (c == '_') {
+                    if (!saw_digit or prev_underscore) valid = false;
+                    prev_underscore = true;
+                    _ = self.advance();
+                } else {
+                    break;
+                }
+            }
+            if (!saw_digit or prev_underscore) valid = false;
+            if (self.idx < self.source.len and isIdentStart(self.peek())) {
+                while (self.idx < self.source.len and isIdentCont(self.peek())) {
+                    _ = self.advance();
+                }
+                valid = false;
+            }
+            const lex = self.source[start_idx..self.idx];
+            if (valid) {
+                _ = parseIntLiteralU128(lex) catch {
+                    valid = false;
+                };
+            }
+            return .{
+                .kind = if (valid) .int_lit else .invalid,
+                .lexeme = lex,
+                .span = self.makeSpan(start_line, start_col, start_idx),
+            };
+        }
+
+        // Binary: 0b... / 0B...
+        if (first == '0' and (self.peek() == 'b' or self.peek() == 'B')) {
+            _ = self.advance();
+            var saw_digit = false;
+            var prev_underscore = false;
+            while (self.idx < self.source.len) {
+                const c = self.peek();
+                if (c == '0' or c == '1') {
+                    saw_digit = true;
+                    prev_underscore = false;
+                    _ = self.advance();
+                } else if (c == '_') {
+                    if (!saw_digit or prev_underscore) valid = false;
+                    prev_underscore = true;
+                    _ = self.advance();
+                } else {
+                    break;
+                }
+            }
+            if (!saw_digit or prev_underscore) valid = false;
+            if (self.idx < self.source.len and isIdentCont(self.peek())) {
+                while (self.idx < self.source.len and isIdentCont(self.peek())) {
+                    _ = self.advance();
+                }
+                valid = false;
+            }
+            const lex = self.source[start_idx..self.idx];
+            if (valid) {
+                _ = parseIntLiteralU128(lex) catch {
+                    valid = false;
+                };
+            }
+            return .{
+                .kind = if (valid) .int_lit else .invalid,
+                .lexeme = lex,
+                .span = self.makeSpan(start_line, start_col, start_idx),
+            };
+        }
+
+        // Decimal integer (or float if followed by `.digit` or `e`/`E`).
+        var prev_underscore = false;
+        while (self.idx < self.source.len) {
+            const c = self.peek();
+            if (std.ascii.isDigit(c)) {
+                prev_underscore = false;
+                _ = self.advance();
+            } else if (c == '_') {
+                if (prev_underscore) valid = false;
+                prev_underscore = true;
+                _ = self.advance();
+            } else {
+                break;
+            }
+        }
+        if (prev_underscore) valid = false;
+
+        var is_float = false;
+        // Float fractional part: only when `.` is followed by a decimal digit (never consume `..`).
+        if (self.peek() == '.' and std.ascii.isDigit(self.peekNext())) {
+            is_float = true;
+            _ = self.advance(); // .
+            var frac_underscore = false;
+            while (self.idx < self.source.len) {
+                const c = self.peek();
+                if (std.ascii.isDigit(c)) {
+                    frac_underscore = false;
+                    _ = self.advance();
+                } else if (c == '_') {
+                    if (frac_underscore) valid = false;
+                    frac_underscore = true;
+                    _ = self.advance();
+                } else {
+                    break;
+                }
+            }
+            if (frac_underscore) valid = false;
+        }
+
+        // Optional exponent: e[+-]?digits
+        if (self.peek() == 'e' or self.peek() == 'E') {
+            is_float = true;
+            _ = self.advance();
+            if (self.peek() == '+' or self.peek() == '-') {
+                _ = self.advance();
+            }
+            var saw_exp_digit = false;
+            var exp_underscore = false;
+            while (self.idx < self.source.len) {
+                const c = self.peek();
+                if (std.ascii.isDigit(c)) {
+                    saw_exp_digit = true;
+                    exp_underscore = false;
+                    _ = self.advance();
+                } else if (c == '_') {
+                    if (!saw_exp_digit or exp_underscore) valid = false;
+                    exp_underscore = true;
+                    _ = self.advance();
+                } else {
+                    break;
+                }
+            }
+            if (!saw_exp_digit or exp_underscore) valid = false;
+        }
+
+        // Reject invalid trailing identifier characters like `123abc`.
+        if (self.idx < self.source.len and isIdentStart(self.peek())) {
+            while (self.idx < self.source.len and isIdentCont(self.peek())) {
+                _ = self.advance();
+            }
+            valid = false;
+        }
+
+        const lex = self.source[start_idx..self.idx];
+        return .{
+            .kind = if (!valid) .invalid else if (is_float) .float_lit else .int_lit,
+            .lexeme = lex,
+            .span = self.makeSpan(start_line, start_col, start_idx),
+        };
+    }
+
+    fn lexString(self: *Lexer, start_line: usize, start_col: usize, start_idx: usize) Token {
+        var valid = true;
+        var terminated = false;
+        while (self.idx < self.source.len) {
+            const c = self.peek();
+            if (c == '"') {
+                _ = self.advance();
+                terminated = true;
+                break;
+            }
+            if (c == '\n') {
+                // Unterminated string literal before newline.
+                valid = false;
+                break;
+            }
+            if (c == '\\') {
+                _ = self.advance(); // consume '\'
+                if (self.idx >= self.source.len) {
+                    valid = false;
+                    break;
+                }
+                const esc = self.advance();
+                switch (esc) {
+                    'n', 'r', 't', '\\', '"', '0' => {},
+                    'x' => {
+                        if (self.idx + 2 > self.source.len or
+                            !std.ascii.isHex(self.source[self.idx]) or
+                            !std.ascii.isHex(self.source[self.idx + 1]))
+                        {
+                            valid = false;
+                        } else {
+                            _ = self.advance();
+                            _ = self.advance();
+                        }
+                    },
+                    'u' => {
+                        if (self.peek() != '{') {
+                            valid = false;
+                        } else {
+                            _ = self.advance(); // {
+                            const hstart = self.idx;
+                            var hcount: usize = 0;
+                            while (self.idx < self.source.len and self.peek() != '}' and self.peek() != '"' and self.peek() != '\n') {
+                                if (!std.ascii.isHex(self.peek())) valid = false;
+                                _ = self.advance();
+                                hcount += 1;
+                            }
+                            if (self.peek() != '}' or hcount == 0 or hcount > 6) {
+                                valid = false;
+                            } else {
+                                const hex_str = self.source[hstart..self.idx];
+                                _ = self.advance(); // }
+                                const cp = std.fmt.parseInt(u32, hex_str, 16) catch 0x110000;
+                                if (cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF)) {
+                                    valid = false;
+                                }
+                            }
+                        }
+                    },
+                    else => {
+                        valid = false;
+                    },
+                }
+                continue;
+            }
+            _ = self.advance();
+        }
+        if (!terminated) valid = false;
+        return .{
+            .kind = if (valid) .string_lit else .invalid,
             .lexeme = self.source[start_idx..self.idx],
             .span = self.makeSpan(start_line, start_col, start_idx),
         };
@@ -279,6 +541,74 @@ pub const Lexer = struct {
     }
 };
 
+/// Parses decimal, `0x` hex, or `0b` binary integer literals with `_` separators into `u128`.
+pub fn parseIntLiteralU128(lex: []const u8) !u128 {
+    var base: u8 = 10;
+    var digits = lex;
+    if (lex.len >= 2 and lex[0] == '0') {
+        if (lex[1] == 'x' or lex[1] == 'X') {
+            base = 16;
+            digits = lex[2..];
+        } else if (lex[1] == 'b' or lex[1] == 'B') {
+            base = 2;
+            digits = lex[2..];
+        }
+    }
+    var buf: [256]u8 = undefined;
+    var n: usize = 0;
+    for (digits) |ch| {
+        if (ch == '_') continue;
+        if (n >= buf.len) return error.Overflow;
+        buf[n] = ch;
+        n += 1;
+    }
+    if (n == 0) return error.InvalidCharacter;
+    return try std.fmt.parseInt(u128, buf[0..n], base);
+}
+
+/// Decodes a validated Jig string literal (including surrounding quotes) into raw UTF-8 bytes.
+pub fn decodeStringLiteral(allocator: std.mem.Allocator, raw: []const u8) ![]const u8 {
+    const inner = if (raw.len >= 2 and raw[0] == '"' and raw[raw.len - 1] == '"')
+        raw[1 .. raw.len - 1]
+    else
+        raw;
+    var out = std.ArrayList(u8).init(allocator);
+    var i: usize = 0;
+    while (i < inner.len) : (i += 1) {
+        if (inner[i] != '\\') {
+            try out.append(inner[i]);
+            continue;
+        }
+        i += 1;
+        if (i >= inner.len) return error.InvalidEscape;
+        switch (inner[i]) {
+            'n' => try out.append('\n'),
+            'r' => try out.append('\r'),
+            't' => try out.append('\t'),
+            '\\' => try out.append('\\'),
+            '"' => try out.append('"'),
+            '0' => try out.append(0),
+            'x' => {
+                if (i + 2 >= inner.len) return error.InvalidEscape;
+                const val = try std.fmt.parseInt(u8, inner[i + 1 .. i + 3], 16);
+                try out.append(val);
+                i += 2;
+            },
+            'u' => {
+                if (i + 2 >= inner.len or inner[i + 1] != '{') return error.InvalidEscape;
+                const close = std.mem.indexOfScalarPos(u8, inner, i + 2, '}') orelse return error.InvalidEscape;
+                const cp = try std.fmt.parseInt(u21, inner[i + 2 .. close], 16);
+                var utf8_buf: [4]u8 = undefined;
+                const ulen = std.unicode.utf8Encode(cp, &utf8_buf) catch return error.InvalidEscape;
+                try out.appendSlice(utf8_buf[0..ulen]);
+                i = close;
+            },
+            else => return error.InvalidEscape,
+        }
+    }
+    return try out.toOwnedSlice();
+}
+
 fn isIdentStart(ch: u8) bool {
     return std.ascii.isAlphabetic(ch) or ch == '_';
 }
@@ -299,6 +629,12 @@ fn keywordKind(s: []const u8) TokenKind {
     if (std.mem.eql(u8, s, "inout")) return .kw_inout;
     if (std.mem.eql(u8, s, "sink")) return .kw_sink;
     if (std.mem.eql(u8, s, "struct")) return .kw_struct;
+    if (std.mem.eql(u8, s, "enum")) return .kw_enum;
+    if (std.mem.eql(u8, s, "match")) return .kw_match;
+    if (std.mem.eql(u8, s, "for")) return .kw_for;
+    if (std.mem.eql(u8, s, "catch")) return .kw_catch;
+    if (std.mem.eql(u8, s, "null")) return .kw_null;
+    if (std.mem.eql(u8, s, "comptime")) return .kw_comptime;
     if (std.mem.eql(u8, s, "const")) return .kw_const;
     if (std.mem.eql(u8, s, "let")) return .kw_let;
     if (std.mem.eql(u8, s, "var")) return .kw_var;
@@ -321,4 +657,46 @@ fn keywordKind(s: []const u8) TokenKind {
     if (std.mem.eql(u8, s, "try")) return .kw_try;
     if (std.mem.eql(u8, s, "interface")) return .kw_interface;
     return .ident;
+}
+
+test "lexer hex, binary, range vs float, escapes, and doc comments" {
+    var lex = Lexer.init("test.jig",
+        \\/// doc line
+        \\//// normal comment
+        \\0xFF_00 0b1010 0..10 3.14e-2 ~ =>
+        \\"ok\n\t\x41\u{0042}" "bad\q" "unterminated
+    );
+
+    const t_doc = lex.next();
+    try std.testing.expectEqual(TokenKind.doc_comment, t_doc.kind);
+    try std.testing.expectEqualStrings("/// doc line", t_doc.lexeme);
+
+    const t_hex = lex.next();
+    try std.testing.expectEqual(TokenKind.int_lit, t_hex.kind);
+    try std.testing.expectEqual(@as(u128, 0xFF00), try parseIntLiteralU128(t_hex.lexeme));
+
+    const t_bin = lex.next();
+    try std.testing.expectEqual(TokenKind.int_lit, t_bin.kind);
+    try std.testing.expectEqual(@as(u128, 0b1010), try parseIntLiteralU128(t_bin.lexeme));
+
+    // `0..10` must tokenize as int_lit, dot_dot, int_lit (never float).
+    try std.testing.expectEqual(TokenKind.int_lit, lex.next().kind);
+    try std.testing.expectEqual(TokenKind.dot_dot, lex.next().kind);
+    try std.testing.expectEqual(TokenKind.int_lit, lex.next().kind);
+
+    const t_flt = lex.next();
+    try std.testing.expectEqual(TokenKind.float_lit, t_flt.kind);
+    try std.testing.expectEqualStrings("3.14e-2", t_flt.lexeme);
+
+    try std.testing.expectEqual(TokenKind.tilde, lex.next().kind);
+    try std.testing.expectEqual(TokenKind.fat_arrow, lex.next().kind);
+
+    const t_ok_str = lex.next();
+    try std.testing.expectEqual(TokenKind.string_lit, t_ok_str.kind);
+    const decoded = try decodeStringLiteral(std.testing.allocator, t_ok_str.lexeme);
+    defer std.testing.allocator.free(decoded);
+    try std.testing.expectEqualStrings("ok\n\tAB", decoded);
+
+    try std.testing.expectEqual(TokenKind.invalid, lex.next().kind); // bad escape \q
+    try std.testing.expectEqual(TokenKind.invalid, lex.next().kind); // unterminated
 }

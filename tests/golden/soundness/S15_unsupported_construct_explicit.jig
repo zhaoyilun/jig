@@ -1,0 +1,7 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_UNSUPPORTED_CONSTRUCT
+spec fn float_unmodeled(in x: f64) -> f64 caps(pure);
+
+impl fn float_unmodeled(in x: f64) -> f64 caps(pure) {
+    return x;
+}

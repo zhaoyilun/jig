@@ -1,0 +1,7 @@
+//@ expect-error: E_ARITY_MISMATCH
+impl fn add2(in a: i64, in b: i64) -> i64 caps(pure) {
+    return a + b;
+}
+impl fn bad() -> i64 caps(pure) {
+    return add2(1);
+}

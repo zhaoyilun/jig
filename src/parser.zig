@@ -40,6 +40,11 @@ pub const Parser = struct {
         return self.tokens.items[i];
     }
 
+    fn prev(self: *const Parser) lexer.Token {
+        if (self.pos == 0) return self.tokens.items[0];
+        return self.tokens.items[self.pos - 1];
+    }
+
     fn advance(self: *Parser) lexer.Token {
         const tok = self.peek();
         if (self.pos < self.tokens.items.len - 1) self.pos += 1;
@@ -71,10 +76,40 @@ pub const Parser = struct {
         return error.ParseError;
     }
 
+    fn makeDeclSpan(self: *const Parser, start_tok: lexer.Token, end_tok: lexer.Token) diag.Span {
+        return .{
+            .file = self.file,
+            .start_line = start_tok.span.start_line,
+            .start_col = start_tok.span.start_col,
+            .end_line = end_tok.span.end_line,
+            .end_col = end_tok.span.end_col,
+            .byte_start = start_tok.span.byte_start,
+            .byte_end = end_tok.span.byte_end,
+        };
+    }
+
+    fn collectDocComments(self: *Parser) !?[]const u8 {
+        if (!self.check(.doc_comment)) return null;
+        var buf = std.ArrayList(u8).init(self.allocator);
+        while (self.check(.doc_comment)) {
+            const dt = self.advance();
+            const text = if (std.mem.startsWith(u8, dt.lexeme, "///"))
+                std.mem.trim(u8, dt.lexeme[3..], " \t\r")
+            else
+                dt.lexeme;
+            if (buf.items.len > 0) try buf.append('\n');
+            try buf.appendSlice(text);
+        }
+        return try buf.toOwnedSlice();
+    }
+
     pub fn parseModule(self: *Parser) !ast.Module {
         var imports = std.ArrayList(ast.ImportDecl).init(self.allocator);
         var decls = std.ArrayList(ast.TopDecl).init(self.allocator);
         while (!self.check(.eof)) {
+            const doc = try self.collectDocComments();
+            if (self.check(.eof)) break;
+
             if (self.check(.kw_const) and self.peekAt(1).kind == .ident and self.peekAt(2).kind == .eq and self.peekAt(3).kind == .kw_import_builtin) {
                 const c_tok = self.advance(); // const
                 const alias_tok = self.advance(); // alias
@@ -107,7 +142,7 @@ pub const Parser = struct {
                 try imports.append(.{ .alias = alias_tok.lexeme, .path = clean_p, .span = imp_tok.span });
                 continue;
             }
-            const decl = self.parseTopDecl() catch {
+            const decl = self.parseTopDecl(doc) catch {
                 self.syncTopDecl();
                 continue;
             };
@@ -124,27 +159,31 @@ pub const Parser = struct {
     fn syncTopDecl(self: *Parser) void {
         while (!self.check(.eof)) {
             const k = self.peek().kind;
-            if (k == .kw_spec or k == .kw_impl or k == .kw_struct or k == .kw_const or k == .kw_var or k == .kw_pub or k == .kw_unsafe) {
+            if (k == .kw_spec or k == .kw_impl or k == .kw_struct or k == .kw_enum or
+                k == .kw_interface or k == .kw_error or k == .kw_const or
+                k == .kw_var or k == .kw_pub or k == .kw_unsafe or k == .kw_import or k == .doc_comment)
+            {
                 return;
             }
             _ = self.advance();
         }
     }
 
-    fn parseTopDecl(self: *Parser) !ast.TopDecl {
+    fn parseTopDecl(self: *Parser, doc: ?[]const u8) !ast.TopDecl {
+        const start_tok = self.peek();
         const is_pub = self.match(.kw_pub);
 
         if (self.match(.kw_spec)) {
-            return .{ .spec_fn = try self.parseFnDecl(true, is_pub) };
+            return .{ .spec_fn = try self.parseFnDecl(true, is_pub, start_tok, doc) };
         }
         if (self.match(.kw_impl)) {
-            return .{ .impl_fn = try self.parseFnDecl(false, is_pub) };
+            return .{ .impl_fn = try self.parseFnDecl(false, is_pub, start_tok, doc) };
         }
         if (self.match(.kw_struct)) {
-            return .{ .struct_decl = try self.parseStructDecl(is_pub) };
+            return .{ .struct_decl = try self.parseStructDecl(is_pub, start_tok, doc) };
         }
         if (self.match(.kw_interface)) {
-            return .{ .interface_decl = try self.parseInterfaceDecl() };
+            return .{ .interface_decl = try self.parseInterfaceDecl(start_tok, doc) };
         }
         if (self.match(.kw_const)) {
             return .{ .const_decl = try self.parseConstDecl(is_pub) };
@@ -159,7 +198,7 @@ pub const Parser = struct {
         }
 
         const tok = self.peek();
-        try self.report("<module>", "E_SYNTAX", tok, "expected top-level declaration (`spec fn`, `impl fn`, `struct`, `const`, or `unsafe var`)");
+        try self.report("<module>", "E_SYNTAX", tok, "expected top-level declaration (`spec fn`, `impl fn`, `struct`, `interface`, `const`, or `unsafe var`)");
         return error.ParseError;
     }
 
@@ -200,7 +239,7 @@ pub const Parser = struct {
         };
     }
 
-    fn parseStructDecl(self: *Parser, is_pub: bool) !ast.StructDecl {
+    fn parseStructDecl(self: *Parser, is_pub: bool, start_tok: lexer.Token, doc: ?[]const u8) !ast.StructDecl {
         const name_tok = try self.expect("<struct>", .ident, "expected struct name");
         var gparam: ?ast.GenericParam = null;
         if (self.match(.lparen)) {
@@ -224,17 +263,19 @@ pub const Parser = struct {
                 .span = fname.span,
             });
         }
-        _ = try self.expect(name_tok.lexeme, .rbrace, "expected '}' to close struct declaration");
+        const close_tok = try self.expect(name_tok.lexeme, .rbrace, "expected '}' to close struct declaration");
         return .{
             .is_pub = is_pub,
             .name = name_tok.lexeme,
             .generic_param = gparam,
             .fields = try fields.toOwnedSlice(),
             .span = name_tok.span,
+            .decl_span = self.makeDeclSpan(start_tok, close_tok),
+            .doc_comment = doc,
         };
     }
 
-    fn parseInterfaceDecl(self: *Parser) !ast.InterfaceDecl {
+    fn parseInterfaceDecl(self: *Parser, start_tok: lexer.Token, doc: ?[]const u8) !ast.InterfaceDecl {
         const name_tok = try self.expect("<interface>", .ident, "expected interface name");
         _ = try self.expect(name_tok.lexeme, .lbrace, "expected '{' in interface declaration");
         var methods = std.ArrayList(ast.InterfaceMethod).init(self.allocator);
@@ -285,11 +326,17 @@ pub const Parser = struct {
                 .span = mname.span,
             });
         }
-        _ = try self.expect(name_tok.lexeme, .rbrace, "expected '}'");
-        return .{ .name = name_tok.lexeme, .methods = try methods.toOwnedSlice(), .span = name_tok.span };
+        const close_tok = try self.expect(name_tok.lexeme, .rbrace, "expected '}'");
+        return .{
+            .name = name_tok.lexeme,
+            .methods = try methods.toOwnedSlice(),
+            .span = name_tok.span,
+            .decl_span = self.makeDeclSpan(start_tok, close_tok),
+            .doc_comment = doc,
+        };
     }
 
-    fn parseFnDecl(self: *Parser, is_spec: bool, is_pub: bool) !ast.FnDecl {
+    fn parseFnDecl(self: *Parser, is_spec: bool, is_pub: bool, start_tok: lexer.Token, doc: ?[]const u8) !ast.FnDecl {
         _ = try self.expect("<fn>", .kw_fn, "expected 'fn' after 'spec'/'impl'");
         const name_tok = try self.expect("<fn>", .ident, "expected function name");
         var decl_id = name_tok.lexeme;
@@ -382,10 +429,12 @@ pub const Parser = struct {
         }
 
         var body: []const *ast.Stmt = &.{};
+        var end_tok: lexer.Token = undefined;
         if (is_spec) {
-            _ = try self.expect(decl_id, .semicolon, "expected ';' at end of `spec fn` declaration");
+            end_tok = try self.expect(decl_id, .semicolon, "expected ';' at end of `spec fn` declaration");
         } else {
             body = try self.parseBlock(decl_id);
+            end_tok = self.prev();
         }
 
         return .{
@@ -399,6 +448,8 @@ pub const Parser = struct {
             .contracts = try contracts.toOwnedSlice(),
             .body = body,
             .span = name_tok.span,
+            .decl_span = self.makeDeclSpan(start_tok, end_tok),
+            .doc_comment = doc,
         };
     }
 
@@ -577,6 +628,20 @@ pub const Parser = struct {
         return s;
     }
 
+    // === Canonical 12-level operator precedence (Spec 01 §3) ===
+    // 1: ||
+    // 2: &&
+    // 3: == !=
+    // 4: < <= > >=
+    // 5: |
+    // 6: ^
+    // 7: &
+    // 8: << >>
+    // 9: + - +% -%
+    // 10: * / % *%
+    // 11: unary ! - ~ try
+    // 12: postfix .f [i] [lo..hi] (args)
+
     fn parseExpr(self: *Parser, decl_id: []const u8) anyerror!*ast.Expr {
         return self.parseOr(decl_id);
     }
@@ -610,7 +675,7 @@ pub const Parser = struct {
     }
 
     fn parseRel(self: *Parser, decl_id: []const u8) anyerror!*ast.Expr {
-        var left = try self.parseAdd(decl_id);
+        var left = try self.parseBitOr(decl_id);
         while (self.check(.lt) or self.check(.lt_eq) or self.check(.gt) or self.check(.gt_eq)) {
             const op: ast.BinOp = switch (self.advance().kind) {
                 .lt => .lt,
@@ -619,6 +684,43 @@ pub const Parser = struct {
                 .gt_eq => .ge,
                 else => unreachable,
             };
+            const right = try self.parseBitOr(decl_id);
+            left = try self.makeBin(op, left, right);
+        }
+        return left;
+    }
+
+    fn parseBitOr(self: *Parser, decl_id: []const u8) anyerror!*ast.Expr {
+        var left = try self.parseBitXor(decl_id);
+        while (self.match(.pipe)) {
+            const right = try self.parseBitXor(decl_id);
+            left = try self.makeBin(.bit_or, left, right);
+        }
+        return left;
+    }
+
+    fn parseBitXor(self: *Parser, decl_id: []const u8) anyerror!*ast.Expr {
+        var left = try self.parseBitAnd(decl_id);
+        while (self.match(.caret)) {
+            const right = try self.parseBitAnd(decl_id);
+            left = try self.makeBin(.bit_xor, left, right);
+        }
+        return left;
+    }
+
+    fn parseBitAnd(self: *Parser, decl_id: []const u8) anyerror!*ast.Expr {
+        var left = try self.parseShift(decl_id);
+        while (self.match(.amp)) {
+            const right = try self.parseShift(decl_id);
+            left = try self.makeBin(.bit_and, left, right);
+        }
+        return left;
+    }
+
+    fn parseShift(self: *Parser, decl_id: []const u8) anyerror!*ast.Expr {
+        var left = try self.parseAdd(decl_id);
+        while (self.check(.lt_lt) or self.check(.gt_gt)) {
+            const op: ast.BinOp = if (self.advance().kind == .lt_lt) .shl else .shr;
             const right = try self.parseAdd(decl_id);
             left = try self.makeBin(op, left, right);
         }
@@ -627,17 +729,12 @@ pub const Parser = struct {
 
     fn parseAdd(self: *Parser, decl_id: []const u8) anyerror!*ast.Expr {
         var left = try self.parseMul(decl_id);
-        while (self.check(.plus) or self.check(.minus) or self.check(.plus_pct) or self.check(.minus_pct) or self.check(.lt_lt) or self.check(.gt_gt) or self.check(.amp) or self.check(.pipe) or self.check(.caret)) {
+        while (self.check(.plus) or self.check(.minus) or self.check(.plus_pct) or self.check(.minus_pct)) {
             const op: ast.BinOp = switch (self.advance().kind) {
                 .plus => .add,
                 .minus => .sub,
                 .plus_pct => .add_wrap,
                 .minus_pct => .sub_wrap,
-                .lt_lt => .shl,
-                .gt_gt => .shr,
-                .amp => .bit_and,
-                .pipe => .bit_or,
-                .caret => .bit_xor,
                 else => unreachable,
             };
             const right = try self.parseMul(decl_id);
@@ -676,6 +773,12 @@ pub const Parser = struct {
             e.* = .{ .unary = .{ .op = .not, .operand = op, .span = tok.span } };
             return e;
         }
+        if (self.match(.tilde)) {
+            const op = try self.parseUnary(decl_id);
+            const e = try self.allocator.create(ast.Expr);
+            e.* = .{ .unary = .{ .op = .bit_not, .operand = op, .span = tok.span } };
+            return e;
+        }
         if (self.match(.kw_try)) {
             const op = try self.parseUnary(decl_id);
             const e = try self.allocator.create(ast.Expr);
@@ -690,15 +793,39 @@ pub const Parser = struct {
         while (true) {
             if (self.match(.dot)) {
                 const f = try self.expect(decl_id, .ident, "expected field name after '.'");
-                const e = try self.allocator.create(ast.Expr);
-                e.* = .{ .field = .{ .object = expr, .name = f.lexeme, .span = f.span } };
-                expr = e;
+                if (self.match(.lparen) and expr.* == .ident) {
+                    var args = std.ArrayList(*ast.Expr).init(self.allocator);
+                    if (!self.check(.rparen)) {
+                        while (true) {
+                            try args.append(try self.parseExpr(decl_id));
+                            if (!self.match(.comma)) break;
+                            if (self.check(.rparen)) break;
+                        }
+                    }
+                    _ = try self.expect(decl_id, .rparen, "expected ')' after argument list");
+                    const qname = try std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ expr.ident.name, f.lexeme });
+                    const e = try self.allocator.create(ast.Expr);
+                    e.* = .{ .call = .{ .callee = qname, .args = try args.toOwnedSlice(), .span = expr.span() } };
+                    expr = e;
+                } else {
+                    const e = try self.allocator.create(ast.Expr);
+                    e.* = .{ .field = .{ .object = expr, .name = f.lexeme, .span = f.span } };
+                    expr = e;
+                }
             } else if (self.match(.lbracket)) {
                 const idx = try self.parseExpr(decl_id);
-                _ = try self.expect(decl_id, .rbracket, "expected ']' after index expression");
-                const e = try self.allocator.create(ast.Expr);
-                e.* = .{ .index = .{ .object = expr, .idx = idx, .span = expr.span() } };
-                expr = e;
+                if (self.match(.dot_dot)) {
+                    const end_e = try self.parseExpr(decl_id);
+                    _ = try self.expect(decl_id, .rbracket, "expected ']' after slice expression");
+                    const e = try self.allocator.create(ast.Expr);
+                    e.* = .{ .slice_expr = .{ .object = expr, .start = idx, .end = end_e, .span = expr.span() } };
+                    expr = e;
+                } else {
+                    _ = try self.expect(decl_id, .rbracket, "expected ']' after index expression");
+                    const e = try self.allocator.create(ast.Expr);
+                    e.* = .{ .index = .{ .object = expr, .idx = idx, .span = expr.span() } };
+                    expr = e;
+                }
             } else {
                 break;
             }
@@ -711,9 +838,15 @@ pub const Parser = struct {
         const e = try self.allocator.create(ast.Expr);
 
         if (self.match(.int_lit)) {
-            const cleaned = try stripUnderscores(self.allocator, tok.lexeme);
-            const v = std.fmt.parseInt(i128, cleaned, 10) catch 0;
+            const uval = lexer.parseIntLiteralU128(tok.lexeme) catch 0;
+            const v: i128 = if (uval <= @as(u128, @intCast(std.math.maxInt(i128)))) @intCast(uval) else std.math.maxInt(i128);
             e.* = .{ .int_lit = .{ .raw = tok.lexeme, .value = v, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.float_lit)) {
+            const cleaned = try stripUnderscores(self.allocator, tok.lexeme);
+            const fv = std.fmt.parseFloat(f64, cleaned) catch 0.0;
+            e.* = .{ .float_lit = .{ .raw = tok.lexeme, .value = fv, .span = tok.span } };
             return e;
         }
         if (self.match(.string_lit)) {
@@ -726,6 +859,10 @@ pub const Parser = struct {
         }
         if (self.match(.kw_false)) {
             e.* = .{ .bool_lit = .{ .value = false, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_null)) {
+            e.* = .{ .null_lit = .{ .span = tok.span } };
             return e;
         }
         if (self.match(.kw_result)) {
@@ -859,4 +996,40 @@ fn stripUnderscores(allocator: std.mem.Allocator, s: []const u8) ![]const u8 {
         if (ch != '_') try out.append(ch);
     }
     return try out.toOwnedSlice();
+}
+
+test "parser 12-level operator precedence and exact decl_span" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const src =
+        \\/// Computes bitwise combo
+        \\pub impl fn f(a: i64, b: i64, c: i64) -> i64 caps(pure) {
+        \\    let x: i64 = a | b & c;
+        \\    let y: i64 = a + b << 1;
+        \\    return x + y;
+        \\}
+    ;
+    var diags = diag.DiagList.init(a);
+    var p = try Parser.init(a, "prec.jig", src, &diags);
+    const mod = try p.parseModule();
+    try std.testing.expect(!p.had_error);
+    try std.testing.expectEqual(@as(usize, 1), mod.decls.len);
+
+    const fdecl = mod.decls[0].impl_fn;
+    try std.testing.expectEqualStrings("Computes bitwise combo", fdecl.doc_comment.?);
+    const extracted = src[fdecl.decl_span.byte_start..fdecl.decl_span.byte_end];
+    try std.testing.expect(std.mem.startsWith(u8, extracted, "pub impl fn f("));
+    try std.testing.expect(std.mem.endsWith(u8, extracted, "}"));
+
+    // `a | b & c` -> `bit_or(a, bit_and(b, c))`
+    const x_expr = fdecl.body[0].let_stmt.value;
+    try std.testing.expectEqual(ast.BinOp.bit_or, x_expr.binary.op);
+    try std.testing.expectEqual(ast.BinOp.bit_and, x_expr.binary.right.binary.op);
+
+    // `a + b << 1` -> `shl(add(a, b), 1)`
+    const y_expr = fdecl.body[1].let_stmt.value;
+    try std.testing.expectEqual(ast.BinOp.shl, y_expr.binary.op);
+    try std.testing.expectEqual(ast.BinOp.add, y_expr.binary.left.binary.op);
 }

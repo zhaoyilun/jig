@@ -1,0 +1,17 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+spec fn helper() -> i64 caps(pure)
+    ensures result > 0;
+;
+
+impl fn helper() -> i64 caps(pure) {
+    return 42;
+}
+
+spec fn fake_zero() -> i64 caps(pure)
+    ensures result == 0;
+;
+
+impl fn fake_zero() -> i64 caps(pure) {
+    return helper();
+}

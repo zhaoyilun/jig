@@ -1,0 +1,17 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_DIV_BY_ZERO
+spec fn loop_div_zero(in x: i64, in n: i64) -> i64 caps(pure)
+    requires n >= 0;
+;
+
+impl fn loop_div_zero(in x: i64, in n: i64) -> i64 caps(pure) {
+    var i: i64 = 0;
+    var acc: i64 = 0;
+    while (i < n)
+        invariant i >= 0;
+    {
+        acc = x / i;
+        i += 1;
+    }
+    return acc;
+}

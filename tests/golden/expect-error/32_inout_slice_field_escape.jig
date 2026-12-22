@@ -1,0 +1,7 @@
+//@ expect-error: E_REF_ESCAPE_FIELD
+struct Holder {
+    s: []i64,
+}
+impl fn store(inout h: Holder, x: []i64) -> void caps(pure) {
+    h.s = x;
+}

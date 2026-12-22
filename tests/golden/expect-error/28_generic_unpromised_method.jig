@@ -1,0 +1,7 @@
+//@ expect-error: E_INTERFACE_VIOLATION
+interface HasId {
+    fn id(in self: i64) -> i64 caps(pure);
+}
+impl fn bad(T: HasId)(in x: T) -> i64 caps(pure) {
+    return T.nonexistent(x);
+}

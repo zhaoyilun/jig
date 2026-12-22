@@ -5,7 +5,7 @@ const sema = @import("../sema.zig");
 const spec_lock = @import("../spec_lock.zig");
 const jir = @import("../jir.zig");
 const codegen = @import("../codegen.zig");
-const smt = @import("../smt/verifier.zig");
+const smt = @import("../smt/tir_bridge.zig");
 
 const CachedFile = struct {
     source: []const u8,
@@ -77,8 +77,7 @@ pub fn runStdioServer(allocator: std.mem.Allocator) !void {
             if (!p.had_error) try sem.analyze();
             var vs = smt.VerifyStats{};
             if (!diags.hasErrors()) {
-                const jm = try jir.lowerFromAst(allocator, &module);
-                vs = try smt.verifyModule(allocator, &jm, src, &diags, 500);
+                vs = try smt.verifyModule(allocator, &module, null, &diags, 500);
             }
             const elapsed = @as(f64, @floatFromInt(std.time.milliTimestamp() - start_ms));
 
@@ -91,6 +90,7 @@ pub fn runStdioServer(allocator: std.mem.Allocator) !void {
                 .smt_obligations = vs.obligations,
                 .smt_proved = vs.proved,
                 .smt_refuted = vs.refuted,
+                .proven_bounds = vs.proven_bounds,
                 .elapsed_ms = if (elapsed < 0) 0 else elapsed,
                 .solver_version = vs.solver_version,
             });

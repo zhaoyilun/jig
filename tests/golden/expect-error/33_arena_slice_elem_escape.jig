@@ -1,0 +1,7 @@
+//@ expect-error: E_REF_ESCAPE_FIELD
+struct HasSlice {
+    s: []i64,
+}
+impl fn bad(a: Arena(HasSlice)) -> void caps(pure) {
+    return;
+}

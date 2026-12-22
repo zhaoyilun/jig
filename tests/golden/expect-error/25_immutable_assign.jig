@@ -1,0 +1,6 @@
+//@ expect-error: E_IMMUTABLE_ASSIGN
+impl fn bad(in a: i64) -> i64 caps(pure) {
+    let x: i64 = a;
+    x = 2;
+    return x;
+}

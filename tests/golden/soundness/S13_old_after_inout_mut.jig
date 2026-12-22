@@ -1,0 +1,14 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+struct Counter {
+    n: i64,
+}
+
+spec fn bump_bad(inout s: Counter) -> void caps(pure)
+    requires s.n >= 0 && s.n < 1000;
+    ensures s.n == old(s.n);
+;
+
+impl fn bump_bad(inout s: Counter) -> void caps(pure) {
+    s.n = s.n + 1;
+}

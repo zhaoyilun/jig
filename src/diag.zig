@@ -1,7 +1,7 @@
 const std = @import("std");
 
 pub const Span = struct {
-    file: []const u8,
+    file: []const u8 = "",
     start_line: usize = 1,
     start_col: usize = 1,
     end_line: usize = 1,

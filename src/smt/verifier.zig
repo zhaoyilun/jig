@@ -660,6 +660,7 @@ fn encodeExpr(
             return switch (u.op) {
                 .neg => try std.fmt.allocPrint(allocator, "(- {s})", .{inner}),
                 .not => try std.fmt.allocPrint(allocator, "(not {s})", .{inner}),
+                .bit_not => try std.fmt.allocPrint(allocator, "(bvnot {s})", .{inner}),
             };
         },
         .binary => |b| {

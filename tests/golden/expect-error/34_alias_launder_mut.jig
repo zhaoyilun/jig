@@ -1,0 +1,10 @@
+//@ expect-error: E_MUT_ALIAS
+impl fn swap_pair(inout a: i64, inout b: i64) -> void caps(pure) {
+    let t: i64 = a;
+    a = b;
+    b = t;
+}
+impl fn bad(inout a: i64) -> void caps(pure) {
+    var b: i64 = a;
+    swap_pair(a, b);
+}

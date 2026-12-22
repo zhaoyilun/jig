@@ -1,0 +1,8 @@
+//@ expect-error: E_MISSING_STRUCT_FIELD
+struct Pair {
+    a: i64,
+    b: i64,
+}
+impl fn bad() -> Pair caps(pure) {
+    return Pair { .a = 1 };
+}

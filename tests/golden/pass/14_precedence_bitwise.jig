@@ -1,0 +1,9 @@
+//@ expect-stdout: 13
+impl fn combo(in a: i64, in b: i64, in c: i64) -> i64 caps(pure) {
+    let x: i64 = a | b & c;
+    let y: i64 = a + b << 1;
+    return x + y;
+}
+impl fn main() -> void caps(io.stdout) {
+    println_i64(combo(2, 3, 5));
+}

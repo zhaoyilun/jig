@@ -1,0 +1,18 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+spec fn drain_leak(in r0: i64) -> i64 caps(pure)
+    requires r0 >= 0;
+    ensures result == 0;
+;
+
+impl fn drain_leak(in r0: i64) -> i64 caps(pure) {
+    var r: i64 = r0;
+    var c: i64 = 0;
+    while (r >= 8)
+        invariant c >= 0;
+    {
+        r -= 8;
+        c += 1;
+    }
+    return c;
+}

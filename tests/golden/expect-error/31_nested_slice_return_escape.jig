@@ -1,0 +1,10 @@
+//@ expect-error: E_REF_ESCAPE_RETURN
+struct Inner {
+    s: []i64,
+}
+struct Outer {
+    inner: Inner,
+}
+impl fn leak(o: Outer) -> Outer caps(pure) {
+    return o;
+}

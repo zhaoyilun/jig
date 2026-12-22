@@ -1,0 +1,12 @@
+//@ expect-error: E_USE_AFTER_SINK
+impl fn consume(sink x: i64) -> void caps(pure) {
+    let _y: i64 = x;
+}
+impl fn bad(n: i64, v: i64) -> void caps(pure) {
+    var x: i64 = v;
+    var i: i64 = 0;
+    while (i < n) {
+        consume(x);
+        i = i + 1;
+    }
+}

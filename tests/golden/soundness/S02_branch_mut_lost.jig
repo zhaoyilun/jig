@@ -1,0 +1,13 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+spec fn branch_mut(in flag: bool) -> i64 caps(pure)
+    ensures result == 1;
+;
+
+impl fn branch_mut(in flag: bool) -> i64 caps(pure) {
+    var x: i64 = 1;
+    if (flag) {
+        x = 99;
+    }
+    return x;
+}

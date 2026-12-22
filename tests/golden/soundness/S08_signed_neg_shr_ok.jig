@@ -1,0 +1,9 @@
+//@ expect-verify: pass
+spec fn neg_shr() -> i8 caps(pure)
+    ensures result == -2;
+;
+
+impl fn neg_shr() -> i8 caps(pure) {
+    let x: i8 = -4;
+    return x >> 1;
+}

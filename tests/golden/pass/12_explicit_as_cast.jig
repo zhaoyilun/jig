@@ -1,0 +1,8 @@
+//@ expect-stdout: 42
+impl fn widen(in a: i32) -> i64 caps(pure) {
+    return @as(i64, a);
+}
+impl fn main() -> void caps(io.stdout) {
+    let v: i32 = 42;
+    println_i64(widen(v));
+}

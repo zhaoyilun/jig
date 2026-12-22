@@ -1,0 +1,5 @@
+//@ expect-error: E_INT_LITERAL_OVERFLOW
+impl fn bad() -> u8 caps(pure) {
+    let x: u8 = 256;
+    return x;
+}

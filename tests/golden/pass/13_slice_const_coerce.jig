@@ -1,0 +1,10 @@
+//@ expect-stdout: 0
+impl fn read_len(in s: []const i64) -> i64 caps(pure) {
+    return @as(i64, s.len);
+}
+impl fn accept_mut(in m: []i64) -> i64 caps(pure) {
+    return read_len(m);
+}
+impl fn main() -> void caps(io.stdout) {
+    println_i64(0);
+}

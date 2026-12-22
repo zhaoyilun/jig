@@ -1,0 +1,4 @@
+//@ expect-error: E_SHIFT_OUT_OF_RANGE
+impl fn bad(in x: u64) -> u64 caps(pure) {
+    return x << 64;
+}

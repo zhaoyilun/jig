@@ -1,0 +1,5 @@
+//@ expect-error: E_TYPE_MISMATCH
+impl fn bad(in a: u64) -> i64 caps(pure) {
+    let b: i64 = a;
+    return b;
+}

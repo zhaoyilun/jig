@@ -1,0 +1,6 @@
+//@ expect-error: E_TYPE_MISMATCH
+impl fn bad() -> i64 caps(pure) {
+    var x = 1;
+    x = true;
+    return x;
+}

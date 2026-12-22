@@ -1,0 +1,17 @@
+//@ expect-verify: pass
+struct Pair {
+    a: i64,
+    b: i64,
+}
+
+spec fn max_pair(in x: i64, in y: i64) -> i64 caps(pure)
+    ensures result >= x && result >= y;
+;
+
+impl fn max_pair(in x: i64, in y: i64) -> i64 caps(pure) {
+    var p: Pair = Pair { .a = x, .b = y };
+    if (x < y) {
+        p = Pair { .a = y, .b = x };
+    }
+    return p.a;
+}

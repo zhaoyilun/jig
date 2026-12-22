@@ -1,0 +1,9 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_OVERFLOW
+spec fn signed_div(in a: i64, in b: i64) -> i64 caps(pure)
+    requires b != 0;
+;
+
+impl fn signed_div(in a: i64, in b: i64) -> i64 caps(pure) {
+    return a / b;
+}

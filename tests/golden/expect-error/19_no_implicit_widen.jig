@@ -1,0 +1,4 @@
+//@ expect-error: E_TYPE_MISMATCH
+impl fn bad(in a: i32, in b: i64) -> i64 caps(pure) {
+    return a + b;
+}

@@ -1,0 +1,8 @@
+//@ expect-verify: pass
+spec fn neg_div_trunc() -> i64 caps(pure)
+    ensures result == -2;
+;
+
+impl fn neg_div_trunc() -> i64 caps(pure) {
+    return -7 / 3;
+}

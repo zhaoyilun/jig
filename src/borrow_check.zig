@@ -1,0 +1,287 @@
+const std = @import("std");
+const ast = @import("ast.zig");
+const diag = @import("diag.zig");
+const tir = @import("tir.zig");
+const tir_lower = @import("tir_lower.zig");
+const types = @import("types.zig");
+
+/// Resolves a place through `let b = a;` / `let b = a.f;` alias laundering chains.
+fn resolvePlaceOrigin(
+    allocator: std.mem.Allocator,
+    place: tir.Place,
+    origins: []const ?tir.Place,
+) !tir.Place {
+    var cur = place;
+    var depth: usize = 0;
+    while (depth < 32) : (depth += 1) {
+        if (cur.local >= origins.len) break;
+        const orig = origins[cur.local] orelse break;
+        if (cur.projections.len == 0) {
+            cur = orig;
+        } else if (orig.projections.len == 0) {
+            cur = .{ .local = orig.local, .projections = cur.projections };
+        } else {
+            var merged = try allocator.alloc(tir.Projection, orig.projections.len + cur.projections.len);
+            @memcpy(merged[0..orig.projections.len], orig.projections);
+            @memcpy(merged[orig.projections.len..], cur.projections);
+            cur = .{ .local = orig.local, .projections = merged };
+        }
+    }
+    return cur;
+}
+
+fn operandPlace(op: tir.Operand) ?tir.Place {
+    return switch (op) {
+        .copy => |p| p,
+        .move_sink => |p| p,
+        else => null,
+    };
+}
+
+fn rvalueTypeIsSecondClass(rv: tir.Rvalue, func: *const tir.TirFn, pool: *const types.TypePool) bool {
+    return switch (rv) {
+        .use => |op| switch (op) {
+            .copy => |p| placeTypeIsSecondClass(p, func, pool),
+            .move_sink => |p| placeTypeIsSecondClass(p, func, pool),
+            else => false,
+        },
+        .aggregate_struct => |ag| pool.containsSecondClassRef(ag.ty),
+        else => false,
+    };
+}
+
+fn placeTypeIsSecondClass(place: tir.Place, func: *const tir.TirFn, pool: *const types.TypePool) bool {
+    if (place.projections.len > 0) {
+        const last = place.projections[place.projections.len - 1];
+        return switch (last) {
+            .field => |f| pool.containsSecondClassRef(f.ty),
+            .index => |ix| pool.containsSecondClassRef(ix.elem_ty),
+            .deref_inout => |dt| pool.containsSecondClassRef(dt),
+        };
+    }
+    if (place.local < func.locals.len) {
+        return pool.containsSecondClassRef(func.locals[place.local].ty);
+    }
+    return false;
+}
+
+pub fn checkFunction(
+    allocator: std.mem.Allocator,
+    func: *const tir.TirFn,
+    origins: []const ?tir.Place,
+    pool: *const types.TypePool,
+    diags: *diag.DiagList,
+) !void {
+    // Rule 1: Second-class references cannot escape via function return type.
+    if (pool.containsSecondClassRef(func.ret_ty)) {
+        try diags.add(
+            "borrow_check",
+            "E_REF_ESCAPE_RETURN",
+            func.span,
+            "second-class reference (slice or struct containing a slice) cannot escape via return value",
+            &.{},
+            "return an owned value, an error code, or a Handle(T) into a caller-owned Arena(T)",
+        );
+    }
+
+    // Rule 2 (param/local Arena check): Arena(T) element cannot contain second-class refs.
+    for (func.locals) |loc| {
+        const node = pool.get(loc.ty);
+        if (node == .arena) {
+            if (pool.containsSecondClassRef(node.arena.elem)) {
+                try diags.add(
+                    "borrow_check",
+                    "E_REF_ESCAPE_FIELD",
+                    loc.span,
+                    "Arena(T) element type cannot contain a second-class reference (slice)",
+                    &.{},
+                    "store owned values or Handle(T) indices instead of slices inside Arena elements",
+                );
+            }
+        }
+    }
+
+    // Rule 2 (field write check) & Rule 3 (call borrow conflict check).
+    for (func.blocks) |bb| {
+        for (bb.stmts) |st| {
+            if (st == .assign) {
+                const a = st.assign;
+                if (a.dst.projections.len > 0 and a.dst.local < func.locals.len) {
+                    const base_loc = func.locals[a.dst.local];
+                    const is_inout_base = (base_loc.pass_mode == .inout);
+                    if (is_inout_base and rvalueTypeIsSecondClass(a.src, func, pool)) {
+                        try diags.add(
+                            "borrow_check",
+                            "E_REF_ESCAPE_FIELD",
+                            a.span,
+                            "cannot store a second-class reference into a field of an `inout` parameter",
+                            &.{},
+                            "copy data into caller-owned storage or pass a Handle(T) instead",
+                        );
+                    }
+                }
+            }
+        }
+
+        if (bb.terminator == .call) {
+            const c = bb.terminator.call;
+            if (c.args.len >= 2) {
+                var arg_places = try allocator.alloc(?tir.Place, c.args.len);
+                var param_modes = try allocator.alloc(ast.PassMode, c.args.len);
+                var param_types = try allocator.alloc(types.TypeId, c.args.len);
+
+                for (c.args, 0..) |arg, i| {
+                    if (operandPlace(arg)) |p| {
+                        arg_places[i] = try resolvePlaceOrigin(allocator, p, origins);
+                    } else {
+                        arg_places[i] = null;
+                    }
+                    param_modes[i] = if (i < c.param_modes.len) c.param_modes[i] else .value;
+                    param_types[i] = if (operandPlace(arg)) |p| blk: {
+                        if (p.projections.len > 0) {
+                            const last = p.projections[p.projections.len - 1];
+                            break :blk switch (last) {
+                                .field => |f| f.ty,
+                                .index => |ix| ix.elem_ty,
+                                .deref_inout => |dt| dt,
+                            };
+                        }
+                        break :blk if (p.local < func.locals.len) func.locals[p.local].ty else types.i64_ty;
+                    } else types.i64_ty;
+                }
+
+                if (tir.findCallBorrowConflict(param_modes, param_types, arg_places, pool)) |conflict| {
+                    const p_a = arg_places[conflict.arg_a].?;
+                    const name_a = if (p_a.local < func.locals.len) func.locals[p_a.local].name else "<arg>";
+                    const chain = [_]diag.ConflictNode{
+                        .{ .decl_id = name_a, .reason = "first_borrow", .span = c.span },
+                        .{ .decl_id = name_a, .reason = "conflicting_borrow", .span = c.span },
+                    };
+                    const msg = switch (conflict.overlap) {
+                        .may_overlap_index => "call passes potentially overlapping dynamic array/slice elements with an exclusive borrow",
+                        else => "call passes overlapping or aliased arguments where at least one is `inout` or `sink`",
+                    };
+                    try diags.add(
+                        "borrow_check",
+                        "E_MUT_ALIAS",
+                        c.span,
+                        msg,
+                        &chain,
+                        "pass disjoint struct fields (e.g. ctx.rx, ctx.tx) or separate local variables",
+                    );
+                }
+            }
+        }
+    }
+
+    // Rule 4: Linear `sink` ownership check across CFG.
+    if (try tir.checkSinkLinearity(allocator, func)) |viol| {
+        const name = if (viol.local < func.locals.len) func.locals[viol.local].name else "<local>";
+        const msg = try std.fmt.allocPrint(allocator, "use of '{s}' after ownership was moved via `sink`", .{name});
+        try diags.add(
+            "borrow_check",
+            "E_USE_AFTER_SINK",
+            viol.span,
+            msg,
+            &.{},
+            "re-initialize the variable before using it again, or pass it with `in`/`inout` instead of `sink`",
+        );
+    }
+}
+
+pub fn checkModule(
+    allocator: std.mem.Allocator,
+    lowered: *const tir_lower.LoweredModule,
+    pool: *const types.TypePool,
+    diags: *diag.DiagList,
+) !void {
+    for (lowered.tir_mod.functions) |*func| {
+        const empty_origins: []const ?tir.Place = &.{};
+        const origins = lowered.fn_alias_origins.get(func.name) orelse empty_origins;
+        try checkFunction(allocator, func, origins, pool, diags);
+    }
+}
+
+test "borrow_check allows disjoint field inout and catches alias laundering, escapes, and sink reuse" {
+    const parser = @import("parser.zig");
+    const sema = @import("sema.zig");
+
+    const runCase = struct {
+        fn check(src: []const u8) !?[]const u8 {
+            var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer arena.deinit();
+            const alloc = arena.allocator();
+            var diags = diag.DiagList.init(alloc);
+            var p = try parser.Parser.init(alloc, "bc_test.jig", src, &diags);
+            const mod = try p.parseModule();
+            var sem = sema.Sema.init(alloc, &mod, &diags, .{});
+            try sem.analyze();
+            const typed = sem.asTypedModule();
+            const lm = try tir_lower.lowerModule(alloc, &typed);
+            try checkModule(alloc, &lm, typed.pool, &diags);
+            if (diags.items.items.len > 0) {
+                return try std.testing.allocator.dupe(u8, diags.items.items[0].error_code);
+            }
+            return null;
+        }
+    }.check;
+
+    // 1. Disjoint struct fields passed as inout are ALLOWED.
+    const ok_disjoint =
+        \\struct Ctx { rx: i64, tx: i64 }
+        \\impl fn swap_pair(inout a: i64, inout b: i64) -> void caps(pure) {
+        \\    let t: i64 = a;
+        \\    a = b;
+        \\    b = t;
+        \\}
+        \\impl fn use_disjoint(inout ctx: Ctx) -> void caps(pure) {
+        \\    swap_pair(ctx.rx, ctx.tx);
+        \\}
+    ;
+    try std.testing.expect((try runCase(ok_disjoint)) == null);
+
+    // 2. Alias laundering `let b = a; swap_pair(a, b);` -> E_MUT_ALIAS.
+    const bad_alias =
+        \\impl fn swap_pair(inout a: i64, inout b: i64) -> void caps(pure) {
+        \\    let t: i64 = a;
+        \\    a = b;
+        \\    b = t;
+        \\}
+        \\impl fn bad_launder(inout a: i64) -> void caps(pure) {
+        \\    var b: i64 = a;
+        \\    swap_pair(a, b);
+        \\}
+    ;
+    const c_alias = (try runCase(bad_alias)).?;
+    defer std.testing.allocator.free(c_alias);
+    try std.testing.expectEqualStrings("E_MUT_ALIAS", c_alias);
+
+    // 3. Branch sink double-use -> E_USE_AFTER_SINK.
+    const bad_sink =
+        \\impl fn consume(sink x: i64) -> void caps(pure) {
+        \\    let _y: i64 = x;
+        \\}
+        \\impl fn bad_branch(cond: bool, v: i64) -> void caps(pure) {
+        \\    var x: i64 = v;
+        \\    if (cond) {
+        \\        consume(x);
+        \\    }
+        \\    consume(x);
+        \\}
+    ;
+    const c_sink = (try runCase(bad_sink)).?;
+    defer std.testing.allocator.free(c_sink);
+    try std.testing.expectEqualStrings("E_USE_AFTER_SINK", c_sink);
+
+    // 4. Nested-struct slice return escape -> E_REF_ESCAPE_RETURN.
+    const bad_ret =
+        \\struct Inner { s: []i64 }
+        \\struct Outer { inner: Inner }
+        \\impl fn leak(o: Outer) -> Outer caps(pure) {
+        \\    return o;
+        \\}
+    ;
+    const c_ret = (try runCase(bad_ret)).?;
+    defer std.testing.allocator.free(c_ret);
+    try std.testing.expectEqualStrings("E_REF_ESCAPE_RETURN", c_ret);
+}

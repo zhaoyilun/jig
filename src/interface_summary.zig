@@ -3,10 +3,21 @@ const ast = @import("ast.zig");
 const diag = @import("diag.zig");
 const spec_lock = @import("spec_lock.zig");
 
+pub const ParamSummary = struct {
+    mode: ast.PassMode,
+    name: []const u8,
+    type_canonical: []const u8,
+};
+
 pub const SpecSummary = struct {
     decl_id: []const u8,
+    params: []const ParamSummary = &.{},
+    ret_type_canonical: []const u8 = "",
     caps: []const []const u8,
     spec_hash: []const u8,
+    contracts: []const ast.ContractClause = &.{},
+    generic_param: ?ast.GenericParam = null,
+    doc_comment: ?[]const u8 = null,
 };
 
 pub const ModuleInterfaceSummary = struct {
@@ -43,6 +54,19 @@ pub const ModuleInterfaceSummary = struct {
             if (i > 0) try writer.writeByte(',');
             try writer.writeAll("{\"decl_id\":");
             try diag.writeJsonString(writer, sp.decl_id);
+            try writer.writeAll(",\"params\":[");
+            for (sp.params, 0..) |pm, pi| {
+                if (pi > 0) try writer.writeByte(',');
+                try writer.writeAll("{\"mode\":");
+                try diag.writeJsonString(writer, pm.mode.asStr());
+                try writer.writeAll(",\"name\":");
+                try diag.writeJsonString(writer, pm.name);
+                try writer.writeAll(",\"type\":");
+                try diag.writeJsonString(writer, pm.type_canonical);
+                try writer.writeByte('}');
+            }
+            try writer.writeAll("],\"ret_type\":");
+            try diag.writeJsonString(writer, sp.ret_type_canonical);
             try writer.writeAll(",\"caps\":[");
             for (sp.caps, 0..) |c, ci| {
                 if (ci > 0) try writer.writeByte(',');
@@ -74,10 +98,27 @@ pub fn buildSummary(allocator: std.mem.Allocator, module: *const ast.Module) !Mo
         switch (d) {
             .spec_fn => |sf| {
                 const h = try spec_lock.hashSpecFn(allocator, &sf);
+                var param_sums = std.ArrayList(ParamSummary).init(allocator);
+                for (sf.params) |pm| {
+                    var pbuf = std.ArrayList(u8).init(allocator);
+                    try pm.type_expr.formatCanonical(&pbuf);
+                    try param_sums.append(.{
+                        .mode = pm.mode,
+                        .name = pm.name,
+                        .type_canonical = try pbuf.toOwnedSlice(),
+                    });
+                }
+                var rbuf = std.ArrayList(u8).init(allocator);
+                try sf.ret_type.formatCanonical(&rbuf);
                 try specs.append(.{
                     .decl_id = sf.name,
+                    .params = try param_sums.toOwnedSlice(),
+                    .ret_type_canonical = try rbuf.toOwnedSlice(),
                     .caps = sf.caps,
                     .spec_hash = h,
+                    .contracts = sf.contracts,
+                    .generic_param = sf.generic_param,
+                    .doc_comment = sf.doc_comment,
                 });
                 try canon.appendSlice("spec:");
                 try canon.appendSlice(sf.name);

@@ -1,6 +1,7 @@
 const std = @import("std");
 const ast = @import("../ast.zig");
 const diag = @import("../diag.zig");
+const model_parser = @import("model_parser.zig");
 
 pub const StructFieldSort = struct {
     name: []const u8,
@@ -109,6 +110,12 @@ pub const VcExpr = union(enum) {
         ty: VcType,
         span: diag.Span,
     },
+    bv_cast: struct {
+        operand: *const VcExpr,
+        from_ty: VcType,
+        to_ty: VcType,
+        span: diag.Span,
+    },
     call: struct {
         callee: []const u8,
         args: []const *const VcExpr,
@@ -150,6 +157,12 @@ pub const VcStmt = union(enum) {
         value: *const VcExpr,
         span: diag.Span,
     },
+    field_assign: struct {
+        object: []const u8,
+        field_name: []const u8,
+        value: *const VcExpr,
+        span: diag.Span,
+    },
     if_stmt: struct {
         cond: *const VcExpr,
         then_body: []const VcStmt,
@@ -174,6 +187,7 @@ pub const VcFn = struct {
     contract: VcContract,
     body: []const VcStmt,
     use_bitvec: bool = false,
+    entry_assumptions: []const []const u8 = &.{},
 };
 
 pub const SymField = struct {
@@ -191,6 +205,14 @@ pub const SymVal = union(enum) {
     struct_val: struct {
         ty: VcType,
         fields: []const SymField,
+    },
+    optional: struct {
+        is_some_smt: []const u8,
+        val: *SymVal,
+    },
+    err_union: struct {
+        err_tag_smt: []const u8,
+        payload: *SymVal,
     },
 };
 
@@ -228,13 +250,26 @@ pub const ProofObligation = struct {
     smt2_query: []const u8,
 };
 
+pub const RefutedItem = struct {
+    error_code: []const u8,
+    clause_text: []const u8,
+    span: diag.Span,
+    counterexample_raw: []const u8,
+    counterexample_json: []const u8,
+};
+
 pub const VcRunResult = struct {
     obligations: usize = 0,
     proved: usize = 0,
     refuted: usize = 0,
     unknown: usize = 0,
+    proven_bounds: usize = 0,
     first_failed_code: ?[]const u8 = null,
+    first_failed_clause: ?[]const u8 = null,
+    first_failed_span: diag.Span = .{},
     first_counterexample: ?[]const u8 = null,
+    first_counterexample_json: ?[]const u8 = null,
+    refuted_items: []const RefutedItem = &.{},
 };
 
 const EnvMap = std.StringHashMap(SymVal);
@@ -340,6 +375,34 @@ pub fn mergeSymValIte(
             },
             else => then_v,
         },
+        .optional => |to| switch (else_v) {
+            .optional => |eo| blk: {
+                const mv = try allocator.create(SymVal);
+                mv.* = try mergeSymValIte(allocator, cond_smt, to.val.*, eo.val.*);
+                break :blk .{ .optional = .{
+                    .is_some_smt = if (std.mem.eql(u8, to.is_some_smt, eo.is_some_smt))
+                        to.is_some_smt
+                    else
+                        try std.fmt.allocPrint(allocator, "(ite {s} {s} {s})", .{ cond_smt, to.is_some_smt, eo.is_some_smt }),
+                    .val = mv,
+                } };
+            },
+            else => then_v,
+        },
+        .err_union => |te| switch (else_v) {
+            .err_union => |ee| blk: {
+                const mp = try allocator.create(SymVal);
+                mp.* = try mergeSymValIte(allocator, cond_smt, te.payload.*, ee.payload.*);
+                break :blk .{ .err_union = .{
+                    .err_tag_smt = if (std.mem.eql(u8, te.err_tag_smt, ee.err_tag_smt))
+                        te.err_tag_smt
+                    else
+                        try std.fmt.allocPrint(allocator, "(ite {s} {s} {s})", .{ cond_smt, te.err_tag_smt, ee.err_tag_smt }),
+                    .payload = mp,
+                } };
+            },
+            else => then_v,
+        },
     };
 }
 
@@ -351,6 +414,7 @@ fn collectAssignedVars(
     for (stmts) |st| {
         switch (st) {
             .assign => |a| try out_set.put(a.name, {}),
+            .field_assign => |fa| try out_set.put(fa.object, {}),
             .if_stmt => |ifs| {
                 try collectAssignedVars(allocator, ifs.then_body, out_set);
                 try collectAssignedVars(allocator, ifs.else_body, out_set);
@@ -456,8 +520,17 @@ pub const VcGenerator = struct {
     ) anyerror!void {
         var buf = std.ArrayList(u8).init(self.allocator);
         const w = buf.writer();
-        const logic = if (self.func.use_bitvec) "QF_BV" else "ALL";
+        const logic = if (self.func.use_bitvec) "ALL" else "ALL";
         try w.print("(set-option :timeout {d})\n(set-logic {s})\n", .{ self.timeout_ms, logic });
+        try w.writeAll(
+            \\(define-fun jig_div_trunc ((a Int) (b Int)) Int
+            \\  (ite (>= a 0)
+            \\    (ite (>= b 0) (div a b) (- (div a (- b))))
+            \\    (ite (>= b 0) (- (div (- a) b)) (div (- a) (- b)))))
+            \\(define-fun jig_rem_trunc ((a Int) (b Int)) Int
+            \\  (- a (* b (jig_div_trunc a b))))
+            \\
+        );
         for (self.decls.items) |d| {
             try w.print("{s}\n", .{d});
         }
@@ -565,12 +638,45 @@ pub const VcGenerator = struct {
                         .bitvec_sort => .{ .scalar = try std.fmt.allocPrint(self.allocator, "(bvneg {s})", .{op_v}) },
                         else => .{ .scalar = try std.fmt.allocPrint(self.allocator, "(- {s})", .{op_v}) },
                     },
+                    .bit_not => .{ .scalar = try std.fmt.allocPrint(self.allocator, "(bvnot {s})", .{op_v}) },
                 };
             },
             .binary => |b| {
                 const lv = (try self.evalExpr(b.left, env, old_env, result_val, pc_smt, emit_obs)).scalar;
                 const rv = (try self.evalExpr(b.right, env, old_env, result_val, pc_smt, emit_obs)).scalar;
                 return .{ .scalar = try self.evalBinary(b.op, lv, rv, b.ty, b.left, b.span, pc_smt, emit_obs) };
+            },
+            .bv_cast => |bc| {
+                const op_v = (try self.evalExpr(bc.operand, env, old_env, result_val, pc_smt, emit_obs)).scalar;
+                return switch (bc.from_ty.sort) {
+                    .bitvec_sort => |fbv| switch (bc.to_ty.sort) {
+                        .bitvec_sort => |tbv| blk: {
+                            if (tbv.bits > fbv.bits) {
+                                const ext_op = if (fbv.is_signed) "sign_extend" else "zero_extend";
+                                break :blk .{ .scalar = try std.fmt.allocPrint(self.allocator, "((_ {s} {d}) {s})", .{ ext_op, tbv.bits - fbv.bits, op_v }) };
+                            } else if (tbv.bits < fbv.bits) {
+                                break :blk .{ .scalar = try std.fmt.allocPrint(self.allocator, "((_ extract {d} 0) {s})", .{ tbv.bits - 1, op_v }) };
+                            } else {
+                                break :blk .{ .scalar = op_v };
+                            }
+                        },
+                        .int_sort => blk: {
+                            const raw = try std.fmt.allocPrint(self.allocator, "(bv2int {s})", .{op_v});
+                            if (fbv.is_signed and fbv.bits > 0 and fbv.bits <= 64) {
+                                const sign_bit = @as(i128, 1) << @intCast(fbv.bits - 1);
+                                const full = @as(i128, 1) << @intCast(fbv.bits);
+                                break :blk .{ .scalar = try std.fmt.allocPrint(self.allocator, "(ite (>= {s} {d}) (- {s} {d}) {s})", .{ raw, sign_bit, raw, full, raw }) };
+                            }
+                            break :blk .{ .scalar = raw };
+                        },
+                        else => .{ .scalar = op_v },
+                    },
+                    .int_sort => switch (bc.to_ty.sort) {
+                        .bitvec_sort => |tbv| .{ .scalar = try std.fmt.allocPrint(self.allocator, "((_ int2bv {d}) {s})", .{ tbv.bits, op_v }) },
+                        else => .{ .scalar = op_v },
+                    },
+                    else => .{ .scalar = op_v },
+                };
             },
             .call => |c| {
                 var evaluated_args = try self.allocator.alloc(SymVal, c.args.len);
@@ -729,7 +835,7 @@ pub const VcGenerator = struct {
                         }
                     }
                 }
-                const sym = if (op == .div) "div" else "mod";
+                const sym = if (op == .div) "jig_div_trunc" else "jig_rem_trunc";
                 break :blk try std.fmt.allocPrint(self.allocator, "({s} {s} {s})", .{ sym, lv, rv });
             },
             .bit_and, .bit_or, .bit_xor, .shl, .shr => unreachable,
@@ -754,6 +860,33 @@ pub const VcGenerator = struct {
                 .assign => |a| {
                     const val = try self.evalExpr(a.value, env, old_env, null, cur_pc, true);
                     try env.put(a.name, val);
+                },
+                .field_assign => |fa| {
+                    const val = try self.evalExpr(fa.value, env, old_env, null, cur_pc, true);
+                    if (env.get(fa.object)) |cur_obj| {
+                        switch (cur_obj) {
+                            .struct_val => |sv| {
+                                var new_fields = try self.allocator.alloc(SymField, sv.fields.len);
+                                var updated = false;
+                                for (sv.fields, 0..) |sf, idx| {
+                                    if (std.mem.eql(u8, sf.name, fa.field_name)) {
+                                        new_fields[idx] = .{ .name = sf.name, .val = val };
+                                        updated = true;
+                                    } else {
+                                        new_fields[idx] = sf;
+                                    }
+                                }
+                                if (!updated) {
+                                    var ext = try self.allocator.alloc(SymField, sv.fields.len + 1);
+                                    @memcpy(ext[0..sv.fields.len], sv.fields);
+                                    ext[sv.fields.len] = .{ .name = fa.field_name, .val = val };
+                                    new_fields = ext;
+                                }
+                                try env.put(fa.object, .{ .struct_val = .{ .ty = sv.ty, .fields = new_fields } });
+                            },
+                            else => {},
+                        }
+                    }
                 },
                 .assert_stmt => |ac| {
                     const goal = (try self.evalExpr(ac.expr, env, old_env, null, cur_pc, false)).scalar;
@@ -878,6 +1011,10 @@ pub const VcGenerator = struct {
             try self.var_types.put(p.name, p.ty);
         }
 
+        for (self.func.entry_assumptions) |ea| {
+            try self.assumptions.append(ea);
+        }
+
         for (self.func.contract.requires) |req| {
             const req_smt = (try self.evalExpr(req.expr, &old_env, &old_env, null, "true", false)).scalar;
             try self.assumptions.append(req_smt);
@@ -927,6 +1064,7 @@ pub fn verifyFnWithZ3(
     const obligations = try gen.generateVCs();
 
     var res = VcRunResult{ .obligations = obligations.len };
+    var refuted_list = std.ArrayList(RefutedItem).init(allocator);
     for (obligations) |ob| {
         const z3_out = runZ3Query(allocator, ob.smt2_query) catch {
             res.unknown += 1;
@@ -937,17 +1075,45 @@ pub fn verifyFnWithZ3(
         const status = std.mem.trim(u8, z3_out[0..nl], " \r\t");
         if (std.mem.eql(u8, status, "unsat")) {
             res.proved += 1;
+            if (ob.kind == .bounds_check) res.proven_bounds += 1;
         } else if (std.mem.eql(u8, status, "sat")) {
             res.refuted += 1;
+            const model_slice = if (nl < z3_out.len) z3_out[nl + 1 ..] else "";
+            var bv_hints = std.StringHashMap(model_parser.BitVecKind).init(allocator);
+            for (func.contract.params) |pm| {
+                switch (pm.ty.sort) {
+                    .bitvec_sort => |bv| try bv_hints.put(pm.name, .{ .bits = bv.bits, .is_signed = bv.is_signed }),
+                    else => {},
+                }
+            }
+            const model_json = model_parser.parseModelToJson(allocator, model_slice, &bv_hints) catch "{}";
+            var jbuf = std.ArrayList(u8).init(allocator);
+            try jbuf.appendSlice("{\"solver\":\"z3\",\"status\":\"sat\",\"violated_clause\":");
+            try diag.writeJsonString(jbuf.writer(), ob.clause_text);
+            try jbuf.appendSlice(",\"model\":");
+            try jbuf.appendSlice(model_json);
+            try jbuf.append('}');
+            const ce_json = try jbuf.toOwnedSlice();
+            try refuted_list.append(.{
+                .error_code = ob.error_code,
+                .clause_text = ob.clause_text,
+                .span = ob.span,
+                .counterexample_raw = z3_out,
+                .counterexample_json = ce_json,
+            });
             if (res.first_failed_code == null) {
                 res.first_failed_code = ob.error_code;
+                res.first_failed_clause = ob.clause_text;
+                res.first_failed_span = ob.span;
                 res.first_counterexample = z3_out;
+                res.first_counterexample_json = ce_json;
             }
         } else {
             res.unknown += 1;
             if (res.first_failed_code == null) res.first_failed_code = "E_SMT_TIMEOUT";
         }
     }
+    res.refuted_items = try refuted_list.toOwnedSlice();
     return res;
 }
 

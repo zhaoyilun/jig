@@ -1,0 +1,9 @@
+//@ expect-error: E_MUT_ALIAS
+impl fn swap_pair(inout a: i64, inout b: i64) -> void caps(pure) {
+    let t: i64 = a;
+    a = b;
+    b = t;
+}
+impl fn bad(inout arr: []i64, i: i64, j: i64) -> void caps(pure) {
+    swap_pair(arr[i], arr[j]);
+}

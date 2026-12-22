@@ -1,0 +1,15 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_INVARIANT_FAILED
+spec fn false_base(in n: i64) -> i64 caps(pure)
+    requires n >= 0;
+;
+
+impl fn false_base(in n: i64) -> i64 caps(pure) {
+    var i: i64 = -1;
+    while (i < n)
+        invariant i >= 0;
+    {
+        i += 1;
+    }
+    return i;
+}

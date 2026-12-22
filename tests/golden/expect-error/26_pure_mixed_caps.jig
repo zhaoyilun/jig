@@ -1,0 +1,4 @@
+//@ expect-error: E_PURE_MIXED_CAPS
+impl fn bad() -> void caps(pure, io.stdout) {
+    println_i64(1);
+}

@@ -133,6 +133,7 @@ pub const BinOp = enum {
 pub const UnOp = enum {
     neg,
     not,
+    bit_not,
 };
 
 pub const FieldInit = struct {
@@ -142,8 +143,10 @@ pub const FieldInit = struct {
 
 pub const Expr = union(enum) {
     int_lit: struct { raw: []const u8, value: i128, span: diag.Span },
+    float_lit: struct { raw: []const u8, value: f64, span: diag.Span },
     string_lit: struct { raw: []const u8, span: diag.Span },
     bool_lit: struct { value: bool, span: diag.Span },
+    null_lit: struct { span: diag.Span },
     ident: struct { name: []const u8, span: diag.Span },
     result_ref: struct { span: diag.Span },
     old_expr: struct { inner: *Expr, span: diag.Span },
@@ -155,13 +158,16 @@ pub const Expr = union(enum) {
     call: struct { callee: []const u8, type_arg: ?[]const u8 = null, args: []const *Expr, span: diag.Span },
     field: struct { object: *Expr, name: []const u8, span: diag.Span },
     index: struct { object: *Expr, idx: *Expr, span: diag.Span },
+    slice_expr: struct { object: *Expr, start: *Expr, end: *Expr, span: diag.Span },
     struct_init: struct { type_name: []const u8, fields: []const FieldInit, span: diag.Span },
 
     pub fn span(self: *const Expr) diag.Span {
         return switch (self.*) {
             .int_lit => |v| v.span,
+            .float_lit => |v| v.span,
             .string_lit => |v| v.span,
             .bool_lit => |v| v.span,
+            .null_lit => |v| v.span,
             .ident => |v| v.span,
             .result_ref => |v| v.span,
             .old_expr => |v| v.span,
@@ -173,6 +179,7 @@ pub const Expr = union(enum) {
             .call => |v| v.span,
             .field => |v| v.span,
             .index => |v| v.span,
+            .slice_expr => |v| v.span,
             .struct_init => |v| v.span,
         };
     }
@@ -216,6 +223,8 @@ pub const FnDecl = struct {
     contracts: []const ContractClause,
     body: []const *Stmt,
     span: diag.Span,
+    decl_span: diag.Span = .{},
+    doc_comment: ?[]const u8 = null,
 };
 
 pub const StructDecl = struct {
@@ -224,6 +233,8 @@ pub const StructDecl = struct {
     generic_param: ?GenericParam = null,
     fields: []const StructField,
     span: diag.Span,
+    decl_span: diag.Span = .{},
+    doc_comment: ?[]const u8 = null,
 };
 
 pub const ConstDecl = struct {
@@ -270,6 +281,8 @@ pub const InterfaceDecl = struct {
     name: []const u8,
     methods: []const InterfaceMethod,
     span: diag.Span,
+    decl_span: diag.Span = .{},
+    doc_comment: ?[]const u8 = null,
 };
 
 pub const Module = struct {

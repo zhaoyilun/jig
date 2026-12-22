@@ -1,0 +1,18 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_PRECONDITION_UNPROVEN
+spec fn double_bounded(in v: i64) -> i64 caps(pure)
+    requires v >= 0 && v <= 100;
+    ensures result == v + v;
+;
+
+impl fn double_bounded(in v: i64) -> i64 caps(pure) {
+    return v + v;
+}
+
+spec fn bad_caller(in x: i64) -> i64 caps(pure)
+    requires x >= 0 && x <= 200;
+;
+
+impl fn bad_caller(in x: i64) -> i64 caps(pure) {
+    return double_bounded(x);
+}

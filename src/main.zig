@@ -5,10 +5,12 @@ const sema = @import("sema.zig");
 const spec_lock = @import("spec_lock.zig");
 const jir = @import("jir.zig");
 const codegen = @import("codegen.zig");
-const smt = @import("smt/verifier.zig");
+const smt = @import("smt/tir_bridge.zig");
 const agent_server = @import("agent/server.zig");
 const loader = @import("loader.zig");
 const iface_sum = @import("interface_summary.zig");
+const tir_lower = @import("tir_lower.zig");
+const borrow_check = @import("borrow_check.zig");
 
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -105,6 +107,11 @@ pub fn main() !void {
     });
     if (!p.had_error) {
         try sem.analyze();
+        if (!diags.hasErrors()) {
+            const typed = sem.asTypedModule();
+            const lowered = try tir_lower.lowerModule(allocator, &typed);
+            try borrow_check.checkModule(allocator, &lowered, typed.pool, &diags);
+        }
     }
 
     if (std.mem.eql(u8, command, "lock-specs")) {
@@ -140,8 +147,7 @@ pub fn main() !void {
     }
 
     if (std.mem.eql(u8, command, "verify")) {
-        const jm = try jir.lowerFromAst(allocator, &module);
-        const vs = try smt.verifyModule(allocator, &jm, source, &diags, smt_timeout_ms);
+        const vs = try smt.verifyModule(allocator, &module, &imported_summaries, &diags, smt_timeout_ms);
         try emitDiagsWithStats(&diags, format_json, command, sem.decls_analyzed, timer, vs);
         if (diags.hasErrors()) std.process.exit(1);
         return;
@@ -260,6 +266,12 @@ test "lexer tokenizes spec fn" {
 test "v1 core skeletons" {
     _ = @import("types.zig");
     _ = @import("tir.zig");
+    _ = @import("lexer.zig");
+    _ = @import("parser.zig");
+    _ = @import("tir_lower.zig");
+    _ = @import("borrow_check.zig");
     _ = @import("smt/vcgen.zig");
+    _ = @import("smt/model_parser.zig");
+    _ = @import("smt/tir_bridge.zig");
 }
 

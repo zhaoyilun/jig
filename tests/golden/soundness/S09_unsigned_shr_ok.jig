@@ -1,0 +1,9 @@
+//@ expect-verify: pass
+spec fn unsigned_shr() -> u8 caps(pure)
+    ensures result == 126;
+;
+
+impl fn unsigned_shr() -> u8 caps(pure) {
+    let x: u8 = 252;
+    return x >> 1;
+}

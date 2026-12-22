@@ -2,29 +2,58 @@ const std = @import("std");
 const ast = @import("ast.zig");
 const diag = @import("diag.zig");
 const iface_sum = @import("interface_summary.zig");
+const types = @import("types.zig");
 
 pub const Options = struct {
     forbid_unsafe: bool = false,
     imported_summaries: ?*const std.StringHashMap(iface_sum.ModuleInterfaceSummary) = null,
 };
 
+pub const ExprTypeMap = std.AutoHashMap(*const ast.Expr, types.TypeId);
+pub const StmtLocalMap = std.AutoHashMap(*const ast.Stmt, types.TypeId);
+
+pub const CallTargetInfo = struct {
+    module_alias: ?[]const u8 = null,
+    decl_name: []const u8,
+    sig_id: types.TypeId,
+    type_args: []const types.TypeId = &.{},
+    is_builtin: bool = false,
+};
+
+pub const CallTargetMap = std.AutoHashMap(*const ast.Expr, CallTargetInfo);
+
+pub const TypedModule = struct {
+    module: *const ast.Module,
+    pool: *types.TypePool,
+    expr_types: ExprTypeMap,
+    local_types: StmtLocalMap,
+    call_targets: CallTargetMap,
+    fn_sigs: std.StringHashMap(types.TypeId),
+    struct_ids: std.StringHashMap(types.TypeId),
+    enum_ids: std.StringHashMap(types.TypeId),
+    iface_ids: std.StringHashMap(types.TypeId),
+    error_set_ids: std.StringHashMap(types.TypeId),
+};
+
 pub const BuiltinSig = struct {
     name: []const u8,
-    req_cap: ?[]const u8,
+    req_cap: ?types.CapBit,
     req_unsafe: bool,
+    param_ty: ?types.TypeId,
+    ret_ty: types.TypeId,
 };
 
 const builtins = [_]BuiltinSig{
-    .{ .name = "println_i64", .req_cap = "io.stdout", .req_unsafe = false },
-    .{ .name = "print_i64", .req_cap = "io.stdout", .req_unsafe = false },
-    .{ .name = "println_str", .req_cap = "io.stdout", .req_unsafe = false },
-    .{ .name = "print_str", .req_cap = "io.stdout", .req_unsafe = false },
-    .{ .name = "alloc_bytes", .req_cap = "alloc", .req_unsafe = false },
-    .{ .name = "fs_write", .req_cap = "io.fs", .req_unsafe = false },
-    .{ .name = "net_send", .req_cap = "io.net", .req_unsafe = false },
-    .{ .name = "raw_ptr_read", .req_cap = null, .req_unsafe = true },
-    .{ .name = "raw_ptr_write", .req_cap = null, .req_unsafe = true },
-    .{ .name = "arena_node_demo", .req_cap = "alloc", .req_unsafe = false },
+    .{ .name = "println_i64", .req_cap = .io_stdout, .req_unsafe = false, .param_ty = types.i64_ty, .ret_ty = types.void_ty },
+    .{ .name = "print_i64", .req_cap = .io_stdout, .req_unsafe = false, .param_ty = types.i64_ty, .ret_ty = types.void_ty },
+    .{ .name = "println_str", .req_cap = .io_stdout, .req_unsafe = false, .param_ty = types.str_ty, .ret_ty = types.void_ty },
+    .{ .name = "print_str", .req_cap = .io_stdout, .req_unsafe = false, .param_ty = types.str_ty, .ret_ty = types.void_ty },
+    .{ .name = "alloc_bytes", .req_cap = .alloc, .req_unsafe = false, .param_ty = types.usize_ty, .ret_ty = types.void_ty },
+    .{ .name = "fs_write", .req_cap = .io_fs, .req_unsafe = false, .param_ty = types.str_ty, .ret_ty = types.void_ty },
+    .{ .name = "net_send", .req_cap = .io_net, .req_unsafe = false, .param_ty = types.str_ty, .ret_ty = types.void_ty },
+    .{ .name = "raw_ptr_read", .req_cap = null, .req_unsafe = true, .param_ty = types.usize_ty, .ret_ty = types.i64_ty },
+    .{ .name = "raw_ptr_write", .req_cap = null, .req_unsafe = true, .param_ty = types.usize_ty, .ret_ty = types.void_ty },
+    .{ .name = "arena_node_demo", .req_cap = .alloc, .req_unsafe = false, .param_ty = null, .ret_ty = types.i64_ty },
 };
 
 fn findBuiltin(name: []const u8) ?BuiltinSig {
@@ -34,29 +63,46 @@ fn findBuiltin(name: []const u8) ?BuiltinSig {
     return null;
 }
 
-fn hasCap(caps: []const []const u8, target: []const u8) bool {
-    for (caps) |c| {
-        if (std.mem.eql(u8, c, target)) return true;
-    }
-    return false;
-}
+const ResolvedCap = struct {
+    caps: types.CapSet,
+    ok: bool,
+};
 
-fn isPureOnly(caps: []const []const u8) bool {
-    return caps.len == 1 and std.mem.eql(u8, caps[0], "pure");
-}
+const LocalBinding = struct {
+    name: []const u8,
+    ty: types.TypeId,
+    is_mutable: bool,
+    pass_mode: ast.PassMode,
+    is_second_class: bool,
+    span: diag.Span,
+};
 
 pub const Sema = struct {
     allocator: std.mem.Allocator,
     module: *const ast.Module,
     diags: *diag.DiagList,
     opts: Options,
+    pool: types.TypePool,
+    expr_types: ExprTypeMap,
+    local_types: StmtLocalMap,
+    call_targets: CallTargetMap,
     spec_map: std.StringHashMap(ast.FnDecl),
     impl_map: std.StringHashMap(ast.FnDecl),
     struct_map: std.StringHashMap(ast.StructDecl),
     const_map: std.StringHashMap(ast.ConstDecl),
+    const_types: std.StringHashMap(types.TypeId),
     iface_map: std.StringHashMap(ast.InterfaceDecl),
+    fn_sigs: std.StringHashMap(types.TypeId),
+    spec_sigs: std.StringHashMap(types.TypeId),
+    impl_sigs: std.StringHashMap(types.TypeId),
+    struct_ids: std.StringHashMap(types.TypeId),
+    enum_ids: std.StringHashMap(types.TypeId),
+    iface_ids: std.StringHashMap(types.TypeId),
+    error_set_ids: std.StringHashMap(types.TypeId),
+    iface_method_sigs: std.StringHashMap(std.StringHashMap(types.TypeId)),
     decls_analyzed: usize = 0,
     generic_defs_checked: usize = 0,
+    mod_id: []const u8,
 
     pub fn init(allocator: std.mem.Allocator, module: *const ast.Module, diags: *diag.DiagList, opts: Options) Sema {
         return .{
@@ -64,56 +110,425 @@ pub const Sema = struct {
             .module = module,
             .diags = diags,
             .opts = opts,
+            .pool = types.TypePool.init(allocator) catch @panic("TypePool init OOM"),
+            .expr_types = ExprTypeMap.init(allocator),
+            .local_types = StmtLocalMap.init(allocator),
+            .call_targets = CallTargetMap.init(allocator),
             .spec_map = std.StringHashMap(ast.FnDecl).init(allocator),
             .impl_map = std.StringHashMap(ast.FnDecl).init(allocator),
             .struct_map = std.StringHashMap(ast.StructDecl).init(allocator),
             .const_map = std.StringHashMap(ast.ConstDecl).init(allocator),
+            .const_types = std.StringHashMap(types.TypeId).init(allocator),
             .iface_map = std.StringHashMap(ast.InterfaceDecl).init(allocator),
+            .fn_sigs = std.StringHashMap(types.TypeId).init(allocator),
+            .spec_sigs = std.StringHashMap(types.TypeId).init(allocator),
+            .impl_sigs = std.StringHashMap(types.TypeId).init(allocator),
+            .struct_ids = std.StringHashMap(types.TypeId).init(allocator),
+            .enum_ids = std.StringHashMap(types.TypeId).init(allocator),
+            .iface_ids = std.StringHashMap(types.TypeId).init(allocator),
+            .error_set_ids = std.StringHashMap(types.TypeId).init(allocator),
+            .iface_method_sigs = std.StringHashMap(std.StringHashMap(types.TypeId)).init(allocator),
+            .mod_id = std.fs.path.stem(module.file),
         };
     }
 
+    pub fn asTypedModule(self: *Sema) TypedModule {
+        return .{
+            .module = self.module,
+            .pool = &self.pool,
+            .expr_types = self.expr_types,
+            .local_types = self.local_types,
+            .call_targets = self.call_targets,
+            .fn_sigs = self.fn_sigs,
+            .struct_ids = self.struct_ids,
+            .enum_ids = self.enum_ids,
+            .iface_ids = self.iface_ids,
+            .error_set_ids = self.error_set_ids,
+        };
+    }
+
+    fn addDiag(self: *Sema, decl_id: []const u8, code: []const u8, span: diag.Span, msg: []const u8, chain: []const diag.ConflictNode) !void {
+        const excerpt = diag.extractLine(self.module.source, span.start_line);
+        try self.diags.add(decl_id, code, span, msg, chain, excerpt);
+    }
+
+    fn resolveCapSet(self: *Sema, decl_id: []const u8, cap_names: []const []const u8, span: diag.Span) !ResolvedCap {
+        if (cap_names.len == 0) return .{ .caps = types.CapSet.pure, .ok = true };
+        const cs = types.CapSet.fromSlice(cap_names) catch |err| switch (err) {
+            error.UnknownCapability => {
+                try self.addDiag(decl_id, "E_UNKNOWN_CAP", span, "unknown capability in `caps(...)` clause", &.{});
+                return .{ .caps = types.CapSet.pure, .ok = false };
+            },
+            error.PureMixedWithEffects => {
+                try self.addDiag(decl_id, "E_PURE_MIXED_CAPS", span, "`caps(...)` cannot mix `pure` with effect capabilities", &.{});
+                return .{ .caps = types.CapSet.pure, .ok = false };
+            },
+        };
+        return .{ .caps = cs, .ok = true };
+    }
+
+    fn resolveTypeExpr(
+        self: *Sema,
+        te: *const ast.TypeExpr,
+        decl_id: []const u8,
+        type_param_env: ?*const std.StringHashMap(types.TypeId),
+    ) anyerror!types.TypeId {
+        switch (te.kind) {
+            .primitive => {
+                return types.TypePool.lookupPrimitive(te.name) orelse {
+                    const msg = try std.fmt.allocPrint(self.allocator, "unknown primitive type `{s}`", .{te.name});
+                    try self.addDiag(decl_id, "E_UNKNOWN_DECL", te.span, msg, &.{});
+                    return types.invalid;
+                };
+            },
+            .named => {
+                if (types.TypePool.lookupPrimitive(te.name)) |pid| return pid;
+                if (type_param_env) |env| {
+                    if (env.get(te.name)) |tpid| return tpid;
+                }
+                if (self.struct_ids.get(te.name)) |sid| return sid;
+                if (self.enum_ids.get(te.name)) |eid| return eid;
+                if (self.iface_ids.get(te.name)) |iid| return iid;
+                if (self.error_set_ids.get(te.name)) |esid| return esid;
+                // Check imported structs
+                if (self.opts.imported_summaries) |sums| {
+                    if (std.mem.indexOfScalar(u8, te.name, '.')) |dot_idx| {
+                        const alias = te.name[0..dot_idx];
+                        const name = te.name[dot_idx + 1 ..];
+                        if (sums.get(alias)) |summary| {
+                            for (summary.struct_names) |sn| {
+                                if (std.mem.eql(u8, sn, name)) {
+                                    const sid = try self.pool.registerStruct(alias, name, &.{});
+                                    try self.struct_ids.put(te.name, sid);
+                                    return sid;
+                                }
+                            }
+                        }
+                    }
+                }
+                const msg = try std.fmt.allocPrint(self.allocator, "unknown type `{s}`", .{te.name});
+                try self.addDiag(decl_id, "E_UNKNOWN_DECL", te.span, msg, &.{});
+                return types.invalid;
+            },
+            .slice => {
+                const elem = if (te.inner) |inn| try self.resolveTypeExpr(inn, decl_id, type_param_env) else types.invalid;
+                if (elem == types.invalid) return types.invalid;
+                return try self.pool.internSlice(elem, te.is_const);
+            },
+            .optional => {
+                const inn = if (te.inner) |i| try self.resolveTypeExpr(i, decl_id, type_param_env) else types.invalid;
+                if (inn == types.invalid) return types.invalid;
+                return try self.pool.internOptional(inn);
+            },
+            .error_union => {
+                const payload = if (te.inner) |i| try self.resolveTypeExpr(i, decl_id, type_param_env) else types.invalid;
+                if (payload == types.invalid) return types.invalid;
+                return try self.pool.internErrorUnion(null, payload);
+            },
+            .arena => {
+                const elem = if (te.inner) |i| try self.resolveTypeExpr(i, decl_id, type_param_env) else types.invalid;
+                if (elem == types.invalid) return types.invalid;
+                return try self.pool.internArena(elem);
+            },
+            .handle => {
+                const elem = if (te.inner) |i| try self.resolveTypeExpr(i, decl_id, type_param_env) else types.invalid;
+                if (elem == types.invalid) return types.invalid;
+                return try self.pool.internHandle(elem);
+            },
+        }
+    }
+
+    fn resolveCanonicalTypeString(self: *Sema, raw_in: []const u8) anyerror!types.TypeId {
+        const s = std.mem.trim(u8, raw_in, " \t\r\n");
+        if (s.len == 0) return types.invalid;
+        if (types.TypePool.lookupPrimitive(s)) |pid| return pid;
+        if (std.mem.startsWith(u8, s, "[]const ")) {
+            const inner = try self.resolveCanonicalTypeString(s["[]const ".len..]);
+            if (inner == types.invalid) return types.invalid;
+            return try self.pool.internSlice(inner, true);
+        }
+        if (std.mem.startsWith(u8, s, "[]")) {
+            const inner = try self.resolveCanonicalTypeString(s[2..]);
+            if (inner == types.invalid) return types.invalid;
+            return try self.pool.internSlice(inner, false);
+        }
+        if (std.mem.startsWith(u8, s, "?")) {
+            const inner = try self.resolveCanonicalTypeString(s[1..]);
+            if (inner == types.invalid) return types.invalid;
+            return try self.pool.internOptional(inner);
+        }
+        if (std.mem.startsWith(u8, s, "!")) {
+            const inner = try self.resolveCanonicalTypeString(s[1..]);
+            if (inner == types.invalid) return types.invalid;
+            return try self.pool.internErrorUnion(null, inner);
+        }
+        if (std.mem.startsWith(u8, s, "Arena(") and std.mem.endsWith(u8, s, ")")) {
+            const inner = try self.resolveCanonicalTypeString(s["Arena(".len .. s.len - 1]);
+            if (inner == types.invalid) return types.invalid;
+            return try self.pool.internArena(inner);
+        }
+        if (std.mem.startsWith(u8, s, "Handle(") and std.mem.endsWith(u8, s, ")")) {
+            const inner = try self.resolveCanonicalTypeString(s["Handle(".len .. s.len - 1]);
+            if (inner == types.invalid) return types.invalid;
+            return try self.pool.internHandle(inner);
+        }
+        if (self.struct_ids.get(s)) |sid| return sid;
+        if (self.iface_ids.get(s)) |iid| return iid;
+        return types.invalid;
+    }
+
+    fn resolveFnSig(
+        self: *Sema,
+        f: *const ast.FnDecl,
+        tp_env: *const std.StringHashMap(types.TypeId),
+    ) !types.TypeId {
+        var params = try self.allocator.alloc(types.FnParamType, f.params.len);
+        for (f.params, 0..) |p, i| {
+            const pt = try self.resolveTypeExpr(p.type_expr, f.name, tp_env);
+            params[i] = .{ .mode = p.mode, .ty = pt };
+        }
+        const ret_ty = try self.resolveTypeExpr(f.ret_type, f.name, tp_env);
+        const rcap = try self.resolveCapSet(f.name, f.caps, f.span);
+        return try self.pool.internFnSig(params, ret_ty, rcap.caps);
+    }
+
+    fn buildTypeParamEnv(self: *Sema, decl_name: []const u8, gp_opt: ?ast.GenericParam) !std.StringHashMap(types.TypeId) {
+        var tp_env = std.StringHashMap(types.TypeId).init(self.allocator);
+        if (gp_opt) |gp| {
+            const iface_id = self.iface_ids.get(gp.iface_name) orelse types.invalid;
+            if (iface_id == types.invalid) {
+                const msg = try std.fmt.allocPrint(self.allocator, "unknown interface constraint `{s}` for generic parameter `{s}`", .{ gp.iface_name, gp.name });
+                try self.addDiag(decl_name, "E_UNKNOWN_DECL", self.declSpanOf(decl_name), msg, &.{});
+            }
+            const tpid = try self.pool.registerTypeParam(decl_name, gp.name, iface_id);
+            try tp_env.put(gp.name, tpid);
+        }
+        return tp_env;
+    }
+
+    fn declSpanOf(self: *const Sema, decl_name: []const u8) diag.Span {
+        if (self.impl_map.get(decl_name)) |f| return f.span;
+        if (self.spec_map.get(decl_name)) |f| return f.span;
+        if (self.struct_map.get(decl_name)) |s| return s.span;
+        return .{ .file = self.module.file };
+    }
+
+    fn checkRecursiveValueCycle(self: *Sema, sid: types.TypeId, visiting: *std.AutoHashMap(types.TypeId, void)) !bool {
+        if (visiting.contains(sid)) return true;
+        try visiting.put(sid, {});
+        defer _ = visiting.remove(sid);
+        const info = self.pool.get(sid);
+        if (info == .struct_type) {
+            for (info.struct_type.fields) |fld| {
+                const finfo = self.pool.get(fld.ty);
+                if (finfo == .struct_type) {
+                    if (try self.checkRecursiveValueCycle(fld.ty, visiting)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     pub fn analyze(self: *Sema) !void {
-        // Pass 1: Collect all top-level declarations (Eager indexing)
+        // =====================================================================
+        // Pass 1: Nominal Type & Interface Header Registration + Duplicate Check
+        // =====================================================================
+        var seen_type_or_val = std.StringHashMap(void).init(self.allocator);
         for (self.module.decls) |d| {
             self.decls_analyzed += 1;
             switch (d) {
-                .spec_fn => |f| try self.spec_map.put(f.name, f),
-                .impl_fn => |f| try self.impl_map.put(f.name, f),
-                .struct_decl => |s| try self.struct_map.put(s.name, s),
-                .const_decl => |c| try self.const_map.put(c.name, c),
-                .interface_decl => |ifc| try self.iface_map.put(ifc.name, ifc),
+                .spec_fn => |f| {
+                    if (self.spec_map.contains(f.name)) {
+                        const msg = try std.fmt.allocPrint(self.allocator, "duplicate `spec fn` declaration `{s}`", .{f.name});
+                        try self.addDiag(f.name, "E_DUPLICATE_DECL", f.span, msg, &.{});
+                        continue;
+                    }
+                    try self.spec_map.put(f.name, f);
+                },
+                .impl_fn => |f| {
+                    if (self.impl_map.contains(f.name)) {
+                        const msg = try std.fmt.allocPrint(self.allocator, "duplicate `impl fn` declaration `{s}`", .{f.name});
+                        try self.addDiag(f.name, "E_DUPLICATE_DECL", f.span, msg, &.{});
+                        continue;
+                    }
+                    try self.impl_map.put(f.name, f);
+                },
+                .struct_decl => |s| {
+                    if (seen_type_or_val.contains(s.name)) {
+                        const msg = try std.fmt.allocPrint(self.allocator, "duplicate declaration `{s}`", .{s.name});
+                        try self.addDiag(s.name, "E_DUPLICATE_DECL", s.span, msg, &.{});
+                        continue;
+                    }
+                    try seen_type_or_val.put(s.name, {});
+                    try self.struct_map.put(s.name, s);
+                    const sid = try self.pool.registerStruct(self.mod_id, s.name, &.{});
+                    try self.struct_ids.put(s.name, sid);
+                },
+                .interface_decl => |ifc| {
+                    if (seen_type_or_val.contains(ifc.name)) {
+                        const msg = try std.fmt.allocPrint(self.allocator, "duplicate declaration `{s}`", .{ifc.name});
+                        try self.addDiag(ifc.name, "E_DUPLICATE_DECL", ifc.span, msg, &.{});
+                        continue;
+                    }
+                    try seen_type_or_val.put(ifc.name, {});
+                    try self.iface_map.put(ifc.name, ifc);
+                    const iid = try self.pool.registerInterface(self.mod_id, ifc.name);
+                    try self.iface_ids.put(ifc.name, iid);
+                },
+                .const_decl => |c| {
+                    if (seen_type_or_val.contains(c.name)) {
+                        const msg = try std.fmt.allocPrint(self.allocator, "duplicate declaration `{s}`", .{c.name});
+                        try self.addDiag(c.name, "E_DUPLICATE_DECL", c.span, msg, &.{});
+                        continue;
+                    }
+                    try seen_type_or_val.put(c.name, {});
+                    try self.const_map.put(c.name, c);
+                },
                 .global_var => |gv| {
                     if (!gv.is_unsafe) {
-                        const excerpt = diag.extractLine(self.module.source, gv.span.start_line);
-                        try self.diags.add(
+                        try self.addDiag(
                             gv.name,
                             "E_GLOBAL_MUT_VAR",
                             gv.span,
                             "Safe Jig code forbids module-level mutable `var`; use `const` or explicit `unsafe var`",
                             &.{},
-                            excerpt,
                         );
                     } else if (self.opts.forbid_unsafe) {
-                        const excerpt = diag.extractLine(self.module.source, gv.span.start_line);
-                        try self.diags.add(
+                        try self.addDiag(
                             gv.name,
                             "E_UNSAFE_FORBIDDEN",
                             gv.span,
                             "`unsafe var` is rejected under `--forbid-unsafe`",
                             &.{},
-                            excerpt,
                         );
                     }
                 },
             }
         }
 
-        // Pass 2: Eagerly validate EVERY impl_fn (even if uncalled by main)
+        // =====================================================================
+        // Pass 2: Field, Interface Method, `spec fn`, `impl fn` Signature Resolution
+        // =====================================================================
         for (self.module.decls) |d| {
             switch (d) {
+                .struct_decl => |s| {
+                    const sid = self.struct_ids.get(s.name) orelse continue;
+                    var tp_env = try self.buildTypeParamEnv(s.name, s.generic_param);
+                    var fields = try self.allocator.alloc(types.FieldType, s.fields.len);
+                    for (s.fields, 0..) |fld, i| {
+                        const fty = try self.resolveTypeExpr(fld.type_expr, s.name, &tp_env);
+                        fields[i] = .{ .name = fld.name, .ty = fty };
+                        if (self.pool.get(fty) == .arena) {
+                            const elem = self.pool.get(fty).arena.elem;
+                            if (self.pool.containsSecondClassRef(elem)) {
+                                try self.addDiag(s.name, "E_REF_ESCAPE_FIELD", fld.span, "`Arena(T)` element type cannot contain second-class references", &.{});
+                            }
+                        }
+                    }
+                    self.pool.setStructFields(sid, fields);
+                },
+                .interface_decl => |ifc| {
+                    var methods_map = std.StringHashMap(types.TypeId).init(self.allocator);
+                    for (ifc.methods) |m| {
+                        var params = try self.allocator.alloc(types.FnParamType, m.params.len);
+                        for (m.params, 0..) |p, i| {
+                            const pt = try self.resolveTypeExpr(p.type_expr, ifc.name, null);
+                            params[i] = .{ .mode = p.mode, .ty = pt };
+                        }
+                        const rt = try self.resolveTypeExpr(m.ret_type, ifc.name, null);
+                        const rcap = try self.resolveCapSet(ifc.name, m.caps, m.span);
+                        const msig = try self.pool.internFnSig(params, rt, rcap.caps);
+                        try methods_map.put(m.name, msig);
+                    }
+                    try self.iface_method_sigs.put(ifc.name, methods_map);
+                },
+                else => {},
+            }
+        }
+
+        // Check recursive value-type struct cycles after all struct fields are resolved.
+        for (self.module.decls) |d| {
+            if (d == .struct_decl) {
+                const s = d.struct_decl;
+                const sid = self.struct_ids.get(s.name) orelse continue;
+                var visiting = std.AutoHashMap(types.TypeId, void).init(self.allocator);
+                defer visiting.deinit();
+                if (try self.checkRecursiveValueCycle(sid, &visiting)) {
+                    const msg = try std.fmt.allocPrint(self.allocator, "recursive value struct `{s}` has infinite size; use `Handle({s})` or a slice", .{ s.name, s.name });
+                    try self.addDiag(s.name, "E_RECURSIVE_VALUE_TYPE", s.span, msg, &.{});
+                }
+            }
+        }
+
+        // Resolve spec_fn and impl_fn signatures.
+        for (self.module.decls) |d| {
+            switch (d) {
+                .spec_fn => |f| {
+                    var tp_env = try self.buildTypeParamEnv(f.name, f.generic_param);
+                    const sig_id = try self.resolveFnSig(&f, &tp_env);
+                    try self.spec_sigs.put(f.name, sig_id);
+                    if (!self.fn_sigs.contains(f.name)) try self.fn_sigs.put(f.name, sig_id);
+                },
+                .impl_fn => |f| {
+                    var tp_env = try self.buildTypeParamEnv(f.name, f.generic_param);
+                    const sig_id = try self.resolveFnSig(&f, &tp_env);
+                    try self.impl_sigs.put(f.name, sig_id);
+                    try self.fn_sigs.put(f.name, sig_id);
+                },
+                else => {},
+            }
+        }
+
+        // Resolve module-level const declarations.
+        for (self.module.decls) |d| {
+            if (d == .const_decl) {
+                const c = d.const_decl;
+                const expected: ?types.TypeId = if (c.type_expr) |te|
+                    try self.resolveTypeExpr(te, c.name, null)
+                else
+                    null;
+                const dummy_fn = ast.FnDecl{
+                    .is_spec = false,
+                    .is_pub = c.is_pub,
+                    .name = c.name,
+                    .params = &.{},
+                    .ret_type = if (c.type_expr) |te| te else blk: { const te = try self.allocator.create(ast.TypeExpr); te.* = .{ .kind = .primitive, .name = "i64", .span = c.span }; break :blk te; },
+                    .caps = &.{"pure"},
+                    .contracts = &.{},
+                    .body = &.{},
+                    .span = c.span,
+                };
+                var locals = std.StringHashMap(LocalBinding).init(self.allocator);
+                var ctx = BodyCtx{
+                    .sema = self,
+                    .fn_decl = &dummy_fn,
+                    .fn_caps = types.CapSet.pure,
+                    .fn_ret_ty = expected orelse types.i64_ty,
+                    .locals = &locals,
+                    .tp_env = std.StringHashMap(types.TypeId).init(self.allocator),
+                    .in_unsafe = false,
+                    .in_contract = false,
+                    .allow_result = false,
+                    .allow_old = false,
+                };
+                const ty = try ctx.checkExpr(c.value, expected);
+                const final_ty = if (ty == types.untyped_int_ty) types.i64_ty else if (ty == types.untyped_float_ty) types.f64_ty else ty;
+                try self.const_types.put(c.name, final_ty);
+            }
+        }
+
+        // =====================================================================
+        // Pass 3: Bidirectional Expression & Contract Checking
+        // =====================================================================
+        for (self.module.decls) |d| {
+            switch (d) {
+                .spec_fn => |f| {
+                    try self.checkFnContracts(&f);
+                },
                 .impl_fn => |f| {
                     try self.checkSpecImplMatch(&f);
                     if (f.generic_param != null) self.generic_defs_checked += 1;
+                    try self.checkFnContracts(&f);
                     try self.checkFnCapsAndBody(&f);
                 },
                 else => {},
@@ -123,63 +538,129 @@ pub const Sema = struct {
 
     fn checkSpecImplMatch(self: *Sema, impl_f: *const ast.FnDecl) !void {
         const spec_f = self.spec_map.get(impl_f.name) orelse return;
-        const excerpt = diag.extractLine(self.module.source, impl_f.span.start_line);
+        const spec_sig_id = self.spec_sigs.get(impl_f.name) orelse return;
+        const impl_sig_id = self.impl_sigs.get(impl_f.name) orelse return;
+        const ss = self.pool.get(spec_sig_id).fn_sig;
+        const is = self.pool.get(impl_sig_id).fn_sig;
 
-        if (spec_f.params.len != impl_f.params.len) {
+        if (ss.params.len != is.params.len) {
             const chain = try self.allocator.alloc(diag.ConflictNode, 1);
             chain[0] = .{ .decl_id = spec_f.name, .reason = "spec parameter count mismatch", .span = spec_f.span };
-            try self.diags.add(impl_f.name, "E_SPEC_IMPL_MISMATCH", impl_f.span, "`impl fn` parameter count does not match `spec fn`", chain, excerpt);
+            try self.addDiag(impl_f.name, "E_SPEC_IMPL_MISMATCH", impl_f.span, "`impl fn` parameter count does not match `spec fn`", chain);
             return;
         }
-        for (spec_f.params, impl_f.params) |sp, ip| {
-            if (sp.mode != ip.mode or !ast.TypeExpr.eql(sp.type_expr, ip.type_expr)) {
+        for (spec_f.params, impl_f.params, ss.params, is.params) |sp, ip, sst, ist| {
+            if (sp.mode != ip.mode or !ast.TypeExpr.eql(sp.type_expr, ip.type_expr) or
+                (sst.ty != ist.ty and sst.ty != types.invalid and ist.ty != types.invalid and
+                self.pool.get(sst.ty) != .type_param and self.pool.get(ist.ty) != .type_param))
+            {
                 const chain = try self.allocator.alloc(diag.ConflictNode, 1);
                 chain[0] = .{ .decl_id = spec_f.name, .reason = "spec parameter mode/type mismatch", .span = sp.span };
-                try self.diags.add(impl_f.name, "E_SPEC_IMPL_MISMATCH", ip.span, "`impl fn` parameter mode or type does not match `spec fn`", chain, excerpt);
+                try self.addDiag(impl_f.name, "E_SPEC_IMPL_MISMATCH", ip.span, "`impl fn` parameter mode or type does not match `spec fn`", chain);
                 return;
             }
         }
         if (!ast.TypeExpr.eql(spec_f.ret_type, impl_f.ret_type)) {
             const chain = try self.allocator.alloc(diag.ConflictNode, 1);
             chain[0] = .{ .decl_id = spec_f.name, .reason = "spec return type mismatch", .span = spec_f.span };
-            try self.diags.add(impl_f.name, "E_SPEC_IMPL_MISMATCH", impl_f.span, "`impl fn` return type does not match `spec fn`", chain, excerpt);
+            try self.addDiag(impl_f.name, "E_SPEC_IMPL_MISMATCH", impl_f.span, "`impl fn` return type does not match `spec fn`", chain);
             return;
         }
-        // Check capability equality / no extra caps in impl beyond spec
-        for (impl_f.caps) |ic| {
-            if (!hasCap(spec_f.caps, ic)) {
+        // Generic parameter constraint check.
+        if ((spec_f.generic_param == null) != (impl_f.generic_param == null)) {
+            const chain = try self.allocator.alloc(diag.ConflictNode, 1);
+            chain[0] = .{ .decl_id = spec_f.name, .reason = "spec generic parameter mismatch", .span = spec_f.span };
+            try self.addDiag(impl_f.name, "E_SPEC_IMPL_MISMATCH", impl_f.span, "`impl fn` generic parameters do not match `spec fn`", chain);
+            return;
+        }
+        if (spec_f.generic_param) |sg| {
+            const ig = impl_f.generic_param.?;
+            if (!std.mem.eql(u8, sg.iface_name, ig.iface_name)) {
                 const chain = try self.allocator.alloc(diag.ConflictNode, 1);
-                chain[0] = .{ .decl_id = spec_f.name, .reason = "spec does not grant this capability", .span = spec_f.span };
-                const msg = try std.fmt.allocPrint(self.allocator, "`impl fn` declares capability `{s}` not allowed by `spec fn`", .{ic});
-                try self.diags.add(impl_f.name, "E_SPEC_IMPL_MISMATCH", impl_f.span, msg, chain, excerpt);
+                chain[0] = .{ .decl_id = spec_f.name, .reason = "spec generic constraint mismatch", .span = spec_f.span };
+                try self.addDiag(impl_f.name, "E_SPEC_IMPL_MISMATCH", impl_f.span, "`impl fn` generic interface bound does not match `spec fn`", chain);
                 return;
+            }
+        }
+        // Capability subset check: impl_caps must be subset of spec_caps.
+        if (!is.caps.isSubsetOf(ss.caps)) {
+            const missing = is.caps.missingFrom(ss.caps);
+            var mbuf = std.ArrayList(u8).init(self.allocator);
+            try missing.formatCanonical(mbuf.writer());
+            const chain = try self.allocator.alloc(diag.ConflictNode, 1);
+            chain[0] = .{ .decl_id = spec_f.name, .reason = "spec does not grant this capability", .span = spec_f.span };
+            const msg = try std.fmt.allocPrint(self.allocator, "`impl fn` declares capability `{s}` not allowed by `spec fn`", .{mbuf.items});
+            try self.addDiag(impl_f.name, "E_SPEC_IMPL_MISMATCH", impl_f.span, msg, chain);
+            return;
+        }
+    }
+
+
+    fn checkFnContracts(self: *Sema, f: *const ast.FnDecl) !void {
+        if (f.contracts.len == 0) return;
+        const tp_env = try self.buildTypeParamEnv(f.name, f.generic_param);
+        const sig_id = (if (f.is_spec) self.spec_sigs.get(f.name) else self.impl_sigs.get(f.name)) orelse return;
+        const fsig = self.pool.get(sig_id).fn_sig;
+
+        var locals = std.StringHashMap(LocalBinding).init(self.allocator);
+        for (f.params, fsig.params) |p, pt| {
+            try locals.put(p.name, .{
+                .name = p.name,
+                .ty = pt.ty,
+                .is_mutable = (p.mode == .inout),
+                .pass_mode = p.mode,
+                .is_second_class = self.pool.containsSecondClassRef(pt.ty) or p.mode == .inout,
+                .span = p.span,
+            });
+        }
+        for (f.contracts) |c| {
+            var ctx = BodyCtx{
+                .sema = self,
+                .fn_decl = f,
+                .fn_caps = types.CapSet.pure, // Contracts must be pure!
+                .fn_ret_ty = fsig.ret,
+                .locals = &locals,
+                .tp_env = tp_env,
+                .in_unsafe = false,
+                .in_contract = true,
+                .allow_result = (c.kind == .ensures),
+                .allow_old = (c.kind == .ensures),
+            };
+            const cty = try ctx.checkExpr(c.expr, types.bool_ty);
+            if (cty != types.invalid and cty != types.bool_ty) {
+                try self.addDiag(f.name, "E_TYPE_MISMATCH", c.span, "contract clause expression must have type `bool`", &.{});
             }
         }
     }
 
     fn checkFnCapsAndBody(self: *Sema, f: *const ast.FnDecl) !void {
-        var locals = std.StringHashMap(ast.Param).init(self.allocator);
-        for (f.params) |p| {
-            try locals.put(p.name, p);
+        const tp_env = try self.buildTypeParamEnv(f.name, f.generic_param);
+        const sig_id = self.impl_sigs.get(f.name) orelse return;
+        const fsig = self.pool.get(sig_id).fn_sig;
+
+        var locals = std.StringHashMap(LocalBinding).init(self.allocator);
+        for (f.params, fsig.params) |p, pt| {
+            try locals.put(p.name, .{
+                .name = p.name,
+                .ty = pt.ty,
+                .is_mutable = (p.mode == .inout),
+                .pass_mode = p.mode,
+                .is_second_class = self.pool.containsSecondClassRef(pt.ty) or p.mode == .inout,
+                .span = p.span,
+            });
         }
-        // Also seed simple param name set
-        var local_names = std.StringHashMap(void).init(self.allocator);
-        for (f.params) |p| {
-            try local_names.put(p.name, {});
-        }
-        var local_slices = std.StringHashMap(void).init(self.allocator);
-        for (f.params) |p| {
-            if (p.type_expr.isSlice() or p.mode == .inout) {
-                try local_slices.put(p.name, {});
-            }
-        }
+
         var ctx = BodyCtx{
             .sema = self,
             .fn_decl = f,
-            .local_names = &local_names,
-            .param_map = &locals,
-            .local_slices = &local_slices,
+            .fn_caps = fsig.caps,
+            .fn_ret_ty = fsig.ret,
+            .locals = &locals,
+            .tp_env = tp_env,
             .in_unsafe = false,
+            .in_contract = false,
+            .allow_result = false,
+            .allow_old = false,
         };
         try ctx.checkBlock(f.body);
     }
@@ -187,10 +668,20 @@ pub const Sema = struct {
     const BodyCtx = struct {
         sema: *Sema,
         fn_decl: *const ast.FnDecl,
-        local_names: *std.StringHashMap(void),
-        param_map: *std.StringHashMap(ast.Param),
-        local_slices: *std.StringHashMap(void),
+        fn_caps: types.CapSet,
+        fn_ret_ty: types.TypeId,
+        locals: *std.StringHashMap(LocalBinding),
+        tp_env: std.StringHashMap(types.TypeId),
         in_unsafe: bool,
+        in_contract: bool,
+        allow_result: bool,
+        allow_old: bool,
+
+        fn typeName(self: *BodyCtx, id: types.TypeId) ![]const u8 {
+            var buf = std.ArrayList(u8).init(self.sema.allocator);
+            try self.sema.pool.formatCanonical(id, buf.writer());
+            return try buf.toOwnedSlice();
+        }
 
         fn checkBlock(self: *BodyCtx, stmts: []const *ast.Stmt) anyerror!void {
             for (stmts) |s| {
@@ -201,82 +692,134 @@ pub const Sema = struct {
         fn checkStmt(self: *BodyCtx, s: *const ast.Stmt) anyerror!void {
             switch (s.*) {
                 .let_stmt => |ls| {
-                    try self.checkExpr(ls.value);
-                    try self.local_names.put(ls.name, {});
-                    if (ls.type_expr) |te| {
-                        if (te.isSlice()) try self.local_slices.put(ls.name, {});
-                    }
-                    if (ls.value.* == .ident and self.local_slices.contains(ls.value.ident.name)) {
-                        try self.local_slices.put(ls.name, {});
-                    }
+                    const expected: ?types.TypeId = if (ls.type_expr) |te|
+                        try self.sema.resolveTypeExpr(te, self.fn_decl.name, &self.tp_env)
+                    else
+                        null;
+                    const val_ty = try self.checkExpr(ls.value, expected);
+                    var bind_ty = expected orelse val_ty;
+                    if (bind_ty == types.untyped_int_ty) bind_ty = types.i64_ty;
+                    if (bind_ty == types.untyped_float_ty) bind_ty = types.f64_ty;
+                    try self.sema.local_types.put(s, bind_ty);
+                    try self.locals.put(ls.name, .{
+                        .name = ls.name,
+                        .ty = bind_ty,
+                        .is_mutable = false,
+                        .pass_mode = .value,
+                        .is_second_class = self.sema.pool.containsSecondClassRef(bind_ty) or
+                            (ls.value.* == .ident and if (self.locals.get(ls.value.ident.name)) |lb| lb.is_second_class else false),
+                        .span = ls.span,
+                    });
                 },
                 .var_stmt => |vs| {
-                    try self.checkExpr(vs.value);
-                    try self.local_names.put(vs.name, {});
-                    if (vs.type_expr) |te| {
-                        if (te.isSlice()) try self.local_slices.put(vs.name, {});
-                    }
-                    if (vs.value.* == .ident and self.local_slices.contains(vs.value.ident.name)) {
-                        try self.local_slices.put(vs.name, {});
-                    }
+                    const expected: ?types.TypeId = if (vs.type_expr) |te|
+                        try self.sema.resolveTypeExpr(te, self.fn_decl.name, &self.tp_env)
+                    else
+                        null;
+                    const val_ty = try self.checkExpr(vs.value, expected);
+                    var bind_ty = expected orelse val_ty;
+                    if (bind_ty == types.untyped_int_ty) bind_ty = types.i64_ty;
+                    if (bind_ty == types.untyped_float_ty) bind_ty = types.f64_ty;
+                    try self.sema.local_types.put(s, bind_ty);
+                    try self.locals.put(vs.name, .{
+                        .name = vs.name,
+                        .ty = bind_ty,
+                        .is_mutable = true,
+                        .pass_mode = .value,
+                        .is_second_class = self.sema.pool.containsSecondClassRef(bind_ty) or
+                            (vs.value.* == .ident and if (self.locals.get(vs.value.ident.name)) |lb| lb.is_second_class else false),
+                        .span = vs.span,
+                    });
                 },
                 .assign_stmt => |as| {
-                    try self.checkExpr(as.target);
-                    try self.checkExpr(as.value);
+                    const tgt_ty = try self.checkAssignTarget(as.target, as.span);
+                    const val_ty = try self.checkExpr(as.value, if (tgt_ty == types.invalid) null else tgt_ty);
+                    if (tgt_ty != types.invalid and val_ty != types.invalid and !self.sema.pool.canImplicitlyCoerce(val_ty, tgt_ty)) {
+                        const msg = try std.fmt.allocPrint(self.sema.allocator, "type mismatch in assignment: expected `{s}`, found `{s}`", .{ try self.typeName(tgt_ty), try self.typeName(val_ty) });
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", as.value.span(), msg, &.{});
+                    }
+                    // Preserve shallow field-escape check for M10 compatibility (full CFG check added in M11 borrow_check.zig).
                     if (as.target.* == .field and as.value.* == .ident) {
-                        if (self.local_slices.contains(as.value.ident.name)) {
-                            const excerpt = diag.extractLine(self.sema.module.source, as.value.span().start_line);
-                            try self.sema.diags.add(
-                                self.fn_decl.name,
-                                "E_REF_ESCAPE_FIELD",
-                                as.value.span(),
-                                "second-class reference/slice cannot escape into struct field; use `Arena(T)`/`Handle(T)`",
-                                &.{},
-                                excerpt,
-                            );
+                        if (self.locals.get(as.value.ident.name)) |vb| {
+                            if (vb.is_second_class) {
+                                try self.sema.addDiag(
+                                    self.fn_decl.name,
+                                    "E_REF_ESCAPE_FIELD",
+                                    as.value.span(),
+                                    "second-class reference/slice cannot escape into struct field; use `Arena(T)`/`Handle(T)`",
+                                    &.{},
+                                );
+                            }
                         }
                     }
                 },
                 .if_stmt => |ifs| {
-                    try self.checkExpr(ifs.cond);
+                    const cty = try self.checkExpr(ifs.cond, types.bool_ty);
+                    if (cty != types.invalid and cty != types.bool_ty) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", ifs.cond.span(), "`if` condition must have type `bool`", &.{});
+                    }
                     try self.checkBlock(ifs.then_block);
                     try self.checkBlock(ifs.else_block);
                 },
                 .while_stmt => |ws| {
-                    try self.checkExpr(ws.cond);
-                    for (ws.invariants) |inv| try self.checkExpr(inv.expr);
+                    const cty = try self.checkExpr(ws.cond, types.bool_ty);
+                    if (cty != types.invalid and cty != types.bool_ty) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", ws.cond.span(), "`while` condition must have type `bool`", &.{});
+                    }
+                    for (ws.invariants) |inv| {
+                        const prev_c = self.in_contract;
+                        self.in_contract = true;
+                        const ity = try self.checkExpr(inv.expr, types.bool_ty);
+                        self.in_contract = prev_c;
+                        if (ity != types.invalid and ity != types.bool_ty) {
+                            try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", inv.span, "loop `invariant` must have type `bool`", &.{});
+                        }
+                    }
                     try self.checkBlock(ws.body);
                 },
                 .return_stmt => |rs| {
                     if (rs.value) |v| {
-                        try self.checkExpr(v);
-                        // Second-class reference escape check: cannot return a slice/inout param
+                        const ret_info = self.sema.pool.get(self.fn_ret_ty);
+                        const expected = if (v.* == .error_val and ret_info == .error_union)
+                            self.fn_ret_ty
+                        else
+                            self.fn_ret_ty;
+                        const vty = try self.checkExpr(v, expected);
+                        if (vty != types.invalid and self.fn_ret_ty != types.invalid and !self.sema.pool.canImplicitlyCoerce(vty, self.fn_ret_ty)) {
+                            const msg = try std.fmt.allocPrint(self.sema.allocator, "return type mismatch: expected `{s}`, found `{s}`", .{ try self.typeName(self.fn_ret_ty), try self.typeName(vty) });
+                            try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", v.span(), msg, &.{});
+                        }
                         if (v.* == .ident) {
-                            if (self.local_slices.contains(v.ident.name)) {
-                                const excerpt = diag.extractLine(self.sema.module.source, v.span().start_line);
-                                try self.sema.diags.add(
-                                    self.fn_decl.name,
-                                    "E_REF_ESCAPE_RETURN",
-                                    v.span(),
-                                    "second-class reference/slice cannot escape via return value; use `Arena(T)`/`Handle(T)`",
-                                    &.{},
-                                    excerpt,
-                                );
+                            if (self.locals.get(v.ident.name)) |lb| {
+                                if (lb.is_second_class) {
+                                    try self.sema.addDiag(
+                                        self.fn_decl.name,
+                                        "E_REF_ESCAPE_RETURN",
+                                        v.span(),
+                                        "second-class reference/slice cannot escape via return value; use `Arena(T)`/`Handle(T)`",
+                                        &.{},
+                                    );
+                                }
                             }
+                        }
+                    } else {
+                        const ret_info = self.sema.pool.get(self.fn_ret_ty);
+                        const ok_void = self.fn_ret_ty == types.void_ty or
+                            (ret_info == .error_union and ret_info.error_union.payload == types.void_ty);
+                        if (!ok_void and self.fn_ret_ty != types.invalid) {
+                            try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", rs.span, "non-void function must return a value", &.{});
                         }
                     }
                 },
                 .break_stmt, .continue_stmt => {},
                 .unsafe_block => |ub| {
                     if (self.sema.opts.forbid_unsafe) {
-                        const excerpt = diag.extractLine(self.sema.module.source, ub.span.start_line);
-                        try self.sema.diags.add(
+                        try self.sema.addDiag(
                             self.fn_decl.name,
                             "E_UNSAFE_FORBIDDEN",
                             ub.span,
                             "`unsafe { ... }` block is rejected under `--forbid-unsafe`",
                             &.{},
-                            excerpt,
                         );
                     }
                     const prev = self.in_unsafe;
@@ -284,60 +827,657 @@ pub const Sema = struct {
                     try self.checkBlock(ub.body);
                     self.in_unsafe = prev;
                 },
-                .assert_stmt => |a| try self.checkExpr(a.cond),
-                .expr_stmt => |es| try self.checkExpr(es.expr),
+                .assert_stmt => |a| {
+                    const aty = try self.checkExpr(a.cond, types.bool_ty);
+                    if (aty != types.invalid and aty != types.bool_ty) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", a.span, "`assert` condition must have type `bool`", &.{});
+                    }
+                },
+                .expr_stmt => |es| {
+                    _ = try self.checkExpr(es.expr, null);
+                },
             }
         }
 
-        fn checkExpr(self: *BodyCtx, e: *const ast.Expr) anyerror!void {
-            switch (e.*) {
-                .int_lit, .string_lit, .bool_lit, .result_ref, .error_val => {},
+        fn checkAssignTarget(self: *BodyCtx, target: *const ast.Expr, stmt_span: diag.Span) anyerror!types.TypeId {
+            switch (target.*) {
                 .ident => |id| {
-                    if (!self.local_names.contains(id.name) and !self.sema.const_map.contains(id.name)) {
-                        const excerpt = diag.extractLine(self.sema.module.source, id.span.start_line);
+                    const lb = self.locals.get(id.name) orelse {
                         const msg = try std.fmt.allocPrint(self.sema.allocator, "undefined identifier `{s}`", .{id.name});
-                        try self.sema.diags.add(self.fn_decl.name, "E_UNKNOWN_DECL", id.span, msg, &.{}, excerpt);
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNKNOWN_DECL", id.span, msg, &.{});
+                        return types.invalid;
+                    };
+                    if (!lb.is_mutable) {
+                        const msg = try std.fmt.allocPrint(self.sema.allocator, "cannot assign to immutable binding `{s}`", .{id.name});
+                        try self.sema.addDiag(self.fn_decl.name, "E_IMMUTABLE_ASSIGN", id.span, msg, &.{});
                     }
+                    try self.sema.expr_types.put(target, lb.ty);
+                    return lb.ty;
                 },
-                .old_expr => |o| try self.checkExpr(o.inner),
-                .as_expr => |a| try self.checkExpr(a.value),
-                .unary => |u| try self.checkExpr(u.operand),
-                .try_expr => |t| try self.checkExpr(t.operand),
-                .binary => |b| {
-                    try self.checkExpr(b.left);
-                    try self.checkExpr(b.right);
-                },
-                .field => |f| try self.checkExpr(f.object),
-                .index => |ix| {
-                    try self.checkExpr(ix.object);
-                    try self.checkExpr(ix.idx);
-                },
-                .struct_init => |si| {
-                    for (si.fields) |fi| {
-                        try self.checkExpr(fi.value);
-                        if (fi.value.* == .ident and self.local_slices.contains(fi.value.ident.name)) {
-                            const excerpt = diag.extractLine(self.sema.module.source, fi.value.span().start_line);
-                            try self.sema.diags.add(
-                                self.fn_decl.name,
-                                "E_REF_ESCAPE_FIELD",
-                                fi.value.span(),
-                                "second-class reference/slice cannot escape into struct field; use `Arena(T)`/`Handle(T)`",
-                                &.{},
-                                excerpt,
-                            );
+                .field => |f| {
+                    const obj_ty = try self.checkExpr(f.object, null);
+                    // Root mutability check: assigning to a field requires root to be `var` or `inout` param.
+                    if (rootIdentName(f.object)) |rname| {
+                        if (self.locals.get(rname)) |lb| {
+                            if (!lb.is_mutable and lb.pass_mode != .inout) {
+                                const msg = try std.fmt.allocPrint(self.sema.allocator, "cannot mutate field `{s}` of immutable binding `{s}`", .{ f.name, rname });
+                                try self.sema.addDiag(self.fn_decl.name, "E_IMMUTABLE_ASSIGN", f.span, msg, &.{});
+                            }
                         }
                     }
+                    return try self.resolveFieldType(obj_ty, f.name, f.span, target);
                 },
-                .call => |c| {
-                    for (c.args) |a| try self.checkExpr(a);
-                    if (c.type_arg) |targ| {
-                        try self.checkGenericInstantiation(c.callee, targ, c.span);
+                .index => |ix| {
+                    const obj_ty = try self.checkExpr(ix.object, null);
+                    const idx_ty = try self.checkExpr(ix.idx, null);
+                    if (idx_ty != types.invalid and idx_ty != types.untyped_int_ty and self.sema.pool.get(idx_ty) != .int_type) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", ix.idx.span(), "index expression must have integer type", &.{});
                     }
-                    try self.checkInterfaceSatisfaction(c.callee, c.args, c.span);
-                    try self.checkCallArgsAliasing(c.callee, c.args, c.span);
-                    try self.checkCall(c.callee, c.span);
+                    if (obj_ty == types.invalid) return types.invalid;
+                    switch (self.sema.pool.get(obj_ty)) {
+                        .slice => |sl| {
+                            if (sl.is_const) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_CONST_SLICE_WRITE", stmt_span, "cannot write to element of `[]const T` slice", &.{});
+                            }
+                            try self.sema.expr_types.put(target, sl.elem);
+                            return sl.elem;
+                        },
+                        .array => |ar| {
+                            try self.sema.expr_types.put(target, ar.elem);
+                            return ar.elem;
+                        },
+                        else => {
+                            try self.sema.addDiag(self.fn_decl.name, "E_NOT_INDEXABLE", ix.span, "cannot index non-slice, non-array expression", &.{});
+                            return types.invalid;
+                        },
+                    }
+                },
+                else => {
+                    try self.sema.addDiag(self.fn_decl.name, "E_IMMUTABLE_ASSIGN", stmt_span, "invalid assignment target", &.{});
+                    return types.invalid;
                 },
             }
+        }
+
+        fn resolveFieldType(self: *BodyCtx, obj_ty: types.TypeId, field_name: []const u8, span: diag.Span, expr: *const ast.Expr) anyerror!types.TypeId {
+            if (obj_ty == types.invalid) return types.invalid;
+            const info = self.sema.pool.get(obj_ty);
+            switch (info) {
+                .slice => {
+                    if (std.mem.eql(u8, field_name, "len")) {
+                        try self.sema.expr_types.put(expr, types.usize_ty);
+                        return types.usize_ty;
+                    }
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "slice has no field `{s}` (only `.len` is available)", .{field_name});
+                    try self.sema.addDiag(self.fn_decl.name, "E_FIELD_NOT_FOUND", span, msg, &.{});
+                    return types.invalid;
+                },
+                .array => {
+                    if (std.mem.eql(u8, field_name, "len")) {
+                        try self.sema.expr_types.put(expr, types.usize_ty);
+                        return types.usize_ty;
+                    }
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "array has no field `{s}` (only `.len` is available)", .{field_name});
+                    try self.sema.addDiag(self.fn_decl.name, "E_FIELD_NOT_FOUND", span, msg, &.{});
+                    return types.invalid;
+                },
+                .struct_type => |st| {
+                    for (st.fields) |fld| {
+                        if (std.mem.eql(u8, fld.name, field_name)) {
+                            try self.sema.expr_types.put(expr, fld.ty);
+                            return fld.ty;
+                        }
+                    }
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "struct `{s}` has no field `{s}`", .{ st.name, field_name });
+                    try self.sema.addDiag(self.fn_decl.name, "E_FIELD_NOT_FOUND", span, msg, &.{});
+                    return types.invalid;
+                },
+                else => {
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "type `{s}` has no field `{s}`", .{ try self.typeName(obj_ty), field_name });
+                    try self.sema.addDiag(self.fn_decl.name, "E_FIELD_NOT_FOUND", span, msg, &.{});
+                    return types.invalid;
+                },
+            }
+        }
+
+        fn checkIntLitAgainst(self: *BodyCtx, val: i128, target_ty: types.TypeId, span: diag.Span) !types.TypeId {
+            const inner_ty = switch (self.sema.pool.get(target_ty)) {
+                .optional => |o| o.inner,
+                .error_union => |eu| eu.payload,
+                else => target_ty,
+            };
+            switch (self.sema.pool.get(inner_ty)) {
+                .int_type => |im| {
+                    if (!im.fitsLiteral(val)) {
+                        const msg = try std.fmt.allocPrint(self.sema.allocator, "integer literal `{d}` overflows type `{s}`", .{ val, try self.typeName(inner_ty) });
+                        try self.sema.addDiag(self.fn_decl.name, "E_INT_LITERAL_OVERFLOW", span, msg, &.{});
+                        return types.invalid;
+                    }
+                    return inner_ty;
+                },
+                .float_type => {
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "integer literal `{d}` cannot implicitly coerce to `{s}`; use a float literal or `@as`", .{ val, try self.typeName(inner_ty) });
+                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", span, msg, &.{});
+                    return types.invalid;
+                },
+                .untyped_int => return types.untyped_int_ty,
+                else => {
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "type mismatch: expected `{s}`, found integer literal", .{try self.typeName(target_ty)});
+                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", span, msg, &.{});
+                    return types.invalid;
+                },
+            }
+        }
+
+        fn checkExpr(self: *BodyCtx, e: *const ast.Expr, expected: ?types.TypeId) anyerror!types.TypeId {
+            const ty = try self.checkExprInner(e, expected);
+            if (ty != types.invalid) {
+                try self.sema.expr_types.put(e, ty);
+            }
+            return ty;
+        }
+
+        fn checkExprInner(self: *BodyCtx, e: *const ast.Expr, expected: ?types.TypeId) anyerror!types.TypeId {
+            switch (e.*) {
+                .int_lit => |lit| {
+                    if (expected) |exp| {
+                        if (exp == types.invalid) return types.invalid;
+                        return try self.checkIntLitAgainst(lit.value, exp, lit.span);
+                    }
+                    return types.untyped_int_ty;
+                },
+                .float_lit => |flt| {
+                    if (expected) |exp| {
+                        if (exp == types.invalid) return types.invalid;
+                        const inner = switch (self.sema.pool.get(exp)) {
+                            .optional => |o| o.inner,
+                            .error_union => |eu| eu.payload,
+                            else => exp,
+                        };
+                        if (self.sema.pool.get(inner) == .float_type) return inner;
+                        const msg = try std.fmt.allocPrint(self.sema.allocator, "type mismatch: expected `{s}`, found float literal", .{try self.typeName(exp)});
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", flt.span, msg, &.{});
+                        return types.invalid;
+                    }
+                    return types.untyped_float_ty;
+                },
+                .string_lit => return types.str_ty,
+                .bool_lit => return types.bool_ty,
+                .null_lit => |nl| {
+                    if (expected) |exp| {
+                        if (self.sema.pool.get(exp) == .optional) return exp;
+                    }
+                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", nl.span, "`null` requires an explicit optional type `?T`", &.{});
+                    return types.invalid;
+                },
+                .result_ref => |rr| {
+                    if (!self.allow_result) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", rr.span, "`result` is only valid inside `ensures` clauses", &.{});
+                        return types.invalid;
+                    }
+                    return self.fn_ret_ty;
+                },
+                .old_expr => |o| {
+                    if (!self.allow_old) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", o.span, "`old(...)` is only valid inside `ensures` clauses", &.{});
+                        return types.invalid;
+                    }
+                    return try self.checkExpr(o.inner, expected);
+                },
+                .error_val => |ev| {
+                    if (expected) |exp| {
+                        if (self.sema.pool.get(exp) == .error_union) return exp;
+                    }
+                    if (self.sema.pool.get(self.fn_ret_ty) == .error_union) return self.fn_ret_ty;
+                    try self.sema.addDiag(self.fn_decl.name, "E_TRY_OUTSIDE_ERROR_FN", ev.span, "`error.*` requires an error-union return type `!T`", &.{});
+                    return types.invalid;
+                },
+                .ident => |id| {
+                    if (self.locals.get(id.name)) |lb| {
+                        if (expected) |exp| {
+                            if (exp != types.invalid and lb.ty != types.invalid and !self.sema.pool.canImplicitlyCoerce(lb.ty, exp)) {
+                                const msg = try std.fmt.allocPrint(self.sema.allocator, "type mismatch for `{s}`: expected `{s}`, found `{s}`", .{ id.name, try self.typeName(exp), try self.typeName(lb.ty) });
+                                try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", id.span, msg, &.{});
+                                return types.invalid;
+                            }
+                        }
+                        return lb.ty;
+                    }
+                    if (self.sema.const_types.get(id.name)) |cty| {
+                        if (expected) |exp| {
+                            if (exp != types.invalid and cty != types.invalid and !self.sema.pool.canImplicitlyCoerce(cty, exp)) {
+                                const msg = try std.fmt.allocPrint(self.sema.allocator, "type mismatch for constant `{s}`: expected `{s}`, found `{s}`", .{ id.name, try self.typeName(exp), try self.typeName(cty) });
+                                try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", id.span, msg, &.{});
+                                return types.invalid;
+                            }
+                        }
+                        return cty;
+                    }
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "undefined identifier `{s}`", .{id.name});
+                    try self.sema.addDiag(self.fn_decl.name, "E_UNKNOWN_DECL", id.span, msg, &.{});
+                    return types.invalid;
+                },
+                .as_expr => |a| {
+                    const target_ty = try self.sema.resolveTypeExpr(a.target, self.fn_decl.name, &self.tp_env);
+                    if (target_ty == types.invalid) return types.invalid;
+                    const src_ty = try self.checkExpr(a.value, null);
+                    if (src_ty == types.invalid) return types.invalid;
+                    const ti = self.sema.pool.get(target_ty);
+                    const si = self.sema.pool.get(src_ty);
+                    const ok = (si == .int_type and ti == .int_type) or
+                        (si == .float_type and ti == .float_type) or
+                        (si == .int_type and ti == .float_type) or
+                        (si == .float_type and ti == .int_type) or
+                        (si == .untyped_int and ti == .int_type) or
+                        (si == .untyped_float and ti == .float_type) or
+                        (src_ty == target_ty);
+                    if (!ok) {
+                        const msg = try std.fmt.allocPrint(self.sema.allocator, "invalid `@as` cast from `{s}` to `{s}`", .{ try self.typeName(src_ty), try self.typeName(target_ty) });
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", a.span, msg, &.{});
+                        return types.invalid;
+                    }
+                    if (a.value.* == .int_lit and ti == .int_type) {
+                        if (!ti.int_type.fitsLiteral(a.value.int_lit.value)) {
+                            const msg = try std.fmt.allocPrint(self.sema.allocator, "integer literal `{d}` overflows target type `{s}`", .{ a.value.int_lit.value, try self.typeName(target_ty) });
+                            try self.sema.addDiag(self.fn_decl.name, "E_INT_LITERAL_OVERFLOW", a.span, msg, &.{});
+                            return types.invalid;
+                        }
+                    }
+                    return target_ty;
+                },
+                .unary => |u| {
+                    switch (u.op) {
+                        .not => {
+                            const ot = try self.checkExpr(u.operand, types.bool_ty);
+                            if (ot != types.invalid and ot != types.bool_ty) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", u.span, "logical `!` requires `bool` operand", &.{});
+                                return types.invalid;
+                            }
+                            return types.bool_ty;
+                        },
+                        .neg => {
+                            // Propagate expected type into negative literal `-128` -> `i8`!
+                            if (u.operand.* == .int_lit) {
+                                const neg_val = -u.operand.int_lit.value;
+                                if (expected) |exp| {
+                                    if (exp != types.invalid) {
+                                        return try self.checkIntLitAgainst(neg_val, exp, u.span);
+                                    }
+                                }
+                                try self.sema.expr_types.put(u.operand, types.untyped_int_ty);
+                                return types.untyped_int_ty;
+                            }
+                            const ot = try self.checkExpr(u.operand, expected);
+                            if (ot == types.invalid) return types.invalid;
+                            const oi = self.sema.pool.get(ot);
+                            if (oi != .int_type and oi != .float_type and oi != .untyped_int and oi != .untyped_float) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", u.span, "unary `-` requires numeric operand", &.{});
+                                return types.invalid;
+                            }
+                            return ot;
+                        },
+                        .bit_not => {
+                            const ot = try self.checkExpr(u.operand, expected);
+                            if (ot == types.invalid) return types.invalid;
+                            const oi = self.sema.pool.get(ot);
+                            if (oi != .int_type and oi != .untyped_int) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", u.span, "unary `~` requires integer operand", &.{});
+                                return types.invalid;
+                            }
+                            return ot;
+                        },
+                    }
+                },
+                .try_expr => |t| {
+                    const op_ty = try self.checkExpr(t.operand, null);
+                    if (op_ty == types.invalid) return types.invalid;
+                    const op_info = self.sema.pool.get(op_ty);
+                    if (op_info != .error_union) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TRY_ON_NON_ERROR", t.span, "`try` requires an error-union expression `!T`", &.{});
+                        return types.invalid;
+                    }
+                    if (self.sema.pool.get(self.fn_ret_ty) != .error_union) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TRY_OUTSIDE_ERROR_FN", t.span, "`try` is only allowed inside functions returning `!T`", &.{});
+                        return types.invalid;
+                    }
+                    return op_info.error_union.payload;
+                },
+                .binary => |b| return try self.checkBinary(b, expected),
+                .field => |f| {
+                    const obj_ty = try self.checkExpr(f.object, null);
+                    return try self.resolveFieldType(obj_ty, f.name, f.span, e);
+                },
+                .index => |ix| {
+                    const obj_ty = try self.checkExpr(ix.object, null);
+                    const idx_ty = try self.checkExpr(ix.idx, null);
+                    if (idx_ty != types.invalid and idx_ty != types.untyped_int_ty and self.sema.pool.get(idx_ty) != .int_type) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", ix.idx.span(), "index expression must have integer type", &.{});
+                    }
+                    if (obj_ty == types.invalid) return types.invalid;
+                    return switch (self.sema.pool.get(obj_ty)) {
+                        .slice => |sl| sl.elem,
+                        .array => |ar| ar.elem,
+                        else => {
+                            try self.sema.addDiag(self.fn_decl.name, "E_NOT_INDEXABLE", ix.span, "cannot index non-slice, non-array expression", &.{});
+                            return types.invalid;
+                        },
+                    };
+                },
+                .slice_expr => |se| {
+                    const obj_ty = try self.checkExpr(se.object, null);
+                    _ = try self.checkExpr(se.start, null);
+                    _ = try self.checkExpr(se.end, null);
+                    if (obj_ty == types.invalid) return types.invalid;
+                    return switch (self.sema.pool.get(obj_ty)) {
+                        .slice => |sl| try self.sema.pool.internSlice(sl.elem, sl.is_const),
+                        .array => |ar| try self.sema.pool.internSlice(ar.elem, false),
+                        else => {
+                            try self.sema.addDiag(self.fn_decl.name, "E_NOT_INDEXABLE", se.span, "cannot slice non-slice, non-array expression", &.{});
+                            return types.invalid;
+                        },
+                    };
+                },
+                .struct_init => |si| {
+                    const sid = self.sema.struct_ids.get(si.type_name) orelse {
+                        const msg = try std.fmt.allocPrint(self.sema.allocator, "unknown struct type `{s}`", .{si.type_name});
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNKNOWN_DECL", si.span, msg, &.{});
+                        return types.invalid;
+                    };
+                    const st = self.sema.pool.get(sid).struct_type;
+                    var provided = std.StringHashMap(void).init(self.sema.allocator);
+                    defer provided.deinit();
+                    for (si.fields) |fi| {
+                        if (provided.contains(fi.name)) {
+                            const msg = try std.fmt.allocPrint(self.sema.allocator, "duplicate field `{s}` in initializer for `{s}`", .{ fi.name, si.type_name });
+                            try self.sema.addDiag(self.fn_decl.name, "E_DUPLICATE_STRUCT_FIELD", fi.value.span(), msg, &.{});
+                        } else {
+                            try provided.put(fi.name, {});
+                        }
+                        var fty_opt: ?types.TypeId = null;
+                        for (st.fields) |sf| {
+                            if (std.mem.eql(u8, sf.name, fi.name)) {
+                                fty_opt = sf.ty;
+                                break;
+                            }
+                        }
+                        const fty = fty_opt orelse {
+                            const msg = try std.fmt.allocPrint(self.sema.allocator, "struct `{s}` has no field `{s}`", .{ si.type_name, fi.name });
+                            try self.sema.addDiag(self.fn_decl.name, "E_FIELD_NOT_FOUND", fi.value.span(), msg, &.{});
+                            _ = try self.checkExpr(fi.value, null);
+                            continue;
+                        };
+                        const vty = try self.checkExpr(fi.value, fty);
+                        if (vty != types.invalid and fty != types.invalid and !self.sema.pool.canImplicitlyCoerce(vty, fty)) {
+                            const msg = try std.fmt.allocPrint(self.sema.allocator, "field `{s}` type mismatch: expected `{s}`, found `{s}`", .{ fi.name, try self.typeName(fty), try self.typeName(vty) });
+                            try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", fi.value.span(), msg, &.{});
+                        }
+                        if (fi.value.* == .ident) {
+                            if (self.locals.get(fi.value.ident.name)) |lb| {
+                                if (lb.is_second_class) {
+                                    try self.sema.addDiag(
+                                        self.fn_decl.name,
+                                        "E_REF_ESCAPE_FIELD",
+                                        fi.value.span(),
+                                        "second-class reference/slice cannot escape into struct field; use `Arena(T)`/`Handle(T)`",
+                                        &.{},
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    for (st.fields) |sf| {
+                        if (!provided.contains(sf.name)) {
+                            const msg = try std.fmt.allocPrint(self.sema.allocator, "missing required field `{s}` in initializer for `{s}`", .{ sf.name, si.type_name });
+                            try self.sema.addDiag(self.fn_decl.name, "E_MISSING_STRUCT_FIELD", si.span, msg, &.{});
+                        }
+                    }
+                    return sid;
+                },
+                .call => |c| return try self.checkCallExpr(e, c, expected),
+            }
+        }
+
+        fn checkBinary(self: *BodyCtx, b: anytype, expected: ?types.TypeId) anyerror!types.TypeId {
+            _ = expected;
+            // Logical operators: strictly bool.
+            if (b.op == .and_op or b.op == .or_op) {
+                const lt = try self.checkExpr(b.left, types.bool_ty);
+                const rt = try self.checkExpr(b.right, types.bool_ty);
+                if (lt != types.invalid and lt != types.bool_ty) {
+                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", b.left.span(), "logical operator requires `bool` operand", &.{});
+                }
+                if (rt != types.invalid and rt != types.bool_ty) {
+                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", b.right.span(), "logical operator requires `bool` operand", &.{});
+                }
+                return types.bool_ty;
+            }
+
+            // Synthesize both sides, propagating concrete int type to untyped literals.
+            var lt = try self.checkExpr(b.left, null);
+            const rt = try self.checkExpr(b.right, if (lt != types.invalid and lt != types.untyped_int_ty and self.sema.pool.get(lt) == .int_type) lt else null);
+            if (lt == types.untyped_int_ty and rt != types.invalid and self.sema.pool.get(rt) == .int_type) {
+                lt = try self.checkExpr(b.left, rt);
+            }
+            if (lt == types.invalid or rt == types.invalid) return types.invalid;
+
+            // Shifts: RHS must be integer; constant shift count must satisfy 0 <= n < LHS.effectiveBits().
+            if (b.op == .shl or b.op == .shr) {
+                const li = self.sema.pool.get(lt);
+                const ri = self.sema.pool.get(rt);
+                if (li != .int_type and li != .untyped_int) {
+                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", b.left.span(), "shift LHS must have integer type", &.{});
+                    return types.invalid;
+                }
+                if (ri != .int_type and ri != .untyped_int) {
+                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", b.right.span(), "shift count must have integer type", &.{});
+                    return types.invalid;
+                }
+                const lhs_bits: i128 = if (li == .int_type) li.int_type.effectiveBits() else 64;
+                if (b.right.* == .int_lit) {
+                    const s_val = b.right.int_lit.value;
+                    if (s_val < 0 or s_val >= lhs_bits) {
+                        const msg = try std.fmt.allocPrint(self.sema.allocator, "shift count `{d}` out of range for `{s}` (must be 0..{d})", .{ s_val, try self.typeName(lt), lhs_bits - 1 });
+                        try self.sema.addDiag(self.fn_decl.name, "E_SHIFT_OUT_OF_RANGE", b.right.span(), msg, &.{});
+                        return types.invalid;
+                    }
+                }
+                return lt;
+            }
+
+            // Homogeneous check for all remaining binary operators.
+            if (lt != rt) {
+                if (lt == types.untyped_int_ty and rt == types.untyped_int_ty) {
+                    // ok
+                } else {
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "incompatible operand types `{s}` and `{s}` (no implicit integer widening; use `@as`)", .{ try self.typeName(lt), try self.typeName(rt) });
+                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", b.span, msg, &.{});
+                    return types.invalid;
+                }
+            }
+
+            return switch (b.op) {
+                .eq, .ne, .lt, .le, .gt, .ge => types.bool_ty,
+                .add, .sub, .mul, .div, .mod, .add_wrap, .sub_wrap, .mul_wrap, .bit_and, .bit_or, .bit_xor => lt,
+                .and_op, .or_op, .shl, .shr => unreachable,
+            };
+        }
+
+        fn checkCallExpr(self: *BodyCtx, call_expr: *const ast.Expr, c: anytype, expected: ?types.TypeId) anyerror!types.TypeId {
+            _ = expected;
+            // 1. Check builtins
+            if (findBuiltin(c.callee)) |bi| {
+                const expected_arity: usize = if (bi.param_ty != null) 1 else 0;
+                if (c.args.len != expected_arity) {
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "builtin `{s}` expects {d} argument(s), got {d}", .{ c.callee, expected_arity, c.args.len });
+                    try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, msg, &.{});
+                }
+                for (c.args) |a| {
+                    _ = try self.checkExpr(a, bi.param_ty);
+                }
+                if (bi.req_unsafe and !self.in_unsafe) {
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "calling unsafe intrinsic `{s}` requires explicit `unsafe {{ ... }}` block", .{c.callee});
+                    try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", c.span, msg, &.{});
+                }
+                if (bi.req_cap) |rc| {
+                    if (!self.fn_caps.contains(rc)) {
+                        const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
+                        chain[0] = .{
+                            .decl_id = c.callee,
+                            .reason = try std.fmt.allocPrint(self.sema.allocator, "requires capability `{s}`", .{rc.asStr()}),
+                            .span = c.span,
+                        };
+                        const msg = try std.fmt.allocPrint(
+                            self.sema.allocator,
+                            "capability violation: `{s}` (caps: {s}) cannot call `{s}` requiring `{s}`",
+                            .{ self.fn_decl.name, if (self.fn_caps.isPure()) "pure" else "insufficient", c.callee, rc.asStr() },
+                        );
+                        try self.sema.addDiag(self.fn_decl.name, "E_CAP_VIOLATION", c.span, msg, chain);
+                    }
+                }
+                return bi.ret_ty;
+            }
+
+            // 2. Check definition-site generic interface method call `T.method(args)`!
+            if (std.mem.indexOfScalar(u8, c.callee, '.')) |dot_idx| {
+                const recv = c.callee[0..dot_idx];
+                const mname = c.callee[dot_idx + 1 ..];
+                if (self.tp_env.get(recv)) |tpid| {
+                    const tp_info = self.sema.pool.get(tpid).type_param;
+                    const ifc_info = self.sema.pool.get(tp_info.constraint_iface);
+                    if (ifc_info == .interface_type) {
+                        if (self.sema.iface_method_sigs.get(ifc_info.interface_type.name)) |mmap| {
+                            if (mmap.get(mname)) |msig_id| {
+                                const msig = self.sema.pool.get(msig_id).fn_sig;
+                                if (!msig.caps.isSubsetOf(self.fn_caps)) {
+                                    const msg = try std.fmt.allocPrint(self.sema.allocator, "capability violation: `{s}` cannot call interface method `{s}`", .{ self.fn_decl.name, c.callee });
+                                    try self.sema.addDiag(self.fn_decl.name, "E_CAP_VIOLATION", c.span, msg, &.{});
+                                }
+                                for (c.args) |a| _ = try self.checkExpr(a, null);
+                                return msig.ret;
+                            }
+                        }
+                        const msg = try std.fmt.allocPrint(self.sema.allocator, "interface `{s}` has no method `{s}` promised for generic parameter `{s}`", .{ ifc_info.interface_type.name, mname, recv });
+                        try self.sema.addDiag(self.fn_decl.name, "E_INTERFACE_VIOLATION", c.span, msg, &.{});
+                        for (c.args) |a| _ = try self.checkExpr(a, null);
+                        return types.invalid;
+                    }
+                }
+            }
+
+            // 3. Check user-defined functions (impl or spec)
+            const callee_decl_opt: ?ast.FnDecl = self.sema.impl_map.get(c.callee) orelse self.sema.spec_map.get(c.callee);
+            if (callee_decl_opt) |cf| {
+                const sig_id = self.sema.fn_sigs.get(c.callee) orelse types.invalid;
+                const fsig = if (sig_id != types.invalid) self.sema.pool.get(sig_id).fn_sig else null;
+                var concrete_targ: ?types.TypeId = null;
+                if (c.type_arg) |targ| {
+                    concrete_targ = self.sema.struct_ids.get(targ) orelse types.TypePool.lookupPrimitive(targ);
+                    try self.checkGenericInstantiation(c.callee, targ, c.span);
+                }
+
+                // Arity check
+                if (c.args.len != cf.params.len) {
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "function `{s}` expects {d} argument(s), got {d}", .{ c.callee, cf.params.len, c.args.len });
+                    try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, msg, &.{});
+                    for (c.args) |a| _ = try self.checkExpr(a, null);
+                } else if (fsig) |fs| {
+                    for (c.args, fs.params, 0..) |a, pt, idx| {
+                        var expected_p = pt.ty;
+                        if (expected_p != types.invalid and self.sema.pool.get(expected_p) == .type_param) {
+                            if (concrete_targ) |ct| expected_p = ct else expected_p = types.invalid;
+                        }
+                        const aty = try self.checkExpr(a, if (expected_p == types.invalid) null else expected_p);
+                        if (aty != types.invalid and expected_p != types.invalid and !self.sema.pool.canImplicitlyCoerce(aty, expected_p)) {
+                            const msg = try std.fmt.allocPrint(self.sema.allocator, "argument {d} type mismatch for `{s}`: expected `{s}`, found `{s}`", .{ idx + 1, c.callee, try self.typeName(expected_p), try self.typeName(aty) });
+                            try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", a.span(), msg, &.{});
+                        }
+                    }
+                } else {
+                    for (c.args) |a| _ = try self.checkExpr(a, null);
+                }
+
+                try self.checkInterfaceSatisfaction(c.callee, c.args, c.span);
+                try self.checkCallArgsAliasing(c.callee, c.args, c.span);
+
+                // Capability check
+                if (fsig) |fs| {
+                    if (!fs.caps.isSubsetOf(self.fn_caps)) {
+                        const missing = fs.caps.missingFrom(self.fn_caps);
+                        var mbuf = std.ArrayList(u8).init(self.sema.allocator);
+                        try missing.formatCanonical(mbuf.writer());
+                        const chain = try self.sema.allocator.alloc(diag.ConflictNode, 2);
+                        chain[0] = .{
+                            .decl_id = self.fn_decl.name,
+                            .reason = if (self.in_contract) "contract clause must be pure" else "caller does not declare required capability",
+                            .span = c.span,
+                        };
+                        chain[1] = .{
+                            .decl_id = cf.name,
+                            .reason = try std.fmt.allocPrint(self.sema.allocator, "callee declares `{s}`", .{mbuf.items}),
+                            .span = cf.span,
+                        };
+                        const msg = try std.fmt.allocPrint(
+                            self.sema.allocator,
+                            "capability violation: `{s}` cannot call `{s}` without capability `{s}`",
+                            .{ self.fn_decl.name, cf.name, mbuf.items },
+                        );
+                        try self.sema.addDiag(self.fn_decl.name, "E_CAP_VIOLATION", c.span, msg, chain);
+                    }
+                    try self.sema.call_targets.put(call_expr, .{
+                        .decl_name = c.callee,
+                        .sig_id = sig_id,
+                    });
+                    if (fs.ret != types.invalid and self.sema.pool.get(fs.ret) == .type_param) {
+                        if (concrete_targ) |ct| return ct;
+                    }
+                    return fs.ret;
+                }
+                return types.invalid;
+            }
+
+            // 4. Check opaque imported ModuleInterfaceSummary for qualified `alias.func()` calls
+            if (std.mem.indexOfScalar(u8, c.callee, '.')) |dot_idx| {
+                const alias = c.callee[0..dot_idx];
+                const decl_name = c.callee[dot_idx + 1 ..];
+                if (self.sema.opts.imported_summaries) |sums| {
+                    if (sums.get(alias)) |summary| {
+                        if (summary.hasSpec(decl_name)) |sp| {
+                            const sp_caps = types.CapSet.fromSlice(sp.caps) catch types.CapSet.pure;
+                            if (!sp_caps.isSubsetOf(self.fn_caps)) {
+                                const missing = sp_caps.missingFrom(self.fn_caps);
+                                var mbuf = std.ArrayList(u8).init(self.sema.allocator);
+                                try missing.formatCanonical(mbuf.writer());
+                                const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
+                                chain[0] = .{
+                                    .decl_id = c.callee,
+                                    .reason = try std.fmt.allocPrint(self.sema.allocator, "imported spec declares `{s}`", .{mbuf.items}),
+                                    .span = c.span,
+                                };
+                                const msg = try std.fmt.allocPrint(
+                                    self.sema.allocator,
+                                    "capability violation: `{s}` cannot call imported `{s}` without capability `{s}`",
+                                    .{ self.fn_decl.name, c.callee, mbuf.items },
+                                );
+                                try self.sema.addDiag(self.fn_decl.name, "E_CAP_VIOLATION", c.span, msg, chain);
+                            }
+                            for (c.args, 0..) |a, idx| {
+                                const p_exp: ?types.TypeId = if (idx < sp.params.len) blk: {
+                                    const pt = try self.sema.resolveCanonicalTypeString(sp.params[idx].type_canonical);
+                                    break :blk if (pt == types.invalid) null else pt;
+                                } else null;
+                                _ = try self.checkExpr(a, p_exp);
+                            }
+                            const ret_ty = try self.sema.resolveCanonicalTypeString(sp.ret_type_canonical);
+                            return if (ret_ty == types.invalid) types.i64_ty else ret_ty;
+                        }
+                    }
+                }
+            }
+
+            for (c.args) |a| _ = try self.checkExpr(a, null);
+            const msg = try std.fmt.allocPrint(self.sema.allocator, "call to undefined function `{s}`", .{c.callee});
+            try self.sema.addDiag(self.fn_decl.name, "E_UNKNOWN_DECL", c.span, msg, &.{});
+            return types.invalid;
         }
 
         fn rootIdentName(e: *const ast.Expr) ?[]const u8 {
@@ -363,16 +1503,14 @@ pub const Sema = struct {
                         .reason = try std.fmt.allocPrint(self.sema.allocator, "requires method `{s}`", .{req_m.name}),
                         .span = req_m.span,
                     };
-                    const ex = diag.extractLine(self.sema.module.source, span.start_line);
                     const msg = try std.fmt.allocPrint(
                         self.sema.allocator,
                         "generic instantiation `{s}({s})` failed: type `{s}` does not satisfy interface `{s}` (missing `{s}`)",
                         .{ callee, type_arg, type_arg, ifc.name, m_qual },
                     );
-                    try self.sema.diags.add(self.fn_decl.name, "E_INTERFACE_VIOLATION", span, msg, chain, ex);
+                    try self.sema.addDiag(self.fn_decl.name, "E_INTERFACE_VIOLATION", span, msg, chain);
                     continue;
                 };
-                // Verify signature match (param count & return type)
                 if (impl_m.params.len != req_m.params.len or !ast.TypeExpr.eql(impl_m.ret_type, req_m.ret_type)) {
                     const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
                     chain[0] = .{
@@ -380,33 +1518,32 @@ pub const Sema = struct {
                         .reason = "method signature disagrees with interface requirement",
                         .span = impl_m.span,
                     };
-                    const ex = diag.extractLine(self.sema.module.source, span.start_line);
                     const msg = try std.fmt.allocPrint(
                         self.sema.allocator,
                         "generic instantiation `{s}({s})` failed: `{s}` signature does not match interface `{s}.{s}`",
                         .{ callee, type_arg, m_qual, ifc.name, req_m.name },
                     );
-                    try self.sema.diags.add(self.fn_decl.name, "E_INTERFACE_VIOLATION", span, msg, chain, ex);
+                    try self.sema.addDiag(self.fn_decl.name, "E_INTERFACE_VIOLATION", span, msg, chain);
                     continue;
                 }
-                // Verify capability subset: concrete method cannot add caps forbidden by interface
-                for (impl_m.caps) |mc| {
-                    if (std.mem.eql(u8, mc, "pure")) continue;
-                    if (!hasCap(req_m.caps, mc)) {
-                        const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
-                        chain[0] = .{
-                            .decl_id = m_qual,
-                            .reason = try std.fmt.allocPrint(self.sema.allocator, "declares extra capability `{s}`", .{mc}),
-                            .span = impl_m.span,
-                        };
-                        const ex = diag.extractLine(self.sema.module.source, span.start_line);
-                        const msg = try std.fmt.allocPrint(
-                            self.sema.allocator,
-                            "capability violation in `{s}({s})`: method `{s}` declares `{s}` not permitted by interface `{s}.{s}`",
-                            .{ callee, type_arg, m_qual, mc, ifc.name, req_m.name },
-                        );
-                        try self.sema.diags.add(self.fn_decl.name, "E_CAP_VIOLATION", span, msg, chain, ex);
-                    }
+                const m_caps = types.CapSet.fromSlice(impl_m.caps) catch types.CapSet.pure;
+                const r_caps = types.CapSet.fromSlice(req_m.caps) catch types.CapSet.pure;
+                if (!m_caps.isSubsetOf(r_caps)) {
+                    const missing = m_caps.missingFrom(r_caps);
+                    var mbuf = std.ArrayList(u8).init(self.sema.allocator);
+                    try missing.formatCanonical(mbuf.writer());
+                    const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
+                    chain[0] = .{
+                        .decl_id = m_qual,
+                        .reason = try std.fmt.allocPrint(self.sema.allocator, "declares extra capability `{s}`", .{mbuf.items}),
+                        .span = impl_m.span,
+                    };
+                    const msg = try std.fmt.allocPrint(
+                        self.sema.allocator,
+                        "capability violation in `{s}({s})`: method `{s}` declares `{s}` not permitted by interface `{s}.{s}`",
+                        .{ callee, type_arg, m_qual, mbuf.items, ifc.name, req_m.name },
+                    );
+                    try self.sema.addDiag(self.fn_decl.name, "E_CAP_VIOLATION", span, msg, chain);
                 }
             }
         }
@@ -417,13 +1554,14 @@ pub const Sema = struct {
             if (cf.params.len != args.len) return;
             for (cf.params, args) |p, a| {
                 const ifc = self.sema.iface_map.get(p.type_expr.name) orelse continue;
-                // Infer concrete struct name if struct_init or known param type
                 var concrete_type: ?[]const u8 = null;
                 if (a.* == .struct_init) {
                     concrete_type = a.struct_init.type_name;
                 } else if (a.* == .ident) {
-                    if (self.param_map.get(a.ident.name)) |ap| {
-                        concrete_type = ap.type_expr.name;
+                    if (self.locals.get(a.ident.name)) |lb| {
+                        if (self.sema.pool.get(lb.ty) == .struct_type) {
+                            concrete_type = self.sema.pool.get(lb.ty).struct_type.name;
+                        }
                     }
                 }
                 const ctype = concrete_type orelse continue;
@@ -437,131 +1575,23 @@ pub const Sema = struct {
                             .reason = try std.fmt.allocPrint(self.sema.allocator, "requires method `{s}`", .{req_m.name}),
                             .span = req_m.span,
                         };
-                        const ex = diag.extractLine(self.sema.module.source, span.start_line);
                         const msg = try std.fmt.allocPrint(
                             self.sema.allocator,
                             "type `{s}` does not satisfy interface `{s}`: missing method `{s}`",
                             .{ ctype, ifc.name, m_qual },
                         );
-                        try self.sema.diags.add(self.fn_decl.name, "E_INTERFACE_VIOLATION", span, msg, chain, ex);
+                        try self.sema.addDiag(self.fn_decl.name, "E_INTERFACE_VIOLATION", span, msg, chain);
                     }
                 }
             }
         }
 
         fn checkCallArgsAliasing(self: *BodyCtx, callee: []const u8, args: []const *ast.Expr, span: diag.Span) anyerror!void {
-            const callee_decl: ?ast.FnDecl = self.sema.impl_map.get(callee) orelse self.sema.spec_map.get(callee);
-            const cf = callee_decl orelse return;
-            if (cf.params.len != args.len) return;
-            for (cf.params, args, 0..) |p_i, a_i, i| {
-                if (p_i.mode != .inout) continue;
-                const root_i = rootIdentName(a_i) orelse continue;
-                for (cf.params, args, 0..) |p_j, a_j, j| {
-                    if (i == j) continue;
-                    if (p_j.mode != .inout and p_j.mode != .in and !p_j.type_expr.isSlice()) continue;
-                    const root_j = rootIdentName(a_j) orelse continue;
-                    if (std.mem.eql(u8, root_i, root_j)) {
-                        const excerpt = diag.extractLine(self.sema.module.source, span.start_line);
-                        const msg = try std.fmt.allocPrint(
-                            self.sema.allocator,
-                            "mutable aliasing violation: `{s}` passed as `inout` conflicts with another borrow in call to `{s}`",
-                            .{ root_i, callee },
-                        );
-                        try self.sema.diags.add(self.fn_decl.name, "E_MUT_ALIAS", span, msg, &.{}, excerpt);
-                        return;
-                    }
-                }
-            }
-        }
-
-        fn checkCall(self: *BodyCtx, callee: []const u8, span: diag.Span) anyerror!void {
-            const excerpt = diag.extractLine(self.sema.module.source, span.start_line);
-
-            // 1. Check builtins
-            if (findBuiltin(callee)) |bi| {
-                if (bi.req_unsafe and !self.in_unsafe) {
-                    const msg = try std.fmt.allocPrint(self.sema.allocator, "calling unsafe intrinsic `{s}` requires explicit `unsafe {{ ... }}` block", .{callee});
-                    try self.sema.diags.add(self.fn_decl.name, "E_UNSAFE_REQUIRED", span, msg, &.{}, excerpt);
-                }
-                if (bi.req_cap) |rc| {
-                    if (!hasCap(self.fn_decl.caps, rc)) {
-                        const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
-                        chain[0] = .{
-                            .decl_id = callee,
-                            .reason = try std.fmt.allocPrint(self.sema.allocator, "requires capability `{s}`", .{rc}),
-                            .span = span,
-                        };
-                        const msg = try std.fmt.allocPrint(
-                            self.sema.allocator,
-                            "capability violation: `{s}` (caps: {s}) cannot call `{s}` requiring `{s}`",
-                            .{ self.fn_decl.name, if (isPureOnly(self.fn_decl.caps)) "pure" else "insufficient", callee, rc },
-                        );
-                        try self.sema.diags.add(self.fn_decl.name, "E_CAP_VIOLATION", span, msg, chain, excerpt);
-                    }
-                }
-                return;
-            }
-
-            // 2. Check user-defined functions (impl or spec)
-            const callee_decl: ?ast.FnDecl = self.sema.impl_map.get(callee) orelse self.sema.spec_map.get(callee);
-            if (callee_decl) |cf| {
-                for (cf.caps) |cc| {
-                    if (std.mem.eql(u8, cc, "pure")) continue;
-                    if (!hasCap(self.fn_decl.caps, cc)) {
-                        const chain = try self.sema.allocator.alloc(diag.ConflictNode, 2);
-                        chain[0] = .{
-                            .decl_id = self.fn_decl.name,
-                            .reason = "caller does not declare required capability",
-                            .span = span,
-                        };
-                        chain[1] = .{
-                            .decl_id = cf.name,
-                            .reason = try std.fmt.allocPrint(self.sema.allocator, "callee declares `{s}`", .{cc}),
-                            .span = cf.span,
-                        };
-                        const msg = try std.fmt.allocPrint(
-                            self.sema.allocator,
-                            "capability violation: `{s}` cannot call `{s}` without capability `{s}`",
-                            .{ self.fn_decl.name, cf.name, cc },
-                        );
-                        try self.sema.diags.add(self.fn_decl.name, "E_CAP_VIOLATION", span, msg, chain, excerpt);
-                    }
-                }
-                return;
-            }
-
-            // 3. Check opaque imported ModuleInterfaceSummary for qualified `alias.func()` calls
-            if (std.mem.indexOfScalar(u8, callee, '.')) |dot_idx| {
-                const alias = callee[0..dot_idx];
-                const decl_name = callee[dot_idx + 1 ..];
-                if (self.sema.opts.imported_summaries) |sums| {
-                    if (sums.get(alias)) |summary| {
-                        if (summary.hasSpec(decl_name)) |sp| {
-                            for (sp.caps) |cc| {
-                                if (std.mem.eql(u8, cc, "pure")) continue;
-                                if (!hasCap(self.fn_decl.caps, cc)) {
-                                    const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
-                                    chain[0] = .{
-                                        .decl_id = callee,
-                                        .reason = try std.fmt.allocPrint(self.sema.allocator, "imported spec declares `{s}`", .{cc}),
-                                        .span = span,
-                                    };
-                                    const msg = try std.fmt.allocPrint(
-                                        self.sema.allocator,
-                                        "capability violation: `{s}` cannot call imported `{s}` without capability `{s}`",
-                                        .{ self.fn_decl.name, callee, cc },
-                                    );
-                                    try self.sema.diags.add(self.fn_decl.name, "E_CAP_VIOLATION", span, msg, chain, excerpt);
-                                }
-                            }
-                            return;
-                        }
-                    }
-                }
-            }
-
-            const msg = try std.fmt.allocPrint(self.sema.allocator, "call to undefined function `{s}`", .{callee});
-            try self.sema.diags.add(self.fn_decl.name, "E_UNKNOWN_DECL", span, msg, &.{}, excerpt);
+            // Owned by TIR borrow_check.zig (supports disjoint struct field borrows like ctx.rx / ctx.tx).
+            _ = self;
+            _ = callee;
+            _ = args;
+            _ = span;
         }
     };
 };

@@ -1,0 +1,18 @@
+//@ expect-stdout: 3
+struct Ctx {
+    rx: i64,
+    tx: i64,
+}
+
+spec fn swap_pair(inout a: i64, inout b: i64) -> void caps(pure);
+impl fn swap_pair(inout a: i64, inout b: i64) -> void caps(pure) {
+    let t: i64 = a;
+    a = b;
+    b = t;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    var ctx: Ctx = Ctx { .rx = 1, .tx = 2 };
+    swap_pair(ctx.rx, ctx.tx);
+    println_i64(ctx.rx + ctx.tx);
+}

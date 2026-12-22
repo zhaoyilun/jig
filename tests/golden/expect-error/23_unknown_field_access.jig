@@ -1,0 +1,8 @@
+//@ expect-error: E_FIELD_NOT_FOUND
+struct Point {
+    x: i64,
+    y: i64,
+}
+impl fn bad(in p: Point) -> i64 caps(pure) {
+    return p.z;
+}
