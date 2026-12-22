@@ -12,6 +12,7 @@ const loader = @import("loader.zig");
 const iface_sum = @import("interface_summary.zig");
 const tir_lower = @import("tir_lower.zig");
 const borrow_check = @import("borrow_check.zig");
+const mono = @import("mono.zig");
 
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -34,6 +35,7 @@ pub fn main() !void {
         return;
     }
     var format_json = false;
+    var dump_mono = false;
     var forbid_unsafe = false;
     var lock_specs_path: ?[]const u8 = null;
     var out_path: ?[]const u8 = null;
@@ -45,6 +47,8 @@ pub fn main() !void {
         const a = args[i];
         if (std.mem.eql(u8, a, "--format=json")) {
             format_json = true;
+        } else if (std.mem.eql(u8, a, "--dump-mono")) {
+            dump_mono = true;
         } else if (std.mem.eql(u8, a, "--forbid-unsafe")) {
             forbid_unsafe = true;
         } else if (std.mem.startsWith(u8, a, "--lock-specs=")) {
@@ -159,6 +163,13 @@ pub fn main() !void {
     }
 
     if (std.mem.eql(u8, command, "build") or std.mem.eql(u8, command, "run")) {
+        if (dump_mono) {
+            const typed = sem.asTypedModule();
+            const lowered = try tir_lower.lowerModule(allocator, &typed);
+            const mono_mod = try mono.monomorphize(allocator, &lowered.tir_mod, typed.pool, &diags);
+            try mono.dumpMono(&mono_mod, typed.pool, std.io.getStdOut().writer());
+            return;
+        }
         const build_dir = try std.fmt.allocPrint(allocator, "/tmp/jig_cu_{d}", .{std.time.milliTimestamp()});
         try std.fs.cwd().makePath(build_dir);
         var emitted_set = std.StringHashMap(void).init(allocator);
@@ -282,5 +293,6 @@ test "v1 core skeletons" {
     _ = @import("smt/tir_bridge.zig");
     _ = @import("driver/session.zig");
     _ = @import("lsp/server.zig");
+    _ = @import("mono.zig");
 }
 
