@@ -14,6 +14,8 @@ const tir_lower = @import("tir_lower.zig");
 const borrow_check = @import("borrow_check.zig");
 const mono = @import("mono.zig");
 const c11_backend = @import("backend/c11.zig");
+const qbe_backend = @import("backend/qbe.zig");
+const llvm_backend = @import("backend/llvm.zig");
 
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -37,7 +39,8 @@ pub fn main() !void {
     }
     var format_json = false;
     var dump_mono = false;
-    var backend_name: []const u8 = "zig";
+    var dump_qbe = false;
+    var backend_name: []const u8 = "auto";
     var forbid_unsafe = false;
     var lock_specs_path: ?[]const u8 = null;
     var out_path: ?[]const u8 = null;
@@ -51,6 +54,8 @@ pub fn main() !void {
             format_json = true;
         } else if (std.mem.eql(u8, a, "--dump-mono")) {
             dump_mono = true;
+        } else if (std.mem.eql(u8, a, "--dump-qbe")) {
+            dump_qbe = true;
         } else if (std.mem.startsWith(u8, a, "--backend=")) {
             backend_name = a["--backend=".len..];
         } else if (std.mem.eql(u8, a, "--forbid-unsafe")) {
@@ -174,12 +179,45 @@ pub fn main() !void {
             try mono.dumpMono(&mono_mod, typed.pool, std.io.getStdOut().writer());
             return;
         }
+        if (dump_qbe) {
+            const typed = sem.asTypedModule();
+            const lowered = try tir_lower.lowerModule(allocator, &typed);
+            const mono_mod = try mono.monomorphize(allocator, &lowered.tir_mod, typed.pool, &diags);
+            const il = try qbe_backend.emitQbeIl(allocator, &mono_mod, typed.pool);
+            try std.io.getStdOut().writeAll(il);
+            return;
+        }
+        const effective_backend: []const u8 = if (std.mem.eql(u8, backend_name, "auto"))
+            (if (qbe_backend.isQbeAvailable(allocator)) "qbe" else "c11")
+        else
+            backend_name;
         const build_dir = try std.fmt.allocPrint(allocator, "/tmp/jig_cu_{d}", .{std.time.milliTimestamp()});
         try std.fs.cwd().makePath(build_dir);
         const exe_path = out_path orelse try std.fmt.allocPrint(allocator, "/tmp/jig_bin_{d}", .{std.time.milliTimestamp()});
         const jm = try jir.lowerFromAst(allocator, &module);
 
-        if (std.mem.eql(u8, backend_name, "c11")) {
+        if (std.mem.eql(u8, effective_backend, "llvm")) {
+            const typed = sem.asTypedModule();
+            const lowered = try tir_lower.lowerModule(allocator, &typed);
+            const mono_mod = try mono.monomorphize(allocator, &lowered.tir_mod, typed.pool, &diags);
+            llvm_backend.compileWithLlvm(allocator, &mono_mod, typed.pool, exe_path) catch {
+                try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "llvm backend is not enabled in this build (rebuild with -Denable-llvm)", &.{}, "");
+                try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+                std.process.exit(1);
+            };
+        } else if (std.mem.eql(u8, effective_backend, "qbe")) {
+            const typed = sem.asTypedModule();
+            const lowered = try tir_lower.lowerModule(allocator, &typed);
+            const mono_mod = try mono.monomorphize(allocator, &lowered.tir_mod, typed.pool, &diags);
+            const il = try qbe_backend.emitQbeIl(allocator, &mono_mod, typed.pool);
+            const tmp_ssa = try std.fmt.allocPrint(allocator, "{s}/main.ssa", .{build_dir});
+            try std.fs.cwd().writeFile(.{ .sub_path = tmp_ssa, .data = il });
+            qbe_backend.compileQbeToExe(allocator, tmp_ssa, exe_path) catch {
+                try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "qbe backend failed to compile SSA IL (is `qbe` installed on PATH?)", &.{}, "");
+                try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+                std.process.exit(1);
+            };
+        } else if (std.mem.eql(u8, effective_backend, "c11")) {
             const c_code = try c11_backend.emitC11Module(allocator, &jm, module.imports);
             const tmp_c = try std.fmt.allocPrint(allocator, "{s}/main.c", .{build_dir});
             try std.fs.cwd().writeFile(.{ .sub_path = tmp_c, .data = c_code });
@@ -310,5 +348,7 @@ test "v1 core skeletons" {
     _ = @import("lsp/server.zig");
     _ = @import("mono.zig");
     _ = @import("backend/c11.zig");
+    _ = @import("backend/qbe.zig");
+    _ = @import("backend/llvm.zig");
 }
 

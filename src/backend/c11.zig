@@ -313,7 +313,7 @@ const C11Ctx = struct {
     fn fnSym(self: *const C11Ctx, name: []const u8) ![]const u8 {
         if (std.mem.eql(u8, name, "main") and self.mod_prefix.len == 0) return "jig_user_main";
         var out = std.ArrayList(u8).init(self.allocator);
-        if (self.mod_prefix.len > 0) {
+        if (self.mod_prefix.len > 0 and std.mem.indexOfScalar(u8, name, '.') == null) {
             try out.appendSlice(self.mod_prefix);
             try out.appendSlice("__");
         }
@@ -349,18 +349,33 @@ pub fn emitC11Module(
     var next_err_tag: u16 = 1;
     var tmp_counter: usize = 0;
 
-    // Load imported modules recursively (single level for stdlib/examples)
+    // Load transitive imports recursively in post-order (deduped for diamond graphs)
     var bundles = std.ArrayList(ImportBundle).init(allocator);
-    const base_dir = std.fs.path.dirname(jm.source_file) orelse ".";
-    for (imports) |imp| {
-        const imp_path = std.fs.path.resolve(allocator, &[_][]const u8{ base_dir, imp.path }) catch continue;
-        const imp_src = std.fs.cwd().readFileAlloc(allocator, imp_path, 8 * 1024 * 1024) catch continue;
-        var dummy = diag.DiagList.init(allocator);
-        var ip = parser.Parser.init(allocator, imp_path, imp_src, &dummy) catch continue;
-        const imod = ip.parseModule() catch continue;
-        const ijm = jir.lowerFromAst(allocator, &imod) catch continue;
-        try bundles.append(.{ .alias = imp.alias, .mod = ijm, .imports = imod.imports });
-    }
+    var seen_paths = std.StringHashMap(void).init(allocator);
+    const Loader = struct {
+        fn visit(
+            alloc: std.mem.Allocator,
+            parent_file: []const u8,
+            imps: []const ast.ImportDecl,
+            out_bundles: *std.ArrayList(ImportBundle),
+            seen: *std.StringHashMap(void),
+        ) !void {
+            const pdir = std.fs.path.dirname(parent_file) orelse ".";
+            for (imps) |imp| {
+                const imp_path = std.fs.path.resolve(alloc, &[_][]const u8{ pdir, imp.path }) catch continue;
+                if (seen.contains(imp_path)) continue;
+                try seen.put(imp_path, {});
+                const imp_src = std.fs.cwd().readFileAlloc(alloc, imp_path, 8 * 1024 * 1024) catch continue;
+                var dummy = diag.DiagList.init(alloc);
+                var ip = parser.Parser.init(alloc, imp_path, imp_src, &dummy) catch continue;
+                const imod = ip.parseModule() catch continue;
+                try visit(alloc, imp_path, imod.imports, out_bundles, seen);
+                const ijm = jir.lowerFromAst(alloc, &imod) catch continue;
+                try out_bundles.append(.{ .alias = imp.alias, .mod = ijm, .imports = imod.imports });
+            }
+        }
+    };
+    try Loader.visit(allocator, jm.source_file, imports, &bundles, &seen_paths);
 
     // Collect error sets
     for (jm.error_sets) |es| {

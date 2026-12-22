@@ -3,6 +3,8 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const enable_llvm = b.option(bool, "enable-llvm", "Link optional LLVM-C backend (default false)") orelse false;
+    _ = enable_llvm;
 
     const exe = b.addExecutable(.{
         .name = "jig",
