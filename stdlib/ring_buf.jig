@@ -1,0 +1,58 @@
+// Jig Verified Zero-GC Standard Library — stdlib/ring_buf.jig (Spec 05 §2.2)
+
+pub struct RingHeader {
+    head: i64,
+    tail: i64,
+    len: i64,
+    cap: i64,
+}
+
+pub spec fn ring_free(in len: i64, in cap: i64) -> i64 caps(pure)
+    requires len >= 0;
+    requires cap >= 0;
+    requires len <= cap;
+    ensures result >= 0;
+    ensures result == cap - len;
+;
+
+pub impl fn ring_free(in len: i64, in cap: i64) -> i64 caps(pure) {
+    return cap - len;
+}
+
+pub spec fn ring_push_len(in len: i64, in cap: i64, in n: i64) -> i64 caps(pure)
+    requires len >= 0;
+    requires cap >= 0;
+    requires n >= 0;
+    requires len + n <= cap;
+    ensures result == old(len) + n;
+    ensures result <= cap;
+;
+
+pub impl fn ring_push_len(in len: i64, in cap: i64, in n: i64) -> i64 caps(pure) {
+    let total: i64 = len + n;
+    if (total > cap) {
+        return cap;
+    } else {
+        return total;
+    }
+}
+
+pub spec fn ring_drain_count(in buffered: i64, in frame_size: i64) -> i64 caps(pure)
+    requires buffered >= 0;
+    requires frame_size > 0;
+    ensures result >= 0;
+;
+
+pub impl fn ring_drain_count(in buffered: i64, in frame_size: i64) -> i64 caps(pure) {
+    var rem: i64 = buffered;
+    var count: i64 = 0;
+    while (rem >= frame_size)
+        invariant rem >= 0;
+        invariant count >= 0;
+        invariant count + rem <= buffered;
+    {
+        rem -= frame_size;
+        count += 1;
+    }
+    return count;
+}

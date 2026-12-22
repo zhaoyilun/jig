@@ -1,0 +1,8 @@
+{
+  "version": "0.1.0",
+  "specs": {
+    "cursor_remaining": "c26374550284497cd0a475ed647252f32c4e4cf9283190d8bd63a5627cd82249",
+    "cursor_can_read": "b2931feafc9f4db372d5fc60a2001e1b334766b2fa06d5f57e2d0ef79042e80f",
+    "cursor_advance": "a5aa0b1641695581b6410ac8c10eec8344839840da80b9feafadb9fa459f6109"
+  }
+}

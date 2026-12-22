@@ -1,0 +1,36 @@
+// Jig Verified Zero-GC Standard Library — stdlib/arena_list.jig (Spec 05 §2.5)
+// Verified list node metadata and slot accounting contracts for Arena(ListNode).
+
+pub struct ListNode {
+    value: i64,
+    active: bool,
+}
+
+pub spec fn arena_list_init_len() -> i64 caps(pure)
+    ensures result == 0;
+;
+
+pub impl fn arena_list_init_len() -> i64 caps(pure) {
+    return 0;
+}
+
+pub spec fn arena_list_push_len(in len: i64) -> i64 caps(pure)
+    requires len >= 0;
+    requires len < 9223372036854775807;
+    ensures result == old(len) + 1;
+    ensures result > 0;
+;
+
+pub impl fn arena_list_push_len(in len: i64) -> i64 caps(pure) {
+    return len + 1;
+}
+
+pub spec fn arena_list_remove_len(in len: i64) -> i64 caps(pure)
+    requires len > 0;
+    ensures result == old(len) - 1;
+    ensures result >= 0;
+;
+
+pub impl fn arena_list_remove_len(in len: i64) -> i64 caps(pure) {
+    return len - 1;
+}

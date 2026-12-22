@@ -1,0 +1,42 @@
+// Jig Verified Zero-GC Standard Library — stdlib/byte_cursor.jig (Spec 05 §2.4)
+
+pub struct CursorPos {
+    pos: i64,
+    end: i64,
+}
+
+pub spec fn cursor_remaining(in pos: i64, in end: i64) -> i64 caps(pure)
+    requires pos >= 0;
+    requires end >= 0;
+    requires pos <= end;
+    ensures result >= 0;
+    ensures result == end - pos;
+;
+
+pub impl fn cursor_remaining(in pos: i64, in end: i64) -> i64 caps(pure) {
+    return end - pos;
+}
+
+pub spec fn cursor_can_read(in pos: i64, in end: i64, in need: i64) -> bool caps(pure)
+    requires pos >= 0;
+    requires end >= 0;
+    requires need >= 0;
+    requires pos <= end;
+;
+
+pub impl fn cursor_can_read(in pos: i64, in end: i64, in need: i64) -> bool caps(pure) {
+    return end - pos >= need;
+}
+
+pub spec fn cursor_advance(in pos: i64, in end: i64, in step: i64) -> i64 caps(pure)
+    requires pos >= 0;
+    requires end >= 0;
+    requires step >= 0;
+    requires pos + step <= end;
+    ensures result == old(pos) + step;
+    ensures result <= end;
+;
+
+pub impl fn cursor_advance(in pos: i64, in end: i64, in step: i64) -> i64 caps(pure) {
+    return pos + step;
+}

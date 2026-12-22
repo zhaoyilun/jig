@@ -1,0 +1,9 @@
+{
+  "version": "0.1.0",
+  "specs": {
+    "min_i64": "3e7accae18b0042e699075ac991f2cc94f05c7e1fc3785a0d8ef1286037a3def",
+    "max_i64": "e5e32c6d9a56d8229ef754c505f8d51819dc880c5090dc26f47ff01c2cfb0d4b",
+    "clamp_i64": "89e01f664f4339708256e2147fd5fe049661ea22f315b313ce1d9a0cc5a81359",
+    "abs_nonneg": "d43c8b3716183172631f668175552e32fed98e1052ee7f11b9eba9c45ca2d9b8"
+  }
+}

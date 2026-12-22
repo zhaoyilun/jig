@@ -1,4 +1,8 @@
-// Deterministic RingBuf frame decoder example verified by Z3 with --forbid-unsafe and --lock-specs.
+// Deterministic RingBuf frame decoder example consuming verified stdlib modules.
+// Verified by Z3 with --forbid-unsafe and --lock-specs.
+const rb = @import("../stdlib/ring_buf.jig");
+const bc = @import("../stdlib/byte_cursor.jig");
+
 struct FrameState {
     buffered: i64,
     cap: i64,
@@ -34,7 +38,9 @@ impl fn drain_frames(in buffered: i64, in frame_size: i64) -> i64 caps(pure) {
     var rem: i64 = buffered;
     var count: i64 = 0;
     while (rem >= frame_size)
+        invariant rem >= 0;
         invariant count >= 0;
+        invariant count + rem <= buffered;
     {
         rem -= frame_size;
         count += 1;
@@ -47,16 +53,16 @@ impl fn main() -> void caps(io.stdout) {
     let fsize: i64 = 8;
 
     // Input batch 1: 12 bytes -> 1 complete frame, 4 bytes remainder
-    let b1: i64 = ingest_bytes(0, cap, 12);
-    let d1: i64 = drain_frames(b1, fsize);
-    let r1: i64 = b1 - d1 * fsize;
+    let b1: i64 = rb.ring_push_len(0, cap, 12);
+    let d1: i64 = rb.ring_drain_count(b1, fsize);
+    let r1: i64 = bc.cursor_remaining(d1 * fsize, b1);
     println_i64(d1);
     println_i64(r1);
 
     // Input batch 2: 20 more bytes (24 total) -> 3 complete frames, 0 remainder
-    let b2: i64 = ingest_bytes(r1, cap, 20);
-    let d2: i64 = drain_frames(b2, fsize);
-    let r2: i64 = b2 - d2 * fsize;
+    let b2: i64 = rb.ring_push_len(r1, cap, 20);
+    let d2: i64 = rb.ring_drain_count(b2, fsize);
+    let r2: i64 = bc.cursor_remaining(d2 * fsize, b2);
     println_i64(d2);
     println_i64(r2);
 }

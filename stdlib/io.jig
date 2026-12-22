@@ -1,0 +1,14 @@
+// Jig Verified Zero-GC Standard Library — stdlib/io.jig (Spec 05 §2.6)
+// Narrow-capability stdout wrappers: cannot touch fs, net, or unsafe intrinsics.
+
+pub spec fn write_line_i64(in val: i64) -> void caps(io.stdout);
+
+pub impl fn write_line_i64(in val: i64) -> void caps(io.stdout) {
+    println_i64(val);
+}
+
+pub spec fn write_i64(in val: i64) -> void caps(io.stdout);
+
+pub impl fn write_i64(in val: i64) -> void caps(io.stdout) {
+    print_i64(val);
+}

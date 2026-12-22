@@ -1,0 +1,8 @@
+{
+  "version": "0.1.0",
+  "specs": {
+    "fvec_available": "749cb1d416cd8cb86469126a67df2797bc0ab5829f674dfd84244fa3c7c37edc",
+    "fvec_push_len": "10cf70c1b64746f6e8e2a27d4863e0af48a6a45adaca9549d706a2f9256d1a27",
+    "fvec_pop_len": "5e4d5f0eadc420413116ea0803ce7c1c0bc64e6577fa31b75e38629925f29186"
+  }
+}

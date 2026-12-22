@@ -1,0 +1,8 @@
+{
+  "version": "0.1.0",
+  "specs": {
+    "ring_free": "dc3d5807bd893b29f82bd1fdd500dc9e146dfe6f29fbaae4f7b288acd58482c8",
+    "ring_push_len": "279d0ea8da3e649f4d81363a321d95776c778c984e8860e8502063b2dcbbc611",
+    "ring_drain_count": "78a8533cfa80c7311d4b99f395126434e68d9c1efc7e336595256ba8c264ff5f"
+  }
+}

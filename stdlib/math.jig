@@ -1,0 +1,55 @@
+// Jig Verified Zero-GC Standard Library — stdlib/math.jig (Spec 05 §2.1)
+
+pub spec fn min_i64(in a: i64, in b: i64) -> i64 caps(pure)
+    ensures result <= a;
+    ensures result <= b;
+;
+
+pub impl fn min_i64(in a: i64, in b: i64) -> i64 caps(pure) {
+    if (a <= b) {
+        return a;
+    } else {
+        return b;
+    }
+}
+
+pub spec fn max_i64(in a: i64, in b: i64) -> i64 caps(pure)
+    ensures result >= a;
+    ensures result >= b;
+;
+
+pub impl fn max_i64(in a: i64, in b: i64) -> i64 caps(pure) {
+    if (a >= b) {
+        return a;
+    } else {
+        return b;
+    }
+}
+
+pub spec fn clamp_i64(in x: i64, in lo: i64, in hi: i64) -> i64 caps(pure)
+    requires lo <= hi;
+    ensures result >= lo;
+    ensures result <= hi;
+;
+
+pub impl fn clamp_i64(in x: i64, in lo: i64, in hi: i64) -> i64 caps(pure) {
+    if (x < lo) {
+        return lo;
+    }
+    if (x > hi) {
+        return hi;
+    }
+    return x;
+}
+
+pub spec fn abs_nonneg(in x: i64) -> i64 caps(pure)
+    requires x > -9223372036854775807;
+    ensures result >= 0;
+;
+
+pub impl fn abs_nonneg(in x: i64) -> i64 caps(pure) {
+    if (x < 0) {
+        return 0 - x;
+    }
+    return x;
+}

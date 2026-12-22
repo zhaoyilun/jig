@@ -1,0 +1,43 @@
+// Jig Verified Zero-GC Standard Library — stdlib/fixed_vec.jig (Spec 05 §2.3)
+
+pub struct FixedVecHeader {
+    len: i64,
+    cap: i64,
+}
+
+pub spec fn fvec_available(in len: i64, in cap: i64) -> i64 caps(pure)
+    requires len >= 0;
+    requires cap >= 0;
+    requires len <= cap;
+    ensures result >= 0;
+    ensures result <= cap;
+;
+
+pub impl fn fvec_available(in len: i64, in cap: i64) -> i64 caps(pure) {
+    return cap - len;
+}
+
+pub spec fn fvec_push_len(in len: i64, in cap: i64) -> i64 caps(pure)
+    requires len >= 0;
+    requires cap >= 0;
+    requires len < cap;
+    ensures result == old(len) + 1;
+    ensures result <= cap;
+;
+
+pub impl fn fvec_push_len(in len: i64, in cap: i64) -> i64 caps(pure) {
+    if (len < cap) {
+        return len + 1;
+    }
+    return len;
+}
+
+pub spec fn fvec_pop_len(in len: i64) -> i64 caps(pure)
+    requires len > 0;
+    ensures result == old(len) - 1;
+    ensures result >= 0;
+;
+
+pub impl fn fvec_pop_len(in len: i64) -> i64 caps(pure) {
+    return len - 1;
+}
