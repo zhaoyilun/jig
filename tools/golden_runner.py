@@ -213,6 +213,53 @@ def run_m8_cross_module_test() -> tuple[int, int]:
         print(f"[FAIL] m8-cross-module (run exit={rr.returncode}, out={rr.stdout!r}, err={rr.stderr!r})")
         return 0, 1
 
+
+def run_m9_transitive_dag_test() -> tuple[int, int]:
+    with tempfile.TemporaryDirectory() as td:
+        d = pathlib.Path(td)
+        # Transitive chain: a -> b -> c
+        c_file = d / "c.jig"
+        b_file = d / "b.jig"
+        a_file = d / "a.jig"
+        c_file.write_text("spec fn leaf(in x: i64) -> i64 caps(pure);\nimpl fn leaf(in x: i64) -> i64 caps(pure) { return x * 3; }\n", encoding="utf-8")
+        b_file.write_text("const c = @import(\"c.jig\");\nspec fn mid(in x: i64) -> i64 caps(pure);\nimpl fn mid(in x: i64) -> i64 caps(pure) { return c.leaf(x); }\n", encoding="utf-8")
+        a_file.write_text("const b = @import(\"b.jig\");\nimpl fn main() -> void caps(io.stdout) { println_i64(b.mid(10)); }\n", encoding="utf-8")
+
+        def get_hash(p: pathlib.Path) -> str:
+            r = subprocess.run([str(JIG_BIN), "interface-summary", str(p)], capture_output=True, text=True)
+            assert r.returncode == 0
+            return json.loads(r.stdout)["interface_hash"]
+
+        hc1, hb1, ha1 = get_hash(c_file), get_hash(b_file), get_hash(a_file)
+        # Run transitive chain natively
+        rr1 = subprocess.run([str(JIG_BIN), "run", str(a_file)], capture_output=True, text=True)
+        if rr1.returncode != 0 or rr1.stdout != "30\n":
+            print(f"[FAIL] m9-transitive-dag (A->B->C run exit={rr1.returncode}, out={rr1.stdout!r}, err={rr1.stderr!r})")
+            return 0, 1
+
+        # Mutate C impl body ONLY -> C, B, A interface_hash must ALL remain identical!
+        c_file.write_text("spec fn leaf(in x: i64) -> i64 caps(pure);\nimpl fn leaf(in x: i64) -> i64 caps(pure) { return x + x + x; }\n", encoding="utf-8")
+        hc2, hb2, ha2 = get_hash(c_file), get_hash(b_file), get_hash(a_file)
+        if (hc1, hb1, ha1) != (hc2, hb2, ha2):
+            print("[FAIL] m9-transitive-dag (impl edit in C changed upstream interface_hash!)")
+            return 0, 1
+
+        # Diamond import: dm_a -> {dm_b, dm_c} -> dm_d
+        dm_d = d / "dm_d.jig"
+        dm_b = d / "dm_b.jig"
+        dm_c = d / "dm_c.jig"
+        dm_a = d / "dm_a.jig"
+        dm_d.write_text("spec fn base(in x: i64) -> i64 caps(pure);\nimpl fn base(in x: i64) -> i64 caps(pure) { return x + 1; }\n", encoding="utf-8")
+        dm_b.write_text("const dd = @import(\"dm_d.jig\");\nspec fn left(in x: i64) -> i64 caps(pure);\nimpl fn left(in x: i64) -> i64 caps(pure) { return dd.base(x) * 2; }\n", encoding="utf-8")
+        dm_c.write_text("const dd = @import(\"dm_d.jig\");\nspec fn right(in x: i64) -> i64 caps(pure);\nimpl fn right(in x: i64) -> i64 caps(pure) { return dd.base(x) * 2; }\n", encoding="utf-8")
+        dm_a.write_text("const b = @import(\"dm_b.jig\");\nconst c = @import(\"dm_c.jig\");\nimpl fn main() -> void caps(io.stdout) { println_i64(b.left(10) + c.right(10)); }\n", encoding="utf-8")
+        rr2 = subprocess.run([str(JIG_BIN), "run", str(dm_a)], capture_output=True, text=True)
+        if rr2.returncode == 0 and rr2.stdout == "44\n":
+            print(f"[PASS] m9-transitive-dag-e2e (A->B->C=30, diamond=44, C impl edit kept A/B/C hashes intact)")
+            return 1, 0
+        print(f"[FAIL] m9-transitive-dag (diamond exit={rr2.returncode}, out={rr2.stdout!r}, err={rr2.stderr!r})")
+        return 0, 1
+
 def main() -> int:
     if not JIG_BIN.exists():
         print(f"error: jig binary not found at {JIG_BIN}", file=sys.stderr)
@@ -222,8 +269,9 @@ def main() -> int:
     p3, f3 = run_spec_lock_test()
     p4, f4 = run_verify_tests()
     p5, f5 = run_m8_cross_module_test()
-    total_p = p1 + p2 + p3 + p4 + p5
-    total_f = f1 + f2 + f3 + f4 + f5
+    p6, f6 = run_m9_transitive_dag_test()
+    total_p = p1 + p2 + p3 + p4 + p5 + p6
+    total_f = f1 + f2 + f3 + f4 + f5 + f6
     print(f"\nGolden Test Summary: {total_p}/{total_p + total_f} passed, {total_f} failed")
     return 0 if total_f == 0 else 1
 

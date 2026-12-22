@@ -186,6 +186,13 @@ pub fn emitZigWithOptions(
         try w.writeAll(") ");
         try emitType(w, f.ret_type);
         try w.writeAll(" {\n");
+        if (f.generic_param) |gp| {
+            var used = false;
+            for (f.params) |p| {
+                if (std.mem.eql(u8, p.type_expr.name, gp.name)) used = true;
+            }
+            if (!used) try w.print("    _ = {s};\n", .{gp.name});
+        }
         for (f.body) |s| {
             try emitStmt(w, s, 1, imports);
         }

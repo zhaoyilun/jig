@@ -1,0 +1,3 @@
+const a = @import("../18_circular_import_3node.jig");
+spec fn fc() -> i64 caps(pure);
+impl fn fc() -> i64 caps(pure) { return 3; }

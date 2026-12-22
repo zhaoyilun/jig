@@ -1,0 +1,21 @@
+//@ expect-error: E_INTERFACE_VIOLATION
+interface IntGetter {
+    fn get(in self: i64) -> i64 caps(pure);
+}
+
+struct BoolVal {
+    v: i64,
+}
+
+impl fn BoolVal.get(in self: i64) -> bool caps(pure) {
+    return true;
+}
+
+spec fn id(T: IntGetter)(in x: T) -> T caps(pure);
+impl fn id(T: IntGetter)(in x: T) -> T caps(pure) {
+    return x;
+}
+
+impl fn main() -> void caps(pure) {
+    let a: BoolVal = id(BoolVal)(BoolVal { .v = 1 });
+}

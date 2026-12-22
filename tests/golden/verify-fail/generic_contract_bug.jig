@@ -1,0 +1,15 @@
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+interface Tag {
+    fn id(in self: i64) -> i64 caps(pure);
+}
+
+spec fn bad_generic(T: Tag)(in a: i64) -> i64 caps(pure)
+    requires a >= 0;
+    requires a <= 100;
+    ensures result > a;
+;
+
+impl fn bad_generic(T: Tag)(in a: i64) -> i64 caps(pure) {
+    // Bug: returns `a`, violates `ensures result > a;`
+    return a;
+}

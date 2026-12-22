@@ -1,0 +1,4 @@
+//@ expect-error: E_CIRCULAR_IMPORT
+const b = @import("cycle3/b.jig");
+spec fn fa() -> i64 caps(pure);
+impl fn fa() -> i64 caps(pure) { return 1; }

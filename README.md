@@ -14,6 +14,7 @@ Jig is a minimal, explicit, zero-GC systems programming language designed for AI
 | M6 | Constrained `interface` checking (`E_INTERFACE_VIOLATION`) + real Z3 `(Array Int Int)` slice bounds (`E_SMT_BOUNDS_FAILED`, `proven_bounds`) | Complete (`33/33` golden) |
 | M7 | End-to-end verified `examples/frame_decoder.jig` (`--forbid-unsafe` + `--lock-specs` + Z3 `4/4` proved + native run) | Complete |
 | M8 | Hybrid `Int` auto-obligations (`E_SMT_OVERFLOW`, `E_SMT_DIV_BY_ZERO`) + lazy `BitVec(N)` (`E_SMT_SHIFT_OOB`), definition-site generics (`comptime T: type`), opaque cross-module `alias.func()` + `interface-summary` | Complete (`40/40` golden) |
+| M9 | Transitive DAG cross-module codegen (`A->B->C` & diamond dedup), 3-node cycle detection, full definition-site generic signature/cap/contract verification | Complete (`46/46` golden) |
 
 ## CLI Commands
 
@@ -40,8 +41,9 @@ jig serve --agent
 - Multi-file `import` cycle detection (`E_CIRCULAR_IMPORT`), struct methods (`Type.method`), explicit `!T` / `try` / `error.X`, constrained `interface` checks (`E_INTERFACE_VIOLATION`)
 - Persistent stdio JSON-RPC 2.0 agent daemon with in-memory cache and atomic `patch_impl`
 
-**Not yet implemented (candidates for next design decisions):**
-- Full cross-module symbol table merging & separate compilation / incremental object caching
+**Not yet implemented / remaining boundaries:**
+- Cross-module symbol validation is based on direct-import `ModuleInterfaceSummary` (no automatic transitive re-export type aliases yet)
+- Definition-site generic Z3 verification covers parameterized integers and explicit `requires`/`ensures` (abstract generic field axioms for `x.v` are not yet injected)
 - Monomorphized generic `struct<T>` / `fn<T: Interface>` codegen (currently structural interface checking is enforced at call sites)
 - Richer SMT path-sensitivity for complex nested loops, bit-vectors (overflow/shift semantics), and automatic `invariant` inference
 - LSP / editor integration and `patch_impl` multi-function transaction rollback

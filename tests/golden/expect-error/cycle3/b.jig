@@ -1,0 +1,3 @@
+const c = @import("c.jig");
+spec fn fb() -> i64 caps(pure);
+impl fn fb() -> i64 caps(pure) { return 2; }

@@ -150,17 +150,10 @@ pub fn main() !void {
     if (std.mem.eql(u8, command, "build") or std.mem.eql(u8, command, "run")) {
         const build_dir = try std.fmt.allocPrint(allocator, "/tmp/jig_cu_{d}", .{std.time.milliTimestamp()});
         try std.fs.cwd().makePath(build_dir);
+        var emitted_set = std.StringHashMap(void).init(allocator);
         for (module.imports) |imp| {
             const imp_path = try std.fs.path.resolve(allocator, &[_][]const u8{ mod_dir, imp.path });
-            const imp_src = try std.fs.cwd().readFileAlloc(allocator, imp_path, 8 * 1024 * 1024);
-            var id2 = diag.DiagList.init(allocator);
-            var ip2 = try parser.Parser.init(allocator, imp_path, imp_src, &id2);
-            const imod2 = try ip2.parseModule();
-            const ijm = try jir.lowerFromAst(allocator, &imod2);
-            const izig = try codegen.emitZigWithOptions(allocator, &ijm, imod2.imports, true);
-            const istem = std.fs.path.stem(imp.path);
-            const izig_path = try std.fmt.allocPrint(allocator, "{s}/{s}.zig", .{ build_dir, istem });
-            try std.fs.cwd().writeFile(.{ .sub_path = izig_path, .data = izig });
+            try emitModuleGraphZig(allocator, imp_path, build_dir, &emitted_set);
         }
         const jm = try jir.lowerFromAst(allocator, &module);
         const zig_code = try codegen.emitZigWithOptions(allocator, &jm, module.imports, false);
@@ -194,6 +187,32 @@ pub fn main() !void {
 
     try printUsage();
     std.process.exit(1);
+}
+
+fn emitModuleGraphZig(
+    allocator: std.mem.Allocator,
+    file_path: []const u8,
+    build_dir: []const u8,
+    emitted: *std.StringHashMap(void),
+) anyerror!void {
+    const norm = try std.fs.path.resolve(allocator, &[_][]const u8{file_path});
+    if (emitted.contains(norm)) return;
+    try emitted.put(norm, {});
+
+    const src = try std.fs.cwd().readFileAlloc(allocator, norm, 8 * 1024 * 1024);
+    var d = diag.DiagList.init(allocator);
+    var p = try parser.Parser.init(allocator, norm, src, &d);
+    const mod = try p.parseModule();
+    const dir = std.fs.path.dirname(norm) orelse ".";
+    for (mod.imports) |imp| {
+        const child_path = try std.fs.path.resolve(allocator, &[_][]const u8{ dir, imp.path });
+        try emitModuleGraphZig(allocator, child_path, build_dir, emitted);
+    }
+    const jm = try jir.lowerFromAst(allocator, &mod);
+    const zig_code = try codegen.emitZigWithOptions(allocator, &jm, mod.imports, true);
+    const stem = std.fs.path.stem(norm);
+    const out_path = try std.fmt.allocPrint(allocator, "{s}/{s}.zig", .{ build_dir, stem });
+    try std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = zig_code });
 }
 
 fn emitDiags(diags: *const diag.DiagList, format_json: bool, command: []const u8, decls: usize, start_ms: i64) !void {

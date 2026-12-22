@@ -1,0 +1,27 @@
+//@ expect-stdout: 9
+interface Tag {
+    fn id(in self: i64) -> i64 caps(pure);
+}
+
+struct Unit {
+    v: i64,
+}
+
+impl fn Unit.id(in self: i64) -> i64 caps(pure) {
+    return self;
+}
+
+spec fn add_pos(T: Tag)(in a: i64, in b: i64) -> i64 caps(pure)
+    requires a >= 0;
+    requires b >= 0;
+    requires a + b <= 1000;
+    ensures result == a + b;
+;
+
+impl fn add_pos(T: Tag)(in a: i64, in b: i64) -> i64 caps(pure) {
+    return a + b;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    println_i64(add_pos(Unit)(4, 5));
+}

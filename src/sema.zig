@@ -356,7 +356,7 @@ pub const Sema = struct {
             for (ifc.methods) |req_m| {
                 const m_qual = try std.fmt.allocPrint(self.sema.allocator, "{s}.{s}", .{ type_arg, req_m.name });
                 const found = self.sema.impl_map.get(m_qual) orelse self.sema.spec_map.get(m_qual);
-                if (found == null) {
+                const impl_m = found orelse {
                     const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
                     chain[0] = .{
                         .decl_id = ifc.name,
@@ -370,6 +370,43 @@ pub const Sema = struct {
                         .{ callee, type_arg, type_arg, ifc.name, m_qual },
                     );
                     try self.sema.diags.add(self.fn_decl.name, "E_INTERFACE_VIOLATION", span, msg, chain, ex);
+                    continue;
+                };
+                // Verify signature match (param count & return type)
+                if (impl_m.params.len != req_m.params.len or !ast.TypeExpr.eql(impl_m.ret_type, req_m.ret_type)) {
+                    const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
+                    chain[0] = .{
+                        .decl_id = m_qual,
+                        .reason = "method signature disagrees with interface requirement",
+                        .span = impl_m.span,
+                    };
+                    const ex = diag.extractLine(self.sema.module.source, span.start_line);
+                    const msg = try std.fmt.allocPrint(
+                        self.sema.allocator,
+                        "generic instantiation `{s}({s})` failed: `{s}` signature does not match interface `{s}.{s}`",
+                        .{ callee, type_arg, m_qual, ifc.name, req_m.name },
+                    );
+                    try self.sema.diags.add(self.fn_decl.name, "E_INTERFACE_VIOLATION", span, msg, chain, ex);
+                    continue;
+                }
+                // Verify capability subset: concrete method cannot add caps forbidden by interface
+                for (impl_m.caps) |mc| {
+                    if (std.mem.eql(u8, mc, "pure")) continue;
+                    if (!hasCap(req_m.caps, mc)) {
+                        const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
+                        chain[0] = .{
+                            .decl_id = m_qual,
+                            .reason = try std.fmt.allocPrint(self.sema.allocator, "declares extra capability `{s}`", .{mc}),
+                            .span = impl_m.span,
+                        };
+                        const ex = diag.extractLine(self.sema.module.source, span.start_line);
+                        const msg = try std.fmt.allocPrint(
+                            self.sema.allocator,
+                            "capability violation in `{s}({s})`: method `{s}` declares `{s}` not permitted by interface `{s}.{s}`",
+                            .{ callee, type_arg, m_qual, mc, ifc.name, req_m.name },
+                        );
+                        try self.sema.diags.add(self.fn_decl.name, "E_CAP_VIOLATION", span, msg, chain, ex);
+                    }
                 }
             }
         }

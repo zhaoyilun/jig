@@ -1,0 +1,22 @@
+//@ expect-error: E_CAP_VIOLATION
+interface PureGetter {
+    fn get(in self: i64) -> i64 caps(pure);
+}
+
+struct NoisyVal {
+    v: i64,
+}
+
+impl fn NoisyVal.get(in self: i64) -> i64 caps(io.stdout) {
+    println_i64(self);
+    return self;
+}
+
+spec fn id(T: PureGetter)(in x: T) -> T caps(pure);
+impl fn id(T: PureGetter)(in x: T) -> T caps(pure) {
+    return x;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    let a: NoisyVal = id(NoisyVal)(NoisyVal { .v = 1 });
+}
