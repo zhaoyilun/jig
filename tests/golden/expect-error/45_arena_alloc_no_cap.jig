@@ -1,0 +1,9 @@
+//@ expect-error: E_CAP_VIOLATION
+struct Node {
+    v: i64,
+}
+
+impl fn bad() -> !Handle(Node) caps(pure) {
+    var a: Arena(Node) = Arena(Node).init();
+    return try a.alloc(Node { .v = 1 });
+}

@@ -1,0 +1,25 @@
+//@ expect-stdout: 3
+struct Vertex {
+    id: i64,
+    weight: i64,
+}
+
+impl fn main() -> !void caps(alloc, io.stdout) {
+    var graph: Arena(Vertex) = Arena(Vertex).init();
+    let v1: Handle(Vertex) = try graph.alloc(Vertex { .id = 1, .weight = 10 });
+    let v2: Handle(Vertex) = try graph.alloc(Vertex { .id = 2, .weight = 20 });
+    let v3: Handle(Vertex) = try graph.alloc(Vertex { .id = 3, .weight = 30 });
+    let _ok: bool = graph.set(v2, Vertex { .id = 2, .weight = 25 });
+    let _rm: bool = graph.remove(v1);
+    let _re: Handle(Vertex) = try graph.alloc(Vertex { .id = 4, .weight = 40 });
+    let n: usize = graph.len();
+    let stale: bool = graph.isAlive(v1);
+    let v2_ok: bool = graph.isAlive(v2);
+    let v3_ok: bool = graph.isAlive(v3);
+    var out: i64 = 0;
+    if (n == 3 && !stale && v2_ok && v3_ok) {
+        out = 3;
+    }
+    graph.deinit();
+    println_i64(out);
+}

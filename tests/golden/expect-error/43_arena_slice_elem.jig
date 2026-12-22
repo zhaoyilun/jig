@@ -1,0 +1,9 @@
+//@ expect-error: E_REF_ESCAPE_FIELD
+struct HasSlice {
+    buf: []const u8,
+}
+
+impl fn bad() -> void caps(alloc) {
+    var a: Arena(HasSlice) = Arena(HasSlice).init();
+    a.deinit();
+}

@@ -53,7 +53,6 @@ const builtins = [_]BuiltinSig{
     .{ .name = "net_send", .req_cap = .io_net, .req_unsafe = false, .param_ty = types.str_ty, .ret_ty = types.void_ty },
     .{ .name = "raw_ptr_read", .req_cap = null, .req_unsafe = true, .param_ty = types.usize_ty, .ret_ty = types.i64_ty },
     .{ .name = "raw_ptr_write", .req_cap = null, .req_unsafe = true, .param_ty = types.usize_ty, .ret_ty = types.void_ty },
-    .{ .name = "arena_node_demo", .req_cap = .alloc, .req_unsafe = false, .param_ty = null, .ret_ty = types.i64_ty },
 };
 
 fn findBuiltin(name: []const u8) ?BuiltinSig {
@@ -840,6 +839,12 @@ pub const Sema = struct {
                     var bind_ty = expected orelse val_ty;
                     if (bind_ty == types.untyped_int_ty) bind_ty = types.i64_ty;
                     if (bind_ty == types.untyped_float_ty) bind_ty = types.f64_ty;
+                    if (bind_ty != types.invalid and self.sema.pool.get(bind_ty) == .arena) {
+                        const elem = self.sema.pool.get(bind_ty).arena.elem;
+                        if (self.sema.pool.containsSecondClassRef(elem)) {
+                            try self.sema.addDiag(self.fn_decl.name, "E_REF_ESCAPE_FIELD", ls.span, "`Arena(T)` element type cannot contain second-class references", &.{});
+                        }
+                    }
                     if (std.mem.startsWith(u8, ls.name, "__jig_seq_") and bind_ty != types.invalid and self.sema.pool.get(bind_ty) != .slice) {
                         try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", ls.span, "`for` loop operand must be a slice", &.{});
                         bind_ty = types.invalid;
@@ -864,6 +869,12 @@ pub const Sema = struct {
                     var bind_ty = expected orelse val_ty;
                     if (bind_ty == types.untyped_int_ty) bind_ty = types.i64_ty;
                     if (bind_ty == types.untyped_float_ty) bind_ty = types.f64_ty;
+                    if (bind_ty != types.invalid and self.sema.pool.get(bind_ty) == .arena) {
+                        const elem = self.sema.pool.get(bind_ty).arena.elem;
+                        if (self.sema.pool.containsSecondClassRef(elem)) {
+                            try self.sema.addDiag(self.fn_decl.name, "E_REF_ESCAPE_FIELD", vs.span, "`Arena(T)` element type cannot contain second-class references", &.{});
+                        }
+                    }
                     try self.sema.local_types.put(s, bind_ty);
                     try self.locals.put(vs.name, .{
                         .name = vs.name,
@@ -1528,10 +1539,94 @@ pub const Sema = struct {
                 return bi.ret_ty;
             }
 
-            // 2. Check definition-site generic interface method call `T.method(args)`!
+            // 2. Check built-in Arena(T) static & instance methods (Spec 05 §1.2)
             if (std.mem.indexOfScalar(u8, c.callee, '.')) |dot_idx| {
                 const recv = c.callee[0..dot_idx];
                 const mname = c.callee[dot_idx + 1 ..];
+                if (std.mem.eql(u8, recv, "Arena") and c.type_arg != null) {
+                    const elem_ty = self.sema.struct_ids.get(c.type_arg.?) orelse
+                        self.sema.enum_ids.get(c.type_arg.?) orelse
+                        types.TypePool.lookupPrimitive(c.type_arg.?) orelse
+                        types.invalid;
+                    if (elem_ty != types.invalid and self.sema.pool.containsSecondClassRef(elem_ty)) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_REF_ESCAPE_FIELD", c.span, "`Arena(T)` element type cannot contain second-class references", &.{});
+                    }
+                    const arena_ty = if (elem_ty != types.invalid) try self.sema.pool.internArena(elem_ty) else types.invalid;
+                    if (std.mem.eql(u8, mname, "init")) {
+                        if (c.args.len != 0) try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, "`Arena(T).init()` expects 0 arguments", &.{});
+                        return arena_ty;
+                    } else if (std.mem.eql(u8, mname, "withCapacity")) {
+                        if (!self.fn_caps.contains(.alloc)) {
+                            try self.sema.addDiag(self.fn_decl.name, "E_CAP_VIOLATION", c.span, "`Arena(T).withCapacity` requires capability `alloc`", &.{});
+                        }
+                        if (c.args.len != 1) try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, "`Arena(T).withCapacity` expects 1 argument", &.{});
+                        for (c.args) |a| _ = try self.checkExpr(a, types.usize_ty);
+                        return if (arena_ty != types.invalid) try self.sema.pool.internErrorUnion(null, arena_ty) else types.invalid;
+                    }
+                }
+                if (self.locals.get(recv)) |rb| {
+                    if (rb.ty != types.invalid and self.sema.pool.get(rb.ty) == .arena) {
+                        const elem_ty = self.sema.pool.get(rb.ty).arena.elem;
+                        const handle_ty = try self.sema.pool.internHandle(elem_ty);
+                        if (std.mem.eql(u8, mname, "deinit")) {
+                            if (!self.fn_caps.contains(.alloc)) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_CAP_VIOLATION", c.span, "`Arena.deinit` requires capability `alloc`", &.{});
+                            }
+                            if (c.args.len != 0) try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, "`Arena.deinit()` expects 0 arguments", &.{});
+                            return types.void_ty;
+                        } else if (std.mem.eql(u8, mname, "alloc")) {
+                            if (!self.fn_caps.contains(.alloc)) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_CAP_VIOLATION", c.span, "`Arena.alloc` requires capability `alloc`", &.{});
+                            }
+                            if (c.args.len != 1) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, "`Arena.alloc` expects 1 argument", &.{});
+                            } else {
+                                const aty = try self.checkExpr(c.args[0], elem_ty);
+                                if (aty != types.invalid and !self.sema.pool.canImplicitlyCoerce(aty, elem_ty)) {
+                                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", c.args[0].span(), "`Arena.alloc` value type mismatch", &.{});
+                                }
+                            }
+                            return try self.sema.pool.internErrorUnion(null, handle_ty);
+                        } else if (std.mem.eql(u8, mname, "get")) {
+                            if (c.args.len != 1) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, "`Arena.get` expects 1 argument", &.{});
+                            } else {
+                                const hty = try self.checkExpr(c.args[0], handle_ty);
+                                if (hty != types.invalid and hty != handle_ty) {
+                                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", c.args[0].span(), "`Arena.get` handle type mismatch", &.{});
+                                }
+                            }
+                            return try self.sema.pool.internOptional(elem_ty);
+                        } else if (std.mem.eql(u8, mname, "set")) {
+                            if (c.args.len != 2) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, "`Arena.set` expects 2 arguments", &.{});
+                            } else {
+                                const hty = try self.checkExpr(c.args[0], handle_ty);
+                                if (hty != types.invalid and hty != handle_ty) {
+                                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", c.args[0].span(), "`Arena.set` handle type mismatch", &.{});
+                                }
+                                const vty = try self.checkExpr(c.args[1], elem_ty);
+                                if (vty != types.invalid and !self.sema.pool.canImplicitlyCoerce(vty, elem_ty)) {
+                                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", c.args[1].span(), "`Arena.set` value type mismatch", &.{});
+                                }
+                            }
+                            return types.bool_ty;
+                        } else if (std.mem.eql(u8, mname, "remove") or std.mem.eql(u8, mname, "isAlive")) {
+                            if (c.args.len != 1) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, "Arena handle method expects 1 argument", &.{});
+                            } else {
+                                const hty = try self.checkExpr(c.args[0], handle_ty);
+                                if (hty != types.invalid and hty != handle_ty) {
+                                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", c.args[0].span(), "Arena handle type mismatch", &.{});
+                                }
+                            }
+                            return types.bool_ty;
+                        } else if (std.mem.eql(u8, mname, "len")) {
+                            if (c.args.len != 0) try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, "`Arena.len()` expects 0 arguments", &.{});
+                            return types.usize_ty;
+                        }
+                    }
+                }
                 if (self.tp_env.get(recv)) |tpid| {
                     const tp_info = self.sema.pool.get(tpid).type_param;
                     const ifc_info = self.sema.pool.get(tp_info.constraint_iface);

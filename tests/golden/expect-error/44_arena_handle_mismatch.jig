@@ -1,0 +1,15 @@
+//@ expect-error: E_TYPE_MISMATCH
+struct A {
+    x: i64,
+}
+
+struct B {
+    y: i64,
+}
+
+impl fn bad(h: Handle(A)) -> bool caps(alloc) {
+    var ab: Arena(B) = Arena(B).init();
+    let ok: bool = ab.isAlive(h);
+    ab.deinit();
+    return ok;
+}

@@ -54,19 +54,33 @@ pub fn emitZigWithOptions(
         \\        allocator: std.mem.Allocator,
         \\        slots: std.ArrayList(Slot),
         \\        free_list: std.ArrayList(u32),
-        \\        pub fn init(allocator: std.mem.Allocator) Self {
-        \\            return .{ .allocator = allocator, .slots = std.ArrayList(Slot).init(allocator), .free_list = std.ArrayList(u32).init(allocator) };
+        \\        live_count: usize = 0,
+        \\        pub fn init() Self {
+        \\            const allocator = std.heap.page_allocator;
+        \\            return .{ .allocator = allocator, .slots = std.ArrayList(Slot).init(allocator), .free_list = std.ArrayList(u32).init(allocator), .live_count = 0 };
         \\        }
-        \\        pub fn deinit(self: *Self) void { self.slots.deinit(); self.free_list.deinit(); }
-        \\        pub fn alloc(self: *Self, value: T) H {
+        \\        pub fn withCapacity(cap: usize) !Self {
+        \\            const allocator = std.heap.page_allocator;
+        \\            var slots = std.ArrayList(Slot).init(allocator);
+        \\            try slots.ensureTotalCapacity(cap);
+        \\            return .{ .allocator = allocator, .slots = slots, .free_list = std.ArrayList(u32).init(allocator), .live_count = 0 };
+        \\        }
+        \\        pub fn deinit(self: *Self) void {
+        \\            self.slots.deinit();
+        \\            self.free_list.deinit();
+        \\            self.live_count = 0;
+        \\        }
+        \\        pub fn alloc(self: *Self, value: T) !H {
         \\            if (self.free_list.items.len > 0) {
         \\                const idx = self.free_list.pop();
         \\                self.slots.items[idx].value = value;
         \\                self.slots.items[idx].alive = true;
+        \\                self.live_count += 1;
         \\                return H{ .index = idx, .generation = self.slots.items[idx].generation };
         \\            }
         \\            const idx: u32 = @intCast(self.slots.items.len);
-        \\            self.slots.append(.{ .value = value, .generation = 1, .alive = true }) catch @panic("oom");
+        \\            try self.slots.append(.{ .value = value, .generation = 1, .alive = true });
+        \\            self.live_count += 1;
         \\            return H{ .index = idx, .generation = 1 };
         \\        }
         \\        pub fn get(self: *const Self, h: H) ?T {
@@ -75,6 +89,13 @@ pub fn emitZigWithOptions(
         \\            if (!slot.alive or slot.generation != h.generation) return null;
         \\            return slot.value;
         \\        }
+        \\        pub fn set(self: *Self, h: H, value: T) bool {
+        \\            if (h.index >= self.slots.items.len) return false;
+        \\            var slot = &self.slots.items[h.index];
+        \\            if (!slot.alive or slot.generation != h.generation) return false;
+        \\            slot.value = value;
+        \\            return true;
+        \\        }
         \\        pub fn remove(self: *Self, h: H) bool {
         \\            if (h.index >= self.slots.items.len) return false;
         \\            var slot = &self.slots.items[h.index];
@@ -82,23 +103,19 @@ pub fn emitZigWithOptions(
         \\            slot.alive = false;
         \\            slot.generation +%= 1;
         \\            if (slot.generation == 0) slot.generation = 1;
+        \\            self.live_count -= 1;
         \\            self.free_list.append(h.index) catch {};
         \\            return true;
         \\        }
+        \\        pub fn isAlive(self: *const Self, h: H) bool {
+        \\            if (h.index >= self.slots.items.len) return false;
+        \\            const slot = self.slots.items[h.index];
+        \\            return slot.alive and slot.generation == h.generation;
+        \\        }
+        \\        pub fn len(self: *const Self) usize {
+        \\            return self.live_count;
+        \\        }
         \\    };
-        \\}
-        \\fn jig_arena_node_demo() i64 {
-        \\    const Node = struct { val: i64, next: ?JigHandle(@This()) };
-        \\    var arena = JigArena(Node).init(std.heap.page_allocator);
-        \\    defer arena.deinit();
-        \\    const h2 = arena.alloc(.{ .val = 20, .next = null });
-        \\    const h1 = arena.alloc(.{ .val = 10, .next = h2 });
-        \\    const sum = arena.get(h1).?.val + arena.get(arena.get(h1).?.next.?).?.val;
-        \\    _ = arena.remove(h2);
-        \\    const stale_dead: i64 = if (arena.get(h2) == null) 1 else 0;
-        \\    const h3 = arena.alloc(.{ .val = 99, .next = null });
-        \\    const reuse_safe: i64 = if (arena.get(h2) == null and arena.get(h3).?.val == 99) 1 else 0;
-        \\    return sum * 10 + stale_dead + reuse_safe;
         \\}
         \\
         \\
@@ -301,8 +318,16 @@ fn emitType(w: anytype, t: *const ast.TypeExpr) !void {
             try w.print("[{d}]", .{t.array_len orelse 0});
             if (t.inner) |inn| try emitType(w, inn);
         },
-        .arena => try w.writeAll("std.heap.ArenaAllocator"),
-        .handle => try w.writeAll("usize"),
+        .arena => {
+            try w.writeAll("JigArena(");
+            if (t.inner) |inn| try emitType(w, inn);
+            try w.writeByte(')');
+        },
+        .handle => {
+            try w.writeAll("JigHandle(");
+            if (t.inner) |inn| try emitType(w, inn);
+            try w.writeByte(')');
+        },
     }
 }
 
@@ -341,6 +366,12 @@ fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize, ctx: EmitCtx) anyerror
     switch (s.*) {
         .let_stmt => |ls| {
             try emitIndent(w, depth);
+            if (ls.name.len > 0 and ls.name[0] == '_' and !std.mem.startsWith(u8, ls.name, "__")) {
+                try w.writeAll("_ = ");
+                try emitExpr(w, ls.value, ctx);
+                try w.writeAll(";\n");
+                return;
+            }
             try w.print("const {s}", .{ls.name});
             if (ls.type_expr) |te| {
                 try w.writeAll(": ");
@@ -645,6 +676,15 @@ fn emitExpr(w: anytype, e: *const ast.Expr, ctx: EmitCtx) anyerror!void {
             try w.writeAll(" }");
         },
         .call => |c| {
+            if (std.mem.startsWith(u8, c.callee, "Arena.") and c.type_arg != null) {
+                try w.print("JigArena({s}).{s}(", .{ c.type_arg.?, c.callee["Arena.".len..] });
+                for (c.args, 0..) |a, ai| {
+                    if (ai > 0) try w.writeAll(", ");
+                    try emitExpr(w, a, ctx);
+                }
+                try w.writeByte(')');
+                return;
+            }
             if (std.mem.eql(u8, c.callee, "println_i64")) {
                 try w.writeAll("jig_println_i64");
             } else if (std.mem.eql(u8, c.callee, "print_i64")) {
@@ -657,9 +697,8 @@ fn emitExpr(w: anytype, e: *const ast.Expr, ctx: EmitCtx) anyerror!void {
                 try w.writeAll("jig_raw_ptr_read");
             } else if (std.mem.eql(u8, c.callee, "alloc_bytes")) {
                 try w.writeAll("jig_alloc_bytes");
-            } else if (std.mem.eql(u8, c.callee, "arena_node_demo")) {
-                try w.writeAll("jig_arena_node_demo");
-            } else if (isImportedCall(c.callee, ctx.imports)) {
+
+            } else if (isImportedCall(c.callee, ctx.imports) or isArenaInstanceMethod(c.callee)) {
                 try w.writeAll(c.callee);
             } else {
                 try emitMangled(w, c.callee);
@@ -793,4 +832,16 @@ fn stmtsUseIdent(stmts: []const *ast.Stmt, name: []const u8) bool {
         if (used) return true;
     }
     return false;
+}
+
+fn isArenaInstanceMethod(callee: []const u8) bool {
+    const dot = std.mem.indexOfScalar(u8, callee, '.') orelse return false;
+    const m = callee[dot + 1 ..];
+    return std.mem.eql(u8, m, "alloc") or
+        std.mem.eql(u8, m, "get") or
+        std.mem.eql(u8, m, "set") or
+        std.mem.eql(u8, m, "remove") or
+        std.mem.eql(u8, m, "isAlive") or
+        std.mem.eql(u8, m, "len") or
+        std.mem.eql(u8, m, "deinit");
 }

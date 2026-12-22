@@ -1,5 +1,23 @@
 //@ expect-stdout: 302
-impl fn main() -> void caps(alloc, io.stdout) {
-    let score: i64 = arena_node_demo();
+struct Node {
+    val: i64,
+    has_next: bool,
+}
+
+impl fn main() -> !void caps(alloc, io.stdout) {
+    var arena: Arena(Node) = Arena(Node).init();
+    let h2: Handle(Node) = try arena.alloc(Node { .val = 20, .has_next = false });
+    let h1: Handle(Node) = try arena.alloc(Node { .val = 10, .has_next = true });
+    let alive1: bool = arena.isAlive(h1);
+    let _removed: bool = arena.remove(h2);
+    let alive2: bool = arena.isAlive(h2);
+    let h3: Handle(Node) = try arena.alloc(Node { .val = 99, .has_next = false });
+    let alive3: bool = arena.isAlive(h3);
+    let count: usize = arena.len();
+    var score: i64 = 300;
+    if (alive1 && !alive2 && alive3 && count == 2) {
+        score = score + 2;
+    }
+    arena.deinit();
     println_i64(score);
 }

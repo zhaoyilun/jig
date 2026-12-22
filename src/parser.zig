@@ -1240,6 +1240,32 @@ pub const Parser = struct {
                 e.* = .{ .call = .{ .callee = qname, .args = try args.toOwnedSlice(), .span = tok.span } };
                 return e;
             }
+            // Arena(T).init() / Arena(T).withCapacity(cap)
+            if (std.mem.eql(u8, tok.lexeme, "Arena") and self.check(.lparen) and
+                self.peekAt(1).kind == .ident and self.peekAt(2).kind == .rparen and
+                self.peekAt(3).kind == .dot and self.peekAt(4).kind == .ident and self.peekAt(5).kind == .lparen)
+            {
+                _ = self.advance(); // (
+                const targ = self.advance(); // T
+                _ = self.advance(); // )
+                _ = self.advance(); // .
+                const mname = self.advance(); // init / withCapacity
+                _ = self.advance(); // (
+                var args = std.ArrayList(*ast.Expr).init(self.allocator);
+                if (!self.check(.rparen)) {
+                    while (true) {
+                        try args.append(try self.parseExpr(decl_id));
+                        if (!self.match(.comma)) break;
+                        if (self.check(.rparen)) break;
+                    }
+                }
+                _ = try self.expect(decl_id, .rparen, "expected ')' after Arena method arguments");
+                const qname = try std.fmt.allocPrint(self.allocator, "Arena.{s}", .{mname.lexeme});
+                const targs = try self.allocator.alloc([]const u8, 1);
+                targs[0] = targ.lexeme;
+                e.* = .{ .call = .{ .callee = qname, .type_arg = targ.lexeme, .type_args = targs, .args = try args.toOwnedSlice(), .span = tok.span } };
+                return e;
+            }
             // Generic instantiation call: foo(ConcreteType1, ...)(args...)
             if (self.check(.lparen)) {
                 var look: usize = 1;

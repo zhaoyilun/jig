@@ -1453,3 +1453,149 @@ test "vcgen signed vs unsigned BitVec(8) negative literal and right shift" {
     try std.testing.expectEqual(@as(usize, 2), r_u.proved);
     try std.testing.expectEqual(@as(usize, 0), r_u.refuted);
 }
+
+// =========================================================================
+// M14 T14.2: SMT Ghost Heap Model for Arena(T) / Handle(T) (Spec 05 §1.3)
+// =========================================================================
+
+pub const ArenaGhostState = struct {
+    alive: []const u8, // SMT Array Int -> Bool
+    gen: []const u8,   // SMT Array Int -> Int (strictly monotonic >= 1)
+    vals: []const u8,  // SMT Array Int -> elem_sort
+    next: []const u8,  // SMT Int (next free slot index)
+    len: []const u8,   // SMT Int (live element count)
+};
+
+pub const ArenaGhostHandle = struct {
+    idx: []const u8,
+    gen: []const u8,
+};
+
+pub fn emitArenaInit(allocator: std.mem.Allocator, name: []const u8, elem_sort: []const u8, w: anytype) !ArenaGhostState {
+    const alive = try std.fmt.allocPrint(allocator, "{s}__alive_0", .{name});
+    const gen = try std.fmt.allocPrint(allocator, "{s}__gen_0", .{name});
+    const vals = try std.fmt.allocPrint(allocator, "{s}__vals_0", .{name});
+    const next = try std.fmt.allocPrint(allocator, "{s}__next_0", .{name});
+    const len = try std.fmt.allocPrint(allocator, "{s}__len_0", .{name});
+    try w.print("(declare-const {s} (Array Int Bool))\n", .{alive});
+    try w.print("(declare-const {s} (Array Int Int))\n", .{gen});
+    try w.print("(declare-const {s} (Array Int {s}))\n", .{ vals, elem_sort });
+    try w.print("(declare-const {s} Int)\n", .{next});
+    try w.print("(declare-const {s} Int)\n", .{len});
+    try w.print("(assert (= {s} ((as const (Array Int Bool)) false)))\n", .{alive});
+    try w.print("(assert (= {s} ((as const (Array Int Int)) 1)))\n", .{gen});
+    try w.print("(assert (= {s} 0))\n", .{next});
+    try w.print("(assert (= {s} 0))\n", .{len});
+    return .{ .alive = alive, .gen = gen, .vals = vals, .next = next, .len = len };
+}
+
+pub fn emitArenaIsAlive(w: anytype, st: ArenaGhostState, h: ArenaGhostHandle) !void {
+    try w.print("(and (select {s} {s}) (= (select {s} {s}) {s}))", .{ st.alive, h.idx, st.gen, h.idx, h.gen });
+}
+
+pub fn emitArenaAlloc(
+    allocator: std.mem.Allocator,
+    base_name: []const u8,
+    step: usize,
+    elem_sort: []const u8,
+    prev: ArenaGhostState,
+    slot_expr: []const u8,
+    val_expr: []const u8,
+    w: anytype,
+) !struct { state: ArenaGhostState, handle: ArenaGhostHandle } {
+    const alive = try std.fmt.allocPrint(allocator, "{s}__alive_{d}", .{ base_name, step });
+    const gen = try std.fmt.allocPrint(allocator, "{s}__gen_{d}", .{ base_name, step });
+    const vals = try std.fmt.allocPrint(allocator, "{s}__vals_{d}", .{ base_name, step });
+    const next = try std.fmt.allocPrint(allocator, "{s}__next_{d}", .{ base_name, step });
+    const len = try std.fmt.allocPrint(allocator, "{s}__len_{d}", .{ base_name, step });
+    const h_idx = try std.fmt.allocPrint(allocator, "{s}__hidx_{d}", .{ base_name, step });
+    const h_gen = try std.fmt.allocPrint(allocator, "{s}__hgen_{d}", .{ base_name, step });
+
+    try w.print("(declare-const {s} Int)\n", .{h_idx});
+    try w.print("(declare-const {s} Int)\n", .{h_gen});
+    try w.print("(assert (= {s} {s}))\n", .{ h_idx, slot_expr });
+    // Slot must not currently be alive when allocated/reused.
+    try w.print("(assert (not (select {s} {s})))\n", .{ prev.alive, h_idx });
+    try w.print("(assert (>= (select {s} {s}) 1))\n", .{ prev.gen, h_idx });
+    try w.print("(assert (= {s} (select {s} {s})))\n", .{ h_gen, prev.gen, h_idx });
+
+    try w.print("(declare-const {s} (Array Int Bool))\n", .{alive});
+    try w.print("(declare-const {s} (Array Int Int))\n", .{gen});
+    try w.print("(declare-const {s} (Array Int {s}))\n", .{ vals, elem_sort });
+    try w.print("(declare-const {s} Int)\n", .{next});
+    try w.print("(declare-const {s} Int)\n", .{len});
+    try w.print("(assert (= {s} (store {s} {s} true)))\n", .{ alive, prev.alive, h_idx });
+    try w.print("(assert (= {s} {s}))\n", .{ gen, prev.gen });
+    try w.print("(assert (= {s} (store {s} {s} {s})))\n", .{ vals, prev.vals, h_idx, val_expr });
+    try w.print("(assert (>= {s} {s}))\n", .{ next, prev.next });
+    try w.print("(assert (= {s} (+ {s} 1)))\n", .{ len, prev.len });
+
+    return .{
+        .state = .{ .alive = alive, .gen = gen, .vals = vals, .next = next, .len = len },
+        .handle = .{ .idx = h_idx, .gen = h_gen },
+    };
+}
+
+pub fn emitArenaRemove(
+    allocator: std.mem.Allocator,
+    base_name: []const u8,
+    step: usize,
+    elem_sort: []const u8,
+    prev: ArenaGhostState,
+    h: ArenaGhostHandle,
+    w: anytype,
+) !ArenaGhostState {
+    const alive = try std.fmt.allocPrint(allocator, "{s}__alive_{d}", .{ base_name, step });
+    const gen = try std.fmt.allocPrint(allocator, "{s}__gen_{d}", .{ base_name, step });
+    const vals = try std.fmt.allocPrint(allocator, "{s}__vals_{d}", .{ base_name, step });
+    const next = try std.fmt.allocPrint(allocator, "{s}__next_{d}", .{ base_name, step });
+    const len = try std.fmt.allocPrint(allocator, "{s}__len_{d}", .{ base_name, step });
+
+    try w.print("(declare-const {s} (Array Int Bool))\n", .{alive});
+    try w.print("(declare-const {s} (Array Int Int))\n", .{gen});
+    try w.print("(declare-const {s} (Array Int {s}))\n", .{ vals, elem_sort });
+    try w.print("(declare-const {s} Int)\n", .{next});
+    try w.print("(declare-const {s} Int)\n", .{len});
+    try w.print("(assert (= {s} (ite (and (select {s} {s}) (= (select {s} {s}) {s})) (store {s} {s} false) {s})))\n", .{
+        alive, prev.alive, h.idx, prev.gen, h.idx, h.gen, prev.alive, h.idx, prev.alive,
+    });
+    // Strictly increment generation on live remove so reused slot invalidates stale handles!
+    try w.print("(assert (= {s} (ite (and (select {s} {s}) (= (select {s} {s}) {s})) (store {s} {s} (+ (select {s} {s}) 1)) {s})))\n", .{
+        gen, prev.alive, h.idx, prev.gen, h.idx, h.gen, prev.gen, h.idx, prev.gen, h.idx, prev.gen,
+    });
+    try w.print("(assert (= {s} {s}))\n", .{ vals, prev.vals });
+    try w.print("(assert (= {s} {s}))\n", .{ next, prev.next });
+    try w.print("(assert (= {s} (ite (and (select {s} {s}) (= (select {s} {s}) {s})) (- {s} 1) {s})))\n", .{
+        len, prev.alive, h.idx, prev.gen, h.idx, h.gen, prev.len, prev.len,
+    });
+
+    return .{ .alive = alive, .gen = gen, .vals = vals, .next = next, .len = len };
+}
+
+test "M14 T14.2: live Z3 proves stale handle invalidation after remove and slot-reuse alloc" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var smt = std.ArrayList(u8).init(a);
+    const w = smt.writer();
+    try w.writeAll("(set-logic ALL)\n");
+    const s0 = try emitArenaInit(a, "a", "Int", w);
+    const r1 = try emitArenaAlloc(a, "a", 1, "Int", s0, "0", "10", w);
+    const s2 = try emitArenaRemove(a, "a", 2, "Int", r1.state, r1.handle, w);
+    // Explicitly reuse the EXACT same slot index `0` for the new allocation `v2 = 99`!
+    const r3 = try emitArenaAlloc(a, "a", 3, "Int", s2, r1.handle.idx, "99", w);
+
+    // Negation of safety property: can stale handle r1.handle ever be alive after reuse,
+    // OR can r3.handle fail to be alive, OR can r3's value differ from 99, OR can len != 1?
+    try w.writeAll("(assert (or ");
+    try emitArenaIsAlive(w, r3.state, r1.handle);
+    try w.writeAll(" (not ");
+    try emitArenaIsAlive(w, r3.state, r3.handle);
+    try w.print(") (not (= (select {s} {s}) 99)) (not (= {s} 1))))\n", .{ r3.state.vals, r3.handle.idx, r3.state.len });
+    try w.writeAll("(check-sat)\n");
+
+    const out = try runZ3Query(a, smt.items);
+    const trimmed = std.mem.trim(u8, out, " \t\r\n");
+    try std.testing.expectEqualStrings("unsat", trimmed);
+}
