@@ -416,22 +416,86 @@ pub const FnLowerer = struct {
                 return .{ .copy = .{ .local = tmp } };
             },
             .match_expr => |me| {
-                _ = try self.lowerExprToOperand(me.subject);
+                const discr = try self.lowerExprToOperand(me.subject);
                 const tmp = try self.newTemp(ty, me.span);
-                for (me.arms) |arm| {
+                if (me.arms.len == 0) return .{ .copy = .{ .local = tmp } };
+                const switch_bb = self.cur_bb;
+                const join_bb = try self.newBlock();
+                var targets = std.ArrayList(tir.SwitchTarget).init(self.allocator);
+                var otherwise_bb: tir.BlockId = join_bb;
+                for (me.arms, 0..) |arm, i| {
+                    const arm_bb = try self.newBlock();
+                    self.cur_bb = arm_bb;
+                    try self.pushScope();
+                    if (arm.pattern.binding_name) |bn| {
+                        const bid = try self.addLocal(bn, types.i64_ty, false, .value, .user_let, arm.span);
+                        try self.bindLocal(bn, bid);
+                    }
                     if (arm.body_expr) |be| {
                         const v = try self.lowerExprToOperand(be);
                         try self.emitStmt(.{ .assign = .{ .dst = .{ .local = tmp }, .src = .{ .use = v }, .span = arm.span } });
                     }
                     if (arm.body_stmts.len > 0) try self.lowerBlock(arm.body_stmts);
+                    self.popScope();
+                    if (!self.curTerminated()) {
+                        self.setTerminator(.{ .goto = join_bb });
+                    }
+                    if (arm.pattern.kind == .wildcard or i + 1 == me.arms.len) {
+                        otherwise_bb = arm_bb;
+                    } else {
+                        const val: i128 = switch (arm.pattern.kind) {
+                            .int_lit => arm.pattern.int_val,
+                            .bool_lit => if (arm.pattern.bool_val) 1 else 0,
+                            else => @intCast(i),
+                        };
+                        try targets.append(.{ .value = val, .target_bb = arm_bb });
+                    }
                 }
+                self.cur_bb = switch_bb;
+                self.setTerminator(.{ .switch_int = .{
+                    .discr = discr,
+                    .targets = try targets.toOwnedSlice(),
+                    .otherwise_bb = otherwise_bb,
+                    .span = me.span,
+                } });
+                self.cur_bb = join_bb;
                 return .{ .copy = .{ .local = tmp } };
             },
             .catch_expr => |ce| {
+                const tmp = try self.newTemp(ty, ce.span);
                 const v = try self.lowerExprToOperand(ce.operand);
-                if (ce.fallback_expr) |fe| _ = try self.lowerExprToOperand(fe);
+                const branch_bb = self.cur_bb;
+                const ok_bb = try self.newBlock();
+                const err_bb = try self.newBlock();
+                const join_bb = try self.newBlock();
+
+                self.cur_bb = ok_bb;
+                try self.emitStmt(.{ .assign = .{ .dst = .{ .local = tmp }, .src = .{ .use = v }, .span = ce.span } });
+                if (!self.curTerminated()) self.setTerminator(.{ .goto = join_bb });
+
+                self.cur_bb = err_bb;
+                try self.pushScope();
+                if (ce.err_binding) |eb| {
+                    const eid = try self.addLocal(eb, types.i64_ty, false, .value, .user_let, ce.span);
+                    try self.bindLocal(eb, eid);
+                }
+                if (ce.fallback_expr) |fe| {
+                    const fv = try self.lowerExprToOperand(fe);
+                    try self.emitStmt(.{ .assign = .{ .dst = .{ .local = tmp }, .src = .{ .use = fv }, .span = ce.span } });
+                }
                 if (ce.fallback_stmts.len > 0) try self.lowerBlock(ce.fallback_stmts);
-                return v;
+                self.popScope();
+                if (!self.curTerminated()) self.setTerminator(.{ .goto = join_bb });
+
+                self.cur_bb = branch_bb;
+                self.setTerminator(.{ .branch = .{
+                    .cond = .{ .const_bool = true },
+                    .then_bb = ok_bb,
+                    .else_bb = err_bb,
+                    .span = ce.span,
+                } });
+                self.cur_bb = join_bb;
+                return .{ .copy = .{ .local = tmp } };
             },
             .array_lit => |al| {
                 for (al.elems) |el| _ = try self.lowerExprToOperand(el);
@@ -542,16 +606,46 @@ pub const FnLowerer = struct {
             }
         }
 
-        var args = try self.allocator.alloc(tir.Operand, c.args.len);
+        // Detect Arena instance method calls (`a.deinit()`, `a.len()`, `a.alloc(...)`, etc.).
+        // `deinit` consumes the receiver via `Operand.move_sink`, while other methods copy/use it,
+        // so `a.deinit(); a.len();` and double `a.deinit()` both trigger `E_USE_AFTER_SINK`.
+        var arena_recv_op: ?tir.Operand = null;
+        var is_arena_deinit = false;
+        if (std.mem.indexOfScalar(u8, c.callee, '.')) |dot| {
+            const recv_name = c.callee[0..dot];
+            const mname = c.callee[dot + 1 ..];
+            if (self.lookupLocal(recv_name)) |recv_id| {
+                const rty = self.locals.items[recv_id].ty;
+                if (rty != types.invalid and self.typed.pool.get(rty) == .arena) {
+                    if (std.mem.eql(u8, mname, "deinit")) {
+                        arena_recv_op = .{ .move_sink = .{ .local = recv_id } };
+                        is_arena_deinit = true;
+                    } else {
+                        arena_recv_op = .{ .copy = .{ .local = recv_id } };
+                    }
+                }
+            }
+        }
+
+        const extra: usize = if (arena_recv_op != null) 1 else 0;
+        var args = try self.allocator.alloc(tir.Operand, c.args.len + extra);
+        if (arena_recv_op) |rop| {
+            args[0] = rop;
+            var modes = try self.allocator.alloc(ast.PassMode, c.args.len + 1);
+            modes[0] = if (is_arena_deinit) .sink else .inout;
+            for (0..c.args.len) |i| modes[i + 1] = if (i < param_modes.len) param_modes[i] else .value;
+            param_modes = modes;
+        }
         for (c.args, 0..) |arg_e, i| {
-            const mode: ast.PassMode = if (i < param_modes.len) param_modes[i] else .value;
+            const mode_idx = i + extra;
+            const mode: ast.PassMode = if (mode_idx < param_modes.len) param_modes[mode_idx] else .value;
             if (mode == .sink) {
                 if (try self.lowerPlace(arg_e)) |p| {
-                    args[i] = .{ .move_sink = p };
+                    args[mode_idx] = .{ .move_sink = p };
                     continue;
                 }
             }
-            args[i] = try self.lowerExprToOperand(arg_e);
+            args[mode_idx] = try self.lowerExprToOperand(arg_e);
         }
 
         const next_bb = try self.newBlock();
@@ -767,11 +861,45 @@ pub const FnLowerer = struct {
                 try self.lowerBlock(bs.stmts);
             },
             .match_stmt => |ms| {
-                _ = try self.lowerExprToOperand(ms.subject);
-                for (ms.arms) |arm| {
+                const discr = try self.lowerExprToOperand(ms.subject);
+                if (ms.arms.len == 0) return;
+                const switch_bb = self.cur_bb;
+                const join_bb = try self.newBlock();
+                var targets = std.ArrayList(tir.SwitchTarget).init(self.allocator);
+                var otherwise_bb: tir.BlockId = join_bb;
+                for (ms.arms, 0..) |arm, i| {
+                    const arm_bb = try self.newBlock();
+                    self.cur_bb = arm_bb;
+                    try self.pushScope();
+                    if (arm.pattern.binding_name) |bn| {
+                        const bid = try self.addLocal(bn, types.i64_ty, false, .value, .user_let, arm.span);
+                        try self.bindLocal(bn, bid);
+                    }
                     if (arm.body_expr) |be| _ = try self.lowerExprToOperand(be);
                     if (arm.body_stmts.len > 0) try self.lowerBlock(arm.body_stmts);
+                    self.popScope();
+                    if (!self.curTerminated()) {
+                        self.setTerminator(.{ .goto = join_bb });
+                    }
+                    if (arm.pattern.kind == .wildcard or i + 1 == ms.arms.len) {
+                        otherwise_bb = arm_bb;
+                    } else {
+                        const val: i128 = switch (arm.pattern.kind) {
+                            .int_lit => arm.pattern.int_val,
+                            .bool_lit => if (arm.pattern.bool_val) 1 else 0,
+                            else => @intCast(i),
+                        };
+                        try targets.append(.{ .value = val, .target_bb = arm_bb });
+                    }
                 }
+                self.cur_bb = switch_bb;
+                self.setTerminator(.{ .switch_int = .{
+                    .discr = discr,
+                    .targets = try targets.toOwnedSlice(),
+                    .otherwise_bb = otherwise_bb,
+                    .span = ms.span,
+                } });
+                self.cur_bb = join_bb;
             },
             .assert_stmt => |as| {
                 const cond = try self.lowerExprToOperand(as.cond);

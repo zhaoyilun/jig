@@ -1,0 +1,6 @@
+//@ expect-error: E_UNSAFE_FORBIDDEN
+//@ flags: --forbid-unsafe
+extern fn c_abs(in x: i64) -> i64 caps(unsafe_ffi);
+impl fn main() -> void caps(pure) {
+    return;
+}

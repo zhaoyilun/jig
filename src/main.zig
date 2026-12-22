@@ -187,8 +187,10 @@ pub fn main() !void {
             try std.io.getStdOut().writeAll(il);
             return;
         }
+        // Default `auto` to `c11` (verified 30/30 parity). `qbe` requires explicit `--backend=qbe`
+        // until it passes 30/30 differential testing in an environment with `qbe` installed.
         const effective_backend: []const u8 = if (std.mem.eql(u8, backend_name, "auto"))
-            (if (qbe_backend.isQbeAvailable(allocator)) "qbe" else "c11")
+            "c11"
         else
             backend_name;
         const build_dir = try std.fmt.allocPrint(allocator, "/tmp/jig_cu_{d}", .{std.time.milliTimestamp()});

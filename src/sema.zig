@@ -346,6 +346,20 @@ pub const Sema = struct {
         for (self.module.decls) |d| {
             self.decls_analyzed += 1;
             switch (d) {
+                .extern_fn => |f| {
+                    if (self.opts.forbid_unsafe) {
+                        try self.addDiag(
+                            f.name,
+                            "E_UNSAFE_FORBIDDEN",
+                            f.span,
+                            "`extern fn` C FFI declaration is rejected under `--forbid-unsafe`",
+                            &.{},
+                        );
+                    }
+                    if (!self.spec_map.contains(f.name)) {
+                        try self.spec_map.put(f.name, f);
+                    }
+                },
                 .spec_fn => |f| {
                     if (self.spec_map.contains(f.name)) {
                         const msg = try std.fmt.allocPrint(self.allocator, "duplicate `spec fn` declaration `{s}`", .{f.name});
@@ -502,6 +516,22 @@ pub const Sema = struct {
         // Resolve spec_fn and impl_fn signatures.
         for (self.module.decls) |d| {
             switch (d) {
+                .extern_fn => |f| {
+                    var tp_env = try self.buildTypeParamEnv(f.name, f.generic_params);
+                    const sig_id = try self.resolveFnSig(&f, &tp_env);
+                    const sig_node = self.pool.get(sig_id);
+                    if (sig_node == .fn_sig and !sig_node.fn_sig.caps.contains(.unsafe_ffi)) {
+                        try self.addDiag(
+                            f.name,
+                            "E_CAP_VIOLATION",
+                            f.span,
+                            "`extern fn` declaration must declare `caps(unsafe_ffi)`",
+                            &.{},
+                        );
+                    }
+                    try self.spec_sigs.put(f.name, sig_id);
+                    if (!self.fn_sigs.contains(f.name)) try self.fn_sigs.put(f.name, sig_id);
+                },
                 .spec_fn => |f| {
                     var tp_env = try self.buildTypeParamEnv(f.name, f.generic_params);
                     const sig_id = try self.resolveFnSig(&f, &tp_env);

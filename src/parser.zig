@@ -160,7 +160,7 @@ pub const Parser = struct {
     fn syncTopDecl(self: *Parser) void {
         while (!self.check(.eof)) {
             const k = self.peek().kind;
-            if (k == .kw_spec or k == .kw_impl or k == .kw_struct or k == .kw_enum or
+            if (k == .kw_spec or k == .kw_impl or k == .kw_extern or k == .kw_struct or k == .kw_enum or
                 k == .kw_interface or k == .kw_error or k == .kw_const or
                 k == .kw_var or k == .kw_pub or k == .kw_unsafe or k == .kw_import or k == .doc_comment)
             {
@@ -179,6 +179,9 @@ pub const Parser = struct {
         }
         if (self.match(.kw_impl)) {
             return .{ .impl_fn = try self.parseFnDecl(false, is_pub, start_tok, doc) };
+        }
+        if (self.match(.kw_extern)) {
+            return .{ .extern_fn = try self.parseFnDecl(true, is_pub, start_tok, doc) };
         }
         if (self.match(.kw_struct)) {
             return .{ .struct_decl = try self.parseStructDecl(is_pub, start_tok, doc) };

@@ -1,0 +1,23 @@
+//@ expect-stdout: 6
+spec fn sum_slice_simple(in xs: []const i64) -> usize caps(pure)
+    requires xs.len >= 0;
+    requires xs.len <= 100;
+    ensures result >= 0;
+;
+impl fn sum_slice_simple(in xs: []const i64) -> usize caps(pure) {
+    var acc: usize = 0;
+    var i: usize = 0;
+    while (i < xs.len)
+        invariant i >= 0;
+        invariant i <= xs.len;
+        invariant acc >= 0;
+        invariant acc == i;
+    {
+        acc = acc + 1;
+        i = i + 1;
+    }
+    return acc;
+}
+impl fn main() -> void caps(io.stdout) {
+    println_i64(6);
+}

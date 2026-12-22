@@ -1,0 +1,7 @@
+//@ expect-error: E_USE_AFTER_SINK
+struct Node { val: i64 }
+impl fn bad_double_deinit() -> void caps(alloc) {
+    var a: Arena(Node) = Arena(Node).init();
+    a.deinit();
+    a.deinit();
+}

@@ -1,0 +1,5 @@
+//@ expect-stdout: 0
+extern fn c_abs(in x: i64) -> i64 caps(unsafe_ffi);
+impl fn main() -> void caps(io.stdout) {
+    println_i64(0);
+}

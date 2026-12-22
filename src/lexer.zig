@@ -13,6 +13,7 @@ pub const TokenKind = enum {
     // Keywords
     kw_spec,
     kw_impl,
+    kw_extern,
     kw_fn,
     kw_caps,
     kw_requires,
@@ -620,6 +621,7 @@ fn isIdentCont(ch: u8) bool {
 fn keywordKind(s: []const u8) TokenKind {
     if (std.mem.eql(u8, s, "spec")) return .kw_spec;
     if (std.mem.eql(u8, s, "impl")) return .kw_impl;
+    if (std.mem.eql(u8, s, "extern")) return .kw_extern;
     if (std.mem.eql(u8, s, "fn")) return .kw_fn;
     if (std.mem.eql(u8, s, "caps")) return .kw_caps;
     if (std.mem.eql(u8, s, "requires")) return .kw_requires;

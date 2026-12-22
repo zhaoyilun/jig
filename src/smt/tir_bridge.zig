@@ -392,8 +392,11 @@ fn lowerTypeExpr(struct_defs: *const std.StringHashMap(vcgen.VcType), te: *const
             break :blk null;
         },
         .slice => vcgen.VcType.sliceInt(),
+        .array => vcgen.VcType.sliceInt(),
         .named => struct_defs.get(te.name),
-        .optional, .error_union, .arena, .handle, .array => null,
+        .handle => vcgen.VcType.u32Type(),
+        .arena => vcgen.VcType.i64Type(),
+        .optional, .error_union => if (te.inner) |inn| (lowerTypeExpr(struct_defs, inn, use_bv) orelse vcgen.VcType.i64Type()) else vcgen.VcType.i64Type(),
     };
 }
 

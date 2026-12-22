@@ -1,0 +1,16 @@
+//@ expect-stdout: ok
+impl fn consume(sink x: i64) -> void caps(pure) {
+    let _y: i64 = x;
+}
+impl fn mutual_arms(in tag: i64, in v: i64) -> void caps(pure) {
+    let s: i64 = v;
+    match (tag) {
+        0 => { consume(s); },
+        1 => { consume(s); },
+        _ => { consume(s); },
+    }
+}
+impl fn main() -> void caps(io.stdout) {
+    mutual_arms(1, 42);
+    println_str("ok");
+}

@@ -568,6 +568,17 @@ fn emitModuleConsts(w: anytype, ctx: *C11Ctx) !void {
 }
 
 fn emitModuleDecls(w: anytype, ctx: *C11Ctx) !void {
+    // Extern C FFI declarations (T20.2)
+    for (ctx.jm.externs) |ex| {
+        const ret_c = try ctx.typeExprToC(ex.ret_type);
+        try w.print("extern {s} {s}(", .{ ret_c, ex.name });
+        for (ex.params, 0..) |p, pi| {
+            if (pi > 0) try w.writeAll(", ");
+            const pt = try ctx.typeExprToC(p.type_expr);
+            try w.print("{s} {s}", .{ pt, p.name });
+        }
+        try w.writeAll(");\n");
+    }
     // Forward declarations for non-generic impls
     for (ctx.jm.impls) |im| {
         if (im.generic_param != null or im.generic_params.len > 0) continue;

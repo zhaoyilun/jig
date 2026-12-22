@@ -1,0 +1,5 @@
+//@ expect-error: E_CAP_VIOLATION
+extern fn c_abs(in x: i64) -> i64 caps(pure);
+impl fn main() -> void caps(pure) {
+    return;
+}

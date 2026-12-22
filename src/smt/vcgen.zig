@@ -488,6 +488,15 @@ pub const VcGenerator = struct {
                 }
                 try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{len_name}));
                 try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} 0)", .{len_name}));
+                // usize upper bound (2^64 - 1) so desugared `for (x in s)` loops and index checks stay in range.
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(<= {s} 18446744073709551615)", .{len_name}));
+                if (!sl.elem_is_bv) {
+                    try self.assumptions.append(try std.fmt.allocPrint(
+                        self.allocator,
+                        "(forall ((__ji Int)) (=> (and (>= __ji 0) (< __ji {s})) (and (>= (select {s} __ji) -9223372036854775808) (<= (select {s} __ji) 9223372036854775807))))",
+                        .{ len_name, arr_name, arr_name },
+                    ));
+                }
                 return .{ .slice = .{ .arr_smt = arr_name, .len_smt = len_name } };
             },
             .struct_sort => |st| {

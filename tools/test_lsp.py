@@ -235,6 +235,43 @@ spec fn todo_fn(in a: i64) -> i64 caps(pure)
             assert "error" in r_lock_bad and r_lock_bad["error"]["code"] == -32001, f"expected traversal block: {r_lock_bad}"
             print("[PASS] path traversal outside workspace root blocked (-32001)")
 
+            # 8b. Acceptance fix regression: LSP publishDiagnostics MUST run tir_lower + borrow_check
+            sink_src = (
+                "impl fn consume(sink x: i64) -> void caps(pure) { let _y: i64 = x; }\n"
+                "impl fn bad_sink(in c: bool, in v: i64) -> void caps(pure) {\n"
+                "    let s: i64 = v;\n"
+                "    if (c) { consume(s); }\n"
+                "    consume(s);\n"
+                "}\n"
+            )
+            sink_file = td_path / "bad_sink.jig"
+            sink_file.write_text(sink_src, encoding="utf-8")
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": f"file://{sink_file}", "languageId": "jig", "version": 1, "text": sink_src}},
+            })
+            msg_sink = recv_lsp(proc)
+            assert msg_sink["method"] == "textDocument/publishDiagnostics"
+            assert any(d.get("code") == "E_USE_AFTER_SINK" for d in msg_sink["params"]["diagnostics"]), f"LSP missed E_USE_AFTER_SINK: {msg_sink}"
+            print("[PASS] LSP publishDiagnostics catches E_USE_AFTER_SINK")
+
+            alias_src = (
+                "impl fn swap_pair(inout a: i64, in b: i64) -> void caps(pure) { return; }\n"
+                "impl fn bad_alias(inout x: i64) -> void caps(pure) { swap_pair(x, x); }\n"
+            )
+            alias_file = td_path / "bad_alias.jig"
+            alias_file.write_text(alias_src, encoding="utf-8")
+            send_lsp(proc, {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": f"file://{alias_file}", "languageId": "jig", "version": 1, "text": alias_src}},
+            })
+            msg_alias = recv_lsp(proc)
+            assert msg_alias["method"] == "textDocument/publishDiagnostics"
+            assert any(d.get("code") == "E_MUT_ALIAS" for d in msg_alias["params"]["diagnostics"]), f"LSP missed E_MUT_ALIAS: {msg_alias}"
+            print("[PASS] LSP publishDiagnostics catches E_MUT_ALIAS")
+
             # 9. Clean shutdown + exit
             send_lsp(proc, {"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": None})
             r_shut, _ = recv_response(proc, 8)

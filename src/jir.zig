@@ -13,6 +13,7 @@ pub const JirModule = struct {
     unsafe_globals: []const ast.GlobalVarDecl,
     impls: []const ast.FnDecl,
     specs: []const ast.FnDecl,
+    externs: []const ast.FnDecl = &.{},
 };
 
 pub fn lowerFromAst(allocator: std.mem.Allocator, module: *const ast.Module) !JirModule {
@@ -23,6 +24,7 @@ pub fn lowerFromAst(allocator: std.mem.Allocator, module: *const ast.Module) !Ji
     var unsafe_globals = std.ArrayList(ast.GlobalVarDecl).init(allocator);
     var impls = std.ArrayList(ast.FnDecl).init(allocator);
     var specs = std.ArrayList(ast.FnDecl).init(allocator);
+    var externs = std.ArrayList(ast.FnDecl).init(allocator);
 
     for (module.decls) |d| {
         switch (d) {
@@ -33,6 +35,7 @@ pub fn lowerFromAst(allocator: std.mem.Allocator, module: *const ast.Module) !Ji
             },
             .impl_fn => |f| try impls.append(f),
             .spec_fn => |f| try specs.append(f),
+            .extern_fn => |f| try externs.append(f),
             .interface_decl => {},
             .enum_decl => |ed| try enums.append(ed),
             .error_set_decl => |esd| try error_sets.append(esd),
@@ -48,5 +51,6 @@ pub fn lowerFromAst(allocator: std.mem.Allocator, module: *const ast.Module) !Ji
         .unsafe_globals = try unsafe_globals.toOwnedSlice(),
         .impls = try impls.toOwnedSlice(),
         .specs = try specs.toOwnedSlice(),
+        .externs = try externs.toOwnedSlice(),
     };
 }

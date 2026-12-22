@@ -202,6 +202,19 @@ impl fn main() -> void caps(io.stdout) {
             assert sibling_files[0].read_text(encoding="utf-8") == sf1_before, "file 1 was mutated despite batch failure!"
             assert ringbuf_file.read_text(encoding="utf-8") == rb_before, "file 2 was mutated despite batch failure!"
 
+            # Acceptance fix regression: daemon check MUST run tir_lower + borrow_check
+            sink_file = pathlib.Path("tests/golden/expect-error/36_branch_sink_double_use.jig").resolve()
+            r_sink, _ = rpc_call(proc, req_id, "jig/check", {"file": str(sink_file)})
+            req_id += 1
+            assert r_sink["result"]["ok"] is False, f"expected daemon to catch E_USE_AFTER_SINK, got {r_sink}"
+            assert any(d["error_code"] == "E_USE_AFTER_SINK" for d in r_sink["result"]["diagnostics"]), f"missing E_USE_AFTER_SINK: {r_sink}"
+
+            alias_file = pathlib.Path("tests/golden/expect-error/11_mut_alias.jig").resolve()
+            r_alias, _ = rpc_call(proc, req_id, "jig/check", {"file": str(alias_file)})
+            req_id += 1
+            assert r_alias["result"]["ok"] is False, f"expected daemon to catch E_MUT_ALIAS, got {r_alias}"
+            assert any(d["error_code"] == "E_MUT_ALIAS" for d in r_alias["result"]["diagnostics"]), f"missing E_MUT_ALIAS: {r_alias}"
+
             rpc_call(proc, req_id, "shutdown", {})
         finally:
             if proc.poll() is None:
@@ -219,6 +232,7 @@ impl fn main() -> void caps(io.stdout) {
         print("[PASS] get_context_slice (spec_hash + excerpt)")
         print("[PASS] patch_impl anti-injection & expected_spec_hash reject")
         print("[PASS] patch_batch 2-file atomic rollback")
+        print("[PASS] daemon borrow_check parity (E_USE_AFTER_SINK & E_MUT_ALIAS)")
     return 0
 
 

@@ -345,6 +345,7 @@ pub const ErrorSetDecl = struct {
 pub const TopDecl = union(enum) {
     spec_fn: FnDecl,
     impl_fn: FnDecl,
+    extern_fn: FnDecl,
     struct_decl: StructDecl,
     const_decl: ConstDecl,
     global_var: GlobalVarDecl,

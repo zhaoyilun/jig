@@ -5,7 +5,9 @@ const parser = @import("../parser.zig");
 const sema = @import("../sema.zig");
 const spec_lock = @import("../spec_lock.zig");
 const jir = @import("../jir.zig");
-const codegen = @import("../codegen.zig");
+const c11_backend = @import("../backend/c11.zig");
+const tir_lower = @import("../tir_lower.zig");
+const borrow_check = @import("../borrow_check.zig");
 const smt = @import("../smt/tir_bridge.zig");
 const iface_sum = @import("../interface_summary.zig");
 const session_mod = @import("../driver/session.zig");
@@ -74,7 +76,15 @@ pub fn runStdioServer(_: std.mem.Allocator) !void {
                 .forbid_unsafe = forbid_unsafe,
                 .imported_summaries = &imported,
             });
-            if (!p.had_error) try sem.analyze();
+            if (!p.had_error) {
+                try sem.analyze();
+                if (!diags.hasErrors()) {
+                    const typed = sem.asTypedModule();
+                    if (tir_lower.lowerModule(ralloc, &typed)) |lowered| {
+                        try borrow_check.checkModule(ralloc, &lowered, typed.pool, &diags);
+                    } else |_| {}
+                }
+            }
             const elapsed = elapsedMs(start_ns);
 
             try writeRpcHeader(stdout, id_val);
@@ -98,7 +108,15 @@ pub fn runStdioServer(_: std.mem.Allocator) !void {
             var sem = sema.Sema.init(ralloc, &module, &diags, .{
                 .imported_summaries = &imported,
             });
-            if (!p.had_error) try sem.analyze();
+            if (!p.had_error) {
+                try sem.analyze();
+                if (!diags.hasErrors()) {
+                    const typed = sem.asTypedModule();
+                    if (tir_lower.lowerModule(ralloc, &typed)) |lowered| {
+                        try borrow_check.checkModule(ralloc, &lowered, typed.pool, &diags);
+                    } else |_| {}
+                }
+            }
 
             var vs = smt.VerifyStats{};
             if (!diags.hasErrors()) {
@@ -440,14 +458,23 @@ pub fn runStdioServer(_: std.mem.Allocator) !void {
             var sem = sema.Sema.init(ralloc, &module, &diags, .{
                 .imported_summaries = &imported,
             });
-            if (!p.had_error) try sem.analyze();
+            if (!p.had_error) {
+                try sem.analyze();
+                if (!diags.hasErrors()) {
+                    const typed = sem.asTypedModule();
+                    if (tir_lower.lowerModule(ralloc, &typed)) |lowered| {
+                        try borrow_check.checkModule(ralloc, &lowered, typed.pool, &diags);
+                    } else |_| {}
+                }
+            }
             var ok = !diags.hasErrors();
             if (ok) {
                 const jm = try jir.lowerFromAst(ralloc, &module);
-                const zig_code = try codegen.emitZigWithOptions(ralloc, &jm, module.imports, false);
-                const tmp_zig = try std.fmt.allocPrint(ralloc, "/tmp/jig_agent_{d}.zig", .{std.time.milliTimestamp()});
-                try std.fs.cwd().writeFile(.{ .sub_path = tmp_zig, .data = zig_code });
-                codegen.compileZigToExe(ralloc, tmp_zig, out_exe) catch {
+                const c_code = try c11_backend.emitC11Module(ralloc, &jm, module.imports);
+                const tmp_c = try std.fmt.allocPrint(ralloc, "/tmp/jig_agent_{d}.c", .{std.time.milliTimestamp()});
+                try std.fs.cwd().writeFile(.{ .sub_path = tmp_c, .data = c_code });
+                defer std.fs.cwd().deleteFile(tmp_c) catch {};
+                c11_backend.compileCToExe(ralloc, tmp_c, out_exe) catch {
                     ok = false;
                 };
             }

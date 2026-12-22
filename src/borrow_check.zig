@@ -153,10 +153,9 @@ pub fn checkFunction(
                 if (tir.findCallBorrowConflict(param_modes, param_types, arg_places, pool)) |conflict| {
                     const p_a = arg_places[conflict.arg_a].?;
                     const name_a = if (p_a.local < func.locals.len) func.locals[p_a.local].name else "<arg>";
-                    const chain = [_]diag.ConflictNode{
-                        .{ .decl_id = name_a, .reason = "first_borrow", .span = c.span },
-                        .{ .decl_id = name_a, .reason = "conflicting_borrow", .span = c.span },
-                    };
+                    const chain = try allocator.alloc(diag.ConflictNode, 2);
+                    chain[0] = .{ .decl_id = name_a, .reason = "first_borrow", .span = c.span };
+                    chain[1] = .{ .decl_id = name_a, .reason = "conflicting_borrow", .span = c.span };
                     const msg = switch (conflict.overlap) {
                         .may_overlap_index => "call passes potentially overlapping dynamic array/slice elements with an exclusive borrow",
                         else => "call passes overlapping or aliased arguments where at least one is `inout` or `sink`",
@@ -166,7 +165,7 @@ pub fn checkFunction(
                         "E_MUT_ALIAS",
                         c.span,
                         msg,
-                        &chain,
+                        chain,
                         "pass disjoint struct fields (e.g. ctx.rx, ctx.tx) or separate local variables",
                     );
                 }

@@ -3,6 +3,99 @@ const mono = @import("../mono.zig");
 const tir = @import("../tir.zig");
 const types = @import("../types.zig");
 
+/// C runtime shim linked alongside QBE-generated assembly so checked arithmetic traps,
+/// panic handling, and stdout helpers work identically to the C11 backend.
+pub const jig_qbe_rt_c: []const u8 =
+    \\#include <stdint.h>
+    \\#include <stdio.h>
+    \\#include <stdlib.h>
+    \\
+    \\void jig_panic(void) {
+    \\    fprintf(stderr, "jig panic\n");
+    \\    exit(134);
+    \\}
+    \\int64_t jig_add_i64(int64_t a, int64_t b) {
+    \\    int64_t d;
+    \\    if (__builtin_add_overflow(a, b, &d)) jig_panic();
+    \\    return d;
+    \\}
+    \\int64_t jig_sub_i64(int64_t a, int64_t b) {
+    \\    int64_t d;
+    \\    if (__builtin_sub_overflow(a, b, &d)) jig_panic();
+    \\    return d;
+    \\}
+    \\int64_t jig_mul_i64(int64_t a, int64_t b) {
+    \\    int64_t d;
+    \\    if (__builtin_mul_overflow(a, b, &d)) jig_panic();
+    \\    return d;
+    \\}
+    \\int64_t jig_div_i64(int64_t a, int64_t b) {
+    \\    if (b == 0 || (a == INT64_MIN && b == -1)) jig_panic();
+    \\    return a / b;
+    \\}
+    \\int64_t jig_mod_i64(int64_t a, int64_t b) {
+    \\    if (b == 0 || (a == INT64_MIN && b == -1)) jig_panic();
+    \\    return a % b;
+    \\}
+    \\void println_i64(int64_t v) { printf("%lld\n", (long long)v); }
+    \\void print_i64(int64_t v) { printf("%lld", (long long)v); }
+    \\void println_str(const char* s) { puts(s ? s : ""); }
+    \\void print_str(const char* s) { if (s) fputs(s, stdout); }
+    \\void println_bool(int64_t v) { puts(v ? "true" : "false"); }
+    \\
+;
+
+const QbeCtx = struct {
+    allocator: std.mem.Allocator,
+    mono_mod: *const mono.MonoTirModule,
+    pool: *const types.TypePool,
+    str_map: std.StringHashMap(usize),
+    str_list: std.ArrayList([]const u8),
+    tmp: usize = 0,
+
+    fn internStr(self: *QbeCtx, s: []const u8) ![]const u8 {
+        if (self.str_map.get(s)) |idx| {
+            return try std.fmt.allocPrint(self.allocator, "$jig_str_{d}", .{idx});
+        }
+        const idx = self.str_list.items.len;
+        try self.str_list.append(s);
+        try self.str_map.put(s, idx);
+        return try std.fmt.allocPrint(self.allocator, "$jig_str_{d}", .{idx});
+    }
+
+    fn freshTmp(self: *QbeCtx) usize {
+        const id = self.tmp;
+        self.tmp += 1;
+        return id;
+    }
+
+    fn layoutOf(self: *const QbeCtx, ty: types.TypeId) ?mono.TypeLayout {
+        for (self.mono_mod.layouts) |lay| {
+            if (lay.ty == ty) return lay;
+        }
+        return null;
+    }
+
+    fn typeSize(self: *const QbeCtx, ty: types.TypeId) u64 {
+        if (self.layoutOf(ty)) |lay| return @max(lay.size, 1);
+        return switch (self.pool.get(ty)) {
+            .bool_type => 1,
+            .int_type => |im| @max(im.effectiveBits() / 8, 1),
+            .float_type => |fm| @max(fm.bits / 8, 4),
+            else => 8,
+        };
+    }
+
+    fn fieldOffset(self: *const QbeCtx, agg_ty: types.TypeId, field_name: []const u8) u64 {
+        if (self.layoutOf(agg_ty)) |lay| {
+            for (lay.fields) |f| {
+                if (std.mem.eql(u8, f.name, field_name)) return f.offset;
+            }
+        }
+        return 0;
+    }
+};
+
 /// Emits portable QBE SSA IL (`.ssa`) from a monomorphized `MonoTirModule` (Spec 07 §4.1–4.3).
 /// Target ABIs: `x86_64` and `arm64` System V. Zero external library dependencies.
 pub fn emitQbeIl(
@@ -10,12 +103,176 @@ pub fn emitQbeIl(
     mono_mod: *const mono.MonoTirModule,
     pool: *const types.TypePool,
 ) ![]const u8 {
+    var ctx = QbeCtx{
+        .allocator = allocator,
+        .mono_mod = mono_mod,
+        .pool = pool,
+        .str_map = std.StringHashMap(usize).init(allocator),
+        .str_list = std.ArrayList([]const u8).init(allocator),
+    };
+    defer ctx.str_map.deinit();
+    defer ctx.str_list.deinit();
+
+    // Seed with module-level string literals so order is deterministic.
+    for (mono_mod.string_literals) |lit| {
+        _ = try ctx.internStr(lit);
+    }
+
+    var body = std.ArrayList(u8).init(allocator);
+    defer body.deinit();
+    const bw = body.writer();
+
+    // Emit functions first so any dynamically encountered string literals are interned.
+    for (mono_mod.functions) |f| {
+        const is_entry = std.mem.eql(u8, f.name, mono_mod.entry_fn);
+        const qbe_ret = qbeBaseType(f.ret_ty, pool);
+        if (is_entry) {
+            try bw.writeAll("export function w $main(");
+        } else {
+            if (qbe_ret.len > 0) {
+                try bw.print("export function {s} ${s}(", .{ qbe_ret, f.name });
+            } else {
+                try bw.print("export function ${s}(", .{f.name});
+            }
+        }
+        var p_idx: usize = 0;
+        for (f.locals) |loc| {
+            if (loc.kind != .param) continue;
+            if (p_idx > 0) try bw.writeAll(", ");
+            const pt = qbeBaseTypeOrWord(loc.ty, pool);
+            try bw.print("{s} %p{d}", .{ pt, loc.id });
+            p_idx += 1;
+        }
+        try bw.writeAll(") {\n@start\n");
+
+        // Allocate stack slots for locals using ABI layout size.
+        for (f.locals) |loc| {
+            const slot_size: u64 = @max(ctx.typeSize(loc.ty), 8);
+            try bw.print("    %s{d} =l alloc8 {d}\n", .{ loc.id, slot_size });
+            if (loc.kind == .param) {
+                const st_op = qbeStoreOp(loc.ty, pool);
+                try bw.print("    {s} %p{d}, %s{d}\n", .{ st_op, loc.id, loc.id });
+            }
+        }
+        try bw.print("    jmp @bb{d}\n", .{f.entry_bb});
+
+        ctx.tmp = 0;
+        for (f.blocks) |bb| {
+            try bw.print("@bb{d}\n", .{bb.id});
+            for (bb.stmts) |st| {
+                switch (st) {
+                    .assign => |a| {
+                        const dst_addr = try emitPlaceAddr(&ctx, bw, &f, a.dst);
+                        const dst_ty = placeResolvedType(&f, a.dst);
+                        switch (a.src) {
+                            .aggregate_struct => |ag| {
+                                const lay = ctx.layoutOf(ag.ty);
+                                for (ag.fields, 0..) |fv, fi| {
+                                    const vr = try emitQbeOperand(&ctx, bw, &f, fv);
+                                    const off: u64 = if (lay) |l|
+                                        (if (fi < l.fields.len) l.fields[fi].offset else @as(u64, fi) * 8)
+                                    else
+                                        @as(u64, fi) * 8;
+                                    const f_ty: types.TypeId = if (lay) |l|
+                                        (if (fi < l.fields.len) l.fields[fi].ty else types.i64_ty)
+                                    else
+                                        types.i64_ty;
+                                    const f_addr = ctx.freshTmp();
+                                    try bw.print("    %t{d} =l add {s}, {d}\n", .{ f_addr, dst_addr, off });
+                                    try bw.print("    {s} {s}, %t{d}\n", .{ qbeStoreOp(f_ty, pool), vr, f_addr });
+                                }
+                            },
+                            .aggregate_enum => |ae| {
+                                // Store tag at offset 0 and optional payload at offset 8.
+                                try bw.print("    storel {d}, {s}\n", .{ ae.variant_idx, dst_addr });
+                                if (ae.payload) |pl| {
+                                    const pr = try emitQbeOperand(&ctx, bw, &f, pl);
+                                    const p_addr = ctx.freshTmp();
+                                    try bw.print("    %t{d} =l add {s}, 8\n", .{ p_addr, dst_addr });
+                                    try bw.print("    storel {s}, %t{d}\n", .{ pr, p_addr });
+                                }
+                            },
+                            else => {
+                                const rv_reg = try emitQbeRvalue(&ctx, bw, &f, a.src);
+                                const st_op = qbeStoreOp(dst_ty, pool);
+                                try bw.print("    {s} {s}, {s}\n", .{ st_op, rv_reg, dst_addr });
+                            },
+                        }
+                    },
+                    .assert_stmt => |as| {
+                        const c_reg = try emitQbeOperand(&ctx, bw, &f, as.cond);
+                        const ok_lbl = ctx.freshTmp();
+                        const fail_lbl = ctx.freshTmp();
+                        try bw.print("    jnz {s}, @ok_{d}, @fail_{d}\n", .{ c_reg, ok_lbl, fail_lbl });
+                        try bw.print("@fail_{d}\n    call $jig_panic()\n    hlt\n@ok_{d}\n", .{ fail_lbl, ok_lbl });
+                    },
+                }
+            }
+            switch (bb.terminator) {
+                .goto => |target| try bw.print("    jmp @bb{d}\n", .{target}),
+                .branch => |br| {
+                    const c_reg = try emitQbeOperand(&ctx, bw, &f, br.cond);
+                    try bw.print("    jnz {s}, @bb{d}, @bb{d}\n", .{ c_reg, br.then_bb, br.else_bb });
+                },
+                .switch_int => |sw| {
+                    const d_reg = try emitQbeOperand(&ctx, bw, &f, sw.discr);
+                    for (sw.targets) |t| {
+                        const cmp_r = ctx.freshTmp();
+                        const next_l = ctx.freshTmp();
+                        try bw.print("    %t{d} =w ceql {s}, {d}\n", .{ cmp_r, d_reg, t.value });
+                        try bw.print("    jnz %t{d}, @bb{d}, @sw_{d}\n@sw_{d}\n", .{ cmp_r, t.target_bb, next_l, next_l });
+                    }
+                    try bw.print("    jmp @bb{d}\n", .{sw.otherwise_bb});
+                },
+                .call => |c| {
+                    var arg_regs = std.ArrayList([]const u8).init(allocator);
+                    defer arg_regs.deinit();
+                    for (c.args) |arg| {
+                        try arg_regs.append(try emitQbeOperand(&ctx, bw, &f, arg));
+                    }
+                    if (c.dst) |dst| {
+                        const d_ty = placeResolvedType(&f, dst);
+                        const qt = qbeBaseTypeOrWord(d_ty, pool);
+                        const r = ctx.freshTmp();
+                        try bw.print("    %t{d} ={s} call ${s}(", .{ r, qt, c.callee_name });
+                        for (arg_regs.items, 0..) |ar, idx| {
+                            if (idx > 0) try bw.writeAll(", ");
+                            try bw.print("l {s}", .{ar});
+                        }
+                        try bw.writeAll(")\n");
+                        const dst_addr = try emitPlaceAddr(&ctx, bw, &f, dst);
+                        try bw.print("    {s} %t{d}, {s}\n", .{ qbeStoreOp(d_ty, pool), r, dst_addr });
+                    } else {
+                        try bw.print("    call ${s}(", .{c.callee_name});
+                        for (arg_regs.items, 0..) |ar, idx| {
+                            if (idx > 0) try bw.writeAll(", ");
+                            try bw.print("l {s}", .{ar});
+                        }
+                        try bw.writeAll(")\n");
+                    }
+                    try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                },
+                .ret => |r| {
+                    if (is_entry) {
+                        try bw.writeAll("    ret 0\n");
+                    } else if (r.value) |rv| {
+                        const vr = try emitQbeOperand(&ctx, bw, &f, rv);
+                        try bw.print("    ret {s}\n", .{vr});
+                    } else {
+                        try bw.writeAll("    ret\n");
+                    }
+                },
+                .unreachable_term => try bw.writeAll("    call $jig_panic()\n    hlt\n"),
+            }
+        }
+        try bw.writeAll("}\n\n");
+    }
+
+    // Assemble final output: header + types + deduplicated strings + functions.
     var out = std.ArrayList(u8).init(allocator);
     const w = out.writer();
-
     try w.writeAll("# Generated by Jig QBE backend (Spec 07 §4)\n\n");
 
-    // 1. Emit aggregate type definitions
     for (mono_mod.layouts) |lay| {
         if (lay.fields.len > 0) {
             try w.print("type :jig_ty_{d} = {{ ", .{lay.ty});
@@ -28,131 +285,23 @@ pub fn emitQbeIl(
     }
     if (mono_mod.layouts.len > 0) try w.writeByte('\n');
 
-    // 2. Emit string literal data section
-    for (mono_mod.string_literals, 0..) |lit, idx| {
-        try w.print("data $jig_str_{d} = {{ b \"{s}\", b 0 }}\n", .{ idx, lit });
+    for (ctx.str_list.items, 0..) |lit, idx| {
+        try w.print("data $jig_str_{d} = {{ b \"", .{idx});
+        for (lit) |ch| {
+            switch (ch) {
+                '"' => try w.writeAll("\\\""),
+                '\\' => try w.writeAll("\\\\"),
+                '\n' => try w.writeAll("\\n"),
+                '\r' => try w.writeAll("\\r"),
+                '\t' => try w.writeAll("\\t"),
+                else => try w.writeByte(ch),
+            }
+        }
+        try w.writeAll("\", b 0 }\n");
     }
-    if (mono_mod.string_literals.len > 0) try w.writeByte('\n');
+    if (ctx.str_list.items.len > 0) try w.writeByte('\n');
 
-    // 3. Emit functions
-    for (mono_mod.functions) |f| {
-        const is_entry = std.mem.eql(u8, f.name, mono_mod.entry_fn);
-        const qbe_ret = qbeBaseType(f.ret_ty, pool);
-        if (is_entry) {
-            try w.writeAll("export function w $main(");
-        } else {
-            if (qbe_ret.len > 0) {
-                try w.print("export function {s} ${s}(", .{ qbe_ret, f.name });
-            } else {
-                try w.print("export function ${s}(", .{f.name});
-            }
-        }
-        var p_idx: usize = 0;
-        for (f.locals) |loc| {
-            if (loc.kind != .param) continue;
-            if (p_idx > 0) try w.writeAll(", ");
-            const pt = qbeBaseTypeOrWord(loc.ty, pool);
-            try w.print("{s} %p{d}", .{ pt, loc.id });
-            p_idx += 1;
-        }
-        try w.writeAll(") {\n@start\n");
-
-        // Allocate stack slots for locals
-        for (f.locals) |loc| {
-            const slot_size: u64 = blk: {
-                for (mono_mod.layouts) |lay| {
-                    if (lay.ty == loc.ty) break :blk @max(lay.size, 8);
-                }
-                break :blk 8;
-            };
-            try w.print("    %s{d} =l alloc8 {d}\n", .{ loc.id, slot_size });
-            if (loc.kind == .param) {
-                const st_op = qbeStoreOp(loc.ty, pool);
-                try w.print("    {s} %p{d}, %s{d}\n", .{ st_op, loc.id, loc.id });
-            }
-        }
-        try w.print("    jmp @bb{d}\n", .{f.entry_bb});
-
-        var tmp: usize = 0;
-        for (f.blocks) |bb| {
-            try w.print("@bb{d}\n", .{bb.id});
-            for (bb.stmts) |st| {
-                switch (st) {
-                    .assign => |a| {
-                        const rv_reg = try emitQbeRvalue(w, a.src, &tmp, pool);
-                        const st_op = qbeStoreOp(localType(&f, a.dst.local), pool);
-                        try w.print("    {s} {s}, %s{d}\n", .{ st_op, rv_reg, a.dst.local });
-                    },
-                    .assert_stmt => |as| {
-                        const c_reg = try emitQbeOperand(w, as.cond, &tmp, pool);
-                        const ok_lbl = tmp;
-                        const fail_lbl = tmp + 1;
-                        tmp += 2;
-                        try w.print("    jnz {s}, @ok_{d}, @fail_{d}\n", .{ c_reg, ok_lbl, fail_lbl });
-                        try w.print("@fail_{d}\n    call $jig_panic()\n    hlt\n@ok_{d}\n", .{ fail_lbl, ok_lbl });
-                    },
-                }
-            }
-            switch (bb.terminator) {
-                .goto => |target| try w.print("    jmp @bb{d}\n", .{target}),
-                .branch => |br| {
-                    const c_reg = try emitQbeOperand(w, br.cond, &tmp, pool);
-                    try w.print("    jnz {s}, @bb{d}, @bb{d}\n", .{ c_reg, br.then_bb, br.else_bb });
-                },
-                .switch_int => |sw| {
-                    const d_reg = try emitQbeOperand(w, sw.discr, &tmp, pool);
-                    for (sw.targets) |t| {
-                        const cmp_r = tmp;
-                        const next_l = tmp + 1;
-                        tmp += 2;
-                        try w.print("    %t{d} =w ceql {s}, {d}\n", .{ cmp_r, d_reg, t.value });
-                        try w.print("    jnz %t{d}, @bb{d}, @sw_{d}\n@sw_{d}\n", .{ cmp_r, t.target_bb, next_l, next_l });
-                    }
-                    try w.print("    jmp @bb{d}\n", .{sw.otherwise_bb});
-                },
-                .call => |c| {
-                    var arg_regs = std.ArrayList([]const u8).init(allocator);
-                    for (c.args) |arg| {
-                        try arg_regs.append(try emitQbeOperand(w, arg, &tmp, pool));
-                    }
-                    if (c.dst) |dst| {
-                        const d_ty = localType(&f, dst.local);
-                        const qt = qbeBaseTypeOrWord(d_ty, pool);
-                        const r = tmp;
-                        tmp += 1;
-                        try w.print("    %t{d} ={s} call ${s}(", .{ r, qt, c.callee_name });
-                        for (arg_regs.items, 0..) |ar, idx| {
-                            if (idx > 0) try w.writeAll(", ");
-                            try w.print("l {s}", .{ar});
-                        }
-                        try w.writeAll(")\n");
-                        try w.print("    {s} %t{d}, %s{d}\n", .{ qbeStoreOp(d_ty, pool), r, dst.local });
-                    } else {
-                        try w.print("    call ${s}(", .{c.callee_name});
-                        for (arg_regs.items, 0..) |ar, idx| {
-                            if (idx > 0) try w.writeAll(", ");
-                            try w.print("l {s}", .{ar});
-                        }
-                        try w.writeAll(")\n");
-                    }
-                    try w.print("    jmp @bb{d}\n", .{c.next_bb});
-                },
-                .ret => |r| {
-                    if (is_entry) {
-                        try w.writeAll("    ret 0\n");
-                    } else if (r.value) |rv| {
-                        const vr = try emitQbeOperand(w, rv, &tmp, pool);
-                        try w.print("    ret {s}\n", .{vr});
-                    } else {
-                        try w.writeAll("    ret\n");
-                    }
-                },
-                .unreachable_term => try w.writeAll("    call $jig_panic()\n    hlt\n"),
-            }
-        }
-        try w.writeAll("}\n\n");
-    }
-
+    try w.writeAll(body.items);
     return out.toOwnedSlice();
 }
 
@@ -165,10 +314,15 @@ pub fn isQbeAvailable(allocator: std.mem.Allocator) bool {
     return term == .Exited and term.Exited == 0;
 }
 
-/// Compiles a `.ssa` file with `qbe` -> `.s` -> `cc` linker.
+/// Compiles a `.ssa` file with `qbe` -> `.s`, writes & compiles `jig_rt.c` shim, and links with `cc`.
 pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_exe: []const u8) !void {
     const asm_path = try std.fmt.allocPrint(allocator, "{s}.s", .{ssa_path});
     defer allocator.free(asm_path);
+    const rt_c_path = try std.fmt.allocPrint(allocator, "{s}.rt.c", .{ssa_path});
+    defer allocator.free(rt_c_path);
+
+    try std.fs.cwd().writeFile(.{ .sub_path = rt_c_path, .data = jig_qbe_rt_c });
+    defer std.fs.cwd().deleteFile(rt_c_path) catch {};
 
     var qbe_child = std.process.Child.init(&[_][]const u8{ "qbe", "-o", asm_path, ssa_path }, allocator);
     qbe_child.stderr_behavior = .Pipe;
@@ -177,7 +331,7 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
     const qbe_term = try qbe_child.wait();
     if (qbe_term != .Exited or qbe_term.Exited != 0) return error.QbeCompileFailed;
 
-    var cc_child = std.process.Child.init(&[_][]const u8{ "cc", asm_path, "-o", out_exe }, allocator);
+    var cc_child = std.process.Child.init(&[_][]const u8{ "cc", asm_path, rt_c_path, "-o", out_exe }, allocator);
     cc_child.stderr_behavior = .Pipe;
     cc_child.stdout_behavior = .Pipe;
     try cc_child.spawn();
@@ -190,6 +344,18 @@ fn localType(f: *const tir.TirFn, id: tir.LocalId) types.TypeId {
         if (l.id == id) return l.ty;
     }
     return types.i64_ty;
+}
+
+fn placeResolvedType(f: *const tir.TirFn, p: tir.Place) types.TypeId {
+    if (p.projections.len > 0) {
+        const last = p.projections[p.projections.len - 1];
+        return switch (last) {
+            .field => |fld| fld.ty,
+            .index => |ix| ix.elem_ty,
+            .deref_inout => |dt| dt,
+        };
+    }
+    return localType(f, p.local);
 }
 
 fn qbeBaseType(ty: types.TypeId, pool: *const types.TypePool) []const u8 {
@@ -235,64 +401,117 @@ fn qbeStoreOp(ty: types.TypeId, pool: *const types.TypePool) []const u8 {
     };
 }
 
-fn emitQbeOperand(w: anytype, op: tir.Operand, tmp: *usize, pool: *const types.TypePool) ![]const u8 {
-    _ = pool;
-    const alloc = std.heap.page_allocator;
+fn qbeLoadOp(ty: types.TypeId, pool: *const types.TypePool) []const u8 {
+    return switch (pool.get(ty)) {
+        .bool_type => "loadub",
+        .int_type => |im| switch (im.effectiveBits()) {
+            8 => if (im.is_signed) "loadsb" else "loadub",
+            16 => if (im.is_signed) "loadsh" else "loaduh",
+            32 => if (im.is_signed) "loadsw" else "loaduw",
+            else => "loadl",
+        },
+        .float_type => |fm| if (fm.bits == 32) "loads" else "loadd",
+        else => "loadl",
+    };
+}
+
+/// Computes the effective address of `place` including `.field`, `.index`, and `.deref_inout` projections.
+fn emitPlaceAddr(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![]const u8 {
+    var addr = try std.fmt.allocPrint(ctx.allocator, "%s{d}", .{p.local});
+    var cur_ty = localType(f, p.local);
+    for (p.projections) |proj| {
+        switch (proj) {
+            .field => |fld| {
+                const off = ctx.fieldOffset(cur_ty, fld.name);
+                const r = ctx.freshTmp();
+                try w.print("    %t{d} =l add {s}, {d}\n", .{ r, addr, off });
+                addr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
+                cur_ty = fld.ty;
+            },
+            .index => |ix| {
+                const idx_r = ctx.freshTmp();
+                try w.print("    %t{d} =l loadl %s{d}\n", .{ idx_r, ix.idx_local });
+                const elem_sz = ctx.typeSize(ix.elem_ty);
+                const mul_r = ctx.freshTmp();
+                try w.print("    %t{d} =l mul %t{d}, {d}\n", .{ mul_r, idx_r, elem_sz });
+                const add_r = ctx.freshTmp();
+                try w.print("    %t{d} =l add {s}, %t{d}\n", .{ add_r, addr, mul_r });
+                addr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{add_r});
+                cur_ty = ix.elem_ty;
+            },
+            .deref_inout => |dt| {
+                const r = ctx.freshTmp();
+                try w.print("    %t{d} =l loadl {s}\n", .{ r, addr });
+                addr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
+                cur_ty = dt;
+            },
+        }
+    }
+    return addr;
+}
+
+fn emitQbeOperand(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, op: tir.Operand) ![]const u8 {
     switch (op) {
-        .const_int => |ci| return try std.fmt.allocPrint(alloc, "{d}", .{ci.value}),
+        .const_int => |ci| return try std.fmt.allocPrint(ctx.allocator, "{d}", .{ci.value}),
         .const_bool => |b| return if (b) "1" else "0",
         .null_val => return "0",
         .error_val => return "1",
-        .const_str => return "$jig_str_0",
+        .const_str => |s| return try ctx.internStr(s),
         .copy, .move_sink => |p| {
-            const r = tmp.*;
-            tmp.* += 1;
-            try w.print("    %t{d} =l loadl %s{d}\n", .{ r, p.local });
-            return try std.fmt.allocPrint(alloc, "%t{d}", .{r});
+            const addr = try emitPlaceAddr(ctx, w, f, p);
+            const p_ty = placeResolvedType(f, p);
+            const ld_op = qbeLoadOp(p_ty, ctx.pool);
+            const qt = qbeBaseTypeOrWord(p_ty, ctx.pool);
+            const r = ctx.freshTmp();
+            try w.print("    %t{d} ={s} {s} {s}\n", .{ r, qt, ld_op, addr });
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
         },
     }
 }
 
-fn emitQbeRvalue(w: anytype, rv: tir.Rvalue, tmp: *usize, pool: *const types.TypePool) ![]const u8 {
-    const alloc = std.heap.page_allocator;
+fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]const u8 {
     switch (rv) {
-        .use => |op| return try emitQbeOperand(w, op, tmp, pool),
+        .use => |op| return try emitQbeOperand(ctx, w, f, op),
         .unary => |u| {
-            const vr = try emitQbeOperand(w, u.operand, tmp, pool);
-            const r = tmp.*;
-            tmp.* += 1;
+            const vr = try emitQbeOperand(ctx, w, f, u.operand);
+            const r = ctx.freshTmp();
             switch (u.op) {
                 .neg => try w.print("    %t{d} =l sub 0, {s}\n", .{ r, vr }),
                 .not => try w.print("    %t{d} =w ceqw {s}, 0\n", .{ r, vr }),
                 .bit_not => try w.print("    %t{d} =l xor {s}, -1\n", .{ r, vr }),
             }
-            return try std.fmt.allocPrint(alloc, "%t{d}", .{r});
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
         },
         .binary => |b| {
-            const lr = try emitQbeOperand(w, b.left, tmp, pool);
-            const rr = try emitQbeOperand(w, b.right, tmp, pool);
-            const r = tmp.*;
-            tmp.* += 1;
-            const info = pool.get(b.ty);
+            const lr = try emitQbeOperand(ctx, w, f, b.left);
+            const rr = try emitQbeOperand(ctx, w, f, b.right);
+            const r = ctx.freshTmp();
+            const info = ctx.pool.get(b.ty);
             const is_unsigned = (info == .int_type and !info.int_type.is_signed);
             const op_str: []const u8 = switch (b.op) {
                 .add => {
                     try w.print("    %t{d} =l call $jig_add_i64(l {s}, l {s})\n", .{ r, lr, rr });
-                    return try std.fmt.allocPrint(alloc, "%t{d}", .{r});
+                    return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
                 },
                 .sub => {
                     try w.print("    %t{d} =l call $jig_sub_i64(l {s}, l {s})\n", .{ r, lr, rr });
-                    return try std.fmt.allocPrint(alloc, "%t{d}", .{r});
+                    return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
                 },
                 .mul => {
                     try w.print("    %t{d} =l call $jig_mul_i64(l {s}, l {s})\n", .{ r, lr, rr });
-                    return try std.fmt.allocPrint(alloc, "%t{d}", .{r});
+                    return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
                 },
+                .div => if (!is_unsigned) {
+                    try w.print("    %t{d} =l call $jig_div_i64(l {s}, l {s})\n", .{ r, lr, rr });
+                    return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
+                } else "udiv",
+                .mod => if (!is_unsigned) {
+                    try w.print("    %t{d} =l call $jig_mod_i64(l {s}, l {s})\n", .{ r, lr, rr });
+                    return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
+                } else "urem",
                 .add_wrap => "add",
                 .sub_wrap => "sub",
                 .mul_wrap => "mul",
-                .div => if (is_unsigned) "udiv" else "div",
-                .mod => if (is_unsigned) "urem" else "rem",
                 .bit_and => "and",
                 .bit_or => "or",
                 .bit_xor => "xor",
@@ -308,20 +527,23 @@ fn emitQbeRvalue(w: anytype, rv: tir.Rvalue, tmp: *usize, pool: *const types.Typ
                 .or_op => "or",
             };
             try w.print("    %t{d} =l {s} {s}, {s}\n", .{ r, op_str, lr, rr });
-            return try std.fmt.allocPrint(alloc, "%t{d}", .{r});
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
         },
-        .cast => |c| return try emitQbeOperand(w, c.operand, tmp, pool),
+        .cast => |c| return try emitQbeOperand(ctx, w, f, c.operand),
         .slice_len => |p| {
-            const r = tmp.*;
-            tmp.* += 1;
-            try w.print("    %t{d} =l loadl %s{d}\n", .{ r, p.local });
-            return try std.fmt.allocPrint(alloc, "%t{d}", .{r});
+            const addr = try emitPlaceAddr(ctx, w, f, p);
+            const len_addr = ctx.freshTmp();
+            const r = ctx.freshTmp();
+            // Slice layout: { ptr (offset 0), len (offset 8) }.
+            try w.print("    %t{d} =l add {s}, 8\n", .{ len_addr, addr });
+            try w.print("    %t{d} =l loadl %t{d}\n", .{ r, len_addr });
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
         },
-        .aggregate_struct, .aggregate_enum => return "0",
+        .aggregate_struct, .aggregate_enum => unreachable,
     }
 }
 
-test "M20 T20.1: QBE SSA IL emitter produces valid export function and checked trap call" {
+test "M20 T20.1: QBE SSA IL emitter produces valid export function, deduplicated strings, and field offsets" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -332,22 +554,38 @@ test "M20 T20.1: QBE SSA IL emitter produces valid export function and checked t
     const main_fn = tir.TirFn{
         .name = "main",
         .is_pub = true,
-        .locals = &.{.{ .id = 0, .name = "x", .ty = types.i64_ty, .is_mutable = false, .kind = .user_let, .span = sp }},
+        .locals = &.{
+            .{ .id = 0, .name = "x", .ty = types.i64_ty, .is_mutable = false, .kind = .user_let, .span = sp },
+            .{ .id = 1, .name = "s1", .ty = types.u64_ty, .is_mutable = false, .kind = .user_let, .span = sp },
+            .{ .id = 2, .name = "s2", .ty = types.u64_ty, .is_mutable = false, .kind = .user_let, .span = sp },
+        },
         .param_count = 0,
         .ret_ty = types.void_ty,
         .caps = types.CapSet.pure,
         .blocks = &.{.{
             .id = 0,
-            .stmts = &.{.{ .assign = .{
-                .dst = .{ .local = 0 },
-                .src = .{ .binary = .{
-                    .op = .add,
-                    .left = .{ .const_int = .{ .value = 20, .ty = types.i64_ty } },
-                    .right = .{ .const_int = .{ .value = 22, .ty = types.i64_ty } },
-                    .ty = types.i64_ty,
+            .stmts = &.{
+                .{ .assign = .{
+                    .dst = .{ .local = 0 },
+                    .src = .{ .binary = .{
+                        .op = .add,
+                        .left = .{ .const_int = .{ .value = 20, .ty = types.i64_ty } },
+                        .right = .{ .const_int = .{ .value = 22, .ty = types.i64_ty } },
+                        .ty = types.i64_ty,
+                    } },
+                    .span = sp,
                 } },
-                .span = sp,
-            } }},
+                .{ .assign = .{
+                    .dst = .{ .local = 1 },
+                    .src = .{ .use = .{ .const_str = "hello" } },
+                    .span = sp,
+                } },
+                .{ .assign = .{
+                    .dst = .{ .local = 2 },
+                    .src = .{ .use = .{ .const_str = "world" } },
+                    .span = sp,
+                } },
+            },
             .terminator = .{ .ret = .{ .value = null, .span = sp } },
         }},
         .span = sp,
@@ -361,4 +599,8 @@ test "M20 T20.1: QBE SSA IL emitter produces valid export function and checked t
     const il = try emitQbeIl(alloc, &mono_mod, &pool);
     try std.testing.expect(std.mem.indexOf(u8, il, "export function w $main()") != null);
     try std.testing.expect(std.mem.indexOf(u8, il, "call $jig_add_i64(l 20, l 22)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, il, "data $jig_str_0 = { b \"hello\", b 0 }") != null);
+    try std.testing.expect(std.mem.indexOf(u8, il, "data $jig_str_1 = { b \"world\", b 0 }") != null);
+    try std.testing.expect(std.mem.indexOf(u8, il, "storel $jig_str_0, %s1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, il, "storel $jig_str_1, %s2") != null);
 }

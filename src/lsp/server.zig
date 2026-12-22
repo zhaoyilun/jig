@@ -3,6 +3,8 @@ const ast = @import("../ast.zig");
 const diag = @import("../diag.zig");
 const parser = @import("../parser.zig");
 const sema = @import("../sema.zig");
+const tir_lower = @import("../tir_lower.zig");
+const borrow_check = @import("../borrow_check.zig");
 const smt = @import("../smt/tir_bridge.zig");
 const spec_lock = @import("../spec_lock.zig");
 const iface_sum = @import("../interface_summary.zig");
@@ -281,6 +283,12 @@ fn publishDiagnosticsForFile(
                 .imported_summaries = &imported,
             });
             sem.analyze() catch {};
+            if (!diags.hasErrors()) {
+                const typed = sem.asTypedModule();
+                if (tir_lower.lowerModule(ralloc, &typed)) |lowered| {
+                    borrow_check.checkModule(ralloc, &lowered, typed.pool, &diags) catch {};
+                } else |_| {}
+            }
             if (run_smt and !diags.hasErrors()) {
                 _ = smt.verifyModule(ralloc, &module, &imported, &diags, sess.default_timeout_ms) catch {};
             }
