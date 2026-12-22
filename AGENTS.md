@@ -165,3 +165,9 @@ Additional gates added in later milestones:
 11. **`docs/playbooks/NEON_HELIUM_EXECUTION_PLAYBOOK.md`** — Wave kick-off prompt templates + 44 atomic tickets (`T10.1`–`T20.4`).
 12. **`docs/playbooks/VERIFICATION_AND_TEST_MATRIX.md`** — Full error-code registry, 15 adversarial soundness trap tests, differential & stress harnesses.
 13. **`docs/agent_protocol.json`** & **`docs/grammar.ebnf`** — Machine-readable schema and frozen grammar reference.
+14. **`docs/ROADMAP_V2.md`** — Verified `b2bd90c` baseline sign-off, 6 deep architectural gaps, and Horizon 5–8 (`M21–M28`) DAG & milestone cards.
+15. **`docs/specs/08_typed_smt_and_algebraic_vcgen.md`** — Quantifier-free typed slice/array bounds, `TypedModule`-driven `tir_bridge`, algebraic SMT (`?T`, `Err!T`, `enum`/`match`), and `ArenaGhostState` wiring.
+16. **`docs/specs/09_complete_tir_and_unified_backends.md`** — 12 new `tir.Rvalue` variants, fixes for 5 `tir_lower.zig` placeholder bugs, `MonoTirModule` `c11.zig` unification, QBE ABI fixes, and real `LLVM-18` backend.
+17. **`docs/specs/10_verified_containers_stdlib_and_flagship.md`** — Second-class-safe `SliceSpan` stdlib containers, narrow-cap OS shims (`runtime/jig_os.c`), and 4-module flagship `examples/resp_kv/`.
+18. **`docs/specs/11_jig_test_and_package_workspace.md`** — Native `test` blocks, `jig test --fuzz=N`, `--replay-ce`, `jig.toml`, `@import("std/<mod>")`, and Merkle `jig.lock`.
+19. **`docs/playbooks/WAVE5_8_EXECUTION_PLAYBOOK.md`** — Wave 5–8 kick-off prompts, 32 atomic tickets (`T21.1`–`T28.4`), and `S16`–`S30` adversarial soundness trap registry.
