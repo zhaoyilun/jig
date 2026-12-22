@@ -256,3 +256,10 @@ test "lexer tokenizes spec fn" {
     try std.testing.expectEqual(@import("lexer.zig").TokenKind.kw_fn, lex.next().kind);
     try std.testing.expectEqualStrings("add", lex.next().lexeme);
 }
+
+test "v1 core skeletons" {
+    _ = @import("types.zig");
+    _ = @import("tir.zig");
+    _ = @import("smt/vcgen.zig");
+}
+

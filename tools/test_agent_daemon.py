@@ -6,7 +6,7 @@ Exercises:
   2. `verify` -> real Z3 E_SMT_POSTCONDITION_FAILED + counterexample
   3. `get_spec` -> SHA-256 spec hash
   4. `patch_impl` -> atomic body replacement with spec-lock verification
-  5. incremental `check` + `verify` -> Z3 proves 2/2 obligations (0 refuted)
+  5. incremental `check` + `verify` -> Z3 proves 3/3 obligations (0 refuted)
   6. `build` -> real native binary executed, stdout == "10\\n"
 """
 import json
@@ -127,7 +127,12 @@ impl fn main() -> void caps(io.stdout) {
 
             r_ok, t_verify_ok = rpc_call(proc, req_id, "jig/verify", {"file": str(ringbuf_file)})
             req_id += 1
-            assert r_ok["result"]["ok"] is True and r_ok["result"]["stats"]["smt_proved"] == 2
+            assert (
+                r_ok["result"]["ok"] is True
+                and r_ok["result"]["stats"]["smt_obligations"] == 3
+                and r_ok["result"]["stats"]["smt_proved"] == 3
+                and r_ok["result"]["stats"]["smt_refuted"] == 0
+            )
 
             # 6. Build native binary & run it
             r_bld, t_bld = rpc_call(proc, req_id, "jig/build", {"file": str(ringbuf_file), "output": str(out_bin)})
@@ -139,6 +144,8 @@ impl fn main() -> void caps(io.stdout) {
 
             rpc_call(proc, req_id, "shutdown", {})
         finally:
+            if proc.poll() is None:
+                proc.kill()
             proc.wait(timeout=5)
 
         print("=== Milestone 4 Agent Daemon E2E & Latency Benchmark ===")
@@ -146,7 +153,7 @@ impl fn main() -> void caps(io.stdout) {
         print(f"[PASS] get_spec (SHA-256):              {spec_hash[:16]}...")
         print(f"[PASS] patch_impl (atomic + spec-lock): {t_patch:.2f} ms")
         print(f"[PASS] incremental check:               {t_chk:.2f} ms")
-        print(f"[PASS] incremental verify (Z3 2/2):     {t_verify_ok:.2f} ms")
+        print(f"[PASS] incremental verify (Z3 3/3):     {t_verify_ok:.2f} ms")
         print(f"[PASS] build native binary:             {t_bld:.2f} ms | stdout={run_res.stdout.strip()!r}")
         print(f"Total patch_impl -> check -> verify:    {t_patch + t_chk + t_verify_ok:.2f} ms")
     return 0
