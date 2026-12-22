@@ -1,0 +1,13 @@
+//@ expect-error: E_NON_EXHAUSTIVE_MATCH
+enum Color(u8) {
+    Red = 1,
+    Green = 2,
+    Blue = 3,
+}
+
+impl fn bad(c: Color) -> i64 caps(pure) {
+    return match (c) {
+        .Red => 1,
+        .Green => 2,
+    };
+}

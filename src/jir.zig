@@ -7,6 +7,8 @@ const ast = @import("ast.zig");
 pub const JirModule = struct {
     source_file: []const u8,
     consts: []const ast.ConstDecl,
+    enums: []const ast.EnumDecl = &.{},
+    error_sets: []const ast.ErrorSetDecl = &.{},
     structs: []const ast.StructDecl,
     unsafe_globals: []const ast.GlobalVarDecl,
     impls: []const ast.FnDecl,
@@ -15,6 +17,8 @@ pub const JirModule = struct {
 
 pub fn lowerFromAst(allocator: std.mem.Allocator, module: *const ast.Module) !JirModule {
     var consts = std.ArrayList(ast.ConstDecl).init(allocator);
+    var enums = std.ArrayList(ast.EnumDecl).init(allocator);
+    var error_sets = std.ArrayList(ast.ErrorSetDecl).init(allocator);
     var structs = std.ArrayList(ast.StructDecl).init(allocator);
     var unsafe_globals = std.ArrayList(ast.GlobalVarDecl).init(allocator);
     var impls = std.ArrayList(ast.FnDecl).init(allocator);
@@ -30,12 +34,16 @@ pub fn lowerFromAst(allocator: std.mem.Allocator, module: *const ast.Module) !Ji
             .impl_fn => |f| try impls.append(f),
             .spec_fn => |f| try specs.append(f),
             .interface_decl => {},
+            .enum_decl => |ed| try enums.append(ed),
+            .error_set_decl => |esd| try error_sets.append(esd),
         }
     }
 
     return .{
         .source_file = module.file,
         .consts = try consts.toOwnedSlice(),
+        .enums = try enums.toOwnedSlice(),
+        .error_sets = try error_sets.toOwnedSlice(),
         .structs = try structs.toOwnedSlice(),
         .unsafe_globals = try unsafe_globals.toOwnedSlice(),
         .impls = try impls.toOwnedSlice(),

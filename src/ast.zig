@@ -25,6 +25,7 @@ pub const TypeKind = enum {
     named,
     arena,
     handle,
+    array,
 };
 
 pub const TypeExpr = struct {
@@ -32,6 +33,8 @@ pub const TypeExpr = struct {
     name: []const u8,
     is_const: bool = false,
     inner: ?*TypeExpr = null,
+    error_set_name: ?[]const u8 = null,
+    array_len: ?usize = null,
     span: diag.Span,
 
     pub fn isSlice(self: *const TypeExpr) bool {
@@ -51,7 +54,18 @@ pub const TypeExpr = struct {
                 if (self.inner) |inn| try inn.formatCanonical(buf);
             },
             .error_union => {
+                if (self.error_set_name) |esn| try buf.appendSlice(esn);
                 try buf.append('!');
+                if (self.inner) |inn| try inn.formatCanonical(buf);
+            },
+            .array => {
+                try buf.append('[');
+                if (self.array_len) |n| {
+                    var nbuf: [32]u8 = undefined;
+                    const ns = try std.fmt.bufPrint(&nbuf, "{d}", .{n});
+                    try buf.appendSlice(ns);
+                }
+                try buf.append(']');
                 if (self.inner) |inn| try inn.formatCanonical(buf);
             },
             .arena => {
@@ -72,7 +86,20 @@ pub const TypeExpr = struct {
         if (a.is_const != b.is_const) return false;
         switch (a.kind) {
             .primitive, .named => return std.mem.eql(u8, a.name, b.name),
-            .slice, .optional, .error_union, .arena, .handle => {
+            .slice, .optional, .arena, .handle => {
+                if (a.inner == null or b.inner == null) return a.inner == b.inner;
+                return TypeExpr.eql(a.inner.?, b.inner.?);
+            },
+            .error_union => {
+                if ((a.error_set_name == null) != (b.error_set_name == null)) return false;
+                if (a.error_set_name) |ae| {
+                    if (!std.mem.eql(u8, ae, b.error_set_name.?)) return false;
+                }
+                if (a.inner == null or b.inner == null) return a.inner == b.inner;
+                return TypeExpr.eql(a.inner.?, b.inner.?);
+            },
+            .array => {
+                if (a.array_len != b.array_len) return false;
                 if (a.inner == null or b.inner == null) return a.inner == b.inner;
                 return TypeExpr.eql(a.inner.?, b.inner.?);
             },
@@ -141,6 +168,29 @@ pub const FieldInit = struct {
     value: *Expr,
 };
 
+pub const MatchPatternKind = enum {
+    wildcard,
+    bool_lit,
+    int_lit,
+    variant,
+};
+
+pub const MatchPattern = struct {
+    kind: MatchPatternKind,
+    bool_val: bool = false,
+    int_val: i128 = 0,
+    variant_name: []const u8 = "",
+    binding_name: ?[]const u8 = null,
+    span: diag.Span,
+};
+
+pub const MatchArm = struct {
+    pattern: MatchPattern,
+    body_expr: ?*Expr = null,
+    body_stmts: []const *Stmt = &.{},
+    span: diag.Span,
+};
+
 pub const Expr = union(enum) {
     int_lit: struct { raw: []const u8, value: i128, span: diag.Span },
     float_lit: struct { raw: []const u8, value: f64, span: diag.Span },
@@ -155,11 +205,15 @@ pub const Expr = union(enum) {
     try_expr: struct { operand: *Expr, span: diag.Span },
     error_val: struct { name: []const u8, span: diag.Span },
     binary: struct { op: BinOp, left: *Expr, right: *Expr, span: diag.Span },
-    call: struct { callee: []const u8, type_arg: ?[]const u8 = null, args: []const *Expr, span: diag.Span },
+    call: struct { callee: []const u8, type_arg: ?[]const u8 = null, type_args: []const []const u8 = &.{}, args: []const *Expr, span: diag.Span },
     field: struct { object: *Expr, name: []const u8, span: diag.Span },
     index: struct { object: *Expr, idx: *Expr, span: diag.Span },
     slice_expr: struct { object: *Expr, start: *Expr, end: *Expr, span: diag.Span },
     struct_init: struct { type_name: []const u8, fields: []const FieldInit, span: diag.Span },
+    match_expr: struct { subject: *Expr, arms: []const MatchArm, span: diag.Span },
+    catch_expr: struct { operand: *Expr, err_binding: ?[]const u8 = null, fallback_expr: ?*Expr = null, fallback_stmts: []const *Stmt = &.{}, span: diag.Span },
+    array_lit: struct { elems: []const *Expr, span: diag.Span },
+    variant_lit: struct { enum_name: ?[]const u8 = null, variant_name: []const u8, payload: ?*Expr = null, span: diag.Span },
 
     pub fn span(self: *const Expr) diag.Span {
         return switch (self.*) {
@@ -181,6 +235,10 @@ pub const Expr = union(enum) {
             .index => |v| v.span,
             .slice_expr => |v| v.span,
             .struct_init => |v| v.span,
+            .match_expr => |v| v.span,
+            .catch_expr => |v| v.span,
+            .array_lit => |v| v.span,
+            .variant_lit => |v| v.span,
         };
     }
 };
@@ -205,6 +263,8 @@ pub const Stmt = union(enum) {
     unsafe_block: struct { body: []const *Stmt, span: diag.Span },
     assert_stmt: struct { cond: *Expr, span: diag.Span },
     expr_stmt: struct { expr: *Expr, span: diag.Span },
+    match_stmt: struct { subject: *Expr, arms: []const MatchArm, span: diag.Span },
+    block_stmt: struct { stmts: []const *Stmt, span: diag.Span },
 };
 
 pub const GenericParam = struct {
@@ -217,6 +277,7 @@ pub const FnDecl = struct {
     is_pub: bool,
     name: []const u8,
     generic_param: ?GenericParam = null,
+    generic_params: []const GenericParam = &.{},
     params: []const Param,
     ret_type: *TypeExpr,
     caps: []const []const u8,
@@ -231,6 +292,7 @@ pub const StructDecl = struct {
     is_pub: bool,
     name: []const u8,
     generic_param: ?GenericParam = null,
+    generic_params: []const GenericParam = &.{},
     fields: []const StructField,
     span: diag.Span,
     decl_span: diag.Span = .{},
@@ -254,6 +316,32 @@ pub const GlobalVarDecl = struct {
     span: diag.Span,
 };
 
+pub const EnumVariant = struct {
+    name: []const u8,
+    payload_type: ?*TypeExpr = null,
+    discr_expr: ?*Expr = null,
+    span: diag.Span,
+};
+
+pub const EnumDecl = struct {
+    is_pub: bool,
+    name: []const u8,
+    backing_int: ?*TypeExpr = null,
+    variants: []const EnumVariant,
+    span: diag.Span,
+    decl_span: diag.Span = .{},
+    doc_comment: ?[]const u8 = null,
+};
+
+pub const ErrorSetDecl = struct {
+    is_pub: bool,
+    name: []const u8,
+    tags: []const []const u8,
+    span: diag.Span,
+    decl_span: diag.Span = .{},
+    doc_comment: ?[]const u8 = null,
+};
+
 pub const TopDecl = union(enum) {
     spec_fn: FnDecl,
     impl_fn: FnDecl,
@@ -261,6 +349,8 @@ pub const TopDecl = union(enum) {
     const_decl: ConstDecl,
     global_var: GlobalVarDecl,
     interface_decl: InterfaceDecl,
+    enum_decl: EnumDecl,
+    error_set_decl: ErrorSetDecl,
 };
 
 pub const ImportDecl = struct {

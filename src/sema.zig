@@ -89,6 +89,8 @@ pub const Sema = struct {
     spec_map: std.StringHashMap(ast.FnDecl),
     impl_map: std.StringHashMap(ast.FnDecl),
     struct_map: std.StringHashMap(ast.StructDecl),
+    enum_map: std.StringHashMap(ast.EnumDecl),
+    error_set_map: std.StringHashMap(ast.ErrorSetDecl),
     const_map: std.StringHashMap(ast.ConstDecl),
     const_types: std.StringHashMap(types.TypeId),
     iface_map: std.StringHashMap(ast.InterfaceDecl),
@@ -117,6 +119,8 @@ pub const Sema = struct {
             .spec_map = std.StringHashMap(ast.FnDecl).init(allocator),
             .impl_map = std.StringHashMap(ast.FnDecl).init(allocator),
             .struct_map = std.StringHashMap(ast.StructDecl).init(allocator),
+            .enum_map = std.StringHashMap(ast.EnumDecl).init(allocator),
+            .error_set_map = std.StringHashMap(ast.ErrorSetDecl).init(allocator),
             .const_map = std.StringHashMap(ast.ConstDecl).init(allocator),
             .const_types = std.StringHashMap(types.TypeId).init(allocator),
             .iface_map = std.StringHashMap(ast.InterfaceDecl).init(allocator),
@@ -187,6 +191,7 @@ pub const Sema = struct {
                     if (env.get(te.name)) |tpid| return tpid;
                 }
                 if (self.struct_ids.get(te.name)) |sid| return sid;
+                if (self.enum_map.contains(te.name)) return types.i64_ty;
                 if (self.enum_ids.get(te.name)) |eid| return eid;
                 if (self.iface_ids.get(te.name)) |iid| return iid;
                 if (self.error_set_ids.get(te.name)) |esid| return esid;
@@ -224,6 +229,11 @@ pub const Sema = struct {
                 const payload = if (te.inner) |i| try self.resolveTypeExpr(i, decl_id, type_param_env) else types.invalid;
                 if (payload == types.invalid) return types.invalid;
                 return try self.pool.internErrorUnion(null, payload);
+            },
+            .array => {
+                const elem = if (te.inner) |i| try self.resolveTypeExpr(i, decl_id, type_param_env) else types.invalid;
+                if (elem == types.invalid) return types.invalid;
+                return try self.pool.internArray(elem, te.array_len orelse 0);
             },
             .arena => {
                 const elem = if (te.inner) |i| try self.resolveTypeExpr(i, decl_id, type_param_env) else types.invalid;
@@ -292,9 +302,9 @@ pub const Sema = struct {
         return try self.pool.internFnSig(params, ret_ty, rcap.caps);
     }
 
-    fn buildTypeParamEnv(self: *Sema, decl_name: []const u8, gp_opt: ?ast.GenericParam) !std.StringHashMap(types.TypeId) {
+    fn buildTypeParamEnv(self: *Sema, decl_name: []const u8, gparams: []const ast.GenericParam) !std.StringHashMap(types.TypeId) {
         var tp_env = std.StringHashMap(types.TypeId).init(self.allocator);
-        if (gp_opt) |gp| {
+        for (gparams) |gp| {
             const iface_id = self.iface_ids.get(gp.iface_name) orelse types.invalid;
             if (iface_id == types.invalid) {
                 const msg = try std.fmt.allocPrint(self.allocator, "unknown interface constraint `{s}` for generic parameter `{s}`", .{ gp.iface_name, gp.name });
@@ -364,6 +374,36 @@ pub const Sema = struct {
                     const sid = try self.pool.registerStruct(self.mod_id, s.name, &.{});
                     try self.struct_ids.put(s.name, sid);
                 },
+                .enum_decl => |ed| {
+                    if (seen_type_or_val.contains(ed.name)) {
+                        const msg = try std.fmt.allocPrint(self.allocator, "duplicate declaration `{s}`", .{ed.name});
+                        try self.addDiag(ed.name, "E_DUPLICATE_DECL", ed.span, msg, &.{});
+                        continue;
+                    }
+                    try seen_type_or_val.put(ed.name, {});
+                    try self.enum_map.put(ed.name, ed);
+                    if (ed.backing_int != null) {
+                        var seen_discr = std.AutoHashMap(i128, void).init(self.allocator);
+                        for (ed.variants, 0..) |v, vi| {
+                            const dv: i128 = if (v.discr_expr) |de| (if (de.* == .int_lit) de.int_lit.value else @intCast(vi)) else @intCast(vi);
+                            if (seen_discr.contains(dv)) {
+                                const msg = try std.fmt.allocPrint(self.allocator, "duplicate enum discriminant {d} on variant `{s}`", .{ dv, v.name });
+                                try self.addDiag(ed.name, "E_DUPLICATE_DISCR", v.span, msg, &.{});
+                            } else {
+                                try seen_discr.put(dv, {});
+                            }
+                        }
+                    }
+                },
+                .error_set_decl => |esd| {
+                    if (seen_type_or_val.contains(esd.name)) {
+                        const msg = try std.fmt.allocPrint(self.allocator, "duplicate declaration `{s}`", .{esd.name});
+                        try self.addDiag(esd.name, "E_DUPLICATE_DECL", esd.span, msg, &.{});
+                        continue;
+                    }
+                    try seen_type_or_val.put(esd.name, {});
+                    try self.error_set_map.put(esd.name, esd);
+                },
                 .interface_decl => |ifc| {
                     if (seen_type_or_val.contains(ifc.name)) {
                         const msg = try std.fmt.allocPrint(self.allocator, "duplicate declaration `{s}`", .{ifc.name});
@@ -413,7 +453,7 @@ pub const Sema = struct {
             switch (d) {
                 .struct_decl => |s| {
                     const sid = self.struct_ids.get(s.name) orelse continue;
-                    var tp_env = try self.buildTypeParamEnv(s.name, s.generic_param);
+                    var tp_env = try self.buildTypeParamEnv(s.name, s.generic_params);
                     var fields = try self.allocator.alloc(types.FieldType, s.fields.len);
                     for (s.fields, 0..) |fld, i| {
                         const fty = try self.resolveTypeExpr(fld.type_expr, s.name, &tp_env);
@@ -464,13 +504,13 @@ pub const Sema = struct {
         for (self.module.decls) |d| {
             switch (d) {
                 .spec_fn => |f| {
-                    var tp_env = try self.buildTypeParamEnv(f.name, f.generic_param);
+                    var tp_env = try self.buildTypeParamEnv(f.name, f.generic_params);
                     const sig_id = try self.resolveFnSig(&f, &tp_env);
                     try self.spec_sigs.put(f.name, sig_id);
                     if (!self.fn_sigs.contains(f.name)) try self.fn_sigs.put(f.name, sig_id);
                 },
                 .impl_fn => |f| {
-                    var tp_env = try self.buildTypeParamEnv(f.name, f.generic_param);
+                    var tp_env = try self.buildTypeParamEnv(f.name, f.generic_params);
                     const sig_id = try self.resolveFnSig(&f, &tp_env);
                     try self.impl_sigs.put(f.name, sig_id);
                     try self.fn_sigs.put(f.name, sig_id);
@@ -598,7 +638,7 @@ pub const Sema = struct {
 
     fn checkFnContracts(self: *Sema, f: *const ast.FnDecl) !void {
         if (f.contracts.len == 0) return;
-        const tp_env = try self.buildTypeParamEnv(f.name, f.generic_param);
+        const tp_env = try self.buildTypeParamEnv(f.name, f.generic_params);
         const sig_id = (if (f.is_spec) self.spec_sigs.get(f.name) else self.impl_sigs.get(f.name)) orelse return;
         const fsig = self.pool.get(sig_id).fn_sig;
 
@@ -634,7 +674,7 @@ pub const Sema = struct {
     }
 
     fn checkFnCapsAndBody(self: *Sema, f: *const ast.FnDecl) !void {
-        const tp_env = try self.buildTypeParamEnv(f.name, f.generic_param);
+        const tp_env = try self.buildTypeParamEnv(f.name, f.generic_params);
         const sig_id = self.impl_sigs.get(f.name) orelse return;
         const fsig = self.pool.get(sig_id).fn_sig;
 
@@ -689,6 +729,106 @@ pub const Sema = struct {
             }
         }
 
+
+        fn checkMatchArms(self: *BodyCtx, subj_ty: types.TypeId, arms: []const ast.MatchArm, sp: diag.Span, expected: ?types.TypeId) anyerror!types.TypeId {
+            var has_wildcard = false;
+            var has_true = false;
+            var has_false = false;
+            var seen_variants = std.StringHashMap(void).init(self.sema.allocator);
+            var seen_ints = std.AutoHashMap(i128, void).init(self.sema.allocator);
+            var res_ty: types.TypeId = expected orelse types.void_ty;
+            var first_arm_ty: ?types.TypeId = null;
+
+            for (arms) |arm| {
+                if (has_wildcard) {
+                    try self.sema.addDiag(self.fn_decl.name, "E_UNREACHABLE_MATCH_ARM", arm.span, "match arm is unreachable after wildcard `_`", &.{});
+                    continue;
+                }
+                switch (arm.pattern.kind) {
+                    .wildcard => has_wildcard = true,
+                    .bool_lit => {
+                        if (arm.pattern.bool_val) {
+                            if (has_true) try self.sema.addDiag(self.fn_decl.name, "E_UNREACHABLE_MATCH_ARM", arm.span, "duplicate `true` match arm", &.{});
+                            has_true = true;
+                        } else {
+                            if (has_false) try self.sema.addDiag(self.fn_decl.name, "E_UNREACHABLE_MATCH_ARM", arm.span, "duplicate `false` match arm", &.{});
+                            has_false = true;
+                        }
+                    },
+                    .int_lit => {
+                        if (seen_ints.contains(arm.pattern.int_val)) {
+                            try self.sema.addDiag(self.fn_decl.name, "E_UNREACHABLE_MATCH_ARM", arm.span, "duplicate integer match arm", &.{});
+                        } else {
+                            try seen_ints.put(arm.pattern.int_val, {});
+                        }
+                    },
+                    .variant => {
+                        if (seen_variants.contains(arm.pattern.variant_name)) {
+                            try self.sema.addDiag(self.fn_decl.name, "E_UNREACHABLE_MATCH_ARM", arm.span, "duplicate variant match arm", &.{});
+                        } else {
+                            try seen_variants.put(arm.pattern.variant_name, {});
+                        }
+                    },
+                }
+                var child_locals = try self.locals.clone();
+                if (arm.pattern.binding_name) |bn| {
+                    try child_locals.put(bn, .{ .name = bn, .ty = types.i64_ty, .is_mutable = false, .pass_mode = .value, .is_second_class = false, .span = arm.span });
+                }
+                var child = self.*;
+                child.locals = &child_locals;
+                if (arm.body_expr) |be| {
+                    const bt = try child.checkExpr(be, expected);
+                    if (first_arm_ty == null and bt != types.invalid) {
+                        first_arm_ty = bt;
+                        res_ty = bt;
+                    }
+                } else if (arm.body_stmts.len > 0) {
+                    try child.checkBlock(arm.body_stmts);
+                }
+            }
+
+            if (!has_wildcard) {
+                if (subj_ty != types.invalid and subj_ty == types.bool_ty) {
+                    if (!has_true or !has_false) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_NON_EXHAUSTIVE_MATCH", sp, "non-exhaustive match on `bool` (missing `true`/`false` or `_`)", &.{});
+                    }
+                } else if (subj_ty != types.invalid and self.sema.pool.get(subj_ty) == .int_type and seen_variants.count() == 0 and seen_ints.count() > 0) {
+                    try self.sema.addDiag(self.fn_decl.name, "E_NON_EXHAUSTIVE_MATCH", sp, "non-exhaustive match on integer type (add `_` wildcard arm)", &.{});
+                }
+                if (seen_variants.count() > 0) {
+                    var eit = self.sema.enum_map.iterator();
+                    while (eit.next()) |ee| {
+                        const ed = ee.value_ptr.*;
+                        var matches_enum = true;
+                        var vit = seen_variants.keyIterator();
+                        while (vit.next()) |vn| {
+                            var found = false;
+                            for (ed.variants) |ev| {
+                                if (std.mem.eql(u8, ev.name, vn.*)) {
+                                    found = true;
+                                    break;
+                                }
+                            }
+                            if (!found) {
+                                matches_enum = false;
+                                break;
+                            }
+                        }
+                        if (matches_enum) {
+                            for (ed.variants) |ev| {
+                                if (!seen_variants.contains(ev.name)) {
+                                    const msg = try std.fmt.allocPrint(self.sema.allocator, "non-exhaustive match on enum `{s}`: missing variant `.{s}`", .{ ed.name, ev.name });
+                                    try self.sema.addDiag(self.fn_decl.name, "E_NON_EXHAUSTIVE_MATCH", sp, msg, &.{});
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            return res_ty;
+        }
+
         fn checkStmt(self: *BodyCtx, s: *const ast.Stmt) anyerror!void {
             switch (s.*) {
                 .let_stmt => |ls| {
@@ -700,6 +840,10 @@ pub const Sema = struct {
                     var bind_ty = expected orelse val_ty;
                     if (bind_ty == types.untyped_int_ty) bind_ty = types.i64_ty;
                     if (bind_ty == types.untyped_float_ty) bind_ty = types.f64_ty;
+                    if (std.mem.startsWith(u8, ls.name, "__jig_seq_") and bind_ty != types.invalid and self.sema.pool.get(bind_ty) != .slice) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", ls.span, "`for` loop operand must be a slice", &.{});
+                        bind_ty = types.invalid;
+                    }
                     try self.sema.local_types.put(s, bind_ty);
                     try self.locals.put(ls.name, .{
                         .name = ls.name,
@@ -812,6 +956,16 @@ pub const Sema = struct {
                     }
                 },
                 .break_stmt, .continue_stmt => {},
+                .block_stmt => |bs| {
+                    var child_locals = try self.locals.clone();
+                    var child = self.*;
+                    child.locals = &child_locals;
+                    try child.checkBlock(bs.stmts);
+                },
+                .match_stmt => |ms| {
+                    const subj_ty = try self.checkExpr(ms.subject, null);
+                    _ = try self.checkMatchArms(subj_ty, ms.arms, ms.span, null);
+                },
                 .unsafe_block => |ub| {
                     if (self.sema.opts.forbid_unsafe) {
                         try self.sema.addDiag(
@@ -1163,6 +1317,43 @@ pub const Sema = struct {
                         },
                     };
                 },
+                .match_expr => |me| {
+                    const subj_ty = try self.checkExpr(me.subject, null);
+                    return try self.checkMatchArms(subj_ty, me.arms, me.span, expected);
+                },
+                .catch_expr => |ce| {
+                    const op_ty = try self.checkExpr(ce.operand, null);
+                    const payload_ty: types.TypeId = if (op_ty != types.invalid and self.sema.pool.get(op_ty) == .error_union)
+                        self.sema.pool.get(op_ty).error_union.payload
+                    else
+                        expected orelse types.invalid;
+                    if (ce.fallback_expr) |fe| {
+                        const ft = try self.checkExpr(fe, if (payload_ty != types.invalid) payload_ty else expected);
+                        return if (payload_ty != types.invalid) payload_ty else ft;
+                    } else {
+                        var child_locals = try self.locals.clone();
+                        if (ce.err_binding) |eb| {
+                            try child_locals.put(eb, .{ .name = eb, .ty = types.i64_ty, .is_mutable = false, .pass_mode = .value, .is_second_class = false, .span = ce.span });
+                        }
+                        var child = self.*;
+                        child.locals = &child_locals;
+                        try child.checkBlock(ce.fallback_stmts);
+                        return payload_ty;
+                    }
+                },
+                .array_lit => |al| {
+                    var elem_ty: types.TypeId = if (expected) |ex| (if (self.sema.pool.get(ex) == .array) self.sema.pool.get(ex).array.elem else types.invalid) else types.invalid;
+                    for (al.elems) |el| {
+                        const et = try self.checkExpr(el, if (elem_ty != types.invalid) elem_ty else null);
+                        if (elem_ty == types.invalid and et != types.invalid) elem_ty = et;
+                    }
+                    if (elem_ty == types.invalid or elem_ty == types.untyped_int_ty) elem_ty = types.i64_ty;
+                    return try self.sema.pool.internArray(elem_ty, al.elems.len);
+                },
+                .variant_lit => |vl| {
+                    if (vl.payload) |pl| _ = try self.checkExpr(pl, null);
+                    return expected orelse types.i64_ty;
+                },
                 .slice_expr => |se| {
                     const obj_ty = try self.checkExpr(se.object, null);
                     _ = try self.checkExpr(se.start, null);
@@ -1370,9 +1561,14 @@ pub const Sema = struct {
                 const sig_id = self.sema.fn_sigs.get(c.callee) orelse types.invalid;
                 const fsig = if (sig_id != types.invalid) self.sema.pool.get(sig_id).fn_sig else null;
                 var concrete_targ: ?types.TypeId = null;
-                if (c.type_arg) |targ| {
+                if (c.type_args.len > 0) {
+                    concrete_targ = self.sema.struct_ids.get(c.type_args[0]) orelse types.TypePool.lookupPrimitive(c.type_args[0]);
+                    for (c.type_args, 0..) |targ, gp_idx| {
+                        try self.checkGenericInstantiationAt(c.callee, gp_idx, targ, c.span);
+                    }
+                } else if (c.type_arg) |targ| {
                     concrete_targ = self.sema.struct_ids.get(targ) orelse types.TypePool.lookupPrimitive(targ);
-                    try self.checkGenericInstantiation(c.callee, targ, c.span);
+                    try self.checkGenericInstantiationAt(c.callee, 0, targ, c.span);
                 }
 
                 // Arity check
@@ -1384,7 +1580,15 @@ pub const Sema = struct {
                     for (c.args, fs.params, 0..) |a, pt, idx| {
                         var expected_p = pt.ty;
                         if (expected_p != types.invalid and self.sema.pool.get(expected_p) == .type_param) {
-                            if (concrete_targ) |ct| expected_p = ct else expected_p = types.invalid;
+                            const tp_info = self.sema.pool.get(expected_p).type_param;
+                            var mapped: ?types.TypeId = null;
+                            for (cf.generic_params, 0..) |gp, gi| {
+                                if (std.mem.eql(u8, gp.name, tp_info.name) and gi < c.type_args.len) {
+                                    mapped = self.sema.struct_ids.get(c.type_args[gi]) orelse types.TypePool.lookupPrimitive(c.type_args[gi]);
+                                    break;
+                                }
+                            }
+                            if (mapped) |ct| expected_p = ct else if (concrete_targ) |ct| expected_p = ct else expected_p = types.invalid;
                         }
                         const aty = try self.checkExpr(a, if (expected_p == types.invalid) null else expected_p);
                         if (aty != types.invalid and expected_p != types.invalid and !self.sema.pool.canImplicitlyCoerce(aty, expected_p)) {
@@ -1488,10 +1692,10 @@ pub const Sema = struct {
             };
         }
 
-        fn checkGenericInstantiation(self: *BodyCtx, callee: []const u8, type_arg: []const u8, span: diag.Span) anyerror!void {
+        fn checkGenericInstantiationAt(self: *BodyCtx, callee: []const u8, gp_idx: usize, type_arg: []const u8, span: diag.Span) anyerror!void {
             const callee_decl: ?ast.FnDecl = self.sema.impl_map.get(callee) orelse self.sema.spec_map.get(callee);
             const cf = callee_decl orelse return;
-            const gp = cf.generic_param orelse return;
+            const gp = if (gp_idx < cf.generic_params.len) cf.generic_params[gp_idx] else (cf.generic_param orelse return);
             const ifc = self.sema.iface_map.get(gp.iface_name) orelse return;
             for (ifc.methods) |req_m| {
                 const m_qual = try std.fmt.allocPrint(self.sema.allocator, "{s}.{s}", .{ type_arg, req_m.name });

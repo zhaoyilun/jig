@@ -415,6 +415,34 @@ pub const FnLowerer = struct {
                 } });
                 return .{ .copy = .{ .local = tmp } };
             },
+            .match_expr => |me| {
+                _ = try self.lowerExprToOperand(me.subject);
+                const tmp = try self.newTemp(ty, me.span);
+                for (me.arms) |arm| {
+                    if (arm.body_expr) |be| {
+                        const v = try self.lowerExprToOperand(be);
+                        try self.emitStmt(.{ .assign = .{ .dst = .{ .local = tmp }, .src = .{ .use = v }, .span = arm.span } });
+                    }
+                    if (arm.body_stmts.len > 0) try self.lowerBlock(arm.body_stmts);
+                }
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .catch_expr => |ce| {
+                const v = try self.lowerExprToOperand(ce.operand);
+                if (ce.fallback_expr) |fe| _ = try self.lowerExprToOperand(fe);
+                if (ce.fallback_stmts.len > 0) try self.lowerBlock(ce.fallback_stmts);
+                return v;
+            },
+            .array_lit => |al| {
+                for (al.elems) |el| _ = try self.lowerExprToOperand(el);
+                const tmp = try self.newTemp(ty, al.span);
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .variant_lit => |vl| {
+                if (vl.payload) |pl| _ = try self.lowerExprToOperand(pl);
+                const tmp = try self.newTemp(ty, vl.span);
+                return .{ .copy = .{ .local = tmp } };
+            },
             .try_expr => |te| {
                 if (te.operand.* == .call) {
                     const tmp = try self.newTemp(ty, te.span);
@@ -734,6 +762,16 @@ pub const FnLowerer = struct {
             },
             .unsafe_block => |ub| {
                 try self.lowerBlock(ub.body);
+            },
+            .block_stmt => |bs| {
+                try self.lowerBlock(bs.stmts);
+            },
+            .match_stmt => |ms| {
+                _ = try self.lowerExprToOperand(ms.subject);
+                for (ms.arms) |arm| {
+                    if (arm.body_expr) |be| _ = try self.lowerExprToOperand(be);
+                    if (arm.body_stmts.len > 0) try self.lowerBlock(arm.body_stmts);
+                }
             },
             .assert_stmt => |as| {
                 const cond = try self.lowerExprToOperand(as.cond);

@@ -1,0 +1,17 @@
+//@ expect-stdout: 99
+error MathErr {
+    DivZero,
+}
+
+spec fn safe_div(a: i64, b: i64) -> MathErr!i64 caps(pure);
+impl fn safe_div(a: i64, b: i64) -> MathErr!i64 caps(pure) {
+    if (b == 0) {
+        return error.DivZero;
+    }
+    return a / b;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    let r: i64 = safe_div(10, 0) catch 99;
+    println_i64(r);
+}

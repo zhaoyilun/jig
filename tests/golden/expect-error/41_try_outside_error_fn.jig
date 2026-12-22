@@ -1,0 +1,10 @@
+//@ expect-error: E_TRY_OUTSIDE_ERROR_FN
+spec fn fail() -> !i64 caps(pure);
+impl fn fail() -> !i64 caps(pure) {
+    return 1;
+}
+
+impl fn bad() -> i64 caps(pure) {
+    let x: i64 = try fail();
+    return x;
+}

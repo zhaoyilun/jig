@@ -151,6 +151,26 @@ pub fn buildSummary(allocator: std.mem.Allocator, module: *const ast.Module) !Mo
                 }
             },
             // Strictly EXCLUDE impl_fn bodies and private globals from interface summary!
+            .enum_decl => |ed| {
+                try canon.appendSlice("enum:");
+                try canon.appendSlice(ed.name);
+                try canon.append('\n');
+                for (ed.variants) |v| {
+                    try canon.appendSlice("  variant:");
+                    try canon.appendSlice(v.name);
+                    try canon.append('\n');
+                }
+            },
+            .error_set_decl => |esd| {
+                try canon.appendSlice("error:");
+                try canon.appendSlice(esd.name);
+                try canon.append('\n');
+                for (esd.tags) |t| {
+                    try canon.appendSlice("  tag:");
+                    try canon.appendSlice(t);
+                    try canon.append('\n');
+                }
+            },
             .impl_fn, .const_decl, .global_var => {},
         }
     }

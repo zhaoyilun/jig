@@ -1,0 +1,14 @@
+//@ expect-stdout: 10
+spec fn sum_slice(s: []const i64) -> i64 caps(pure);
+impl fn sum_slice(s: []const i64) -> i64 caps(pure) {
+    var total: i64 = 0;
+    for (x in s) {
+        total = total + x;
+    }
+    return total;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    let arr: [4]i64 = [1, 2, 3, 4];
+    println_i64(sum_slice(arr[0..4]));
+}

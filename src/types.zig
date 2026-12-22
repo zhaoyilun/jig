@@ -488,6 +488,15 @@ pub const TypePool = struct {
         name: []const u8,
         constraint_iface: TypeId,
     ) !TypeId {
+        for (self.items.items, 0..) |ti, i| {
+            if (ti == .type_param and
+                std.mem.eql(u8, ti.type_param.owner_decl, owner_decl) and
+                std.mem.eql(u8, ti.type_param.name, name) and
+                ti.type_param.constraint_iface == constraint_iface)
+            {
+                return @intCast(i);
+            }
+        }
         return try self.appendType(.{
             .type_param = .{
                 .owner_decl = owner_decl,

@@ -1,0 +1,12 @@
+//@ expect-error: E_UNREACHABLE_MATCH_ARM
+enum Color(u8) {
+    Red = 1,
+    Green = 2,
+}
+
+impl fn bad(c: Color) -> i64 caps(pure) {
+    return match (c) {
+        _ => 0,
+        .Red => 1,
+    };
+}

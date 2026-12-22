@@ -83,6 +83,10 @@ const BridgeCtx = struct {
             .try_expr => self.unsupported(e.span(), "try_expr"),
             .error_val => self.unsupported(e.span(), "error_val"),
             .slice_expr => self.unsupported(e.span(), "slice_expr"),
+            .match_expr => self.unsupported(e.span(), "match_expr"),
+            .catch_expr => self.unsupported(e.span(), "catch_expr"),
+            .array_lit => self.unsupported(e.span(), "array_lit"),
+            .variant_lit => self.unsupported(e.span(), "variant_lit"),
         };
     }
 
@@ -103,6 +107,10 @@ const BridgeCtx = struct {
             .try_expr => return self.unsupported(e.span(), "try_expr"),
             .error_val => return self.unsupported(e.span(), "error_val"),
             .slice_expr => return self.unsupported(e.span(), "slice_expr"),
+            .match_expr => return self.unsupported(e.span(), "match_expr"),
+            .catch_expr => return self.unsupported(e.span(), "catch_expr"),
+            .array_lit => return self.unsupported(e.span(), "array_lit"),
+            .variant_lit => return self.unsupported(e.span(), "variant_lit"),
             .ident => |id| blk: {
                 const ty = self.var_types.get(id.name) orelse (hint_ty orelse vcgen.VcType.i64Type());
                 break :blk try self.mkExpr(.{ .var_ref = .{ .name = id.name, .ty = ty } });
@@ -356,6 +364,11 @@ const BridgeCtx = struct {
                 },
                 .break_stmt => return self.unsupported(st.break_stmt.span, "break_stmt"),
                 .continue_stmt => return self.unsupported(st.continue_stmt.span, "continue_stmt"),
+                .match_stmt => return self.unsupported(st.match_stmt.span, "match_stmt"),
+                .block_stmt => |bs| {
+                    const inner = try self.lowerStmts(bs.stmts);
+                    try out.appendSlice(inner);
+                },
             }
         }
         return out.toOwnedSlice();
@@ -380,7 +393,7 @@ fn lowerTypeExpr(struct_defs: *const std.StringHashMap(vcgen.VcType), te: *const
         },
         .slice => vcgen.VcType.sliceInt(),
         .named => struct_defs.get(te.name),
-        .optional, .error_union, .arena, .handle => null,
+        .optional, .error_union, .arena, .handle, .array => null,
     };
 }
 

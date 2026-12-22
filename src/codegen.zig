@@ -111,6 +111,45 @@ pub fn emitZigWithOptions(
     try w.writeByte('\n');
 
     // Emit structs
+    for (jm.error_sets) |esd| {
+        if (esd.is_pub or export_pubs) try w.writeAll("pub ");
+        try w.print("const {s} = error {{\n", .{esd.name});
+        for (esd.tags) |t| {
+            try w.print("    {s},\n", .{t});
+        }
+        try w.writeAll("};\n\n");
+    }
+
+    for (jm.enums) |ed| {
+        if (ed.is_pub or export_pubs) try w.writeAll("pub ");
+        if (ed.backing_int) |bi| {
+            try w.print("const {s} = enum(", .{ed.name});
+            try emitType(w, bi);
+            try w.writeAll(") {\n");
+            for (ed.variants) |v| {
+                try w.print("    {s}", .{v.name});
+                if (v.discr_expr) |de| {
+                    try w.writeAll(" = ");
+                    try emitExpr(w, de, .{ .imports = imports });
+                }
+                try w.writeAll(",\n");
+            }
+            try w.writeAll("};\n\n");
+        } else {
+            try w.print("const {s} = union(enum) {{\n", .{ed.name});
+            for (ed.variants) |v| {
+                try w.print("    {s}: ", .{v.name});
+                if (v.payload_type) |pt| {
+                    try emitType(w, pt);
+                } else {
+                    try w.writeAll("void");
+                }
+                try w.writeAll(",\n");
+            }
+            try w.writeAll("};\n\n");
+        }
+    }
+
     for (jm.structs) |s| {
         if (s.generic_param) |gp| {
             try w.print("fn {s}(comptime {s}: type) type {{\n    return struct {{\n", .{ s.name, gp.name });
@@ -173,7 +212,13 @@ pub fn emitZigWithOptions(
             try emitMangled(w, f.name);
             try w.writeByte('(');
         }
-        if (f.generic_param) |gp| {
+        if (f.generic_params.len > 0) {
+            for (f.generic_params, 0..) |gp, gi| {
+                if (gi > 0) try w.writeAll(", ");
+                try w.print("comptime {s}: type", .{gp.name});
+            }
+            if (f.params.len > 0) try w.writeAll(", ");
+        } else if (f.generic_param) |gp| {
             try w.print("comptime {s}: type", .{gp.name});
             if (f.params.len > 0) try w.writeAll(", ");
         }
@@ -192,6 +237,11 @@ pub fn emitZigWithOptions(
                 if (std.mem.eql(u8, p.type_expr.name, gp.name)) used = true;
             }
             if (!used) try w.print("    _ = {s};\n", .{gp.name});
+        }
+        for (f.params) |p| {
+            if (!stmtsUseIdent(f.body, p.name)) {
+                try w.print("    _ = {s};\n", .{p.name});
+            }
         }
         for (f.body) |s| {
             try emitStmt(w, s, 1, .{ .imports = imports, .jm = jm, .params = f.params });
@@ -240,7 +290,15 @@ fn emitType(w: anytype, t: *const ast.TypeExpr) !void {
             if (t.inner) |inn| try emitType(w, inn);
         },
         .error_union => {
-            try w.writeByte('!');
+            if (t.error_set_name) |esn| {
+                try w.print("{s}!", .{esn});
+            } else {
+                try w.writeByte('!');
+            }
+            if (t.inner) |inn| try emitType(w, inn);
+        },
+        .array => {
+            try w.print("[{d}]", .{t.array_len orelse 0});
             if (t.inner) |inn| try emitType(w, inn);
         },
         .arena => try w.writeAll("std.heap.ArenaAllocator"),
@@ -365,6 +423,45 @@ fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize, ctx: EmitCtx) anyerror
             try w.writeAll("// jig:unsafe\n");
             for (ub.body) |bs| try emitStmt(w, bs, depth, ctx);
         },
+        .block_stmt => |bs| {
+            try emitIndent(w, depth);
+            try w.writeAll("{\n");
+            for (bs.stmts) |sub| try emitStmt(w, sub, depth + 1, ctx);
+            try emitIndent(w, depth);
+            try w.writeAll("}\n");
+        },
+        .match_stmt => |ms| {
+            try emitIndent(w, depth);
+            try w.writeAll("switch (");
+            try emitExpr(w, ms.subject, ctx);
+            try w.writeAll(") {\n");
+            for (ms.arms) |arm| {
+                try emitIndent(w, depth + 1);
+                switch (arm.pattern.kind) {
+                    .wildcard => try w.writeAll("else"),
+                    .bool_lit => try w.writeAll(if (arm.pattern.bool_val) "true" else "false"),
+                    .int_lit => try w.print("{d}", .{arm.pattern.int_val}),
+                    .variant => try w.print(".{s}", .{arm.pattern.variant_name}),
+                }
+                try w.writeAll(" => ");
+                if (arm.pattern.binding_name) |bn| {
+                    try w.print("|{s}| ", .{bn});
+                }
+                if (arm.body_stmts.len > 0) {
+                    try w.writeAll("{\n");
+                    for (arm.body_stmts) |sub| try emitStmt(w, sub, depth + 2, ctx);
+                    try emitIndent(w, depth + 1);
+                    try w.writeAll("},\n");
+                } else if (arm.body_expr) |be| {
+                    try emitExpr(w, be, ctx);
+                    try w.writeAll(",\n");
+                } else {
+                    try w.writeAll("{},\n");
+                }
+            }
+            try emitIndent(w, depth);
+            try w.writeAll("}\n");
+        },
         .assert_stmt => |a| {
             try emitIndent(w, depth);
             try w.writeAll("std.debug.assert(");
@@ -473,6 +570,65 @@ fn emitExpr(w: anytype, e: *const ast.Expr, ctx: EmitCtx) anyerror!void {
             try emitExpr(w, se.end, ctx);
             try w.writeByte(']');
         },
+        .match_expr => |me| {
+            try w.writeAll("switch (");
+            try emitExpr(w, me.subject, ctx);
+            try w.writeAll(") { ");
+            for (me.arms) |arm| {
+                switch (arm.pattern.kind) {
+                    .wildcard => try w.writeAll("else"),
+                    .bool_lit => try w.writeAll(if (arm.pattern.bool_val) "true" else "false"),
+                    .int_lit => try w.print("{d}", .{arm.pattern.int_val}),
+                    .variant => try w.print(".{s}", .{arm.pattern.variant_name}),
+                }
+                try w.writeAll(" => ");
+                if (arm.pattern.binding_name) |bn| {
+                    try w.print("|{s}| ", .{bn});
+                }
+                if (arm.body_expr) |be| {
+                    try emitExpr(w, be, ctx);
+                } else {
+                    try w.writeAll("blk: { ");
+                    for (arm.body_stmts) |sub| try emitStmt(w, sub, 0, ctx);
+                    try w.writeAll("}");
+                }
+                try w.writeAll(", ");
+            }
+            try w.writeByte('}');
+        },
+        .catch_expr => |ce| {
+            try w.writeByte('(');
+            try emitExpr(w, ce.operand, ctx);
+            try w.writeAll(" catch ");
+            if (ce.err_binding) |eb| {
+                try w.print("|{s}| ", .{eb});
+            }
+            if (ce.fallback_expr) |fe| {
+                try emitExpr(w, fe, ctx);
+            } else {
+                try w.writeAll("{\n");
+                for (ce.fallback_stmts) |sub| try emitStmt(w, sub, 2, ctx);
+                try w.writeAll("}");
+            }
+            try w.writeByte(')');
+        },
+        .array_lit => |al| {
+            try w.writeAll(".{ ");
+            for (al.elems, 0..) |el, i| {
+                if (i > 0) try w.writeAll(", ");
+                try emitExpr(w, el, ctx);
+            }
+            try w.writeAll(" }");
+        },
+        .variant_lit => |vl| {
+            if (vl.payload) |pl| {
+                try w.print(".{{ .{s} = ", .{vl.variant_name});
+                try emitExpr(w, pl, ctx);
+                try w.writeAll(" }");
+            } else {
+                try w.print(".{s}", .{vl.variant_name});
+            }
+        },
         .index => |ix| {
             try emitExpr(w, ix.object, ctx);
             try w.writeAll("[@intCast(");
@@ -509,7 +665,13 @@ fn emitExpr(w: anytype, e: *const ast.Expr, ctx: EmitCtx) anyerror!void {
                 try emitMangled(w, c.callee);
             }
             try w.writeByte('(');
-            if (c.type_arg) |targ| {
+            if (c.type_args.len > 0) {
+                for (c.type_args, 0..) |targ, ti| {
+                    if (ti > 0) try w.writeAll(", ");
+                    try w.writeAll(targ);
+                }
+                if (c.args.len > 0) try w.writeAll(", ");
+            } else if (c.type_arg) |targ| {
                 try w.writeAll(targ);
                 if (c.args.len > 0) try w.writeAll(", ");
             }
@@ -556,4 +718,79 @@ pub fn compileZigToExe(allocator: std.mem.Allocator, zig_path: []const u8, out_e
         },
         else => return error.ZigCompileFailed,
     }
+}
+
+fn exprUsesIdent(e: *const ast.Expr, name: []const u8) bool {
+    return switch (e.*) {
+        .ident => |id| std.mem.eql(u8, id.name, name),
+        .old_expr => |oe| exprUsesIdent(oe.inner, name),
+        .as_expr => |ae| exprUsesIdent(ae.value, name),
+        .binary => |b| exprUsesIdent(b.left, name) or exprUsesIdent(b.right, name),
+        .unary => |u| exprUsesIdent(u.operand, name),
+        .call => |c| blk: {
+            for (c.args) |a| {
+                if (exprUsesIdent(a, name)) break :blk true;
+            }
+            break :blk false;
+        },
+        .field => |f| exprUsesIdent(f.object, name),
+        .index => |ix| exprUsesIdent(ix.object, name) or exprUsesIdent(ix.idx, name),
+        .slice_expr => |se| exprUsesIdent(se.object, name) or exprUsesIdent(se.start, name) or exprUsesIdent(se.end, name),
+        .try_expr => |te| exprUsesIdent(te.operand, name),
+        .catch_expr => |ce| exprUsesIdent(ce.operand, name) or (if (ce.fallback_expr) |fe| exprUsesIdent(fe, name) else false) or stmtsUseIdent(ce.fallback_stmts, name),
+        .match_expr => |me| blk: {
+            if (exprUsesIdent(me.subject, name)) break :blk true;
+            for (me.arms) |arm| {
+                if (arm.body_expr) |be| {
+                    if (exprUsesIdent(be, name)) break :blk true;
+                }
+                if (stmtsUseIdent(arm.body_stmts, name)) break :blk true;
+            }
+            break :blk false;
+        },
+        .struct_init => |si| blk: {
+            for (si.fields) |fi| {
+                if (exprUsesIdent(fi.value, name)) break :blk true;
+            }
+            break :blk false;
+        },
+        .array_lit => |al| blk: {
+            for (al.elems) |el| {
+                if (exprUsesIdent(el, name)) break :blk true;
+            }
+            break :blk false;
+        },
+        .variant_lit => |vl| if (vl.payload) |p| exprUsesIdent(p, name) else false,
+        else => false,
+    };
+}
+
+fn stmtsUseIdent(stmts: []const *ast.Stmt, name: []const u8) bool {
+    for (stmts) |s| {
+        const used = switch (s.*) {
+            .let_stmt => |ls| exprUsesIdent(ls.value, name),
+            .var_stmt => |vs| exprUsesIdent(vs.value, name),
+            .assign_stmt => |a| exprUsesIdent(a.target, name) or exprUsesIdent(a.value, name),
+            .return_stmt => |rs| if (rs.value) |v| exprUsesIdent(v, name) else false,
+            .expr_stmt => |es| exprUsesIdent(es.expr, name),
+            .assert_stmt => |as_| exprUsesIdent(as_.cond, name),
+            .if_stmt => |ifs| exprUsesIdent(ifs.cond, name) or stmtsUseIdent(ifs.then_block, name) or stmtsUseIdent(ifs.else_block, name),
+            .while_stmt => |ws| exprUsesIdent(ws.cond, name) or stmtsUseIdent(ws.body, name),
+            .block_stmt => |bs| stmtsUseIdent(bs.stmts, name),
+            .match_stmt => |ms| blk: {
+                if (exprUsesIdent(ms.subject, name)) break :blk true;
+                for (ms.arms) |arm| {
+                    if (arm.body_expr) |be| {
+                        if (exprUsesIdent(be, name)) break :blk true;
+                    }
+                    if (stmtsUseIdent(arm.body_stmts, name)) break :blk true;
+                }
+                break :blk false;
+            },
+            .unsafe_block => |ub| stmtsUseIdent(ub.body, name),
+            else => false,
+        };
+        if (used) return true;
+    }
+    return false;
 }

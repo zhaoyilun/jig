@@ -1,0 +1,14 @@
+//@ expect-stdout: 14
+interface AnyVal {
+}
+
+spec fn pick_first(T: AnyVal, U: AnyVal)(a: T, b: U) -> T caps(pure);
+impl fn pick_first(T: AnyVal, U: AnyVal)(a: T, b: U) -> T caps(pure) {
+    return a;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    let arr: [4]i64 = [10, 2, 3, 4];
+    let v: i64 = pick_first(i64, i64)(arr[0], arr[3]);
+    println_i64(v + arr[3]);
+}

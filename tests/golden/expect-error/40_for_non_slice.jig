@@ -1,0 +1,8 @@
+//@ expect-error: E_TYPE_MISMATCH
+impl fn bad(n: i64) -> i64 caps(pure) {
+    var acc: i64 = 0;
+    for (x in n) {
+        acc = acc + x;
+    }
+    return acc;
+}

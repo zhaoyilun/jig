@@ -1,0 +1,21 @@
+//@ expect-error: E_INTERFACE_VIOLATION
+interface AnyVal {
+}
+
+interface HasScore {
+    fn score(self: i64) -> i64 caps(pure);
+}
+
+struct Bad {
+    x: i64,
+}
+
+spec fn eval_two(A: AnyVal, B: HasScore)(a: A, b: B) -> i64 caps(pure);
+impl fn eval_two(A: AnyVal, B: HasScore)(a: A, b: B) -> i64 caps(pure) {
+    let _a: A = a;
+    return b.score();
+}
+
+impl fn caller(b: Bad) -> i64 caps(pure) {
+    return eval_two(i64, Bad)(1, b);
+}
