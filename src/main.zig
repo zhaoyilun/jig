@@ -7,6 +7,7 @@ const jir = @import("jir.zig");
 const codegen = @import("codegen.zig");
 const smt = @import("smt/tir_bridge.zig");
 const agent_server = @import("agent/server.zig");
+const lsp_server = @import("lsp/server.zig");
 const loader = @import("loader.zig");
 const iface_sum = @import("interface_summary.zig");
 const tir_lower = @import("tir_lower.zig");
@@ -26,6 +27,10 @@ pub fn main() !void {
     const command = args[1];
     if (std.mem.eql(u8, command, "serve")) {
         try agent_server.runStdioServer(allocator);
+        return;
+    }
+    if (std.mem.eql(u8, command, "lsp")) {
+        try lsp_server.runStdioLspServer(allocator);
         return;
     }
     var format_json = false;
@@ -252,6 +257,8 @@ fn printUsage() !void {
         \\  jig build <file.jig> [-o <output>] [--format=json] [--forbid-unsafe] [--lock-specs=<manifest>]
         \\  jig run <file.jig> [--forbid-unsafe] [--lock-specs=<manifest>]
         \\  jig lock-specs <file.jig> [-o <specs.lock.json>] [--format=json]
+  \\  jig serve --agent
+  \\  jig lsp
         \\
     );
 }
@@ -274,5 +281,6 @@ test "v1 core skeletons" {
     _ = @import("smt/model_parser.zig");
     _ = @import("smt/tir_bridge.zig");
     _ = @import("driver/session.zig");
+    _ = @import("lsp/server.zig");
 }
 
