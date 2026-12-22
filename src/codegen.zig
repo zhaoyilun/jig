@@ -734,10 +734,7 @@ fn emitExpr(w: anytype, e: *const ast.Expr, ctx: EmitCtx) anyerror!void {
 
 pub fn findZigExecutable(allocator: std.mem.Allocator) ![]const u8 {
     if (std.posix.getenv("ZIG_EXE")) |z| return try allocator.dupe(u8, z);
-    const abs_path = "/home/spark/.local/zig/zig";
-    if (std.fs.accessAbsolute(abs_path, .{})) |_| {
-        return try allocator.dupe(u8, abs_path);
-    } else |_| {}
+    // Probe PATH only (no hardcoded machine-specific path).
     return try allocator.dupe(u8, "zig");
 }
 

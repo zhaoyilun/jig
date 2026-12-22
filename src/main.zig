@@ -13,6 +13,7 @@ const iface_sum = @import("interface_summary.zig");
 const tir_lower = @import("tir_lower.zig");
 const borrow_check = @import("borrow_check.zig");
 const mono = @import("mono.zig");
+const c11_backend = @import("backend/c11.zig");
 
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -36,6 +37,7 @@ pub fn main() !void {
     }
     var format_json = false;
     var dump_mono = false;
+    var backend_name: []const u8 = "zig";
     var forbid_unsafe = false;
     var lock_specs_path: ?[]const u8 = null;
     var out_path: ?[]const u8 = null;
@@ -49,6 +51,8 @@ pub fn main() !void {
             format_json = true;
         } else if (std.mem.eql(u8, a, "--dump-mono")) {
             dump_mono = true;
+        } else if (std.mem.startsWith(u8, a, "--backend=")) {
+            backend_name = a["--backend=".len..];
         } else if (std.mem.eql(u8, a, "--forbid-unsafe")) {
             forbid_unsafe = true;
         } else if (std.mem.startsWith(u8, a, "--lock-specs=")) {
@@ -172,22 +176,33 @@ pub fn main() !void {
         }
         const build_dir = try std.fmt.allocPrint(allocator, "/tmp/jig_cu_{d}", .{std.time.milliTimestamp()});
         try std.fs.cwd().makePath(build_dir);
-        var emitted_set = std.StringHashMap(void).init(allocator);
-        for (module.imports) |imp| {
-            const imp_path = try std.fs.path.resolve(allocator, &[_][]const u8{ mod_dir, imp.path });
-            try emitModuleGraphZig(allocator, imp_path, build_dir, &emitted_set);
-        }
-        const jm = try jir.lowerFromAst(allocator, &module);
-        const zig_code = try codegen.emitZigWithOptions(allocator, &jm, module.imports, false);
-        const tmp_zig = try std.fmt.allocPrint(allocator, "{s}/main.zig", .{build_dir});
-        try std.fs.cwd().writeFile(.{ .sub_path = tmp_zig, .data = zig_code });
-
         const exe_path = out_path orelse try std.fmt.allocPrint(allocator, "/tmp/jig_bin_{d}", .{std.time.milliTimestamp()});
-        codegen.compileZigToExe(allocator, tmp_zig, exe_path) catch {
-            try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "zig backend failed to compile lowered code", &.{}, "");
-            try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
-            std.process.exit(1);
-        };
+        const jm = try jir.lowerFromAst(allocator, &module);
+
+        if (std.mem.eql(u8, backend_name, "c11")) {
+            const c_code = try c11_backend.emitC11Module(allocator, &jm, module.imports);
+            const tmp_c = try std.fmt.allocPrint(allocator, "{s}/main.c", .{build_dir});
+            try std.fs.cwd().writeFile(.{ .sub_path = tmp_c, .data = c_code });
+            c11_backend.compileCToExe(allocator, tmp_c, exe_path) catch {
+                try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "c11 backend failed to compile lowered code", &.{}, "");
+                try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+                std.process.exit(1);
+            };
+        } else {
+            var emitted_set = std.StringHashMap(void).init(allocator);
+            for (module.imports) |imp| {
+                const imp_path = try std.fs.path.resolve(allocator, &[_][]const u8{ mod_dir, imp.path });
+                try emitModuleGraphZig(allocator, imp_path, build_dir, &emitted_set);
+            }
+            const zig_code = try codegen.emitZigWithOptions(allocator, &jm, module.imports, false);
+            const tmp_zig = try std.fmt.allocPrint(allocator, "{s}/main.zig", .{build_dir});
+            try std.fs.cwd().writeFile(.{ .sub_path = tmp_zig, .data = zig_code });
+            codegen.compileZigToExe(allocator, tmp_zig, exe_path) catch {
+                try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "zig backend failed to compile lowered code", &.{}, "");
+                try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+                std.process.exit(1);
+            };
+        }
 
         if (std.mem.eql(u8, command, "build")) {
             try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
@@ -294,5 +309,6 @@ test "v1 core skeletons" {
     _ = @import("driver/session.zig");
     _ = @import("lsp/server.zig");
     _ = @import("mono.zig");
+    _ = @import("backend/c11.zig");
 }
 
