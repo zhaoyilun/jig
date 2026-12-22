@@ -142,6 +142,66 @@ impl fn main() -> void caps(io.stdout) {
             run_res = subprocess.run([str(out_bin)], capture_output=True, text=True)
             assert run_res.returncode == 0 and run_res.stdout == "10\n"
 
+            # 7. M16: get_context_slice returns spec_hash, dependencies, source_excerpt
+            r_slice, _ = rpc_call(proc, req_id, "jig/get_context_slice", {"file": str(ringbuf_file), "decl_id": "ringbuf_push_slice"})
+            req_id += 1
+            assert r_slice["result"]["target_decl_id"] == "ringbuf_push_slice"
+            assert r_slice["result"]["spec_hash"] == spec_hash
+            assert len(r_slice["result"]["source_excerpt"]) > 0
+
+            # 8. M16: patch_impl anti-injection (extra decl rejected) & spec_hash mismatch rejected
+            injected_impl = fixed_impl + "\nspec fn rogue(in x: i64) -> i64 caps(pure) ensures result == x;;"
+            r_inj, _ = rpc_call(
+                proc,
+                req_id,
+                "jig/patch_impl",
+                {"file": str(ringbuf_file), "decl_id": "ringbuf_push_slice", "new_impl_source": injected_impl},
+            )
+            req_id += 1
+            assert r_inj["result"]["applied"] is False, f"expected anti-injection reject, got {r_inj}"
+
+            r_bad_hash, _ = rpc_call(
+                proc,
+                req_id,
+                "jig/patch_impl",
+                {
+                    "file": str(ringbuf_file),
+                    "decl_id": "ringbuf_push_slice",
+                    "new_impl_source": fixed_impl,
+                    "expected_spec_hash": "0" * 64,
+                },
+            )
+            req_id += 1
+            assert r_bad_hash["result"]["applied"] is False, f"expected spec-hash mismatch reject, got {r_bad_hash}"
+
+            # 9. M16: 2-file patch_batch rolls back completely when second patch fails
+            sf1_before = sibling_files[0].read_text(encoding="utf-8")
+            rb_before = ringbuf_file.read_text(encoding="utf-8")
+            r_batch_fail, _ = rpc_call(
+                proc,
+                req_id,
+                "jig/patch_batch",
+                {
+                    "patches": [
+                        {
+                            "file": str(sibling_files[0]),
+                            "decl_id": "helper_1",
+                            "new_impl_source": "impl fn helper_1(in x: i64) -> i64 caps(pure) { return x + 99; }",
+                        },
+                        {
+                            "file": str(ringbuf_file),
+                            "decl_id": "ringbuf_push_slice",
+                            "new_impl_source": fixed_impl,
+                            "expected_spec_hash": "f" * 64,
+                        },
+                    ]
+                },
+            )
+            req_id += 1
+            assert r_batch_fail["result"]["applied"] is False, f"expected patch_batch rollback, got {r_batch_fail}"
+            assert sibling_files[0].read_text(encoding="utf-8") == sf1_before, "file 1 was mutated despite batch failure!"
+            assert ringbuf_file.read_text(encoding="utf-8") == rb_before, "file 2 was mutated despite batch failure!"
+
             rpc_call(proc, req_id, "shutdown", {})
         finally:
             if proc.poll() is None:
@@ -156,6 +216,9 @@ impl fn main() -> void caps(io.stdout) {
         print(f"[PASS] incremental verify (Z3 {r_ok['result']['stats']['smt_proved']}/{r_ok['result']['stats']['smt_obligations']}):     {t_verify_ok:.2f} ms")
         print(f"[PASS] build native binary:             {t_bld:.2f} ms | stdout={run_res.stdout.strip()!r}")
         print(f"Total patch_impl -> check -> verify:    {t_patch + t_chk + t_verify_ok:.2f} ms")
+        print("[PASS] get_context_slice (spec_hash + excerpt)")
+        print("[PASS] patch_impl anti-injection & expected_spec_hash reject")
+        print("[PASS] patch_batch 2-file atomic rollback")
     return 0
 
 

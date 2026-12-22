@@ -273,5 +273,6 @@ test "v1 core skeletons" {
     _ = @import("smt/vcgen.zig");
     _ = @import("smt/model_parser.zig");
     _ = @import("smt/tir_bridge.zig");
+    _ = @import("driver/session.zig");
 }
 
