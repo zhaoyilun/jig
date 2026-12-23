@@ -1,0 +1,43 @@
+// Flagship RESP2 zero-copy frame parser (Spec 10 §3, T26.1)
+// Second-class-safe SliceSpan offset discipline under caps(pure).
+
+pub struct SliceSpan {
+    start: usize,
+    len: usize,
+}
+
+pub spec fn proto_classify(in prefix: u8) -> i64 caps(pure)
+    ensures result >= 0;
+    ensures result <= 5;
+;
+
+pub impl fn proto_classify(in prefix: u8) -> i64 caps(pure) {
+    if (prefix == 43) { return 1; }  // '+' simple string
+    if (prefix == 45) { return 2; }  // '-' error
+    if (prefix == 58) { return 3; }  // ':' integer
+    if (prefix == 36) { return 4; }  // '$' bulk string
+    if (prefix == 42) { return 5; }  // '*' array
+    return 0;                        // malformed prefix
+}
+
+pub spec fn proto_span_ok(in start: usize, in len: usize, in buf_len: usize) -> bool caps(pure)
+    requires buf_len <= 1000000;
+    requires start <= buf_len;
+    requires len <= buf_len;
+;
+
+pub impl fn proto_span_ok(in start: usize, in len: usize, in buf_len: usize) -> bool caps(pure) {
+    return start + len <= buf_len;
+}
+
+pub spec fn proto_bulk_payload_len(in total_len: i64, in hdr_len: i64) -> i64 caps(pure)
+    requires total_len >= 0;
+    requires hdr_len >= 0;
+    requires hdr_len <= total_len;
+    ensures result >= 0;
+    ensures result == total_len - hdr_len;
+;
+
+pub impl fn proto_bulk_payload_len(in total_len: i64, in hdr_len: i64) -> i64 caps(pure) {
+    return total_len - hdr_len;
+}

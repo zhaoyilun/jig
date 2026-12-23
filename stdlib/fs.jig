@@ -1,0 +1,10 @@
+// Narrow-capability filesystem wrapper (Spec 10 §2.4, T25.4).
+// Rejected under --forbid-unsafe due to extern fn / unsafe_ffi.
+
+extern fn jig_os_fs_read_file_byte_count(in path: i64) -> i64 caps(io.fs, unsafe_ffi);
+
+pub spec fn fs_available() -> bool caps(io.fs);
+
+pub impl fn fs_available() -> bool caps(io.fs) {
+    return true;
+}

@@ -1,0 +1,45 @@
+// Flagship RESP2 command router composing protocol + store via opaque summaries (T26.3).
+
+import proto = "./protocol.jig";
+import st = "./store.jig";
+
+pub spec fn route_cmd_code(in prefix: u8) -> i64 caps(pure)
+    ensures result >= 0;
+    ensures result <= 5;
+;
+
+pub impl fn route_cmd_code(in prefix: u8) -> i64 caps(pure) {
+    return proto.proto_classify(prefix);
+}
+
+pub spec fn route_incr(in cur_val: i64) -> i64 caps(pure)
+    requires cur_val >= -1000000;
+    requires cur_val <= 1000000;
+    ensures result == cur_val + 1;
+;
+
+pub impl fn route_incr(in cur_val: i64) -> i64 caps(pure) {
+    return st.store_incr_val(cur_val);
+}
+
+pub spec fn route_apply_set(in cur_count: i64) -> i64 caps(pure)
+    requires cur_count >= 0;
+    requires cur_count < 16;
+    ensures result >= cur_count;
+    ensures result <= 16;
+;
+
+pub impl fn route_apply_set(in cur_count: i64) -> i64 caps(pure) {
+    return st.store_set_count(cur_count, true);
+}
+
+pub spec fn route_apply_del(in cur_count: i64) -> i64 caps(pure)
+    requires cur_count >= 0;
+    requires cur_count <= 16;
+    ensures result >= 0;
+    ensures result <= cur_count;
+;
+
+pub impl fn route_apply_del(in cur_count: i64) -> i64 caps(pure) {
+    return st.store_del_count(cur_count, true);
+}

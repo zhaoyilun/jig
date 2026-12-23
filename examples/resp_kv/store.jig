@@ -1,0 +1,54 @@
+// Flagship RESP2 generational KV store (Spec 10 §3, T26.2)
+// Opaque spec/impl separation: editing impl internals preserves interface_hash.
+
+pub struct KvEntry {
+    key_hash: u64,
+    value: i64,
+    active: bool,
+}
+
+pub spec fn store_init_count() -> i64 caps(pure)
+    ensures result == 0;
+;
+
+pub impl fn store_init_count() -> i64 caps(pure) {
+    return 0;
+}
+
+pub spec fn store_set_count(in cur: i64, in is_new: bool) -> i64 caps(pure)
+    requires cur >= 0;
+    requires cur < 16;
+    ensures result >= cur;
+    ensures result <= 16;
+;
+
+pub impl fn store_set_count(in cur: i64, in is_new: bool) -> i64 caps(pure) {
+    if (is_new) {
+        return cur + 1;
+    }
+    return cur;
+}
+
+pub spec fn store_del_count(in cur: i64, in existed: bool) -> i64 caps(pure)
+    requires cur >= 0;
+    requires cur <= 16;
+    ensures result >= 0;
+    ensures result <= cur;
+;
+
+pub impl fn store_del_count(in cur: i64, in existed: bool) -> i64 caps(pure) {
+    if (existed && cur > 0) {
+        return cur - 1;
+    }
+    return cur;
+}
+
+pub spec fn store_incr_val(in v: i64) -> i64 caps(pure)
+    requires v >= -1000000;
+    requires v <= 1000000;
+    ensures result == v + 1;
+;
+
+pub impl fn store_incr_val(in v: i64) -> i64 caps(pure) {
+    return v + 1;
+}

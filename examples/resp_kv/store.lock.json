@@ -1,0 +1,9 @@
+{
+  "version": "0.1.0",
+  "specs": {
+    "store_init_count": "629c52047056fa1aa06258d9348e6e1d7a6edee21ad9e3bf0d2281527b7ee4fc",
+    "store_set_count": "0b2247071de976a52c7e9066e2b35b1ef972690630087c1b666b9b02180638f7",
+    "store_del_count": "41035ebe335348c59fc6c9fb931b25f66317619d9ee954e5e425f3b9e70d1df7",
+    "store_incr_val": "2f4929c9fe4b6a757ed895b4ed05b8e695fa2c336db3e0a720f12e89b5379353"
+  }
+}

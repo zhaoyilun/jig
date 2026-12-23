@@ -1,0 +1,9 @@
+{
+  "version": "0.1.0",
+  "specs": {
+    "route_cmd_code": "590c4ac6e3481d9ed938fb53dcd2f59abe7f56f737c36b3b83bca2fccd8fa941",
+    "route_incr": "5d812e822099500b1ddefa94db258c6d3b3b874bd58448d3b89c31d8cdea44e6",
+    "route_apply_set": "7d183f7056a6964462ccbbd8d88ff23aee4c32ac7b28aef90d2205ac485d0e59",
+    "route_apply_del": "87c48102cdbbae292b81ecde4e6c76c10f82aa4b6e4040d959bf33fe783f7567"
+  }
+}

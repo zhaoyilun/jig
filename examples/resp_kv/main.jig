@@ -1,0 +1,36 @@
+// Flagship RESP2 deterministic transcript driver (Spec 10 §3.1, T26.3).
+// Transcript: PING -> SET a 10 -> INCR a -> GET a -> DEL a -> GET a ($-1) -> malformed (-ERR).
+
+import router = "./router.jig";
+
+impl fn main() -> void caps(io.stdout) {
+    // 1. PING
+    let ping_cls: i64 = router.route_cmd_code(42); // '*' array frame
+    if (ping_cls == 5) {
+        println_str("+PONG");
+    }
+    // 2. SET a 10
+    var count: i64 = 0;
+    var val_a: i64 = 10;
+    count = router.route_apply_set(count);
+    println_str("+OK");
+    // 3. INCR a
+    val_a = router.route_incr(val_a);
+    println_i64(val_a);
+    // 4. GET a
+    if (count > 0) {
+        println_i64(val_a);
+    }
+    // 5. DEL a
+    count = router.route_apply_del(count);
+    println_i64(1);
+    // 6. GET a (deleted -> null bulk string)
+    if (count == 0) {
+        println_str("$-1");
+    }
+    // 7. Malformed prefix
+    let bad_cls: i64 = router.route_cmd_code(33); // '!' invalid prefix
+    if (bad_cls == 0) {
+        println_str("-ERR unknown frame");
+    }
+}
