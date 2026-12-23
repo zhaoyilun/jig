@@ -199,7 +199,7 @@ pub fn runStdioLspServer(_: std.mem.Allocator) !void {
             const w = buf.writer();
             try writeJsonRpcId(w, id_val);
             try w.writeAll(
-                \\,"result":{"capabilities":{"textDocumentSync":1,"hoverProvider":true,"definitionProvider":true,"codeActionProvider":true,"executeCommandProvider":{"commands":["jig.lockSpecs"]}},"serverInfo":{"name":"jig-lsp","version":"0.1.0"}}}
+                \\,"result":{"capabilities":{"textDocumentSync":1,"hoverProvider":true,"definitionProvider":true,"codeActionProvider":true,"executeCommandProvider":{"commands":["jig.lockSpecs","jig.runTests"]}},"serverInfo":{"name":"jig-lsp","version":"0.1.0"}}}
             );
             try writeFrame(stdout, buf.items);
         } else if (std.mem.eql(u8, method, "initialized")) {
@@ -645,6 +645,27 @@ fn handleExecuteCommand(
         return;
     };
     const cmd = getStr(po, "command") orelse "";
+    if (std.mem.eql(u8, cmd, "jig.runTests")) {
+        const args = getArr(po, "arguments") orelse {
+            try w.writeAll(",\"error\":{\"code\":-32602,\"message\":\"missing arguments\"}}");
+            try writeFrame(stdout, buf.items);
+            return;
+        };
+        if (args.items.len == 0 or args.items[0] != .string) {
+            try w.writeAll(",\"error\":{\"code\":-32602,\"message\":\"missing uri argument\"}}");
+            try writeFrame(stdout, buf.items);
+            return;
+        }
+        const fpath = try uriToPath(ralloc, args.items[0].string);
+        const summary = @import("../test_runner.zig").runTestsInFile(ralloc, fpath, null) catch {
+            try w.writeAll(",\"error\":{\"code\":-32000,\"message\":\"test run failed\"}}");
+            try writeFrame(stdout, buf.items);
+            return;
+        };
+        try w.print(",\"result\":{{\"passed\":{d},\"failed\":{d}}}}}", .{ summary.passed, summary.failed });
+        try writeFrame(stdout, buf.items);
+        return;
+    }
     if (!std.mem.eql(u8, cmd, "jig.lockSpecs")) {
         try w.writeAll(",\"error\":{\"code\":-32601,\"message\":\"unknown command\"}}");
         try writeFrame(stdout, buf.items);

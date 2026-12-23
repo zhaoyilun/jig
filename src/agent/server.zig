@@ -486,6 +486,16 @@ pub fn runStdioServer(_: std.mem.Allocator) !void {
             try stdout.print(",\"result\":{{\"ok\":{s},\"output\":", .{if (ok) "true" else "false"});
             try diag.writeJsonString(stdout, out_exe);
             try stdout.print(",\"elapsed_ms\":{d:.2}}}}}\n", .{elapsed});
+        } else if (std.mem.eql(u8, method, "jig/test")) {
+            const file = getStr(params_obj, "file") orelse "";
+            const summary = try @import("../test_runner.zig").runTestsInFile(ralloc, file, getStr(params_obj, "filter"));
+            try writeRpcHeader(stdout, id_val);
+            try stdout.writeAll(",\"result\":");
+            var jbuf = std.ArrayList(u8).init(ralloc);
+            try summary.writeJson(jbuf.writer());
+            const trimmed = std.mem.trimRight(u8, jbuf.items, "\r\n");
+            try stdout.writeAll(trimmed);
+            try stdout.writeAll("}\n");
         } else {
             try writeRpcHeader(stdout, id_val);
             try stdout.writeAll(",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}\n");

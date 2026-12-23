@@ -1,49 +1,55 @@
 # Jig (`.jig`) — AI-Native Zero-GC Systems Language
 
-Jig is a minimal, explicit, zero-GC systems programming language designed for AI-assisted programming. It combines Zig-like syntax, compiler-enforced capability tracking, second-class references with escape and aliasing prevention, physically separated contracts (`spec fn` / `impl fn`), real Z3 SMT verification, generational `Arena(T)` / `Handle(T)`, and a persistent stdio JSON-RPC 2.0 agent daemon.
+Jig is a minimal, explicit, zero-GC systems programming language designed for AI-assisted programming. It combines Zig-like syntax, compiler-enforced capability tracking, second-class references with escape and aliasing prevention, physically separated contracts (`spec fn` / `impl fn`), quantifier-free Z3 SMT verification, generational `Arena(T)` / `Handle(T)`, unified `MonoTirModule` native backends (`zig`, `c11`, `qbe`), a persistent stdio JSON-RPC 2.0 agent daemon, LSP server, native test/fuzz runner, and package manifest/lockfile tooling (`jig.toml` / `jig.lock`).
 
-## Current Status (Milestones 0–7 Complete)
+## Live Verification Summary (v2.0 Rework Complete)
 
-| Milestone | Scope | Status |
+| Verification Gate | Result | Notes |
 | :--- | :--- | :--- |
-| M0 + M1 | Scaffold, Lexer/Parser, Eager Sema, `unsafe` fence, `--forbid-unsafe`, transitive `caps(...)`, `--lock-specs`, Zig Lowering | Complete (`17/17` golden) |
-| M2 | Second-class ref escape (`E_REF_ESCAPE_FIELD`, `E_REF_ESCAPE_RETURN`), mutable aliasing (`E_MUT_ALIAS`), generational `Arena(T)` / `Handle(T)` | Complete (`21/21` golden + unit test) |
-| M3 | Real `z3 -smt2` SMT contract verifier (`requires`/`ensures`/`old`/`result`), `(get-model)` counterexamples, `RingBuf.pushSlice` | Complete (`25/25` golden) |
-| M4 | Persistent `jig serve --agent` stdio JSON-RPC 2.0 daemon (`check`, `verify`, `get_spec`, `patch_impl`, `build`) | Complete (`34.51 ms` closed loop) |
-| M5 | Multi-file `import` + `E_CIRCULAR_IMPORT`, struct methods (`Type.method`), `!T`/`try`/`error.X`, real Z3 `while` loop invariants | Complete (`30/30` golden) |
-| M6 | Constrained `interface` checking (`E_INTERFACE_VIOLATION`) + real Z3 `(Array Int Int)` slice bounds (`E_SMT_BOUNDS_FAILED`, `proven_bounds`) | Complete (`33/33` golden) |
-| M7 | End-to-end verified `examples/frame_decoder.jig` (`--forbid-unsafe` + `--lock-specs` + Z3 `4/4` proved + native run) | Complete |
-| M8 | Hybrid `Int` auto-obligations (`E_SMT_OVERFLOW`, `E_SMT_DIV_BY_ZERO`) + lazy `BitVec(N)` (`E_SMT_SHIFT_OOB`), definition-site generics (`comptime T: type`), opaque cross-module `alias.func()` + `interface-summary` | Complete (`40/40` golden) |
-| M9 | Transitive DAG cross-module codegen (`A->B->C` & diamond dedup), 3-node cycle detection, full definition-site generic signature/cap/contract verification | Complete (`46/46` golden) |
+| `zig build` (Debug) | PASS (`10.18 s`) | Zero-LLVM default build (Zig `0.13.0`) |
+| `zig build test --summary all` | PASS (`6/6` steps, `45/45` tests, `706 ms`) | Zero memory leaks |
+| `python3 tools/golden_runner.py` | PASS (`114/114`, `0` failed, `4.83 s`) | Includes soundness traps `S01`–`S25` |
+| `python3 tools/diff_backends.py --backends=zig,c11,qbe` | PASS (`33/33`, `0` failed, `56.20 s`) | Includes live QBE ABI/aggregates & 3 trap tests |
+| `python3 tools/test_agent_daemon.py` | PASS (`10/10`, `0.34 s`) | `patch_impl -> check -> verify`: `95.55 ms` |
+| `python3 tools/stress_daemon.py` | PASS (`5,000` cycles, `6.24 s`) | RSS drift `+0.04 MB`, p99 `0.78 ms`, `0` stray PIDs |
+| `python3 tools/test_lsp.py` | PASS (`13/13`, `0.15 s`) | Clean shutdown (`rc=0`, `0` stray PIDs) |
+| `python3 tools/test_resp_kv.py` | PASS (`4/4` checks, `2.43 s`) | `protocol` 16/16, `store` 13/13, `router` 13/13, `c11`/`zig` match golden; `qbe` verified live |
+| `python3 tools/bench_v1.py` | PASS (`1.78 s`) | `c11`: `98.41 ms`, `zig`: `1638.42 ms` (`16.65x` speedup), `--dump-qbe`: `7.79 ms` |
+| `S28` `jig test --fuzz=200 --json` | PASS (`RC=1`, caught bug) | Nonlinear overflow at `x=-9223372036854775808 (iter=3, seed=0x9e3779b97f4a7c15)` |
+| `S29` `jig test --replay-ce=... --json` | PASS (`RC=0`, `REPRODUCED`) | Z3 diagnostic counterexample model replay |
+| `S30` `jig pkg lock` / `jig pkg verify` | PASS | `impl`-only edit passes (`RC=0`); tampered `spec fn` rejected (`E_PKG_LOCK_MISMATCH`, `RC=1`) |
+
+## Wave 6–8 Milestones
+
+- **Wave 6 (Spec 09 — Unified `MonoTirModule` Backends)**:
+  - `src/backend/c11.zig` migrated to `emitC11FromMono` with zero `codegen.zig`/`ast.zig`/`parser.zig` imports.
+  - `src/backend/qbe.zig` typed `QbeVal` (`w`/`l`/`s`/`d`), aggregate `blit`/hidden `%sret` returns, bounds/overflow traps, and `Arena(T)` runtime helpers achieve **33/33** live parity with `zig` and `c11`.
+  - `--backend=auto` prefers `qbe` (fallback `c11`).
+- **Wave 7 (Spec 10 — Verified Containers, OS Runtime & Flagship)**:
+  - Upgraded `stdlib/byte_cursor.jig` (`SliceSpan`, `cursor_peek_u8`, `cursor_read_u16_be`, `cursor_find_crlf`), `stdlib/fixed_vec.jig` (`FixedVec16`), `stdlib/ring_buf.jig` (`RingBuf16`), and `stdlib/arena_list.jig` (`ArenaList`).
+  - Linked `runtime/jig_os.c` into native `c11` and `qbe` backends; `--forbid-unsafe` rejects FFI in `stdlib/{fs,clock,env}.jig`.
+  - Verified 4-module `examples/resp_kv/` across Z3 and `zig`/`c11`/`qbe`.
+- **Wave 8 (Spec 11 — `jig test`, LSP/Agent & Package Workspace)**:
+  - Added `src/test_runner.zig` (`SplitMix64` deterministic fuzzing, counterexample replay, `test` block discovery excluded from `interface_hash`), wired `jig test` CLI (`--json`, `--fuzz=N`, `--replay-ce=...`), agent daemon `"jig/test"`, and LSP `"jig.runTests"`.
+  - Wired `src/pkg.zig` into `jig pkg lock` and `jig pkg verify` with Merkle-hashed `jig.lock` enforcement (`E_PKG_LOCK_MISMATCH`).
 
 ## CLI Commands
 
 ```bash
-jig check      <file.jig> [--format=json] [--forbid-unsafe] [--lock-specs=<manifest>]
-jig verify     <file.jig> [--format=json] [--forbid-unsafe] [--lock-specs=<manifest>] [--timeout-ms=<N>]
-jig build      <file.jig> [-o <output>]   [--format=json] [--forbid-unsafe] [--lock-specs=<manifest>]
-jig run        <file.jig>                 [--forbid-unsafe] [--lock-specs=<manifest>]
-jig lock-specs <file.jig> [-o <specs.lock.json>] [--format=json]
+jig check             <file.jig> [--format=json] [--forbid-unsafe] [--lock-specs=<manifest>]
+jig verify            <file.jig> [--format=json] [--forbid-unsafe] [--lock-specs=<manifest>] [--timeout-ms=<N>]
+jig build             <file.jig> [-o <output>] [--backend=auto|qbe|c11|zig] [--forbid-unsafe] [--lock-specs=<manifest>]
+jig run               <file.jig> [--backend=auto|qbe|c11|zig] [--forbid-unsafe] [--lock-specs=<manifest>]
+jig test              <file.jig> [--json] [--fuzz=N] [--seed=S] [--replay-ce=<diag.json>] [--filter=<pat>]
+jig pkg lock|verify   [jig.toml] [jig.lock]
+jig lock-specs        <file.jig> [-o <specs.lock.json>] [--format=json]
 jig interface-summary <file.jig>
 jig serve --agent
+jig lsp
 ```
 
-## Verified vs. Not Yet Implemented (Honest Boundary)
+## Toolchains Verified & Honest Boundaries
 
-**Implemented and tested:**
-- Zero-copy Lexer, recursive-descent Parser, Eager Sema, JIR, Zig 0.13.0 native lowering
-- Safe global `var` ban (`E_GLOBAL_MUT_VAR`), `unsafe { ... }` fence & `--forbid-unsafe`, bare `anytype` ban (`E_FORBIDDEN_ANYTYPE`)
-- Transitive capability propagation (`E_CAP_VIOLATION`) with `conflict_chain`
-- Second-class reference escape (struct field & return) and mutable aliasing (`E_MUT_ALIAS`) checks
-- Generational `Arena(T)` / `Handle(T)` stdlib (`stdlib/arena.zig`)
-- SHA-256 `spec-lock` manifest generation & tamper rejection (`E_SPEC_LOCK_MISMATCH`)
-- Real Z3 (`4.8.12`) SMT verification for `requires`/`ensures`/`old`/`result`, `while` loop invariants (base + induction), and `(Array Int Int)` slice index bounds (`proven_bounds` counter)
-- Multi-file `import` cycle detection (`E_CIRCULAR_IMPORT`), struct methods (`Type.method`), explicit `!T` / `try` / `error.X`, constrained `interface` checks (`E_INTERFACE_VIOLATION`)
-- Persistent stdio JSON-RPC 2.0 agent daemon with in-memory cache and atomic `patch_impl`
-
-**Not yet implemented / remaining boundaries:**
-- Cross-module symbol validation is based on direct-import `ModuleInterfaceSummary` (no automatic transitive re-export type aliases yet)
-- Definition-site generic Z3 verification covers parameterized integers and explicit `requires`/`ensures` (abstract generic field axioms for `x.v` are not yet injected)
-- Monomorphized generic `struct<T>` / `fn<T: Interface>` codegen (currently structural interface checking is enforced at call sites)
-- Richer SMT path-sensitivity for complex nested loops, bit-vectors (overflow/shift semantics), and automatic `invariant` inference
-- LSP / editor integration and `patch_impl` multi-function transaction rollback
+- **Live toolchains in build environment**: Zig `0.13.0`, QBE (`~/.local/bin/qbe`), Z3 `4.8.12`, GCC `12.2.0`, Python `3.11.2`.
+- **Honest boundary (`T24.3`)**: `llvm-18-dev`, `llvm-config`, `clang`, and `llc` are not installed in this environment (only runtime `libllvm15:amd64`). The optional `-Denable-llvm=true` gate remains stubbed/honest with zero fake/mocked LLVM output, and default `zig build` has zero LLVM dependency.
+- **Authorized lockfile updates (Spec 10)**: `stdlib/byte_cursor.lock.json` (7 specs), `stdlib/fixed_vec.lock.json` (8 specs), `stdlib/ring_buf.lock.json` (7 specs), and `stdlib/arena_list.lock.json` (4 specs) were regenerated for the Spec 10 container API upgrades. No existing negative tests or golden `.lock.json` manifests were weakened.

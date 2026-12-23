@@ -16,6 +16,8 @@ const mono = @import("mono.zig");
 const c11_backend = @import("backend/c11.zig");
 const qbe_backend = @import("backend/qbe.zig");
 const llvm_backend = @import("backend/llvm.zig");
+const test_runner = @import("test_runner.zig");
+const pkg_mod = @import("pkg.zig");
 
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -36,6 +38,134 @@ pub fn main() !void {
     if (std.mem.eql(u8, command, "lsp")) {
         try lsp_server.runStdioLspServer(allocator);
         return;
+    }
+    if (std.mem.eql(u8, command, "test")) {
+        var json_out = false;
+        var fuzz_n: ?usize = null;
+        var seed: u64 = test_runner.SplitMix64.default_seed;
+        var replay_ce_path: ?[]const u8 = null;
+        var filter: ?[]const u8 = null;
+        var target_file: ?[]const u8 = null;
+        var ti: usize = 2;
+        while (ti < args.len) : (ti += 1) {
+            const a = args[ti];
+            if (std.mem.eql(u8, a, "--json") or std.mem.eql(u8, a, "--format=json")) {
+                json_out = true;
+            } else if (std.mem.startsWith(u8, a, "--fuzz=")) {
+                fuzz_n = std.fmt.parseInt(usize, a["--fuzz=".len..], 10) catch 200;
+            } else if (std.mem.startsWith(u8, a, "--seed=")) {
+                seed = std.fmt.parseInt(u64, a["--seed=".len..], 0) catch test_runner.SplitMix64.default_seed;
+            } else if (std.mem.startsWith(u8, a, "--replay-ce=")) {
+                replay_ce_path = a["--replay-ce=".len..];
+            } else if (std.mem.eql(u8, a, "--replay-ce") and ti + 1 < args.len) {
+                ti += 1;
+                replay_ce_path = args[ti];
+            } else if (std.mem.startsWith(u8, a, "--filter=")) {
+                filter = a["--filter=".len..];
+            } else if (!std.mem.startsWith(u8, a, "-")) {
+                target_file = a;
+            }
+        }
+        const out_w = std.io.getStdOut().writer();
+        if (replay_ce_path) |rpath| {
+            const rep = try test_runner.replayCounterexample(allocator, rpath);
+            if (json_out) {
+                try out_w.print("{{\"schema_version\":\"1.0\",\"command\":\"test\",\"replay\":\"{s}\",\"reproduced\":{s}}}\n", .{ rep.status, if (rep.reproduced) "true" else "false" });
+            } else {
+                try out_w.print("{s}: {s}\n", .{ rep.status, rep.detail });
+            }
+            if (!rep.reproduced) std.process.exit(1);
+            return;
+        }
+        if (fuzz_n) |fn_count| {
+            const summary = try test_runner.runFuzzNonlinearCheck(allocator, fn_count, seed);
+            if (json_out) {
+                try summary.writeJson(out_w);
+            } else {
+                try out_w.print("fuzz ({d} iters): passed={d}, failed={d}\n", .{ fn_count, summary.passed, summary.failed });
+                for (summary.cases) |c| {
+                    if (c.message.len > 0) try out_w.print("  [{s}] {s}: {s}\n", .{ if (c.passed) "PASS" else "FAIL", c.name, c.message });
+                }
+            }
+            if (summary.failed > 0) std.process.exit(1);
+            return;
+        }
+        const tf = target_file orelse {
+            try printUsage();
+            std.process.exit(1);
+        };
+        const summary = try test_runner.runTestsInFile(allocator, tf, filter);
+        if (json_out) {
+            try summary.writeJson(out_w);
+        } else {
+            try out_w.print("jig test {s}: passed={d}, failed={d}\n", .{ tf, summary.passed, summary.failed });
+        }
+        if (summary.failed > 0) std.process.exit(1);
+        return;
+    }
+    if (std.mem.eql(u8, command, "pkg")) {
+        const sub = if (args.len > 2) args[2] else "";
+        const manifest_path = if (args.len > 3) args[3] else "jig.toml";
+        const lock_path = if (args.len > 4) args[4] else "jig.lock";
+        const msrc_txt = std.fs.cwd().readFileAlloc(allocator, manifest_path, 1024 * 1024) catch |err| {
+            std.debug.print("E_PKG_MANIFEST_INVALID: failed to read {s}: {s}\n", .{ manifest_path, @errorName(err) });
+            std.process.exit(1);
+        };
+        const manifest = pkg_mod.parseManifest(allocator, msrc_txt) catch |err| {
+            std.debug.print("E_PKG_MANIFEST_INVALID: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        const mdir = std.fs.path.dirname(manifest_path) orelse ".";
+        var locked_pkgs = std.ArrayList(pkg_mod.PackageLockEntry).init(allocator);
+        for (manifest.dependencies) |dep| {
+            const dep_dir = try std.fs.path.resolve(allocator, &[_][]const u8{ mdir, dep.path });
+            var dir_h = std.fs.cwd().openDir(dep_dir, .{ .iterate = true }) catch continue;
+            defer dir_h.close();
+            var mod_entries = std.ArrayList(pkg_mod.ModuleHashEntry).init(allocator);
+            var dit = dir_h.iterate();
+            while (try dit.next()) |ent| {
+                if (ent.kind != .file or !std.mem.endsWith(u8, ent.name, ".jig")) continue;
+                const fp = try std.fs.path.join(allocator, &[_][]const u8{ dep_dir, ent.name });
+                const fsrc = try std.fs.cwd().readFileAlloc(allocator, fp, 4 * 1024 * 1024);
+                var fd = diag.DiagList.init(allocator);
+                var fp_p = try parser.Parser.init(allocator, fp, fsrc, &fd);
+                const fmod = try fp_p.parseModule();
+                const sum = try iface_sum.buildSummary(allocator, &fmod);
+                try mod_entries.append(.{
+                    .rel_path = try allocator.dupe(u8, ent.name),
+                    .interface_hash = try allocator.dupe(u8, sum.interface_hash),
+                });
+            }
+            const entries_slice = try mod_entries.toOwnedSlice();
+            const merkle = try pkg_mod.computeSpecLockMerkle(allocator, entries_slice);
+            const merkle_dup = try allocator.dupe(u8, &merkle);
+            try locked_pkgs.append(.{
+                .name = dep.name,
+                .version = "0.1.0",
+                .interface_hash = merkle_dup,
+                .spec_lock_merkle = merkle_dup,
+                .modules = entries_slice,
+            });
+        }
+        const lock_json = try pkg_mod.formatLockfileJson(allocator, manifest.name, locked_pkgs.items);
+        if (std.mem.eql(u8, sub, "lock")) {
+            try std.fs.cwd().writeFile(.{ .sub_path = lock_path, .data = lock_json });
+            try std.io.getStdOut().writer().print("locked {d} dependency package(s) -> {s}\n", .{ locked_pkgs.items.len, lock_path });
+            return;
+        } else if (std.mem.eql(u8, sub, "verify")) {
+            const existing = std.fs.cwd().readFileAlloc(allocator, lock_path, 4 * 1024 * 1024) catch {
+                std.debug.print("E_PKG_LOCK_MISMATCH: missing lockfile {s}\n", .{lock_path});
+                std.process.exit(1);
+            };
+            if (!std.mem.eql(u8, existing, lock_json)) {
+                std.debug.print("E_PKG_LOCK_MISMATCH: dependency interface hash or spec_lock_merkle mismatch against {s}\n", .{lock_path});
+                std.process.exit(1);
+            }
+            try std.io.getStdOut().writer().print("verified jig.lock OK ({d} dependency package(s))\n", .{locked_pkgs.items.len});
+            return;
+        }
+        try printUsage();
+        std.process.exit(1);
     }
     var format_json = false;
     var dump_mono = false;
@@ -439,5 +569,6 @@ test "v1 core skeletons" {
     _ = @import("backend/qbe.zig");
     _ = @import("backend/llvm.zig");
     _ = @import("pkg.zig");
+    _ = @import("test_runner.zig");
 }
 
