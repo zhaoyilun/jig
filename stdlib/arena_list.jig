@@ -34,3 +34,22 @@ pub spec fn arena_list_remove_len(in len: i64) -> i64 caps(pure)
 pub impl fn arena_list_remove_len(in len: i64) -> i64 caps(pure) {
     return len - 1;
 }
+
+// Spec 10 §2.3: Generational doubly-linked list over Arena(ListNode)
+pub struct ArenaList {
+    head: ?Handle(ListNode),
+    tail: ?Handle(ListNode),
+    len: usize,
+}
+
+pub spec fn arena_list_new() -> ArenaList caps(pure)
+    ensures result.len == 0;
+;
+
+pub impl fn arena_list_new() -> ArenaList caps(pure) {
+    return ArenaList {
+        .head = null,
+        .tail = null,
+        .len = 0,
+    };
+}

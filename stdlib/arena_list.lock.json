@@ -3,6 +3,7 @@
   "specs": {
     "arena_list_init_len": "5c5de070db15c061a6fdac578afc6779f289263465e14287c05fa88c6a23d11e",
     "arena_list_push_len": "e4b49ddb61c73dd518ef8439577b03190427e92e9fa07ffbeff8a6b2a3969dc1",
-    "arena_list_remove_len": "cf584577d5a5deb0ccbc04dac6a5228a7d630c2fa4d108c9f25dac0dc37c4048"
+    "arena_list_remove_len": "cf584577d5a5deb0ccbc04dac6a5228a7d630c2fa4d108c9f25dac0dc37c4048",
+    "arena_list_new": "67dc2f1193e55b5cd26fc47ff107a65d04bcba885d762d802e40635cbf24468b"
   }
 }

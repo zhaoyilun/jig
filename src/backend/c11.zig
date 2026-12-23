@@ -927,20 +927,20 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
 
 /// Compiles generated C11 source to a native executable using system `cc` (zero Zig dependency).
 pub fn compileCToExe(allocator: std.mem.Allocator, c_path: []const u8, out_exe: []const u8) !void {
-    const argv = [_][]const u8{
-        "cc",
-        "-std=c11",
-        "-O2",
-        "-Wall",
-        "-Wextra",
-        "-Wno-unused-parameter",
-        "-fwrapv",
-        "-fno-strict-aliasing",
-        c_path,
-        "-o",
-        out_exe,
+    const has_os_c = blk: {
+        std.fs.cwd().access("runtime/jig_os.c", .{}) catch break :blk false;
+        break :blk true;
     };
-    var child = std.process.Child.init(&argv, allocator);
+    const argv_with_os = [_][]const u8{
+        "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
+        "-fwrapv", "-fno-strict-aliasing", c_path, "runtime/jig_os.c", "-o", out_exe,
+    };
+    const argv_no_os = [_][]const u8{
+        "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
+        "-fwrapv", "-fno-strict-aliasing", c_path, "-o", out_exe,
+    };
+    const argv: []const []const u8 = if (has_os_c) &argv_with_os else &argv_no_os;
+    var child = std.process.Child.init(argv, allocator);
     child.stderr_behavior = .Pipe;
     child.stdout_behavior = .Pipe;
     try child.spawn();

@@ -750,7 +750,15 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
     const qbe_term = try qbe_child.wait();
     if (qbe_term != .Exited or qbe_term.Exited != 0) return error.QbeCompileFailed;
 
-    var cc_child = std.process.Child.init(&[_][]const u8{ "cc", asm_path, rt_c_path, "-o", out_exe }, allocator);
+    const has_os_c = blk: {
+        std.fs.cwd().access("runtime/jig_os.c", .{}) catch break :blk false;
+        break :blk true;
+    };
+    const cc_argv: []const []const u8 = if (has_os_c)
+        &[_][]const u8{ "cc", asm_path, rt_c_path, "runtime/jig_os.c", "-o", out_exe }
+    else
+        &[_][]const u8{ "cc", asm_path, rt_c_path, "-o", out_exe };
+    var cc_child = std.process.Child.init(cc_argv, allocator);
     cc_child.stderr_behavior = .Pipe;
     cc_child.stdout_behavior = .Pipe;
     try cc_child.spawn();

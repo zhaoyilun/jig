@@ -3,6 +3,10 @@
   "specs": {
     "ring_free": "dc3d5807bd893b29f82bd1fdd500dc9e146dfe6f29fbaae4f7b288acd58482c8",
     "ring_push_len": "279d0ea8da3e649f4d81363a321d95776c778c984e8860e8502063b2dcbbc611",
-    "ring_drain_count": "78a8533cfa80c7311d4b99f395126434e68d9c1efc7e336595256ba8c264ff5f"
+    "ring_drain_count": "78a8533cfa80c7311d4b99f395126434e68d9c1efc7e336595256ba8c264ff5f",
+    "ring_init": "8479c9aae0c2f4404f1d404438f7e54971ba2c1e58089a9b5a010e77dad76c56",
+    "ring_push": "08efb0dca9b1fbb691a26c374146d156e4dd8156ae1e055e57b131a6bc2796bb",
+    "ring_pop": "ebd4f80656ece92244d065dc6b0939e80dd095da8be589f2b2890d0003553a53",
+    "ring_len": "643abcd83835da52d46d68ca89f45d24d7a39569c9d9e5baed84dc319b0aaa3b"
   }
 }

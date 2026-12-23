@@ -41,3 +41,68 @@ pub spec fn fvec_pop_len(in len: i64) -> i64 caps(pure)
 pub impl fn fvec_pop_len(in len: i64) -> i64 caps(pure) {
     return len - 1;
 }
+
+// Spec 10 §2.2: Fixed-capacity [16]i64 vector
+pub struct FixedVec16 {
+    data: [16]i64,
+    len: usize,
+}
+
+pub spec fn fixed_vec_init() -> FixedVec16 caps(pure)
+    ensures result.len == 0;
+;
+
+pub impl fn fixed_vec_init() -> FixedVec16 caps(pure) {
+    return FixedVec16 {
+        .data = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        .len = 0,
+    };
+}
+
+pub spec fn fixed_vec_push(inout v: FixedVec16, in val: i64) -> bool caps(pure)
+    requires v.len <= 16;
+    ensures v.len <= 16;
+;
+
+pub impl fn fixed_vec_push(inout v: FixedVec16, in val: i64) -> bool caps(pure) {
+    if (v.len >= 16) {
+        return false;
+    }
+    var d: [16]i64 = v.data;
+    d[v.len] = val;
+    v.data = d;
+    v.len = v.len + 1;
+    return true;
+}
+
+pub spec fn fixed_vec_pop(inout v: FixedVec16) -> ?i64 caps(pure)
+    requires v.len <= 16;
+    ensures v.len <= 16;
+;
+
+pub impl fn fixed_vec_pop(inout v: FixedVec16) -> ?i64 caps(pure) {
+    if (v.len == 0) {
+        return null;
+    }
+    v.len = v.len - 1;
+    return v.data[v.len];
+}
+
+pub spec fn fixed_vec_get(in v: FixedVec16, in idx: usize) -> ?i64 caps(pure)
+    requires v.len <= 16;
+;
+
+pub impl fn fixed_vec_get(in v: FixedVec16, in idx: usize) -> ?i64 caps(pure) {
+    if (idx < v.len) {
+        return v.data[idx];
+    }
+    return null;
+}
+
+pub spec fn fixed_vec_clear(inout v: FixedVec16) -> void caps(pure)
+    ensures v.len == 0;
+;
+
+pub impl fn fixed_vec_clear(inout v: FixedVec16) -> void caps(pure) {
+    v.len = 0;
+}

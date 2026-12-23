@@ -40,3 +40,62 @@ pub spec fn cursor_advance(in pos: i64, in end: i64, in step: i64) -> i64 caps(p
 pub impl fn cursor_advance(in pos: i64, in end: i64, in step: i64) -> i64 caps(pure) {
     return pos + step;
 }
+
+// Spec 10 §2.1: Zero-copy SliceSpan offset-span cursor over []const u8
+pub struct SliceSpan {
+    start: usize,
+    len: usize,
+}
+
+pub spec fn slice_remaining(in buf: []const u8, in pos: usize) -> usize caps(pure)
+    requires pos <= buf.len;
+    ensures result == buf.len - pos;
+;
+
+pub impl fn slice_remaining(in buf: []const u8, in pos: usize) -> usize caps(pure) {
+    return buf.len - pos;
+}
+
+pub spec fn cursor_peek_u8(in buf: []const u8, in pos: usize) -> ?u8 caps(pure)
+    requires pos <= buf.len;
+;
+
+pub impl fn cursor_peek_u8(in buf: []const u8, in pos: usize) -> ?u8 caps(pure) {
+    if (pos < buf.len) {
+        return buf[pos];
+    }
+    return null;
+}
+
+pub spec fn cursor_read_u16_be(in buf: []const u8, in pos: usize) -> ?u16 caps(pure)
+    requires pos <= buf.len;
+    requires buf.len <= 9223372036854775800;
+;
+
+pub impl fn cursor_read_u16_be(in buf: []const u8, in pos: usize) -> ?u16 caps(pure) {
+    if (buf.len - pos >= 2) {
+        let hi: u16 = @as(u16, buf[pos]);
+        let lo: u16 = @as(u16, buf[pos + 1]);
+        return (hi * 256) + lo;
+    }
+    return null;
+}
+
+pub spec fn cursor_find_crlf(in buf: []const u8, in pos: usize) -> ?usize caps(pure)
+    requires pos <= buf.len;
+    requires buf.len <= 9223372036854775800;
+;
+
+pub impl fn cursor_find_crlf(in buf: []const u8, in pos: usize) -> ?usize caps(pure) {
+    var i: usize = pos;
+    while (buf.len - i >= 2)
+        invariant i >= pos;
+        invariant i <= buf.len;
+    {
+        if (buf[i] == 13 && buf[i + 1] == 10) {
+            return i;
+        }
+        i += 1;
+    }
+    return null;
+}

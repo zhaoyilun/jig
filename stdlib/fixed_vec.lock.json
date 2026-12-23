@@ -3,6 +3,11 @@
   "specs": {
     "fvec_available": "749cb1d416cd8cb86469126a67df2797bc0ab5829f674dfd84244fa3c7c37edc",
     "fvec_push_len": "10cf70c1b64746f6e8e2a27d4863e0af48a6a45adaca9549d706a2f9256d1a27",
-    "fvec_pop_len": "5e4d5f0eadc420413116ea0803ce7c1c0bc64e6577fa31b75e38629925f29186"
+    "fvec_pop_len": "5e4d5f0eadc420413116ea0803ce7c1c0bc64e6577fa31b75e38629925f29186",
+    "fixed_vec_init": "33479187fc4ff4c9dd86b16b148cfe8f0224dca1be0fed69ed5b1c714b850313",
+    "fixed_vec_push": "feabbc003909060e51ace56ea6072034aba75b23fe2ff9bd0699364692e0eb11",
+    "fixed_vec_pop": "85249bbb55f919a879ebe18600b5cc1ea1e1c73617033c7a561bdc9c6ee786a4",
+    "fixed_vec_get": "4626ed26795fd73a6ae00a2b4f8e80c14c2ffe444cf48311c3a80aeac85c789e",
+    "fixed_vec_clear": "e2a02cc39114aa5b17c4391d28165b2bbea661b45c9903001972e1bf2924e299"
   }
 }

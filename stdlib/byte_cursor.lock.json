@@ -3,6 +3,10 @@
   "specs": {
     "cursor_remaining": "c26374550284497cd0a475ed647252f32c4e4cf9283190d8bd63a5627cd82249",
     "cursor_can_read": "b2931feafc9f4db372d5fc60a2001e1b334766b2fa06d5f57e2d0ef79042e80f",
-    "cursor_advance": "a5aa0b1641695581b6410ac8c10eec8344839840da80b9feafadb9fa459f6109"
+    "cursor_advance": "a5aa0b1641695581b6410ac8c10eec8344839840da80b9feafadb9fa459f6109",
+    "slice_remaining": "1036bcfaeab43b4e01e77f5cf66c4044b5aa9dab26485ea9bef53c11f6778c0e",
+    "cursor_peek_u8": "ba815a3937eaacbd76bfea5c17b7220b6d836e9d59d28ae3adbc08eed6897e28",
+    "cursor_read_u16_be": "74f5e8873fdb142613089b2f5deae29bcb4a9c273b68facfcca41ebe095bf9c2",
+    "cursor_find_crlf": "f7fc869523c122ce64ec1b58c30ea277ab4bd81168b2095c4536a0086ef18249"
   }
 }

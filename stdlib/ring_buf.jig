@@ -56,3 +56,66 @@ pub impl fn ring_drain_count(in buffered: i64, in frame_size: i64) -> i64 caps(p
     }
     return count;
 }
+
+// Spec 10 §2.2: Fixed-capacity [16]i64 ring buffer
+pub struct RingBuf16 {
+    data: [16]i64,
+    head: usize,
+    len: usize,
+}
+
+pub spec fn ring_init() -> RingBuf16 caps(pure)
+    ensures result.head == 0 && result.len == 0;
+;
+
+pub impl fn ring_init() -> RingBuf16 caps(pure) {
+    return RingBuf16 {
+        .data = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        .head = 0,
+        .len = 0,
+    };
+}
+
+pub spec fn ring_push(inout r: RingBuf16, in val: i64) -> bool caps(pure)
+    requires r.head < 16;
+    requires r.len <= 16;
+    ensures r.head < 16;
+    ensures r.len <= 16;
+;
+
+pub impl fn ring_push(inout r: RingBuf16, in val: i64) -> bool caps(pure) {
+    if (r.len >= 16) {
+        return false;
+    }
+    let idx: usize = (r.head + r.len) % 16;
+    var d: [16]i64 = r.data;
+    d[idx] = val;
+    r.data = d;
+    r.len = r.len + 1;
+    return true;
+}
+
+pub spec fn ring_pop(inout r: RingBuf16) -> ?i64 caps(pure)
+    requires r.head < 16;
+    requires r.len <= 16;
+    ensures r.head < 16;
+    ensures r.len <= 16;
+;
+
+pub impl fn ring_pop(inout r: RingBuf16) -> ?i64 caps(pure) {
+    if (r.len == 0) {
+        return null;
+    }
+    let v: i64 = r.data[r.head];
+    r.head = (r.head + 1) % 16;
+    r.len = r.len - 1;
+    return v;
+}
+
+pub spec fn ring_len(in r: RingBuf16) -> usize caps(pure)
+    ensures result == r.len;
+;
+
+pub impl fn ring_len(in r: RingBuf16) -> usize caps(pure) {
+    return r.len;
+}
