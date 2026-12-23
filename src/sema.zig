@@ -1865,11 +1865,29 @@ pub const Sema = struct {
                         );
                         try self.sema.addDiag(self.fn_decl.name, "E_CAP_VIOLATION", c.span, msg, chain);
                     }
+                    var resolved_targs = std.ArrayList(types.TypeId).init(self.sema.allocator);
+                    if (c.type_args.len > 0) {
+                        for (c.type_args) |targ| {
+                            const tid = self.sema.struct_ids.get(targ) orelse types.TypePool.lookupPrimitive(targ) orelse types.invalid;
+                            if (tid != types.invalid) try resolved_targs.append(tid);
+                        }
+                    } else if (c.type_arg) |targ| {
+                        const tid = self.sema.struct_ids.get(targ) orelse types.TypePool.lookupPrimitive(targ) orelse types.invalid;
+                        if (tid != types.invalid) try resolved_targs.append(tid);
+                    }
+                    const targs_slice = try resolved_targs.toOwnedSlice();
                     try self.sema.call_targets.put(call_expr, .{
                         .decl_name = c.callee,
                         .sig_id = sig_id,
+                        .type_args = targs_slice,
                     });
                     if (fs.ret != types.invalid and self.sema.pool.get(fs.ret) == .type_param) {
+                        const rp_info = self.sema.pool.get(fs.ret).type_param;
+                        for (cf.generic_params, 0..) |gp, gi| {
+                            if (std.mem.eql(u8, gp.name, rp_info.name) and gi < targs_slice.len) {
+                                return targs_slice[gi];
+                            }
+                        }
                         if (concrete_targ) |ct| return ct;
                     }
                     return fs.ret;

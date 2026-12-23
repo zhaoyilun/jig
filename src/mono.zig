@@ -996,7 +996,23 @@ pub fn monomorphizeModules(
                         new_term = .{ .call = c };
                     } else {
                         var target_mod_id: []const u8 = item.module_id;
-                        if (c.callee_module) |alias| {
+                        var resolved_decl_name: []const u8 = c.callee_name;
+                        var resolved_alias: ?[]const u8 = c.callee_module;
+                        if (resolved_alias == null) {
+                            if (std.mem.indexOfScalar(u8, c.callee_name, '.')) |dot| {
+                                const maybe_alias = c.callee_name[0..dot];
+                                if (cur_unit) |cu| {
+                                    for (cu.import_aliases) |ia| {
+                                        if (std.mem.eql(u8, ia.alias, maybe_alias)) {
+                                            resolved_alias = maybe_alias;
+                                            resolved_decl_name = c.callee_name[dot + 1 ..];
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (resolved_alias) |alias| {
                             if (cur_unit) |cu| {
                                 for (cu.import_aliases) |ia| {
                                     if (std.mem.eql(u8, ia.alias, alias)) {
@@ -1006,19 +1022,19 @@ pub fn monomorphizeModules(
                                 }
                             }
                         }
-                        const tkey = try std.fmt.allocPrint(allocator, "{s}::{s}", .{ target_mod_id, c.callee_name });
+                        const tkey = try std.fmt.allocPrint(allocator, "{s}::{s}", .{ target_mod_id, resolved_decl_name });
                         if (fn_map.contains(tkey)) {
                             var sub_targs = std.ArrayList(types.TypeId).init(allocator);
                             for (c.type_args) |ta| {
                                 try sub_targs.append(try substituteTypeWithPool(ta, pool, &param_map));
                             }
                             const targs_slice = try sub_targs.toOwnedSlice();
-                            const callee_mangled = try mangleSymbol(allocator, target_mod_id, c.callee_name, targs_slice, pool);
+                            const callee_mangled = try mangleSymbol(allocator, target_mod_id, resolved_decl_name, targs_slice, pool);
                             if (!visited.contains(callee_mangled)) {
                                 try visited.put(callee_mangled, {});
                                 try worklist.append(.{
                                     .module_id = target_mod_id,
-                                    .decl_name = c.callee_name,
+                                    .decl_name = resolved_decl_name,
                                     .type_args = targs_slice,
                                     .mangled = callee_mangled,
                                     .depth = item.depth + 1,

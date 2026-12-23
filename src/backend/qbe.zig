@@ -4,11 +4,13 @@ const tir = @import("../tir.zig");
 const types = @import("../types.zig");
 
 /// C runtime shim linked alongside QBE-generated assembly so checked arithmetic traps,
-/// panic handling, and stdout helpers work identically to the C11 backend.
+/// panic handling, bounds checks, Arena(T) generational slots, and stdout helpers work
+/// identically to the C11 and Zig backends.
 pub const jig_qbe_rt_c: []const u8 =
     \\#include <stdint.h>
     \\#include <stdio.h>
     \\#include <stdlib.h>
+    \\#include <string.h>
     \\
     \\void jig_panic(void) {
     \\    fprintf(stderr, "jig panic\n");
@@ -46,8 +48,99 @@ pub const jig_qbe_rt_c: []const u8 =
     \\void jig_check_subslice(int64_t start, int64_t end, int64_t len) { if ((uint64_t)start > (uint64_t)end || (uint64_t)end > (uint64_t)len) jig_panic(); }
     \\int64_t jig_shl_i64(int64_t a, int64_t b) { if ((uint64_t)b >= 64u) jig_panic(); return (int64_t)((uint64_t)a << (uint64_t)b); }
     \\int64_t jig_shr_i64(int64_t a, int64_t b) { if ((uint64_t)b >= 64u) jig_panic(); return a >> (uint64_t)b; }
+    \\int64_t jig_shr_u64(uint64_t a, uint64_t b) { if (b >= 64u) jig_panic(); return (int64_t)(a >> b); }
+    \\
+    \\typedef struct {
+    \\    uint8_t* slots;
+    \\    uint32_t* gens;
+    \\    uint8_t* alive;
+    \\    uint32_t* free_list;
+    \\    size_t elem_size;
+    \\    size_t cap;
+    \\    size_t len;
+    \\    size_t free_top;
+    \\} JigDynArena;
+    \\
+    \\typedef struct {
+    \\    uint32_t index;
+    \\    uint32_t gen;
+    \\} JigHandle;
+    \\
+    \\void* jig_arena_init(size_t elem_size, size_t cap) {
+    \\    if (cap == 0) cap = 16;
+    \\    JigDynArena* a = (JigDynArena*)calloc(1, sizeof(JigDynArena));
+    \\    if (!a) jig_panic();
+    \\    a->elem_size = elem_size ? elem_size : 8;
+    \\    a->cap = cap;
+    \\    a->slots = (uint8_t*)calloc(cap, a->elem_size);
+    \\    a->gens = (uint32_t*)calloc(cap, sizeof(uint32_t));
+    \\    a->alive = (uint8_t*)calloc(cap, sizeof(uint8_t));
+    \\    a->free_list = (uint32_t*)calloc(cap, sizeof(uint32_t));
+    \\    if (!a->slots || !a->gens || !a->alive || !a->free_list) jig_panic();
+    \\    for (size_t i = 0; i < cap; i++) a->free_list[i] = (uint32_t)(cap - 1 - i);
+    \\    a->free_top = cap;
+    \\    return a;
+    \\}
+    \\uint64_t jig_arena_alloc(void* ap, const void* val_ptr) {
+    \\    JigDynArena* a = (JigDynArena*)ap;
+    \\    if (!a || a->free_top == 0) jig_panic();
+    \\    uint32_t idx = a->free_list[--a->free_top];
+    \\    a->alive[idx] = 1;
+    \\    a->gens[idx] += 1;
+    \\    a->len += 1;
+    \\    if (val_ptr) memcpy(a->slots + (size_t)idx * a->elem_size, val_ptr, a->elem_size);
+    \\    return ((uint64_t)a->gens[idx] << 32) | (uint64_t)idx;
+    \\}
+    \\void* jig_arena_get(void* ap, uint64_t h) {
+    \\    JigDynArena* a = (JigDynArena*)ap;
+    \\    uint32_t idx = (uint32_t)(h & 0xFFFFFFFFu);
+    \\    uint32_t gen = (uint32_t)(h >> 32);
+    \\    if (!a || idx >= a->cap || !a->alive[idx] || a->gens[idx] != gen) jig_panic();
+    \\    return a->slots + (size_t)idx * a->elem_size;
+    \\}
+    \\int64_t jig_arena_set(void* ap, uint64_t h, const void* val_ptr) {
+    \\    JigDynArena* a = (JigDynArena*)ap;
+    \\    uint32_t idx = (uint32_t)(h & 0xFFFFFFFFu);
+    \\    uint32_t gen = (uint32_t)(h >> 32);
+    \\    if (!a || idx >= a->cap || !a->alive[idx] || a->gens[idx] != gen) return 0;
+    \\    if (val_ptr) memcpy(a->slots + (size_t)idx * a->elem_size, val_ptr, a->elem_size);
+    \\    return 1;
+    \\}
+    \\int64_t jig_arena_remove(void* ap, uint64_t h) {
+    \\    JigDynArena* a = (JigDynArena*)ap;
+    \\    uint32_t idx = (uint32_t)(h & 0xFFFFFFFFu);
+    \\    uint32_t gen = (uint32_t)(h >> 32);
+    \\    if (!a || idx >= a->cap || !a->alive[idx] || a->gens[idx] != gen) return 0;
+    \\    a->alive[idx] = 0;
+    \\    a->len -= 1;
+    \\    a->free_list[a->free_top++] = idx;
+    \\    return 1;
+    \\}
+    \\int64_t jig_arena_is_alive(void* ap, uint64_t h) {
+    \\    JigDynArena* a = (JigDynArena*)ap;
+    \\    uint32_t idx = (uint32_t)(h & 0xFFFFFFFFu);
+    \\    uint32_t gen = (uint32_t)(h >> 32);
+    \\    return (a && idx < a->cap && a->alive[idx] && a->gens[idx] == gen) ? 1 : 0;
+    \\}
+    \\int64_t jig_arena_len(void* ap) {
+    \\    JigDynArena* a = (JigDynArena*)ap;
+    \\    return a ? (int64_t)a->len : 0;
+    \\}
+    \\void jig_arena_deinit(void* ap) {
+    \\    JigDynArena* a = (JigDynArena*)ap;
+    \\    if (!a) return;
+    \\    free(a->slots); free(a->gens); free(a->alive); free(a->free_list); free(a);
+    \\}
     \\
 ;
+
+const QbeVal = struct {
+    repr: []const u8,
+    /// QBE base class: "w", "l", "s", or "d". Constants default to "l" unless typed.
+    cls: []const u8,
+    is_const: bool = false,
+    is_unsigned: bool = false,
+};
 
 const QbeCtx = struct {
     allocator: std.mem.Allocator,
@@ -55,6 +148,7 @@ const QbeCtx = struct {
     pool: *const types.TypePool,
     str_map: std.StringHashMap(usize),
     str_list: std.ArrayList([]const u8),
+    fn_map: std.StringHashMap(*const tir.TirFn),
     tmp: usize = 0,
 
     fn internStr(self: *QbeCtx, s: []const u8) ![]const u8 {
@@ -83,9 +177,15 @@ const QbeCtx = struct {
     fn typeSize(self: *const QbeCtx, ty: types.TypeId) u64 {
         if (self.layoutOf(ty)) |lay| return @max(lay.size, 1);
         return switch (self.pool.get(ty)) {
+            .void_type, .never_type => 0,
             .bool_type => 1,
             .int_type => |im| @max(im.effectiveBits() / 8, 1),
             .float_type => |fm| @max(fm.bits / 8, 4),
+            .slice => 16,
+            .optional => |opt| 8 + @max(self.typeSize(opt.inner), 8),
+            .error_union => |eu| 8 + @max(self.typeSize(eu.payload), 8),
+            .enum_type => 16,
+            .array => |ar| ar.len * @max(self.typeSize(ar.elem), 1),
             else => 8,
         };
     }
@@ -100,7 +200,30 @@ const QbeCtx = struct {
     }
 };
 
-/// Emits portable QBE SSA IL (`.ssa`) from a monomorphized `MonoTirModule` (Spec 07 §4.1–4.3).
+fn isAggType(ty: types.TypeId, pool: *const types.TypePool) bool {
+    return switch (pool.get(ty)) {
+        .struct_type, .enum_type, .optional, .error_union, .array, .slice => true,
+        else => false,
+    };
+}
+
+fn isUnsignedType(ty: types.TypeId, pool: *const types.TypePool) bool {
+    return switch (pool.get(ty)) {
+        .bool_type => true,
+        .int_type => |im| !im.is_signed,
+        else => false,
+    };
+}
+
+fn isEntryFn(f: *const tir.TirFn, mono_mod: *const mono.MonoTirModule) bool {
+    return std.mem.eql(u8, f.name, mono_mod.entry_fn);
+}
+
+fn usesHiddenSret(f: *const tir.TirFn, mono_mod: *const mono.MonoTirModule, pool: *const types.TypePool) bool {
+    return !isEntryFn(f, mono_mod) and isAggType(f.ret_ty, pool);
+}
+
+/// Emits portable QBE SSA IL (`.ssa`) from a monomorphized `MonoTirModule` (Spec 09 §4.2).
 /// Target ABIs: `x86_64` and `arm64` System V. Zero external library dependencies.
 pub fn emitQbeIl(
     allocator: std.mem.Allocator,
@@ -113,11 +236,16 @@ pub fn emitQbeIl(
         .pool = pool,
         .str_map = std.StringHashMap(usize).init(allocator),
         .str_list = std.ArrayList([]const u8).init(allocator),
+        .fn_map = std.StringHashMap(*const tir.TirFn).init(allocator),
     };
     defer ctx.str_map.deinit();
     defer ctx.str_list.deinit();
+    defer ctx.fn_map.deinit();
 
-    // Seed with module-level string literals so order is deterministic.
+    for (mono_mod.functions) |*f| {
+        try ctx.fn_map.put(f.name, f);
+    }
+
     for (mono_mod.string_literals) |lit| {
         _ = try ctx.internStr(lit);
     }
@@ -126,24 +254,29 @@ pub fn emitQbeIl(
     defer body.deinit();
     const bw = body.writer();
 
-    // Emit functions first so any dynamically encountered string literals are interned.
-    for (mono_mod.functions) |f| {
-        const is_entry = std.mem.eql(u8, f.name, mono_mod.entry_fn);
+    for (mono_mod.functions) |*f| {
+        const is_entry = isEntryFn(f, mono_mod);
+        const has_sret = usesHiddenSret(f, mono_mod, pool);
         const qbe_ret = qbeBaseType(f.ret_ty, pool);
         if (is_entry) {
             try bw.writeAll("export function w $main(");
+        } else if (has_sret) {
+            try bw.print("export function ${s}(", .{try sanitizeQbeSym(allocator, f.name)});
+        } else if (qbe_ret.len > 0) {
+            try bw.print("export function {s} ${s}(", .{ qbe_ret, try sanitizeQbeSym(allocator, f.name) });
         } else {
-            if (qbe_ret.len > 0) {
-                try bw.print("export function {s} ${s}(", .{ qbe_ret, f.name });
-            } else {
-                try bw.print("export function ${s}(", .{f.name});
-            }
+            try bw.print("export function ${s}(", .{try sanitizeQbeSym(allocator, f.name)});
         }
+
         var p_idx: usize = 0;
+        if (has_sret) {
+            try bw.writeAll("l %sret");
+            p_idx += 1;
+        }
         for (f.locals) |loc| {
             if (loc.kind != .param) continue;
             if (p_idx > 0) try bw.writeAll(", ");
-            const pt = qbeBaseTypeOrWord(loc.ty, pool);
+            const pt = qbeAbiClass(loc.ty, pool);
             try bw.print("{s} %p{d}", .{ pt, loc.id });
             p_idx += 1;
         }
@@ -154,8 +287,18 @@ pub fn emitQbeIl(
             const slot_size: u64 = @max(ctx.typeSize(loc.ty), 8);
             try bw.print("    %s{d} =l alloc8 {d}\n", .{ loc.id, slot_size });
             if (loc.kind == .param) {
-                const st_op = qbeStoreOp(loc.ty, pool);
-                try bw.print("    {s} %p{d}, %s{d}\n", .{ st_op, loc.id, loc.id });
+                if (isAggType(loc.ty, pool)) {
+                    const sz = ctx.typeSize(loc.ty);
+                    if (sz > 0) try bw.print("    blit %p{d}, %s{d}, {d}\n", .{ loc.id, loc.id, sz });
+                } else {
+                    const pval = QbeVal{
+                        .repr = try std.fmt.allocPrint(allocator, "%p{d}", .{loc.id}),
+                        .cls = qbeAbiClass(loc.ty, pool),
+                        .is_unsigned = isUnsignedType(loc.ty, pool),
+                    };
+                    const dst_addr = try std.fmt.allocPrint(allocator, "%s{d}", .{loc.id});
+                    try emitStoreVal(&ctx, bw, pval, dst_addr, loc.ty);
+                }
             }
         }
         try bw.print("    jmp @bb{d}\n", .{f.entry_bb});
@@ -166,13 +309,13 @@ pub fn emitQbeIl(
             for (bb.stmts) |st| {
                 switch (st) {
                     .assign => |a| {
-                        const dst_addr = try emitPlaceAddr(&ctx, bw, &f, a.dst);
-                        const dst_ty = placeResolvedType(&f, a.dst);
+                        const dst_addr = try emitPlaceAddr(&ctx, bw, f, a.dst);
+                        const dst_ty = placeResolvedType(f, a.dst);
                         switch (a.src) {
                             .aggregate_struct => |ag| {
                                 const lay = ctx.layoutOf(ag.ty);
                                 for (ag.fields, 0..) |fv, fi| {
-                                    const vr = try emitQbeOperand(&ctx, bw, &f, fv);
+                                    const vr = try emitQbeOperand(&ctx, bw, f, fv);
                                     const off: u64 = if (lay) |l|
                                         (if (fi < l.fields.len) l.fields[fi].offset else @as(u64, fi) * 8)
                                     else
@@ -181,33 +324,143 @@ pub fn emitQbeIl(
                                         (if (fi < l.fields.len) l.fields[fi].ty else types.i64_ty)
                                     else
                                         types.i64_ty;
-                                    const f_addr = ctx.freshTmp();
-                                    try bw.print("    %t{d} =l add {s}, {d}\n", .{ f_addr, dst_addr, off });
-                                    try bw.print("    {s} {s}, %t{d}\n", .{ qbeStoreOp(f_ty, pool), vr, f_addr });
+                                    const f_addr_t = ctx.freshTmp();
+                                    try bw.print("    %t{d} =l add {s}, {d}\n", .{ f_addr_t, dst_addr, off });
+                                    const f_addr = try std.fmt.allocPrint(allocator, "%t{d}", .{f_addr_t});
+                                    if (isAggType(f_ty, pool)) {
+                                        const fsz = ctx.typeSize(f_ty);
+                                        if (fsz > 0) try bw.print("    blit {s}, {s}, {d}\n", .{ vr.repr, f_addr, fsz });
+                                    } else {
+                                        try emitStoreVal(&ctx, bw, vr, f_addr, f_ty);
+                                    }
                                 }
                             },
                             .aggregate_enum => |ae| {
-                                // Store tag at offset 0 and optional payload at offset 8.
-                                try bw.print("    storel {d}, {s}\n", .{ ae.variant_idx, dst_addr });
+                                var tag_val: i128 = @as(i128, ae.variant_idx);
+                                if (pool.get(ae.ty) == .enum_type) {
+                                    const et = pool.get(ae.ty).enum_type;
+                                    if (ae.variant_idx < et.variants.len) {
+                                        if (et.variants[ae.variant_idx].discr) |dv| tag_val = dv;
+                                    }
+                                }
+                                try bw.print("    storel {d}, {s}\n", .{ tag_val, dst_addr });
                                 if (ae.payload) |pl| {
-                                    const pr = try emitQbeOperand(&ctx, bw, &f, pl);
-                                    const p_addr = ctx.freshTmp();
-                                    try bw.print("    %t{d} =l add {s}, 8\n", .{ p_addr, dst_addr });
-                                    try bw.print("    storel {s}, %t{d}\n", .{ pr, p_addr });
+                                    const pr = try emitQbeOperand(&ctx, bw, f, pl);
+                                    const p_addr_t = ctx.freshTmp();
+                                    try bw.print("    %t{d} =l add {s}, 8\n", .{ p_addr_t, dst_addr });
+                                    const p_addr = try std.fmt.allocPrint(allocator, "%t{d}", .{p_addr_t});
+                                    const p_ty = operandType(f, pl);
+                                    if (isAggType(p_ty, pool)) {
+                                        const psz = ctx.typeSize(p_ty);
+                                        if (psz > 0) try bw.print("    blit {s}, {s}, {d}\n", .{ pr.repr, p_addr, psz });
+                                    } else {
+                                        const pv = try coerceVal(&ctx, bw, pr, "l");
+                                        try bw.print("    storel {s}, {s}\n", .{ pv.repr, p_addr });
+                                    }
                                 }
                             },
+                            .subslice => |ss| {
+                                const base_ty = operandType(f, ss.base);
+                                const base_v = try emitQbeOperand(&ctx, bw, f, ss.base);
+                                const start_v = try coerceVal(&ctx, bw, try emitQbeOperand(&ctx, bw, f, ss.start), "l");
+                                const end_v = try coerceVal(&ctx, bw, try emitQbeOperand(&ctx, bw, f, ss.end), "l");
+                                var elem_sz: u64 = 1;
+                                const data_ptr_t = ctx.freshTmp();
+                                const base_len_t = ctx.freshTmp();
+                                switch (pool.get(base_ty)) {
+                                    .slice => |sl| {
+                                        elem_sz = @max(ctx.typeSize(sl.elem), 1);
+                                        try bw.print("    %t{d} =l loadl {s}\n", .{ data_ptr_t, base_v.repr });
+                                        const len_addr_t = ctx.freshTmp();
+                                        try bw.print("    %t{d} =l add {s}, 8\n", .{ len_addr_t, base_v.repr });
+                                        try bw.print("    %t{d} =l loadl %t{d}\n", .{ base_len_t, len_addr_t });
+                                    },
+                                    .array => |ar| {
+                                        elem_sz = @max(ctx.typeSize(ar.elem), 1);
+                                        try bw.print("    %t{d} =l copy {s}\n", .{ data_ptr_t, base_v.repr });
+                                        try bw.print("    %t{d} =l copy {d}\n", .{ base_len_t, ar.len });
+                                    },
+                                    else => {
+                                        try bw.print("    %t{d} =l copy {s}\n", .{ data_ptr_t, base_v.repr });
+                                        try bw.print("    %t{d} =l copy 0\n", .{base_len_t});
+                                    },
+                                }
+                                try bw.print("    call $jig_check_subslice(l {s}, l {s}, l %t{d})\n", .{ start_v.repr, end_v.repr, base_len_t });
+                                const len_r = ctx.freshTmp();
+                                const off_r = ctx.freshTmp();
+                                const ptr_r = ctx.freshTmp();
+                                const len_slot = ctx.freshTmp();
+                                try bw.print("    %t{d} =l sub {s}, {s}\n", .{ len_r, end_v.repr, start_v.repr });
+                                try bw.print("    %t{d} =l mul {s}, {d}\n", .{ off_r, start_v.repr, elem_sz });
+                                try bw.print("    %t{d} =l add %t{d}, %t{d}\n", .{ ptr_r, data_ptr_t, off_r });
+                                try bw.print("    storel %t{d}, {s}\n", .{ ptr_r, dst_addr });
+                                try bw.print("    %t{d} =l add {s}, 8\n", .{ len_slot, dst_addr });
+                                try bw.print("    storel %t{d}, %t{d}\n", .{ len_r, len_slot });
+                            },
+                            .aggregate_array => |ar| {
+                                const elem_sz = @max(ctx.typeSize(ar.elem_ty), 1);
+                                for (ar.elems, 0..) |el, idx| {
+                                    const er = try emitQbeOperand(&ctx, bw, f, el);
+                                    const addr_t = ctx.freshTmp();
+                                    try bw.print("    %t{d} =l add {s}, {d}\n", .{ addr_t, dst_addr, @as(u64, idx) * elem_sz });
+                                    const addr = try std.fmt.allocPrint(allocator, "%t{d}", .{addr_t});
+                                    if (isAggType(ar.elem_ty, pool)) {
+                                        try bw.print("    blit {s}, {s}, {d}\n", .{ er.repr, addr, elem_sz });
+                                    } else {
+                                        try emitStoreVal(&ctx, bw, er, addr, ar.elem_ty);
+                                    }
+                                }
+                            },
+                            .opt_some => |os| {
+                                const vr = try emitQbeOperand(&ctx, bw, f, os.val);
+                                const val_addr_t = ctx.freshTmp();
+                                try bw.print("    storel 1, {s}\n", .{dst_addr});
+                                try bw.print("    %t{d} =l add {s}, 8\n", .{ val_addr_t, dst_addr });
+                                const val_addr = try std.fmt.allocPrint(allocator, "%t{d}", .{val_addr_t});
+                                const v_ty = operandType(f, os.val);
+                                if (isAggType(v_ty, pool)) {
+                                    const vsz = ctx.typeSize(v_ty);
+                                    if (vsz > 0) try bw.print("    blit {s}, {s}, {d}\n", .{ vr.repr, val_addr, vsz });
+                                } else {
+                                    const lv = try coerceVal(&ctx, bw, vr, "l");
+                                    try bw.print("    storel {s}, {s}\n", .{ lv.repr, val_addr });
+                                }
+                            },
+                            .err_ok => |eo| {
+                                const vr = try emitQbeOperand(&ctx, bw, f, eo.val);
+                                const val_addr_t = ctx.freshTmp();
+                                try bw.print("    storel 0, {s}\n", .{dst_addr});
+                                try bw.print("    %t{d} =l add {s}, 8\n", .{ val_addr_t, dst_addr });
+                                const val_addr = try std.fmt.allocPrint(allocator, "%t{d}", .{val_addr_t});
+                                const v_ty = operandType(f, eo.val);
+                                if (isAggType(v_ty, pool)) {
+                                    const vsz = ctx.typeSize(v_ty);
+                                    if (vsz > 0) try bw.print("    blit {s}, {s}, {d}\n", .{ vr.repr, val_addr, vsz });
+                                } else {
+                                    const lv = try coerceVal(&ctx, bw, vr, "l");
+                                    try bw.print("    storel {s}, {s}\n", .{ lv.repr, val_addr });
+                                }
+                            },
+                            .err_wrap_tag => |ew| {
+                                const tv = try coerceVal(&ctx, bw, try emitQbeOperand(&ctx, bw, f, ew.tag_op), "l");
+                                try bw.print("    storel {s}, {s}\n", .{ tv.repr, dst_addr });
+                            },
                             else => {
-                                const rv_reg = try emitQbeRvalue(&ctx, bw, &f, a.src);
-                                const st_op = qbeStoreOp(dst_ty, pool);
-                                try bw.print("    {s} {s}, {s}\n", .{ st_op, rv_reg, dst_addr });
+                                const rv = try emitQbeRvalue(&ctx, bw, f, a.src);
+                                if (isAggType(dst_ty, pool)) {
+                                    const sz = ctx.typeSize(dst_ty);
+                                    if (sz > 0) try bw.print("    blit {s}, {s}, {d}\n", .{ rv.repr, dst_addr, sz });
+                                } else {
+                                    try emitStoreVal(&ctx, bw, rv, dst_addr, dst_ty);
+                                }
                             },
                         }
                     },
                     .assert_stmt => |as| {
-                        const c_reg = try emitQbeOperand(&ctx, bw, &f, as.cond);
+                        const c_val = try coerceVal(&ctx, bw, try emitQbeOperand(&ctx, bw, f, as.cond), "w");
                         const ok_lbl = ctx.freshTmp();
                         const fail_lbl = ctx.freshTmp();
-                        try bw.print("    jnz {s}, @ok_{d}, @fail_{d}\n", .{ c_reg, ok_lbl, fail_lbl });
+                        try bw.print("    jnz {s}, @ok_{d}, @fail_{d}\n", .{ c_val.repr, ok_lbl, fail_lbl });
                         try bw.print("@fail_{d}\n    call $jig_panic()\n    hlt\n@ok_{d}\n", .{ fail_lbl, ok_lbl });
                     },
                 }
@@ -215,42 +468,165 @@ pub fn emitQbeIl(
             switch (bb.terminator) {
                 .goto => |target| try bw.print("    jmp @bb{d}\n", .{target}),
                 .branch => |br| {
-                    const c_reg = try emitQbeOperand(&ctx, bw, &f, br.cond);
-                    try bw.print("    jnz {s}, @bb{d}, @bb{d}\n", .{ c_reg, br.then_bb, br.else_bb });
+                    const c_val = try coerceVal(&ctx, bw, try emitQbeOperand(&ctx, bw, f, br.cond), "w");
+                    try bw.print("    jnz {s}, @bb{d}, @bb{d}\n", .{ c_val.repr, br.then_bb, br.else_bb });
                 },
                 .switch_int => |sw| {
-                    const d_reg = try emitQbeOperand(&ctx, bw, &f, sw.discr);
+                    const d_val = try coerceVal(&ctx, bw, try emitQbeOperand(&ctx, bw, f, sw.discr), "l");
                     for (sw.targets) |t| {
                         const cmp_r = ctx.freshTmp();
                         const next_l = ctx.freshTmp();
-                        try bw.print("    %t{d} =w ceql {s}, {d}\n", .{ cmp_r, d_reg, t.value });
+                        try bw.print("    %t{d} =w ceql {s}, {d}\n", .{ cmp_r, d_val.repr, t.value });
                         try bw.print("    jnz %t{d}, @bb{d}, @sw_{d}\n@sw_{d}\n", .{ cmp_r, t.target_bb, next_l, next_l });
                     }
                     try bw.print("    jmp @bb{d}\n", .{sw.otherwise_bb});
                 },
                 .call => |c| {
-                    var arg_regs = std.ArrayList([]const u8).init(allocator);
-                    defer arg_regs.deinit();
-                    for (c.args) |arg| {
-                        try arg_regs.append(try emitQbeOperand(&ctx, bw, &f, arg));
-                    }
-                    if (c.dst) |dst| {
-                        const d_ty = placeResolvedType(&f, dst);
-                        const qt = qbeBaseTypeOrWord(d_ty, pool);
+                    // Lower Arena(T) intrinsic methods to jig_arena_* runtime helpers.
+                    if (std.mem.eql(u8, c.callee_name, "Arena.init")) {
+                        const elem_sz: u64 = if (c.dst) |dst| blk: {
+                            const dty = placeResolvedType(f, dst);
+                            if (pool.get(dty) == .arena) break :blk @max(ctx.typeSize(pool.get(dty).arena.elem), 8);
+                            break :blk 16;
+                        } else 16;
                         const r = ctx.freshTmp();
-                        try bw.print("    %t{d} ={s} call ${s}(", .{ r, qt, try sanitizeQbeSym(allocator, c.callee_name) });
-                        for (arg_regs.items, 0..) |ar, idx| {
-                            if (idx > 0) try bw.writeAll(", ");
-                            try bw.print("l {s}", .{ar});
+                        try bw.print("    %t{d} =l call $jig_arena_init(l {d}, l 64)\n", .{ r, elem_sz });
+                        if (c.dst) |dst| {
+                            const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                            try bw.print("    storel %t{d}, {s}\n", .{ r, dst_addr });
+                        }
+                        try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                        continue;
+                    }
+                    if (c.args.len > 0 and pool.get(operandType(f, c.args[0])) == .arena) {
+                        const dot_idx = std.mem.lastIndexOfScalar(u8, c.callee_name, '.');
+                        const method = if (dot_idx) |di| c.callee_name[di + 1 ..] else c.callee_name;
+                        if (std.mem.eql(u8, method, "alloc") and c.args.len >= 2) {
+                            const ap = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            const r = ctx.freshTmp();
+                            try bw.print("    %t{d} =l call $jig_arena_alloc(l {s}, l {s})\n", .{ r, ap.repr, vp.repr });
+                            if (c.dst) |dst| {
+                                const dty = placeResolvedType(f, dst);
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                if (pool.get(dty) == .error_union) {
+                                    try bw.print("    storel 0, {s}\n", .{dst_addr});
+                                    const pt = ctx.freshTmp();
+                                    try bw.print("    %t{d} =l add {s}, 8\n", .{ pt, dst_addr });
+                                    try bw.print("    storel %t{d}, %t{d}\n", .{ r, pt });
+                                } else {
+                                    try bw.print("    storel %t{d}, {s}\n", .{ r, dst_addr });
+                                }
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, method, "isAlive") and c.args.len >= 2) {
+                            const ap = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const hp = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            const r = ctx.freshTmp();
+                            try bw.print("    %t{d} =l call $jig_arena_is_alive(l {s}, l {s})\n", .{ r, ap.repr, hp.repr });
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                try emitStoreVal(&ctx, bw, .{ .repr = try std.fmt.allocPrint(allocator, "%t{d}", .{r}), .cls = "l" }, dst_addr, placeResolvedType(f, dst));
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, method, "remove") and c.args.len >= 2) {
+                            const ap = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const hp = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            const r = ctx.freshTmp();
+                            try bw.print("    %t{d} =l call $jig_arena_remove(l {s}, l {s})\n", .{ r, ap.repr, hp.repr });
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                try emitStoreVal(&ctx, bw, .{ .repr = try std.fmt.allocPrint(allocator, "%t{d}", .{r}), .cls = "l" }, dst_addr, placeResolvedType(f, dst));
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, method, "set") and c.args.len >= 3) {
+                            const ap = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const hp = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[2]);
+                            const r = ctx.freshTmp();
+                            try bw.print("    %t{d} =l call $jig_arena_set(l {s}, l {s}, l {s})\n", .{ r, ap.repr, hp.repr, vp.repr });
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                try emitStoreVal(&ctx, bw, .{ .repr = try std.fmt.allocPrint(allocator, "%t{d}", .{r}), .cls = "l" }, dst_addr, placeResolvedType(f, dst));
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, method, "len")) {
+                            const ap = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const r = ctx.freshTmp();
+                            try bw.print("    %t{d} =l call $jig_arena_len(l {s})\n", .{ r, ap.repr });
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                try bw.print("    storel %t{d}, {s}\n", .{ r, dst_addr });
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, method, "deinit")) {
+                            const ap = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            try bw.print("    call $jig_arena_deinit(l {s})\n", .{ap.repr});
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        }
+                    }
+                    const sym = try sanitizeQbeSym(allocator, c.callee_name);
+                    const callee_opt = ctx.fn_map.get(c.callee_name);
+                    const callee_sret = if (callee_opt) |cf| usesHiddenSret(cf, mono_mod, pool) else false;
+
+                    var arg_vals = std.ArrayList(QbeVal).init(allocator);
+                    defer arg_vals.deinit();
+                    for (c.args, 0..) |arg, ai| {
+                        const av = try emitQbeOperand(&ctx, bw, f, arg);
+                        const target_cls: []const u8 = if (callee_opt) |cf| blk: {
+                            var pcount: usize = 0;
+                            for (cf.locals) |loc| {
+                                if (loc.kind != .param) continue;
+                                if (pcount == ai) break :blk qbeAbiClass(loc.ty, pool);
+                                pcount += 1;
+                            }
+                            break :blk if (av.is_const) "l" else av.cls;
+                        } else if (av.is_const) "l" else av.cls;
+                        try arg_vals.append(try coerceVal(&ctx, bw, av, target_cls));
+                    }
+
+                    if (callee_sret) {
+                        const ret_sz: u64 = if (callee_opt) |cf| @max(ctx.typeSize(cf.ret_ty), 8) else 16;
+                        const sret_addr: []const u8 = if (c.dst) |dst|
+                            try emitPlaceAddr(&ctx, bw, f, dst)
+                        else blk: {
+                            const tmp_slot = ctx.freshTmp();
+                            try bw.print("    %t{d} =l alloc8 {d}\n", .{ tmp_slot, ret_sz });
+                            break :blk try std.fmt.allocPrint(allocator, "%t{d}", .{tmp_slot});
+                        };
+                        try bw.print("    call ${s}(l {s}", .{ sym, sret_addr });
+                        for (arg_vals.items) |av| {
+                            try bw.print(", {s} {s}", .{ av.cls, av.repr });
                         }
                         try bw.writeAll(")\n");
-                        const dst_addr = try emitPlaceAddr(&ctx, bw, &f, dst);
-                        try bw.print("    {s} %t{d}, {s}\n", .{ qbeStoreOp(d_ty, pool), r, dst_addr });
-                    } else {
-                        try bw.print("    call ${s}(", .{try sanitizeQbeSym(allocator, c.callee_name)});
-                        for (arg_regs.items, 0..) |ar, idx| {
+                    } else if (c.dst) |dst| {
+                        const d_ty = placeResolvedType(f, dst);
+                        const qt = qbeAbiClass(d_ty, pool);
+                        const r = ctx.freshTmp();
+                        try bw.print("    %t{d} ={s} call ${s}(", .{ r, qt, sym });
+                        for (arg_vals.items, 0..) |av, idx| {
                             if (idx > 0) try bw.writeAll(", ");
-                            try bw.print("l {s}", .{ar});
+                            try bw.print("{s} {s}", .{ av.cls, av.repr });
+                        }
+                        try bw.writeAll(")\n");
+                        const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                        const rv = QbeVal{
+                            .repr = try std.fmt.allocPrint(allocator, "%t{d}", .{r}),
+                            .cls = qt,
+                            .is_unsigned = isUnsignedType(d_ty, pool),
+                        };
+                        try emitStoreVal(&ctx, bw, rv, dst_addr, d_ty);
+                    } else {
+                        try bw.print("    call ${s}(", .{sym});
+                        for (arg_vals.items, 0..) |av, idx| {
+                            if (idx > 0) try bw.writeAll(", ");
+                            try bw.print("{s} {s}", .{ av.cls, av.repr });
                         }
                         try bw.writeAll(")\n");
                     }
@@ -259,9 +635,28 @@ pub fn emitQbeIl(
                 .ret => |r| {
                     if (is_entry) {
                         try bw.writeAll("    ret 0\n");
+                    } else if (has_sret) {
+                        if (r.value) |rv| {
+                            switch (rv) {
+                                .error_val => try bw.writeAll("    storel 1, %sret\n"),
+                                .null_val => try bw.writeAll("    storel 0, %sret\n"),
+                                else => {
+                                    const vr = try emitQbeOperand(&ctx, bw, f, rv);
+                                    const sz = ctx.typeSize(f.ret_ty);
+                                    if (sz > 0) try bw.print("    blit {s}, %sret, {d}\n", .{ vr.repr, sz });
+                                },
+                            }
+                        }
+                        try bw.writeAll("    ret\n");
                     } else if (r.value) |rv| {
-                        const vr = try emitQbeOperand(&ctx, bw, &f, rv);
-                        try bw.print("    ret {s}\n", .{vr});
+                        const vr = try emitQbeOperand(&ctx, bw, f, rv);
+                        const ret_cls = qbeBaseType(f.ret_ty, pool);
+                        if (ret_cls.len > 0) {
+                            const cv = try coerceVal(&ctx, bw, vr, ret_cls);
+                            try bw.print("    ret {s}\n", .{cv.repr});
+                        } else {
+                            try bw.writeAll("    ret\n");
+                        }
                     } else {
                         try bw.writeAll("    ret\n");
                     }
@@ -272,10 +667,9 @@ pub fn emitQbeIl(
         try bw.writeAll("}\n\n");
     }
 
-    // Assemble final output: header + types + deduplicated strings + functions.
     var out = std.ArrayList(u8).init(allocator);
     const w = out.writer();
-    try w.writeAll("# Generated by Jig QBE backend (Spec 07 §4)\n\n");
+    try w.writeAll("# Generated by Jig QBE backend (Spec 09 §4.2)\n\n");
 
     for (mono_mod.layouts) |lay| {
         if (lay.fields.len > 0) {
@@ -310,17 +704,37 @@ pub fn emitQbeIl(
     return out.toOwnedSlice();
 }
 
-/// Checks whether the `qbe` compiler binary is available on `PATH`.
-pub fn isQbeAvailable(allocator: std.mem.Allocator) bool {
+/// Finds `qbe` on `PATH` or `~/.local/bin/qbe`.
+pub fn findQbePath(allocator: std.mem.Allocator) ?[]const u8 {
     var child = std.process.Child.init(&[_][]const u8{ "which", "qbe" }, allocator);
-    child.stdout_behavior = .Ignore;
+    child.stdout_behavior = .Pipe;
     child.stderr_behavior = .Ignore;
-    const term = child.spawnAndWait() catch return false;
-    return term == .Exited and term.Exited == 0;
+    child.spawn() catch return fallbackLocalQbe(allocator);
+    var buf: [512]u8 = undefined;
+    const n = if (child.stdout) |s| s.readAll(&buf) catch 0 else 0;
+    const term = child.wait() catch return fallbackLocalQbe(allocator);
+    if (term == .Exited and term.Exited == 0 and n > 0) {
+        const trimmed = std.mem.trim(u8, buf[0..n], " \t\r\n");
+        if (trimmed.len > 0) return allocator.dupe(u8, trimmed) catch return fallbackLocalQbe(allocator);
+    }
+    return fallbackLocalQbe(allocator);
+}
+
+fn fallbackLocalQbe(allocator: std.mem.Allocator) ?[]const u8 {
+    const home = std.process.getEnvVarOwned(allocator, "HOME") catch return null;
+    const candidate = std.fmt.allocPrint(allocator, "{s}/.local/bin/qbe", .{home}) catch return null;
+    std.fs.cwd().access(candidate, .{}) catch return null;
+    return candidate;
+}
+
+/// Checks whether the `qbe` compiler binary is available on `PATH` or `~/.local/bin/qbe`.
+pub fn isQbeAvailable(allocator: std.mem.Allocator) bool {
+    return findQbePath(allocator) != null;
 }
 
 /// Compiles a `.ssa` file with `qbe` -> `.s`, writes & compiles `jig_rt.c` shim, and links with `cc`.
 pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_exe: []const u8) !void {
+    const qbe_bin = findQbePath(allocator) orelse return error.QbeNotFound;
     const asm_path = try std.fmt.allocPrint(allocator, "{s}.s", .{ssa_path});
     defer allocator.free(asm_path);
     const rt_c_path = try std.fmt.allocPrint(allocator, "{s}.rt.c", .{ssa_path});
@@ -329,7 +743,7 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
     try std.fs.cwd().writeFile(.{ .sub_path = rt_c_path, .data = jig_qbe_rt_c });
     defer std.fs.cwd().deleteFile(rt_c_path) catch {};
 
-    var qbe_child = std.process.Child.init(&[_][]const u8{ "qbe", "-o", asm_path, ssa_path }, allocator);
+    var qbe_child = std.process.Child.init(&[_][]const u8{ qbe_bin, "-o", asm_path, ssa_path }, allocator);
     qbe_child.stderr_behavior = .Pipe;
     qbe_child.stdout_behavior = .Pipe;
     try qbe_child.spawn();
@@ -342,6 +756,40 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
     try cc_child.spawn();
     const cc_term = try cc_child.wait();
     if (cc_term != .Exited or cc_term.Exited != 0) return error.QbeLinkFailed;
+}
+
+fn coerceVal(ctx: *QbeCtx, w: anytype, val: QbeVal, target_cls: []const u8) !QbeVal {
+    if (val.is_const or std.mem.eql(u8, val.cls, target_cls)) {
+        return .{ .repr = val.repr, .cls = target_cls, .is_const = val.is_const, .is_unsigned = val.is_unsigned };
+    }
+    const r = ctx.freshTmp();
+    if (std.mem.eql(u8, val.cls, "w") and std.mem.eql(u8, target_cls, "l")) {
+        const ext = if (val.is_unsigned) "extuw" else "extsw";
+        try w.print("    %t{d} =l {s} {s}\n", .{ r, ext, val.repr });
+    } else if (std.mem.eql(u8, val.cls, "l") and std.mem.eql(u8, target_cls, "w")) {
+        try w.print("    %t{d} =w copy {s}\n", .{ r, val.repr });
+    } else if (std.mem.eql(u8, val.cls, "s") and std.mem.eql(u8, target_cls, "d")) {
+        try w.print("    %t{d} =d exts {s}\n", .{ r, val.repr });
+    } else if (std.mem.eql(u8, val.cls, "d") and std.mem.eql(u8, target_cls, "s")) {
+        try w.print("    %t{d} =s truncd {s}\n", .{ r, val.repr });
+    } else {
+        try w.print("    %t{d} ={s} copy {s}\n", .{ r, target_cls, val.repr });
+    }
+    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = target_cls, .is_unsigned = val.is_unsigned };
+}
+
+fn emitStoreVal(ctx: *QbeCtx, w: anytype, val: QbeVal, addr: []const u8, dst_ty: types.TypeId) !void {
+    const st_op = qbeStoreOp(dst_ty, ctx.pool);
+    const needed_cls: []const u8 = if (std.mem.eql(u8, st_op, "storel"))
+        "l"
+    else if (std.mem.eql(u8, st_op, "stores"))
+        "s"
+    else if (std.mem.eql(u8, st_op, "stored"))
+        "d"
+    else
+        "w";
+    const cv = try coerceVal(ctx, w, val, needed_cls);
+    try w.print("    {s} {s}, {s}\n", .{ st_op, cv.repr, addr });
 }
 
 fn sanitizeQbeSym(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
@@ -361,6 +809,17 @@ fn localType(f: *const tir.TirFn, id: tir.LocalId) types.TypeId {
         if (l.id == id) return l.ty;
     }
     return types.i64_ty;
+}
+
+fn operandType(f: *const tir.TirFn, op: tir.Operand) types.TypeId {
+    return switch (op) {
+        .const_int => |ci| ci.ty,
+        .const_bool => types.bool_ty,
+        .null_val => types.i64_ty,
+        .error_val => types.u64_ty,
+        .const_str => types.u64_ty,
+        .copy, .move_sink => |p| placeResolvedType(f, p),
+    };
 }
 
 fn placeResolvedType(f: *const tir.TirFn, p: tir.Place) types.TypeId {
@@ -385,7 +844,8 @@ fn qbeBaseType(ty: types.TypeId, pool: *const types.TypePool) []const u8 {
     };
 }
 
-fn qbeBaseTypeOrWord(ty: types.TypeId, pool: *const types.TypePool) []const u8 {
+fn qbeAbiClass(ty: types.TypeId, pool: *const types.TypePool) []const u8 {
+    if (isAggType(ty, pool)) return "l";
     const t = qbeBaseType(ty, pool);
     return if (t.len == 0) "w" else t;
 }
@@ -432,7 +892,7 @@ fn qbeLoadOp(ty: types.TypeId, pool: *const types.TypePool) []const u8 {
     };
 }
 
-/// Computes the effective address of `place` including `.field`, `.index`, and `.deref_inout` projections.
+/// Computes the effective address of `place` including `.field`, checked `.index`, and `.deref_inout` projections.
 fn emitPlaceAddr(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![]const u8 {
     var addr = try std.fmt.allocPrint(ctx.allocator, "%s{d}", .{p.local});
     var cur_ty = localType(f, p.local);
@@ -446,13 +906,39 @@ fn emitPlaceAddr(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![
                 cur_ty = fld.ty;
             },
             .index => |ix| {
-                const idx_r = ctx.freshTmp();
-                try w.print("    %t{d} =l loadl %s{d}\n", .{ idx_r, ix.idx_local });
-                const elem_sz = ctx.typeSize(ix.elem_ty);
+                const idx_ty = localType(f, ix.idx_local);
+                const raw_idx_r = ctx.freshTmp();
+                const idx_ld = qbeLoadOp(idx_ty, ctx.pool);
+                const idx_cls = qbeAbiClass(idx_ty, ctx.pool);
+                try w.print("    %t{d} ={s} {s} %s{d}\n", .{ raw_idx_r, idx_cls, idx_ld, ix.idx_local });
+                const idx_v = try coerceVal(ctx, w, .{
+                    .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{raw_idx_r}),
+                    .cls = idx_cls,
+                    .is_unsigned = isUnsignedType(idx_ty, ctx.pool),
+                }, "l");
+
+                const elem_sz = @max(ctx.typeSize(ix.elem_ty), 1);
+                var data_base = addr;
+                switch (ctx.pool.get(cur_ty)) {
+                    .slice => {
+                        const len_addr_r = ctx.freshTmp();
+                        const len_r = ctx.freshTmp();
+                        const ptr_r = ctx.freshTmp();
+                        try w.print("    %t{d} =l add {s}, 8\n", .{ len_addr_r, addr });
+                        try w.print("    %t{d} =l loadl %t{d}\n", .{ len_r, len_addr_r });
+                        try w.print("    call $jig_check_bounds(l {s}, l %t{d})\n", .{ idx_v.repr, len_r });
+                        try w.print("    %t{d} =l loadl {s}\n", .{ ptr_r, addr });
+                        data_base = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{ptr_r});
+                    },
+                    .array => |ar| {
+                        try w.print("    call $jig_check_bounds(l {s}, l {d})\n", .{ idx_v.repr, ar.len });
+                    },
+                    else => {},
+                }
                 const mul_r = ctx.freshTmp();
-                try w.print("    %t{d} =l mul %t{d}, {d}\n", .{ mul_r, idx_r, elem_sz });
+                try w.print("    %t{d} =l mul {s}, {d}\n", .{ mul_r, idx_v.repr, elem_sz });
                 const add_r = ctx.freshTmp();
-                try w.print("    %t{d} =l add {s}, %t{d}\n", .{ add_r, addr, mul_r });
+                try w.print("    %t{d} =l add {s}, %t{d}\n", .{ add_r, data_base, mul_r });
                 addr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{add_r});
                 cur_ty = ix.elem_ty;
             },
@@ -467,203 +953,218 @@ fn emitPlaceAddr(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![
     return addr;
 }
 
-fn emitQbeOperand(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, op: tir.Operand) ![]const u8 {
+fn emitQbeOperand(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, op: tir.Operand) !QbeVal {
     switch (op) {
-        .const_int => |ci| return try std.fmt.allocPrint(ctx.allocator, "{d}", .{ci.value}),
-        .const_bool => |b| return if (b) "1" else "0",
-        .null_val => return "0",
-        .error_val => return "1",
-        .const_str => |s| return try ctx.internStr(s),
+        .const_int => |ci| return .{
+            .repr = try std.fmt.allocPrint(ctx.allocator, "{d}", .{ci.value}),
+            .cls = qbeAbiClass(ci.ty, ctx.pool),
+            .is_const = true,
+            .is_unsigned = isUnsignedType(ci.ty, ctx.pool),
+        },
+        .const_bool => |b| return .{ .repr = if (b) "1" else "0", .cls = "w", .is_const = true, .is_unsigned = true },
+        .null_val => return .{ .repr = "0", .cls = "l", .is_const = true },
+        .error_val => return .{ .repr = "1", .cls = "l", .is_const = true },
+        .const_str => |s| return .{ .repr = try ctx.internStr(s), .cls = "l", .is_const = true },
         .copy, .move_sink => |p| {
             const addr = try emitPlaceAddr(ctx, w, f, p);
             const p_ty = placeResolvedType(f, p);
+            if (isAggType(p_ty, ctx.pool)) {
+                return .{ .repr = addr, .cls = "l", .is_unsigned = false };
+            }
             const ld_op = qbeLoadOp(p_ty, ctx.pool);
-            const qt = qbeBaseTypeOrWord(p_ty, ctx.pool);
+            const qt = qbeAbiClass(p_ty, ctx.pool);
             const r = ctx.freshTmp();
             try w.print("    %t{d} ={s} {s} {s}\n", .{ r, qt, ld_op, addr });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
+            return .{
+                .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}),
+                .cls = qt,
+                .is_unsigned = isUnsignedType(p_ty, ctx.pool),
+            };
         },
     }
 }
 
-fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]const u8 {
+fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) !QbeVal {
     switch (rv) {
         .use => |op| return try emitQbeOperand(ctx, w, f, op),
         .unary => |u| {
             const vr = try emitQbeOperand(ctx, w, f, u.operand);
             const r = ctx.freshTmp();
             switch (u.op) {
-                .neg => try w.print("    %t{d} =l sub 0, {s}\n", .{ r, vr }),
-                .not => try w.print("    %t{d} =w ceqw {s}, 0\n", .{ r, vr }),
-                .bit_not => try w.print("    %t{d} =l xor {s}, -1\n", .{ r, vr }),
+                .neg => {
+                    const lv = try coerceVal(ctx, w, vr, "l");
+                    try w.print("    %t{d} =l sub 0, {s}\n", .{ r, lv.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l" };
+                },
+                .not => {
+                    const wv = try coerceVal(ctx, w, vr, "w");
+                    try w.print("    %t{d} =w ceqw {s}, 0\n", .{ r, wv.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "w", .is_unsigned = true };
+                },
+                .bit_not => {
+                    const lv = try coerceVal(ctx, w, vr, "l");
+                    try w.print("    %t{d} =l xor {s}, -1\n", .{ r, lv.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l" };
+                },
             }
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
         },
         .binary => |b| {
-            const lr = try emitQbeOperand(ctx, w, f, b.left);
-            const rr = try emitQbeOperand(ctx, w, f, b.right);
+            const lv = try coerceVal(ctx, w, try emitQbeOperand(ctx, w, f, b.left), "l");
+            const rv_op = try coerceVal(ctx, w, try emitQbeOperand(ctx, w, f, b.right), "l");
             const r = ctx.freshTmp();
-            const info = ctx.pool.get(b.ty);
-            const is_unsigned = (info == .int_type and !info.int_type.is_signed);
-            const op_str: []const u8 = switch (b.op) {
+            const is_unsigned = isUnsignedType(b.ty, ctx.pool) or isUnsignedType(operandType(f, b.left), ctx.pool);
+            switch (b.op) {
                 .add => {
-                    try w.print("    %t{d} =l call $jig_add_i64(l {s}, l {s})\n", .{ r, lr, rr });
-                    return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
+                    try w.print("    %t{d} =l call $jig_add_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .sub => {
-                    try w.print("    %t{d} =l call $jig_sub_i64(l {s}, l {s})\n", .{ r, lr, rr });
-                    return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
+                    try w.print("    %t{d} =l call $jig_sub_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .mul => {
-                    try w.print("    %t{d} =l call $jig_mul_i64(l {s}, l {s})\n", .{ r, lr, rr });
-                    return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
+                    try w.print("    %t{d} =l call $jig_mul_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .div => if (!is_unsigned) {
-                    try w.print("    %t{d} =l call $jig_div_i64(l {s}, l {s})\n", .{ r, lr, rr });
-                    return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
-                } else "udiv",
+                    try w.print("    %t{d} =l call $jig_div_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l" };
+                } else {
+                    try w.print("    %t{d} =l udiv {s}, {s}\n", .{ r, lv.repr, rv_op.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = true };
+                },
                 .mod => if (!is_unsigned) {
-                    try w.print("    %t{d} =l call $jig_mod_i64(l {s}, l {s})\n", .{ r, lr, rr });
-                    return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
-                } else "urem",
-                .add_wrap => "add",
-                .sub_wrap => "sub",
-                .mul_wrap => "mul",
-                .bit_and => "and",
-                .bit_or => "or",
-                .bit_xor => "xor",
-                .shl => "shl",
-                .shr => if (is_unsigned) "shr" else "sar",
-                .eq => "ceql",
-                .ne => "cnel",
-                .lt => if (is_unsigned) "cultl" else "csltl",
-                .le => if (is_unsigned) "culel" else "cslel",
-                .gt => if (is_unsigned) "cugtl" else "csgtl",
-                .ge => if (is_unsigned) "cugel" else "csgel",
-                .and_op => "and",
-                .or_op => "or",
-            };
-            try w.print("    %t{d} =l {s} {s}, {s}\n", .{ r, op_str, lr, rr });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
-        },
-        .cast => |c| return try emitQbeOperand(ctx, w, f, c.operand),
-        .slice_len => |p| {
-            const addr = try emitPlaceAddr(ctx, w, f, p);
-            const len_addr = ctx.freshTmp();
-            const r = ctx.freshTmp();
-            // Slice layout: { ptr (offset 0), len (offset 8) }.
-            try w.print("    %t{d} =l add {s}, 8\n", .{ len_addr, addr });
-            try w.print("    %t{d} =l loadl %t{d}\n", .{ r, len_addr });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
-        },
-        .subslice => |ss| {
-            const base_r = try emitQbeOperand(ctx, w, f, ss.base);
-            const start_r = try emitQbeOperand(ctx, w, f, ss.start);
-            const end_r = try emitQbeOperand(ctx, w, f, ss.end);
-            const slot = ctx.freshTmp();
-            const len_r = ctx.freshTmp();
-            const off_r = ctx.freshTmp();
-            const ptr_r = ctx.freshTmp();
-            const len_slot = ctx.freshTmp();
-            try w.print("    %t{d} =l alloc8 16\n", .{slot});
-            try w.print("    %t{d} =l sub {s}, {s}\n", .{ len_r, end_r, start_r });
-            try w.print("    %t{d} =l mul {s}, 8\n", .{ off_r, start_r });
-            try w.print("    %t{d} =l add {s}, %t{d}\n", .{ ptr_r, base_r, off_r });
-            try w.print("    storel %t{d}, %t{d}\n", .{ ptr_r, slot });
-            try w.print("    %t{d} =l add %t{d}, 8\n", .{ len_slot, slot });
-            try w.print("    storel %t{d}, %t{d}\n", .{ len_r, len_slot });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{slot});
-        },
-        .aggregate_array => |ar| {
-            const sz: u64 = @max(@as(u64, ar.elems.len) * 8, 8);
-            const slot = ctx.freshTmp();
-            try w.print("    %t{d} =l alloc8 {d}\n", .{ slot, sz });
-            for (ar.elems, 0..) |el, idx| {
-                const er = try emitQbeOperand(ctx, w, f, el);
-                const addr = ctx.freshTmp();
-                try w.print("    %t{d} =l add %t{d}, {d}\n", .{ addr, slot, @as(u64, idx) * 8 });
-                try w.print("    storel {s}, %t{d}\n", .{ er, addr });
+                    try w.print("    %t{d} =l call $jig_mod_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l" };
+                } else {
+                    try w.print("    %t{d} =l urem {s}, {s}\n", .{ r, lv.repr, rv_op.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = true };
+                },
+                .shl => {
+                    try w.print("    %t{d} =l call $jig_shl_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
+                },
+                .shr => {
+                    const helper = if (is_unsigned) "jig_shr_u64" else "jig_shr_i64";
+                    try w.print("    %t{d} =l call ${s}(l {s}, l {s})\n", .{ r, helper, lv.repr, rv_op.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
+                },
+                .add_wrap, .sub_wrap, .mul_wrap, .bit_and, .bit_or, .bit_xor, .and_op, .or_op => {
+                    const op_str: []const u8 = switch (b.op) {
+                        .add_wrap => "add",
+                        .sub_wrap => "sub",
+                        .mul_wrap => "mul",
+                        .bit_and, .and_op => "and",
+                        .bit_or, .or_op => "or",
+                        .bit_xor => "xor",
+                        else => unreachable,
+                    };
+                    try w.print("    %t{d} =l {s} {s}, {s}\n", .{ r, op_str, lv.repr, rv_op.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
+                },
+                .eq, .ne, .lt, .le, .gt, .ge => {
+                    const op_str: []const u8 = switch (b.op) {
+                        .eq => "ceql",
+                        .ne => "cnel",
+                        .lt => if (is_unsigned) "cultl" else "csltl",
+                        .le => if (is_unsigned) "culel" else "cslel",
+                        .gt => if (is_unsigned) "cugtl" else "csgtl",
+                        .ge => if (is_unsigned) "cugel" else "csgel",
+                        else => unreachable,
+                    };
+                    try w.print("    %t{d} =w {s} {s}, {s}\n", .{ r, op_str, lv.repr, rv_op.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "w", .is_unsigned = true };
+                },
             }
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{slot});
         },
-        .opt_some => |os| {
-            const vr = try emitQbeOperand(ctx, w, f, os.val);
-            const slot = ctx.freshTmp();
-            const val_addr = ctx.freshTmp();
-            try w.print("    %t{d} =l alloc8 16\n", .{slot});
-            try w.print("    storel 1, %t{d}\n", .{slot});
-            try w.print("    %t{d} =l add %t{d}, 8\n", .{ val_addr, slot });
-            try w.print("    storel {s}, %t{d}\n", .{ vr, val_addr });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{slot});
+        .cast => |c| {
+            const v = try emitQbeOperand(ctx, w, f, c.operand);
+            return try coerceVal(ctx, w, v, qbeAbiClass(c.target_ty, ctx.pool));
+        },
+        .slice_len => |p| {
+            const p_ty = placeResolvedType(f, p);
+            const r = ctx.freshTmp();
+            switch (ctx.pool.get(p_ty)) {
+                .array => |ar| {
+                    try w.print("    %t{d} =l copy {d}\n", .{ r, ar.len });
+                },
+                else => {
+                    const addr = try emitPlaceAddr(ctx, w, f, p);
+                    const len_addr = ctx.freshTmp();
+                    try w.print("    %t{d} =l add {s}, 8\n", .{ len_addr, addr });
+                    try w.print("    %t{d} =l loadl %t{d}\n", .{ r, len_addr });
+                },
+            }
+            return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = true };
         },
         .opt_is_some => |oi| {
             const r = try emitQbeOperand(ctx, w, f, oi);
+            const tag = ctx.freshTmp();
             const out = ctx.freshTmp();
-            try w.print("    %t{d} =l loadl {s}\n", .{ out, r });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
+            try w.print("    %t{d} =l loadl {s}\n", .{ tag, r.repr });
+            try w.print("    %t{d} =w cnel %t{d}, 0\n", .{ out, tag });
+            return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out}), .cls = "w", .is_unsigned = true };
         },
         .opt_unwrap => |ou| {
             const r = try emitQbeOperand(ctx, w, f, ou.opt);
             const val_addr = ctx.freshTmp();
+            try w.print("    %t{d} =l add {s}, 8\n", .{ val_addr, r.repr });
+            if (isAggType(ou.inner_ty, ctx.pool)) {
+                return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{val_addr}), .cls = "l" };
+            }
             const out = ctx.freshTmp();
-            try w.print("    %t{d} =l add {s}, 8\n", .{ val_addr, r });
-            try w.print("    %t{d} =l loadl %t{d}\n", .{ out, val_addr });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
-        },
-        .err_ok => |eo| {
-            const vr = try emitQbeOperand(ctx, w, f, eo.val);
-            const slot = ctx.freshTmp();
-            const val_addr = ctx.freshTmp();
-            try w.print("    %t{d} =l alloc8 16\n", .{slot});
-            try w.print("    storel 0, %t{d}\n", .{slot});
-            try w.print("    %t{d} =l add %t{d}, 8\n", .{ val_addr, slot });
-            try w.print("    storel {s}, %t{d}\n", .{ vr, val_addr });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{slot});
+            const ld = qbeLoadOp(ou.inner_ty, ctx.pool);
+            const cls = qbeAbiClass(ou.inner_ty, ctx.pool);
+            try w.print("    %t{d} ={s} {s} %t{d}\n", .{ out, cls, ld, val_addr });
+            return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out}), .cls = cls, .is_unsigned = isUnsignedType(ou.inner_ty, ctx.pool) };
         },
         .err_is_ok => |ei| {
             const r = try emitQbeOperand(ctx, w, f, ei);
             const tag = ctx.freshTmp();
             const out = ctx.freshTmp();
-            try w.print("    %t{d} =l loadl {s}\n", .{ tag, r });
+            try w.print("    %t{d} =l loadl {s}\n", .{ tag, r.repr });
             try w.print("    %t{d} =w ceql %t{d}, 0\n", .{ out, tag });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
+            return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out}), .cls = "w", .is_unsigned = true };
         },
         .err_unwrap_val => |eu| {
             const r = try emitQbeOperand(ctx, w, f, eu.union_val);
             const val_addr = ctx.freshTmp();
+            try w.print("    %t{d} =l add {s}, 8\n", .{ val_addr, r.repr });
+            if (isAggType(eu.ok_ty, ctx.pool)) {
+                return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{val_addr}), .cls = "l" };
+            }
             const out = ctx.freshTmp();
-            try w.print("    %t{d} =l add {s}, 8\n", .{ val_addr, r });
-            try w.print("    %t{d} =l loadl %t{d}\n", .{ out, val_addr });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
+            const ld = qbeLoadOp(eu.ok_ty, ctx.pool);
+            const cls = qbeAbiClass(eu.ok_ty, ctx.pool);
+            try w.print("    %t{d} ={s} {s} %t{d}\n", .{ out, cls, ld, val_addr });
+            return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out}), .cls = cls, .is_unsigned = isUnsignedType(eu.ok_ty, ctx.pool) };
         },
         .err_unwrap_tag => |et| {
             const r = try emitQbeOperand(ctx, w, f, et);
             const out = ctx.freshTmp();
-            try w.print("    %t{d} =l loadl {s}\n", .{ out, r });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
-        },
-        .err_wrap_tag => |ew| {
-            const tr = try emitQbeOperand(ctx, w, f, ew.tag_op);
-            const slot = ctx.freshTmp();
-            try w.print("    %t{d} =l alloc8 16\n", .{slot});
-            try w.print("    storel {s}, %t{d}\n", .{ tr, slot });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{slot});
+            try w.print("    %t{d} =l loadl {s}\n", .{ out, r.repr });
+            return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out}), .cls = "l", .is_unsigned = true };
         },
         .enum_tag => |et| {
             const r = try emitQbeOperand(ctx, w, f, et);
             const out = ctx.freshTmp();
-            try w.print("    %t{d} =l loadl {s}\n", .{ out, r });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
+            try w.print("    %t{d} =l loadl {s}\n", .{ out, r.repr });
+            return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out}), .cls = "l", .is_unsigned = true };
         },
         .enum_payload => |ep| {
             const r = try emitQbeOperand(ctx, w, f, ep.val);
             const p_addr = ctx.freshTmp();
+            try w.print("    %t{d} =l add {s}, 8\n", .{ p_addr, r.repr });
+            if (isAggType(ep.payload_ty, ctx.pool)) {
+                return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{p_addr}), .cls = "l" };
+            }
             const out = ctx.freshTmp();
-            try w.print("    %t{d} =l add {s}, 8\n", .{ p_addr, r });
-            try w.print("    %t{d} =l loadl %t{d}\n", .{ out, p_addr });
-            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
+            const ld = qbeLoadOp(ep.payload_ty, ctx.pool);
+            const cls = qbeAbiClass(ep.payload_ty, ctx.pool);
+            try w.print("    %t{d} ={s} {s} %t{d}\n", .{ out, cls, ld, p_addr });
+            return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out}), .cls = cls, .is_unsigned = isUnsignedType(ep.payload_ty, ctx.pool) };
         },
-        .aggregate_struct, .aggregate_enum => unreachable,
+        .aggregate_struct, .aggregate_enum, .subslice, .aggregate_array, .opt_some, .err_ok, .err_wrap_tag => unreachable,
     }
 }
 

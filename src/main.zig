@@ -175,23 +175,19 @@ pub fn main() !void {
     if (std.mem.eql(u8, command, "build") or std.mem.eql(u8, command, "run")) {
         if (dump_mono) {
             const typed = sem.asTypedModule();
-            const lowered = try tir_lower.lowerModule(allocator, &typed);
-            const mono_mod = try mono.monomorphize(allocator, &lowered.tir_mod, typed.pool, &diags);
+            const mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
             try mono.dumpMono(&mono_mod, typed.pool, std.io.getStdOut().writer());
             return;
         }
         if (dump_qbe) {
             const typed = sem.asTypedModule();
-            const lowered = try tir_lower.lowerModule(allocator, &typed);
-            const mono_mod = try mono.monomorphize(allocator, &lowered.tir_mod, typed.pool, &diags);
+            const mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
             const il = try qbe_backend.emitQbeIl(allocator, &mono_mod, typed.pool);
             try std.io.getStdOut().writeAll(il);
             return;
         }
-        // Default `auto` to `c11` (verified 30/30 parity). `qbe` requires explicit `--backend=qbe`
-        // until it passes 30/30 differential testing in an environment with `qbe` installed.
         const effective_backend: []const u8 = if (std.mem.eql(u8, backend_name, "auto"))
-            "c11"
+            (if (qbe_backend.isQbeAvailable(allocator)) "qbe" else "c11")
         else
             backend_name;
         const build_dir = try std.fmt.allocPrint(allocator, "/tmp/jig_cu_{d}", .{std.time.milliTimestamp()});
@@ -201,8 +197,7 @@ pub fn main() !void {
 
         if (std.mem.eql(u8, effective_backend, "llvm")) {
             const typed = sem.asTypedModule();
-            const lowered = try tir_lower.lowerModule(allocator, &typed);
-            const mono_mod = try mono.monomorphize(allocator, &lowered.tir_mod, typed.pool, &diags);
+            const mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
             llvm_backend.compileWithLlvm(allocator, &mono_mod, typed.pool, exe_path) catch {
                 try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "llvm backend is not enabled in this build (rebuild with -Denable-llvm)", &.{}, "");
                 try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
@@ -210,8 +205,7 @@ pub fn main() !void {
             };
         } else if (std.mem.eql(u8, effective_backend, "qbe")) {
             const typed = sem.asTypedModule();
-            const lowered = try tir_lower.lowerModule(allocator, &typed);
-            const mono_mod = try mono.monomorphize(allocator, &lowered.tir_mod, typed.pool, &diags);
+            const mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
             const il = try qbe_backend.emitQbeIl(allocator, &mono_mod, typed.pool);
             const tmp_ssa = try std.fmt.allocPrint(allocator, "{s}/main.ssa", .{build_dir});
             try std.fs.cwd().writeFile(.{ .sub_path = tmp_ssa, .data = il });
@@ -221,7 +215,9 @@ pub fn main() !void {
                 std.process.exit(1);
             };
         } else if (std.mem.eql(u8, effective_backend, "c11")) {
-            const c_code = try c11_backend.emitC11Module(allocator, &jm, module.imports);
+            const typed = sem.asTypedModule();
+            const mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
+            const c_code = try c11_backend.emitC11FromMono(allocator, &mono_mod, typed.pool);
             const tmp_c = try std.fmt.allocPrint(allocator, "{s}/main.c", .{build_dir});
             try std.fs.cwd().writeFile(.{ .sub_path = tmp_c, .data = c_code });
             c11_backend.compileCToExe(allocator, tmp_c, exe_path) catch {
@@ -265,6 +261,95 @@ pub fn main() !void {
 
     try printUsage();
     std.process.exit(1);
+}
+
+
+fn collectMonoUnits(
+    allocator: std.mem.Allocator,
+    file_path: []const u8,
+    root_mod: *const @import("ast.zig").Module,
+    root_typed: *const sema.TypedModule,
+    visited: *std.StringHashMap(void),
+    units: *std.ArrayList(mono.ModuleUnit),
+    extern_fns: *std.ArrayList(mono.ExternFnSpec),
+) anyerror!void {
+    const norm = try std.fs.path.resolve(allocator, &[_][]const u8{file_path});
+    if (visited.contains(norm)) return;
+    try visited.put(norm, {});
+
+    const dir = std.fs.path.dirname(norm) orelse ".";
+    var aliases = std.ArrayList(mono.ImportAlias).init(allocator);
+    for (root_mod.imports) |imp| {
+        const child_path = try std.fs.path.resolve(allocator, &[_][]const u8{ dir, imp.path });
+        const child_src = std.fs.cwd().readFileAlloc(allocator, child_path, 8 * 1024 * 1024) catch continue;
+        var cd = diag.DiagList.init(allocator);
+        var cp = try parser.Parser.init(allocator, child_path, child_src, &cd);
+        const cmod = try cp.parseModule();
+        const child_stem = std.fs.path.stem(child_path);
+        try aliases.append(.{ .alias = imp.alias, .target_module_id = child_stem });
+
+        var child_summaries = std.StringHashMap(iface_sum.ModuleInterfaceSummary).init(allocator);
+        const cdir = std.fs.path.dirname(child_path) orelse ".";
+        for (cmod.imports) |ci| {
+            const gcp = try std.fs.path.resolve(allocator, &[_][]const u8{ cdir, ci.path });
+            const gcs = std.fs.cwd().readFileAlloc(allocator, gcp, 8 * 1024 * 1024) catch continue;
+            var gd = diag.DiagList.init(allocator);
+            var gp = try parser.Parser.init(allocator, gcp, gcs, &gd);
+            const gmod = try gp.parseModule();
+            try child_summaries.put(ci.alias, try iface_sum.buildSummary(allocator, &gmod));
+        }
+
+        const cmod_ptr = try allocator.create(@import("ast.zig").Module);
+        cmod_ptr.* = cmod;
+        const csem_ptr = try allocator.create(sema.Sema);
+        csem_ptr.* = sema.Sema.init(allocator, cmod_ptr, &cd, .{
+            .imported_summaries = &child_summaries,
+        });
+        csem_ptr.analyze() catch {};
+        const ctyped = csem_ptr.asTypedModule();
+        try collectMonoUnits(allocator, child_path, cmod_ptr, &ctyped, visited, units, extern_fns);
+    }
+
+    const lowered = try tir_lower.lowerModule(allocator, root_typed);
+    const tir_mod_ptr = try allocator.create(@import("tir.zig").TirModule);
+    tir_mod_ptr.* = lowered.tir_mod;
+    for (root_mod.decls) |d| {
+        if (d == .extern_fn) {
+            try extern_fns.append(.{ .name = d.extern_fn.name, .params = &.{}, .ret_ty = @import("types.zig").i64_ty });
+        }
+    }
+    try units.append(.{
+        .module_id = tir_mod_ptr.module_id,
+        .source_file = file_path,
+        .tir_mod = tir_mod_ptr,
+        .import_aliases = try aliases.toOwnedSlice(),
+    });
+}
+
+fn buildMonoFromGraph(
+    allocator: std.mem.Allocator,
+    file_path: []const u8,
+    root_mod: *const @import("ast.zig").Module,
+    root_typed: *const sema.TypedModule,
+    diags: *diag.DiagList,
+) anyerror!mono.MonoTirModule {
+    const lowered = try tir_lower.lowerModule(allocator, root_typed);
+    if (root_mod.imports.len == 0) {
+        return try mono.monomorphize(allocator, &lowered.tir_mod, root_typed.pool, diags);
+    }
+    var visited = std.StringHashMap(void).init(allocator);
+    defer visited.deinit();
+    var units = std.ArrayList(mono.ModuleUnit).init(allocator);
+    var extern_fns = std.ArrayList(mono.ExternFnSpec).init(allocator);
+    try collectMonoUnits(allocator, file_path, root_mod, root_typed, &visited, &units, &extern_fns);
+    return try mono.monomorphizeModules(
+        allocator,
+        lowered.tir_mod.module_id,
+        units.items,
+        extern_fns.items,
+        root_typed.pool,
+        diags,
+    );
 }
 
 fn emitModuleGraphZig(

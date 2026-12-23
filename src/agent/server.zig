@@ -470,8 +470,10 @@ pub fn runStdioServer(_: std.mem.Allocator) !void {
             }
             var ok = !diags.hasErrors();
             if (ok) {
-                const jm = try jir.lowerFromAst(ralloc, &module);
-                const c_code = try c11_backend.emitC11Module(ralloc, &jm, module.imports);
+                const typed = sem.asTypedModule();
+                const lowered = try tir_lower.lowerModule(ralloc, &typed);
+                const mono_mod = try @import("../mono.zig").monomorphize(ralloc, &lowered.tir_mod, typed.pool, &diags);
+                const c_code = try c11_backend.emitC11FromMono(ralloc, &mono_mod, typed.pool);
                 const tmp_c = try std.fmt.allocPrint(ralloc, "/tmp/jig_agent_{d}.c", .{std.time.milliTimestamp()});
                 try std.fs.cwd().writeFile(.{ .sub_path = tmp_c, .data = c_code });
                 defer std.fs.cwd().deleteFile(tmp_c) catch {};
