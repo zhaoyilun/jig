@@ -82,7 +82,7 @@ fn loadRecursive(
 
     const dir = std.fs.path.dirname(file_path) orelse ".";
     for (module.imports) |imp| {
-        const norm = try std.fs.path.resolve(allocator, &[_][]const u8{ dir, imp.path });
+        const norm = try resolveImportPath(allocator, dir, imp.path);
         try loadRecursive(allocator, norm, graph, states, stack, diags);
     }
 
@@ -96,4 +96,29 @@ fn normalizeRelPath(allocator: std.mem.Allocator, raw: []const u8) ![]const u8 {
     var s = raw;
     while (std.mem.startsWith(u8, s, "./")) s = s[2..];
     return try allocator.dupe(u8, s);
+}
+
+fn resolveImportPath(allocator: std.mem.Allocator, base_dir: []const u8, raw_path: []const u8) ![]const u8 {
+    if (std.mem.startsWith(u8, raw_path, "std/")) {
+        const mod_name = raw_path["std/".len..];
+        const file_name = if (std.mem.endsWith(u8, mod_name, ".jig"))
+            try allocator.dupe(u8, mod_name)
+        else
+            try std.fmt.allocPrint(allocator, "{s}.jig", .{mod_name});
+
+        if (std.process.getEnvVarOwned(allocator, "JIG_STDLIB_DIR")) |env_dir| {
+            const p = try std.fs.path.resolve(allocator, &[_][]const u8{ env_dir, file_name });
+            return p;
+        } else |_| {}
+
+        if (std.fs.selfExeDirPathAlloc(allocator)) |exe_dir| {
+            const candidate = try std.fs.path.resolve(allocator, &[_][]const u8{ exe_dir, "..", "..", "stdlib", file_name });
+            if (std.fs.cwd().access(candidate, .{})) |_| return candidate else |_| {}
+            const candidate2 = try std.fs.path.resolve(allocator, &[_][]const u8{ exe_dir, "..", "stdlib", file_name });
+            if (std.fs.cwd().access(candidate2, .{})) |_| return candidate2 else |_| {}
+        } else |_| {}
+
+        return try std.fs.path.resolve(allocator, &[_][]const u8{ "stdlib", file_name });
+    }
+    return try std.fs.path.resolve(allocator, &[_][]const u8{ base_dir, raw_path });
 }

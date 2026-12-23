@@ -1,0 +1,288 @@
+const std = @import("std");
+const Sha256 = std.crypto.hash.sha2.Sha256;
+
+pub const Dependency = struct {
+    name: []const u8,
+    path: []const u8,
+};
+
+pub const PackageManifest = struct {
+    name: []const u8 = "",
+    version: []const u8 = "0.1.0",
+    entry: []const u8 = "src/main.jig",
+    dependencies: []const Dependency = &.{},
+    forbid_unsafe: bool = false,
+    require_spec_lock: bool = false,
+};
+
+pub const ModuleHashEntry = struct {
+    rel_path: []const u8,
+    interface_hash: []const u8,
+};
+
+pub const PackageLockEntry = struct {
+    name: []const u8,
+    version: []const u8,
+    interface_hash: []const u8,
+    spec_lock_merkle: []const u8,
+    modules: []const ModuleHashEntry,
+};
+
+pub const ManifestError = error{
+    ManifestInvalid,
+    PathTraversal,
+    OutOfMemory,
+};
+
+const Section = enum { none, package, dependencies, policy };
+
+fn trimQuotes(s: []const u8) ![]const u8 {
+    const t = std.mem.trim(u8, s, " \t\r");
+    if (t.len < 2 or t[0] != '"' or t[t.len - 1] != '"') return error.ManifestInvalid;
+    return t[1 .. t.len - 1];
+}
+
+fn isSafeRelPath(path: []const u8) bool {
+    if (path.len == 0) return false;
+    if (std.fs.path.isAbsolute(path)) return false;
+    var it = std.mem.splitScalar(u8, path, '/');
+    while (it.next()) |seg| {
+        if (std.mem.eql(u8, seg, "..")) return false;
+    }
+    return true;
+}
+
+/// Parses the minimal zero-dependency `jig.toml` subset specified in Spec 11 §3.1.
+pub fn parseManifest(allocator: std.mem.Allocator, src: []const u8) ManifestError!PackageManifest {
+    var manifest = PackageManifest{};
+    var deps = std.ArrayList(Dependency).init(allocator);
+    defer deps.deinit();
+    errdefer {
+        if (manifest.name.len > 0) allocator.free(manifest.name);
+        if (!std.mem.eql(u8, manifest.version, "0.1.0")) allocator.free(manifest.version);
+        if (!std.mem.eql(u8, manifest.entry, "src/main.jig")) allocator.free(manifest.entry);
+        for (deps.items) |d| {
+            allocator.free(d.name);
+            allocator.free(d.path);
+        }
+    }
+
+    var section: Section = .none;
+    var lines = std.mem.splitScalar(u8, src, '\n');
+    while (lines.next()) |raw_line| {
+        const no_comment = if (std.mem.indexOfScalar(u8, raw_line, '#')) |idx| raw_line[0..idx] else raw_line;
+        const line = std.mem.trim(u8, no_comment, " \t\r");
+        if (line.len == 0) continue;
+
+        if (line[0] == '[' and line[line.len - 1] == ']') {
+            const sec = std.mem.trim(u8, line[1 .. line.len - 1], " \t");
+            if (std.mem.eql(u8, sec, "package")) {
+                section = .package;
+            } else if (std.mem.eql(u8, sec, "dependencies")) {
+                section = .dependencies;
+            } else if (std.mem.eql(u8, sec, "policy")) {
+                section = .policy;
+            } else {
+                return error.ManifestInvalid;
+            }
+            continue;
+        }
+
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse return error.ManifestInvalid;
+        const key = std.mem.trim(u8, line[0..eq], " \t");
+        const val = std.mem.trim(u8, line[eq + 1 ..], " \t");
+        if (key.len == 0 or val.len == 0) return error.ManifestInvalid;
+
+        switch (section) {
+            .none => return error.ManifestInvalid,
+            .package => {
+                if (std.mem.eql(u8, key, "name")) {
+                    manifest.name = try allocator.dupe(u8, try trimQuotes(val));
+                } else if (std.mem.eql(u8, key, "version")) {
+                    manifest.version = try allocator.dupe(u8, try trimQuotes(val));
+                } else if (std.mem.eql(u8, key, "entry")) {
+                    const entry = try trimQuotes(val);
+                    if (!isSafeRelPath(entry)) return error.PathTraversal;
+                    manifest.entry = try allocator.dupe(u8, entry);
+                } else {
+                    return error.ManifestInvalid;
+                }
+            },
+            .dependencies => {
+                // Expect `{ path = "..." }`
+                if (val.len < 2 or val[0] != '{' or val[val.len - 1] != '}') return error.ManifestInvalid;
+                const inner = std.mem.trim(u8, val[1 .. val.len - 1], " \t");
+                const ieq = std.mem.indexOfScalar(u8, inner, '=') orelse return error.ManifestInvalid;
+                const ikey = std.mem.trim(u8, inner[0..ieq], " \t");
+                const ival = std.mem.trim(u8, inner[ieq + 1 ..], " \t");
+                if (!std.mem.eql(u8, ikey, "path")) return error.ManifestInvalid;
+                const dep_path = try trimQuotes(ival);
+                // Reject absolute paths or excessive traversal outside parent workspace
+                if (dep_path.len == 0 or std.fs.path.isAbsolute(dep_path)) return error.PathTraversal;
+                var up_count: usize = 0;
+                var it = std.mem.splitScalar(u8, dep_path, '/');
+                while (it.next()) |seg| {
+                    if (std.mem.eql(u8, seg, "..")) {
+                        up_count += 1;
+                        if (up_count > 1) return error.PathTraversal;
+                    }
+                }
+                try deps.append(.{
+                    .name = try allocator.dupe(u8, key),
+                    .path = try allocator.dupe(u8, dep_path),
+                });
+            },
+            .policy => {
+                if (std.mem.eql(u8, key, "forbid_unsafe")) {
+                    if (std.mem.eql(u8, val, "true")) {
+                        manifest.forbid_unsafe = true;
+                    } else if (std.mem.eql(u8, val, "false")) {
+                        manifest.forbid_unsafe = false;
+                    } else {
+                        return error.ManifestInvalid;
+                    }
+                } else if (std.mem.eql(u8, key, "require_spec_lock")) {
+                    if (std.mem.eql(u8, val, "true")) {
+                        manifest.require_spec_lock = true;
+                    } else if (std.mem.eql(u8, val, "false")) {
+                        manifest.require_spec_lock = false;
+                    } else {
+                        return error.ManifestInvalid;
+                    }
+                } else {
+                    return error.ManifestInvalid;
+                }
+            },
+        }
+    }
+
+    if (manifest.name.len == 0) return error.ManifestInvalid;
+    manifest.dependencies = try deps.toOwnedSlice();
+    return manifest;
+}
+
+fn entryLessThan(_: void, a: ModuleHashEntry, b: ModuleHashEntry) bool {
+    return std.mem.lessThan(u8, a.rel_path, b.rel_path);
+}
+
+/// Computes SHA-256 Merkle root over sorted `rel_path:interface_hash\n` entries (Spec 11 §3.3).
+pub fn computeSpecLockMerkle(allocator: std.mem.Allocator, entries: []const ModuleHashEntry) ![64]u8 {
+    const sorted = try allocator.dupe(ModuleHashEntry, entries);
+    defer allocator.free(sorted);
+    std.mem.sort(ModuleHashEntry, sorted, {}, entryLessThan);
+
+    var h = Sha256.init(.{});
+    for (sorted) |e| {
+        h.update(e.rel_path);
+        h.update(":");
+        h.update(e.interface_hash);
+        h.update("\n");
+    }
+    var digest: [32]u8 = undefined;
+    h.final(&digest);
+    return std.fmt.bytesToHex(digest, .lower);
+}
+
+/// Formats a deterministic `jig.lock` JSON file.
+pub fn formatLockfileJson(
+    allocator: std.mem.Allocator,
+    root_package: []const u8,
+    packages: []const PackageLockEntry,
+) ![]u8 {
+    var buf = std.ArrayList(u8).init(allocator);
+    errdefer buf.deinit();
+    const w = buf.writer();
+
+    try w.print(
+        "{{\n  \"schema_version\": \"1.0\",\n  \"root_package\": \"{s}\",\n  \"packages\": [\n",
+        .{root_package},
+    );
+    for (packages, 0..) |pkg, pi| {
+        if (pi > 0) try w.writeAll(",\n");
+        try w.print(
+            "    {{\n      \"name\": \"{s}\",\n      \"version\": \"{s}\",\n      \"interface_hash\": \"{s}\",\n      \"spec_lock_merkle\": \"{s}\",\n      \"modules\": {{\n",
+            .{ pkg.name, pkg.version, pkg.interface_hash, pkg.spec_lock_merkle },
+        );
+        const sorted = try allocator.dupe(ModuleHashEntry, pkg.modules);
+        defer allocator.free(sorted);
+        std.mem.sort(ModuleHashEntry, sorted, {}, entryLessThan);
+        for (sorted, 0..) |m, mi| {
+            if (mi > 0) try w.writeAll(",\n");
+            try w.print("        \"{s}\": \"{s}\"", .{ m.rel_path, m.interface_hash });
+        }
+        try w.writeAll("\n      }\n    }");
+    }
+    try w.writeAll("\n  ]\n}\n");
+    return buf.toOwnedSlice();
+}
+
+test "pkg: parses valid jig.toml" {
+    const alloc = std.testing.allocator;
+    const toml =
+        \\[package]
+        \\name = "resp_kv"
+        \\version = "0.1.0"
+        \\entry = "src/main.jig"
+        \\
+        \\[dependencies]
+        \\codec = { path = "../codec" }
+        \\
+        \\[policy]
+        \\forbid_unsafe = true
+        \\require_spec_lock = true
+    ;
+    const m = try parseManifest(alloc, toml);
+    defer {
+        alloc.free(m.name);
+        alloc.free(m.version);
+        alloc.free(m.entry);
+        for (m.dependencies) |d| {
+            alloc.free(d.name);
+            alloc.free(d.path);
+        }
+        alloc.free(m.dependencies);
+    }
+    try std.testing.expectEqualStrings("resp_kv", m.name);
+    try std.testing.expectEqualStrings("0.1.0", m.version);
+    try std.testing.expectEqualStrings("src/main.jig", m.entry);
+    try std.testing.expectEqual(@as(usize, 1), m.dependencies.len);
+    try std.testing.expectEqualStrings("codec", m.dependencies[0].name);
+    try std.testing.expectEqualStrings("../codec", m.dependencies[0].path);
+    try std.testing.expect(m.forbid_unsafe);
+    try std.testing.expect(m.require_spec_lock);
+}
+
+test "pkg: rejects unknown key and path traversal" {
+    const alloc = std.testing.allocator;
+    try std.testing.expectError(error.ManifestInvalid, parseManifest(alloc,
+        \\[package]
+        \\name = "bad"
+        \\bogus = "1"
+    ));
+    try std.testing.expectError(error.PathTraversal, parseManifest(alloc,
+        \\[package]
+        \\name = "evil"
+        \\entry = "../../etc/passwd"
+    ));
+}
+
+test "pkg: spec_lock_merkle is order-independent and detects tampering" {
+    const alloc = std.testing.allocator;
+    const a = [_]ModuleHashEntry{
+        .{ .rel_path = "store.jig", .interface_hash = "aaa" },
+        .{ .rel_path = "protocol.jig", .interface_hash = "bbb" },
+    };
+    const b = [_]ModuleHashEntry{
+        .{ .rel_path = "protocol.jig", .interface_hash = "bbb" },
+        .{ .rel_path = "store.jig", .interface_hash = "aaa" },
+    };
+    const c = [_]ModuleHashEntry{
+        .{ .rel_path = "protocol.jig", .interface_hash = "bbb" },
+        .{ .rel_path = "store.jig", .interface_hash = "tampered" },
+    };
+    const ha = try computeSpecLockMerkle(alloc, &a);
+    const hb = try computeSpecLockMerkle(alloc, &b);
+    const hc = try computeSpecLockMerkle(alloc, &c);
+    try std.testing.expectEqualSlices(u8, &ha, &hb);
+    try std.testing.expect(!std.mem.eql(u8, &ha, &hc));
+}

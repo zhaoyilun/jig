@@ -353,5 +353,6 @@ test "v1 core skeletons" {
     _ = @import("backend/c11.zig");
     _ = @import("backend/qbe.zig");
     _ = @import("backend/llvm.zig");
+    _ = @import("pkg.zig");
 }
 
