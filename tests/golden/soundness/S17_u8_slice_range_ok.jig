@@ -1,0 +1,9 @@
+//@ expect-verify: pass
+spec fn read_u8_byte(in s: []const u8) -> i64 caps(pure)
+    requires s.len > 0;
+    ensures result >= 0 && result <= 255;
+;
+
+impl fn read_u8_byte(in s: []const u8) -> i64 caps(pure) {
+    return @as(i64, s[0]);
+}

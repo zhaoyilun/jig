@@ -290,7 +290,8 @@ fn publishDiagnosticsForFile(
                 } else |_| {}
             }
             if (run_smt and !diags.hasErrors()) {
-                _ = smt.verifyModule(ralloc, &module, &imported, &diags, sess.default_timeout_ms) catch {};
+                const typed_v = sem.asTypedModule();
+                _ = smt.verifyModule(ralloc, &typed_v, &imported, &diags, sess.default_timeout_ms) catch {};
             }
         }
     } else |_| {

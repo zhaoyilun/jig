@@ -8,12 +8,30 @@ pub const StructFieldSort = struct {
     ty: VcType,
 };
 
+pub const EnumVariantSort = struct {
+    name: []const u8,
+    discr: i128,
+    payload_ty: ?*const VcType = null,
+};
+
 pub const SmtSort = union(enum) {
     bool_sort,
     int_sort,
     bitvec_sort: struct { bits: u16, is_signed: bool },
-    slice_sort: struct { elem_is_bv: bool = false, elem_bits: u16 = 64 },
+    slice_sort: struct {
+        elem_is_bv: bool = false,
+        elem_bits: u16 = 64,
+        elem_is_signed: bool = true,
+        elem_min: ?i128 = std.math.minInt(i64),
+        elem_max: ?i128 = std.math.maxInt(i64),
+        fixed_len: ?u64 = null,
+    },
     struct_sort: struct { name: []const u8, fields: []const StructFieldSort },
+    optional_sort: struct { inner: *const VcType },
+    err_union_sort: struct { ok_ty: *const VcType, err_tags: []const []const u8 = &.{} },
+    enum_sort: struct { name: []const u8, variants: []const EnumVariantSort },
+    arena_sort: struct { elem_ty: *const VcType },
+    handle_sort: struct { elem_name: []const u8 },
 };
 
 /// Verification type pairing an SMT sort with optional mathematical integer bounds.
@@ -30,7 +48,7 @@ pub const VcType = struct {
         return .{ .sort = .int_sort };
     }
 
-    pub fn intBounded(min: i128, max: i128) VcType {
+    pub fn intBounded(min: ?i128, max: ?i128) VcType {
         return .{ .sort = .int_sort, .min_bound = min, .max_bound = max };
     }
 
@@ -40,6 +58,14 @@ pub const VcType = struct {
 
     pub fn u8Type() VcType {
         return intBounded(0, std.math.maxInt(u8));
+    }
+
+    pub fn i16Type() VcType {
+        return intBounded(std.math.minInt(i16), std.math.maxInt(i16));
+    }
+
+    pub fn u16Type() VcType {
+        return intBounded(0, std.math.maxInt(u16));
     }
 
     pub fn i32Type() VcType {
@@ -66,8 +92,63 @@ pub const VcType = struct {
         return .{ .sort = .{ .slice_sort = .{} } };
     }
 
+    pub fn sliceOf(elem: VcType) VcType {
+        return switch (elem.sort) {
+            .bitvec_sort => |bv| .{ .sort = .{ .slice_sort = .{
+                .elem_is_bv = true,
+                .elem_bits = bv.bits,
+                .elem_is_signed = bv.is_signed,
+                .elem_min = null,
+                .elem_max = null,
+                .fixed_len = null,
+            } } },
+            .int_sort => .{ .sort = .{ .slice_sort = .{
+                .elem_is_bv = false,
+                .elem_bits = 64,
+                .elem_is_signed = (elem.min_bound == null or elem.min_bound.? < 0),
+                .elem_min = elem.min_bound,
+                .elem_max = elem.max_bound,
+                .fixed_len = null,
+            } } },
+            else => .{ .sort = .{ .slice_sort = .{
+                .elem_is_bv = false,
+                .elem_bits = 64,
+                .elem_is_signed = true,
+                .elem_min = null,
+                .elem_max = null,
+                .fixed_len = null,
+            } } },
+        };
+    }
+
+    pub fn arrayOf(len: u64, elem: VcType) VcType {
+        var ty = sliceOf(elem);
+        ty.sort.slice_sort.fixed_len = len;
+        return ty;
+    }
+
     pub fn structType(name: []const u8, fields: []const StructFieldSort) VcType {
         return .{ .sort = .{ .struct_sort = .{ .name = name, .fields = fields } } };
+    }
+
+    pub fn optionalOf(inner: *const VcType) VcType {
+        return .{ .sort = .{ .optional_sort = .{ .inner = inner } } };
+    }
+
+    pub fn errUnionOf(ok_ty: *const VcType, err_tags: []const []const u8) VcType {
+        return .{ .sort = .{ .err_union_sort = .{ .ok_ty = ok_ty, .err_tags = err_tags } } };
+    }
+
+    pub fn enumType(name: []const u8, variants: []const EnumVariantSort) VcType {
+        return .{ .sort = .{ .enum_sort = .{ .name = name, .variants = variants } } };
+    }
+
+    pub fn arenaOf(elem_ty: *const VcType) VcType {
+        return .{ .sort = .{ .arena_sort = .{ .elem_ty = elem_ty } } };
+    }
+
+    pub fn handleOf(elem_name: []const u8) VcType {
+        return .{ .sort = .{ .handle_sort = .{ .elem_name = elem_name } } };
     }
 };
 
@@ -76,9 +157,52 @@ pub const StructFieldInit = struct {
     value: *const VcExpr,
 };
 
+pub const VcMatchPattern = union(enum) {
+    wildcard,
+    bool_lit: bool,
+    int_lit: i128,
+    variant: struct {
+        discr: i128,
+        payload_idx: ?usize = null,
+        binding_name: ?[]const u8 = null,
+        binding_ty: ?VcType = null,
+    },
+};
+
+pub const VcMatchArm = struct {
+    pattern: VcMatchPattern,
+    body_stmts: []const VcStmt = &.{},
+    body_expr: ?*const VcExpr = null,
+    span: diag.Span = .{},
+};
+
 pub const VcExpr = union(enum) {
     int_lit: struct { value: i128, ty: VcType },
     bool_lit: bool,
+    null_lit: VcType,
+    opt_some: struct { value: *const VcExpr, opt_ty: VcType },
+    opt_is_some: *const VcExpr,
+    opt_unwrap: struct { operand: *const VcExpr, span: diag.Span },
+    err_ok: struct { value: *const VcExpr, err_union_ty: VcType },
+    err_lit: struct { tag_idx: u32, err_union_ty: VcType },
+    err_is_ok: *const VcExpr,
+    err_tag: *const VcExpr,
+    try_expr: struct { operand: *const VcExpr, ret_err_union_ty: VcType, span: diag.Span },
+    catch_expr: struct {
+        operand: *const VcExpr,
+        err_bind: ?[]const u8 = null,
+        fallback_stmts: []const VcStmt = &.{},
+        fallback_expr: ?*const VcExpr = null,
+        result_ty: VcType,
+        span: diag.Span,
+    },
+    enum_lit: struct { enum_ty: VcType, variant_idx: usize, payload: ?*const VcExpr = null },
+    match_expr: struct {
+        subject: *const VcExpr,
+        arms: []const VcMatchArm,
+        result_ty: VcType,
+        span: diag.Span,
+    },
     var_ref: struct { name: []const u8, ty: VcType },
     old_ref: *const VcExpr,
     result_ref: VcType,
@@ -88,6 +212,16 @@ pub const VcExpr = union(enum) {
         idx: *const VcExpr,
         elem_ty: VcType,
         span: diag.Span,
+    },
+    subslice: struct {
+        slice: *const VcExpr,
+        start: *const VcExpr,
+        end: *const VcExpr,
+        span: diag.Span,
+    },
+    array_lit: struct {
+        elems: []const *const VcExpr,
+        elem_ty: VcType,
     },
     struct_lit: struct {
         ty: VcType,
@@ -122,6 +256,34 @@ pub const VcExpr = union(enum) {
         ret_ty: VcType,
         span: diag.Span,
     },
+    arena_init: VcType,
+    arena_alloc: struct {
+        arena_var: []const u8,
+        value: *const VcExpr,
+        wrap_err_union: bool = true,
+        span: diag.Span,
+    },
+    arena_get: struct {
+        arena: *const VcExpr,
+        handle: *const VcExpr,
+    },
+    arena_set: struct {
+        arena_var: []const u8,
+        handle: *const VcExpr,
+        value: *const VcExpr,
+        require_alive: bool = false,
+        span: diag.Span,
+    },
+    arena_remove: struct {
+        arena_var: []const u8,
+        handle: *const VcExpr,
+        span: diag.Span,
+    },
+    arena_is_alive: struct {
+        arena: *const VcExpr,
+        handle: *const VcExpr,
+    },
+    arena_len: *const VcExpr,
 };
 
 pub const VcClause = struct {
@@ -163,10 +325,26 @@ pub const VcStmt = union(enum) {
         value: *const VcExpr,
         span: diag.Span,
     },
+    index_assign: struct {
+        object: []const u8,
+        idx: *const VcExpr,
+        value: *const VcExpr,
+        span: diag.Span,
+    },
+    arena_assert_alive: struct {
+        arena: *const VcExpr,
+        handle: *const VcExpr,
+        span: diag.Span,
+    },
     if_stmt: struct {
         cond: *const VcExpr,
         then_body: []const VcStmt,
         else_body: []const VcStmt = &.{},
+        span: diag.Span,
+    },
+    match_stmt: struct {
+        subject: *const VcExpr,
+        arms: []const VcMatchArm,
         span: diag.Span,
     },
     while_stmt: struct {
@@ -195,12 +373,50 @@ pub const SymField = struct {
     val: SymVal,
 };
 
+pub const SymArenaField = struct {
+    name: []const u8,
+    vals: SymArenaVals,
+};
+
+/// Recursive Structure-of-Arrays representation for `Arena(T)` element values,
+/// keeping every query strictly quantifier-free in `QF_AUFLIA` / `QF_ABV`.
+pub const SymArenaVals = union(enum) {
+    scalar_arr: struct {
+        arr_smt: []const u8,
+        min_bound: ?i128 = null,
+        max_bound: ?i128 = null,
+        is_bv: bool = false,
+        bv_bits: u16 = 64,
+    },
+    struct_arr: struct {
+        ty: VcType,
+        fields: []const SymArenaField,
+    },
+    opt_arr: struct {
+        is_some_arr: []const u8,
+        inner: *SymArenaVals,
+    },
+    handle_arr: struct {
+        idx_arr: []const u8,
+        gen_arr: []const u8,
+    },
+    enum_arr: struct {
+        ty: VcType,
+        tag_arr: []const u8,
+        payloads: []const ?*SymArenaVals,
+    },
+};
+
 /// Symbolic representation of a program value during VC generation.
 pub const SymVal = union(enum) {
     scalar: []const u8,
     slice: struct {
         arr_smt: []const u8,
+        offset_smt: []const u8 = "0",
         len_smt: []const u8,
+        elem_min: ?i128 = std.math.minInt(i64),
+        elem_max: ?i128 = std.math.maxInt(i64),
+        elem_is_bv: bool = false,
     },
     struct_val: struct {
         ty: VcType,
@@ -214,6 +430,23 @@ pub const SymVal = union(enum) {
         err_tag_smt: []const u8,
         payload: *SymVal,
     },
+    enum_val: struct {
+        ty: VcType,
+        tag_smt: []const u8,
+        payloads: []const ?*SymVal,
+    },
+    arena_val: struct {
+        elem_ty: VcType,
+        alive_smt: []const u8,
+        gen_smt: []const u8,
+        vals: SymArenaVals,
+        next_smt: []const u8,
+        len_smt: []const u8,
+    },
+    handle_val: struct {
+        idx_smt: []const u8,
+        gen_smt: []const u8,
+    },
 };
 
 pub const ObligationKind = enum {
@@ -221,6 +454,8 @@ pub const ObligationKind = enum {
     arith_overflow,
     shift_oob,
     bounds_check,
+    null_deref,
+    stale_handle,
     call_precondition,
     loop_invariant_base,
     loop_invariant_inductive,
@@ -233,6 +468,8 @@ pub const ObligationKind = enum {
             .arith_overflow => "E_SMT_OVERFLOW",
             .shift_oob => "E_SMT_SHIFT_OOB",
             .bounds_check => "E_SMT_BOUNDS_FAILED",
+            .null_deref => "E_SMT_NULL_DEREF",
+            .stale_handle => "E_SMT_STALE_HANDLE",
             .call_precondition => "E_SMT_PRECONDITION_UNPROVEN",
             .loop_invariant_base, .loop_invariant_inductive => "E_SMT_INVARIANT_FAILED",
             .assert_check => "E_SMT_ASSERT_FAILED",
@@ -303,11 +540,25 @@ fn fmtBvLit(allocator: std.mem.Allocator, v: i128, bits: u16) ![]const u8 {
     return try std.fmt.allocPrint(allocator, "(bvneg (_ bv{d} {d}))", .{ mag, bits });
 }
 
+fn iteSmt(allocator: std.mem.Allocator, cond_smt: []const u8, t_smt: []const u8, e_smt: []const u8) ![]const u8 {
+    if (std.mem.eql(u8, t_smt, e_smt)) return t_smt;
+    if (std.mem.eql(u8, cond_smt, "true")) return t_smt;
+    if (std.mem.eql(u8, cond_smt, "false")) return e_smt;
+    return try std.fmt.allocPrint(allocator, "(ite {s} {s} {s})", .{ cond_smt, t_smt, e_smt });
+}
+
 fn andPc(allocator: std.mem.Allocator, a: []const u8, b: []const u8) ![]const u8 {
     if (std.mem.eql(u8, a, "true")) return b;
     if (std.mem.eql(u8, b, "true")) return a;
     if (std.mem.eql(u8, a, "false") or std.mem.eql(u8, b, "false")) return "false";
     return try std.fmt.allocPrint(allocator, "(and {s} {s})", .{ a, b });
+}
+
+fn orPc(allocator: std.mem.Allocator, a: []const u8, b: []const u8) ![]const u8 {
+    if (std.mem.eql(u8, a, "true") or std.mem.eql(u8, b, "true")) return "true";
+    if (std.mem.eql(u8, a, "false")) return b;
+    if (std.mem.eql(u8, b, "false")) return a;
+    return try std.fmt.allocPrint(allocator, "(or {s} {s})", .{ a, b });
 }
 
 fn notPc(allocator: std.mem.Allocator, a: []const u8) ![]const u8 {
@@ -325,6 +576,91 @@ fn cloneEnv(allocator: std.mem.Allocator, src: *const EnvMap) !EnvMap {
     return dst;
 }
 
+fn mergeArenaValsIte(
+    allocator: std.mem.Allocator,
+    cond_smt: []const u8,
+    then_v: SymArenaVals,
+    else_v: SymArenaVals,
+) anyerror!SymArenaVals {
+    return switch (then_v) {
+        .scalar_arr => |ta| switch (else_v) {
+            .scalar_arr => |ea| .{ .scalar_arr = .{
+                .arr_smt = try iteSmt(allocator, cond_smt, ta.arr_smt, ea.arr_smt),
+                .min_bound = ta.min_bound,
+                .max_bound = ta.max_bound,
+                .is_bv = ta.is_bv,
+                .bv_bits = ta.bv_bits,
+            } },
+            else => then_v,
+        },
+        .struct_arr => |ts| switch (else_v) {
+            .struct_arr => |es| blk: {
+                var merged = try allocator.alloc(SymArenaField, ts.fields.len);
+                for (ts.fields, 0..) |tf, idx| {
+                    var found = tf.vals;
+                    for (es.fields) |ef| {
+                        if (std.mem.eql(u8, ef.name, tf.name)) {
+                            found = ef.vals;
+                            break;
+                        }
+                    }
+                    merged[idx] = .{
+                        .name = tf.name,
+                        .vals = try mergeArenaValsIte(allocator, cond_smt, tf.vals, found),
+                    };
+                }
+                break :blk .{ .struct_arr = .{ .ty = ts.ty, .fields = merged } };
+            },
+            else => then_v,
+        },
+        .opt_arr => |to| switch (else_v) {
+            .opt_arr => |eo| blk: {
+                const mi = try allocator.create(SymArenaVals);
+                mi.* = try mergeArenaValsIte(allocator, cond_smt, to.inner.*, eo.inner.*);
+                break :blk .{ .opt_arr = .{
+                    .is_some_arr = try iteSmt(allocator, cond_smt, to.is_some_arr, eo.is_some_arr),
+                    .inner = mi,
+                } };
+            },
+            else => then_v,
+        },
+        .handle_arr => |th| switch (else_v) {
+            .handle_arr => |eh| .{ .handle_arr = .{
+                .idx_arr = try iteSmt(allocator, cond_smt, th.idx_arr, eh.idx_arr),
+                .gen_arr = try iteSmt(allocator, cond_smt, th.gen_arr, eh.gen_arr),
+            } },
+            else => then_v,
+        },
+        .enum_arr => |te| switch (else_v) {
+            .enum_arr => |ee| blk: {
+                const n = te.payloads.len;
+                var mp = try allocator.alloc(?*SymArenaVals, n);
+                for (0..n) |i| {
+                    if (te.payloads[i]) |tp| {
+                        if (i < ee.payloads.len and ee.payloads[i] != null) {
+                            const pv = try allocator.create(SymArenaVals);
+                            pv.* = try mergeArenaValsIte(allocator, cond_smt, tp.*, ee.payloads[i].?.*);
+                            mp[i] = pv;
+                        } else {
+                            mp[i] = tp;
+                        }
+                    } else if (i < ee.payloads.len) {
+                        mp[i] = ee.payloads[i];
+                    } else {
+                        mp[i] = null;
+                    }
+                }
+                break :blk .{ .enum_arr = .{
+                    .ty = te.ty,
+                    .tag_arr = try iteSmt(allocator, cond_smt, te.tag_arr, ee.tag_arr),
+                    .payloads = mp,
+                } };
+            },
+            else => then_v,
+        },
+    };
+}
+
 /// Recursively merges two symbolic values under branch condition `cond_smt`.
 pub fn mergeSymValIte(
     allocator: std.mem.Allocator,
@@ -334,25 +670,18 @@ pub fn mergeSymValIte(
 ) anyerror!SymVal {
     return switch (then_v) {
         .scalar => |ts| switch (else_v) {
-            .scalar => |es| {
-                if (std.mem.eql(u8, ts, es)) return .{ .scalar = ts };
-                return .{ .scalar = try std.fmt.allocPrint(allocator, "(ite {s} {s} {s})", .{ cond_smt, ts, es }) };
-            },
+            .scalar => |es| .{ .scalar = try iteSmt(allocator, cond_smt, ts, es) },
             else => then_v,
         },
         .slice => |ts| switch (else_v) {
-            .slice => |es| .{
-                .slice = .{
-                    .arr_smt = if (std.mem.eql(u8, ts.arr_smt, es.arr_smt))
-                        ts.arr_smt
-                    else
-                        try std.fmt.allocPrint(allocator, "(ite {s} {s} {s})", .{ cond_smt, ts.arr_smt, es.arr_smt }),
-                    .len_smt = if (std.mem.eql(u8, ts.len_smt, es.len_smt))
-                        ts.len_smt
-                    else
-                        try std.fmt.allocPrint(allocator, "(ite {s} {s} {s})", .{ cond_smt, ts.len_smt, es.len_smt }),
-                },
-            },
+            .slice => |es| .{ .slice = .{
+                .arr_smt = try iteSmt(allocator, cond_smt, ts.arr_smt, es.arr_smt),
+                .offset_smt = try iteSmt(allocator, cond_smt, ts.offset_smt, es.offset_smt),
+                .len_smt = try iteSmt(allocator, cond_smt, ts.len_smt, es.len_smt),
+                .elem_min = ts.elem_min,
+                .elem_max = ts.elem_max,
+                .elem_is_bv = ts.elem_is_bv,
+            } },
             else => then_v,
         },
         .struct_val => |ts| switch (else_v) {
@@ -380,10 +709,7 @@ pub fn mergeSymValIte(
                 const mv = try allocator.create(SymVal);
                 mv.* = try mergeSymValIte(allocator, cond_smt, to.val.*, eo.val.*);
                 break :blk .{ .optional = .{
-                    .is_some_smt = if (std.mem.eql(u8, to.is_some_smt, eo.is_some_smt))
-                        to.is_some_smt
-                    else
-                        try std.fmt.allocPrint(allocator, "(ite {s} {s} {s})", .{ cond_smt, to.is_some_smt, eo.is_some_smt }),
+                    .is_some_smt = try iteSmt(allocator, cond_smt, to.is_some_smt, eo.is_some_smt),
                     .val = mv,
                 } };
             },
@@ -394,16 +720,137 @@ pub fn mergeSymValIte(
                 const mp = try allocator.create(SymVal);
                 mp.* = try mergeSymValIte(allocator, cond_smt, te.payload.*, ee.payload.*);
                 break :blk .{ .err_union = .{
-                    .err_tag_smt = if (std.mem.eql(u8, te.err_tag_smt, ee.err_tag_smt))
-                        te.err_tag_smt
-                    else
-                        try std.fmt.allocPrint(allocator, "(ite {s} {s} {s})", .{ cond_smt, te.err_tag_smt, ee.err_tag_smt }),
+                    .err_tag_smt = try iteSmt(allocator, cond_smt, te.err_tag_smt, ee.err_tag_smt),
                     .payload = mp,
                 } };
             },
             else => then_v,
         },
+        .enum_val => |te| switch (else_v) {
+            .enum_val => |ee| blk: {
+                const n = te.payloads.len;
+                var mp = try allocator.alloc(?*SymVal, n);
+                for (0..n) |i| {
+                    if (te.payloads[i]) |tp| {
+                        if (i < ee.payloads.len and ee.payloads[i] != null) {
+                            const mv = try allocator.create(SymVal);
+                            mv.* = try mergeSymValIte(allocator, cond_smt, tp.*, ee.payloads[i].?.*);
+                            mp[i] = mv;
+                        } else {
+                            mp[i] = tp;
+                        }
+                    } else if (i < ee.payloads.len) {
+                        mp[i] = ee.payloads[i];
+                    } else {
+                        mp[i] = null;
+                    }
+                }
+                break :blk .{ .enum_val = .{
+                    .ty = te.ty,
+                    .tag_smt = try iteSmt(allocator, cond_smt, te.tag_smt, ee.tag_smt),
+                    .payloads = mp,
+                } };
+            },
+            else => then_v,
+        },
+        .arena_val => |ta| switch (else_v) {
+            .arena_val => |ea| .{ .arena_val = .{
+                .elem_ty = ta.elem_ty,
+                .alive_smt = try iteSmt(allocator, cond_smt, ta.alive_smt, ea.alive_smt),
+                .gen_smt = try iteSmt(allocator, cond_smt, ta.gen_smt, ea.gen_smt),
+                .vals = try mergeArenaValsIte(allocator, cond_smt, ta.vals, ea.vals),
+                .next_smt = try iteSmt(allocator, cond_smt, ta.next_smt, ea.next_smt),
+                .len_smt = try iteSmt(allocator, cond_smt, ta.len_smt, ea.len_smt),
+            } },
+            else => then_v,
+        },
+        .handle_val => |th| switch (else_v) {
+            .handle_val => |eh| .{ .handle_val = .{
+                .idx_smt = try iteSmt(allocator, cond_smt, th.idx_smt, eh.idx_smt),
+                .gen_smt = try iteSmt(allocator, cond_smt, th.gen_smt, eh.gen_smt),
+            } },
+            else => then_v,
+        },
     };
+}
+
+fn collectModifiedInExpr(
+    allocator: std.mem.Allocator,
+    expr: *const VcExpr,
+    out_set: *std.StringHashMap(void),
+) anyerror!void {
+    switch (expr.*) {
+        .arena_alloc => |aa| {
+            try out_set.put(aa.arena_var, {});
+            try collectModifiedInExpr(allocator, aa.value, out_set);
+        },
+        .arena_set => |as| {
+            try out_set.put(as.arena_var, {});
+            try collectModifiedInExpr(allocator, as.handle, out_set);
+            try collectModifiedInExpr(allocator, as.value, out_set);
+        },
+        .arena_remove => |ar| {
+            try out_set.put(ar.arena_var, {});
+            try collectModifiedInExpr(allocator, ar.handle, out_set);
+        },
+        .arena_get => |ag| {
+            try collectModifiedInExpr(allocator, ag.arena, out_set);
+            try collectModifiedInExpr(allocator, ag.handle, out_set);
+        },
+        .arena_is_alive => |ai| {
+            try collectModifiedInExpr(allocator, ai.arena, out_set);
+            try collectModifiedInExpr(allocator, ai.handle, out_set);
+        },
+        .arena_len => |a| try collectModifiedInExpr(allocator, a, out_set),
+        .opt_some => |os| try collectModifiedInExpr(allocator, os.value, out_set),
+        .opt_is_some => |oi| try collectModifiedInExpr(allocator, oi, out_set),
+        .opt_unwrap => |ou| try collectModifiedInExpr(allocator, ou.operand, out_set),
+        .err_ok => |eo| try collectModifiedInExpr(allocator, eo.value, out_set),
+        .err_is_ok => |ei| try collectModifiedInExpr(allocator, ei, out_set),
+        .err_tag => |et| try collectModifiedInExpr(allocator, et, out_set),
+        .try_expr => |te| try collectModifiedInExpr(allocator, te.operand, out_set),
+        .catch_expr => |ce| {
+            try collectModifiedInExpr(allocator, ce.operand, out_set);
+            try collectAssignedVars(allocator, ce.fallback_stmts, out_set);
+            if (ce.fallback_expr) |fe| try collectModifiedInExpr(allocator, fe, out_set);
+        },
+        .enum_lit => |el| if (el.payload) |p| try collectModifiedInExpr(allocator, p, out_set),
+        .match_expr => |me| {
+            try collectModifiedInExpr(allocator, me.subject, out_set);
+            for (me.arms) |arm| {
+                try collectAssignedVars(allocator, arm.body_stmts, out_set);
+                if (arm.body_expr) |be| try collectModifiedInExpr(allocator, be, out_set);
+            }
+        },
+        .old_ref => |o| try collectModifiedInExpr(allocator, o, out_set),
+        .slice_len => |s| try collectModifiedInExpr(allocator, s, out_set),
+        .slice_index => |si| {
+            try collectModifiedInExpr(allocator, si.slice, out_set);
+            try collectModifiedInExpr(allocator, si.idx, out_set);
+        },
+        .subslice => |ss| {
+            try collectModifiedInExpr(allocator, ss.slice, out_set);
+            try collectModifiedInExpr(allocator, ss.start, out_set);
+            try collectModifiedInExpr(allocator, ss.end, out_set);
+        },
+        .array_lit => |al| {
+            for (al.elems) |el| try collectModifiedInExpr(allocator, el, out_set);
+        },
+        .struct_lit => |sl| {
+            for (sl.fields) |fi| try collectModifiedInExpr(allocator, fi.value, out_set);
+        },
+        .field_access => |fa| try collectModifiedInExpr(allocator, fa.object, out_set),
+        .unary => |u| try collectModifiedInExpr(allocator, u.operand, out_set),
+        .binary => |b| {
+            try collectModifiedInExpr(allocator, b.left, out_set);
+            try collectModifiedInExpr(allocator, b.right, out_set);
+        },
+        .bv_cast => |bc| try collectModifiedInExpr(allocator, bc.operand, out_set),
+        .call => |c| {
+            for (c.args) |a| try collectModifiedInExpr(allocator, a, out_set);
+        },
+        .int_lit, .bool_lit, .null_lit, .err_lit, .var_ref, .result_ref, .arena_init => {},
+    }
 }
 
 fn collectAssignedVars(
@@ -413,16 +860,43 @@ fn collectAssignedVars(
 ) anyerror!void {
     for (stmts) |st| {
         switch (st) {
-            .assign => |a| try out_set.put(a.name, {}),
-            .field_assign => |fa| try out_set.put(fa.object, {}),
+            .var_decl => |vd| try collectModifiedInExpr(allocator, vd.init, out_set),
+            .assign => |a| {
+                try out_set.put(a.name, {});
+                try collectModifiedInExpr(allocator, a.value, out_set);
+            },
+            .field_assign => |fa| {
+                try out_set.put(fa.object, {});
+                try collectModifiedInExpr(allocator, fa.value, out_set);
+            },
+            .index_assign => |ia| {
+                try out_set.put(ia.object, {});
+                try collectModifiedInExpr(allocator, ia.idx, out_set);
+                try collectModifiedInExpr(allocator, ia.value, out_set);
+            },
+            .arena_assert_alive => |aa| {
+                try collectModifiedInExpr(allocator, aa.arena, out_set);
+                try collectModifiedInExpr(allocator, aa.handle, out_set);
+            },
             .if_stmt => |ifs| {
+                try collectModifiedInExpr(allocator, ifs.cond, out_set);
                 try collectAssignedVars(allocator, ifs.then_body, out_set);
                 try collectAssignedVars(allocator, ifs.else_body, out_set);
             },
+            .match_stmt => |ms| {
+                try collectModifiedInExpr(allocator, ms.subject, out_set);
+                for (ms.arms) |arm| {
+                    try collectAssignedVars(allocator, arm.body_stmts, out_set);
+                    if (arm.body_expr) |be| try collectModifiedInExpr(allocator, be, out_set);
+                }
+            },
             .while_stmt => |ws| {
+                try collectModifiedInExpr(allocator, ws.cond, out_set);
                 try collectAssignedVars(allocator, ws.body, out_set);
             },
-            else => {},
+            .expr_stmt => |es| try collectModifiedInExpr(allocator, es, out_set),
+            .return_stmt => |rs| if (rs.value) |rv| try collectModifiedInExpr(allocator, rv, out_set),
+            .assert_stmt => {},
         }
     }
 }
@@ -438,6 +912,10 @@ pub const VcGenerator = struct {
     obligations: std.ArrayList(ProofObligation),
     returns: std.ArrayList(ReturnPath),
     var_types: TypeMap,
+    emitted_select_bounds: std.StringHashMap(void),
+    emitted_gen_bounds: std.StringHashMap(void),
+    select_bound_keys: std.ArrayList([]const u8),
+    gen_bound_keys: std.ArrayList([]const u8),
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -455,6 +933,223 @@ pub const VcGenerator = struct {
             .obligations = std.ArrayList(ProofObligation).init(allocator),
             .returns = std.ArrayList(ReturnPath).init(allocator),
             .var_types = TypeMap.init(allocator),
+            .emitted_select_bounds = std.StringHashMap(void).init(allocator),
+            .emitted_gen_bounds = std.StringHashMap(void).init(allocator),
+            .select_bound_keys = std.ArrayList([]const u8).init(allocator),
+            .gen_bound_keys = std.ArrayList([]const u8).init(allocator),
+        };
+    }
+
+    fn selectWithBounds(
+        self: *VcGenerator,
+        arr_smt: []const u8,
+        eff_idx_smt: []const u8,
+        elem_is_bv: bool,
+        min_bound: ?i128,
+        max_bound: ?i128,
+    ) ![]const u8 {
+        const sel = try std.fmt.allocPrint(self.allocator, "(select {s} {s})", .{ arr_smt, eff_idx_smt });
+        if (!elem_is_bv and (min_bound != null or max_bound != null)) {
+            const key = try std.fmt.allocPrint(self.allocator, "{s}|{s}", .{ arr_smt, eff_idx_smt });
+            if (!self.emitted_select_bounds.contains(key)) {
+                try self.emitted_select_bounds.put(key, {});
+                try self.select_bound_keys.append(key);
+                if (min_bound) |mn| {
+                    try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} {s})", .{ sel, try fmtIntLit(self.allocator, mn) }));
+                }
+                if (max_bound) |mx| {
+                    try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(<= {s} {s})", .{ sel, try fmtIntLit(self.allocator, mx) }));
+                }
+            }
+        }
+        return sel;
+    }
+
+    fn ensureGenPositive(self: *VcGenerator, gen_smt: []const u8, idx_smt: []const u8) !void {
+        const key = try std.fmt.allocPrint(self.allocator, "{s}|{s}", .{ gen_smt, idx_smt });
+        if (!self.emitted_gen_bounds.contains(key)) {
+            try self.emitted_gen_bounds.put(key, {});
+            try self.gen_bound_keys.append(key);
+            try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= (select {s} {s}) 1)", .{ gen_smt, idx_smt }));
+        }
+    }
+
+    fn declareArenaVals(self: *VcGenerator, base_name: []const u8, elem_ty: VcType) anyerror!SymArenaVals {
+        return switch (elem_ty.sort) {
+            .bool_sort => blk: {
+                const an = try std.fmt.allocPrint(self.allocator, "{s}__arr", .{base_name});
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Bool))", .{an}));
+                break :blk .{ .scalar_arr = .{ .arr_smt = an } };
+            },
+            .int_sort => blk: {
+                const an = try std.fmt.allocPrint(self.allocator, "{s}__arr", .{base_name});
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Int))", .{an}));
+                break :blk .{ .scalar_arr = .{ .arr_smt = an, .min_bound = elem_ty.min_bound, .max_bound = elem_ty.max_bound } };
+            },
+            .bitvec_sort => |bv| blk: {
+                const an = try std.fmt.allocPrint(self.allocator, "{s}__arr", .{base_name});
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int (_ BitVec {d})))", .{ an, bv.bits }));
+                break :blk .{ .scalar_arr = .{ .arr_smt = an, .is_bv = true, .bv_bits = bv.bits } };
+            },
+            .struct_sort => |st| blk: {
+                var fields = try self.allocator.alloc(SymArenaField, st.fields.len);
+                for (st.fields, 0..) |f, i| {
+                    const fnm = try std.fmt.allocPrint(self.allocator, "{s}__{s}", .{ base_name, f.name });
+                    fields[i] = .{ .name = f.name, .vals = try self.declareArenaVals(fnm, f.ty) };
+                }
+                break :blk .{ .struct_arr = .{ .ty = elem_ty, .fields = fields } };
+            },
+            .optional_sort => |op| blk: {
+                const sa = try std.fmt.allocPrint(self.allocator, "{s}__some", .{base_name});
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Bool))", .{sa}));
+                const iv = try self.allocator.create(SymArenaVals);
+                iv.* = try self.declareArenaVals(try std.fmt.allocPrint(self.allocator, "{s}__val", .{base_name}), op.inner.*);
+                break :blk .{ .opt_arr = .{ .is_some_arr = sa, .inner = iv } };
+            },
+            .handle_sort => blk: {
+                const ia = try std.fmt.allocPrint(self.allocator, "{s}__hidx", .{base_name});
+                const ga = try std.fmt.allocPrint(self.allocator, "{s}__hgen", .{base_name});
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Int))", .{ia}));
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Int))", .{ga}));
+                break :blk .{ .handle_arr = .{ .idx_arr = ia, .gen_arr = ga } };
+            },
+            .enum_sort => |en| blk: {
+                const ta = try std.fmt.allocPrint(self.allocator, "{s}__tag", .{base_name});
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Int))", .{ta}));
+                var pls = try self.allocator.alloc(?*SymArenaVals, en.variants.len);
+                for (en.variants, 0..) |v, i| {
+                    if (v.payload_ty) |pty| {
+                        const pv = try self.allocator.create(SymArenaVals);
+                        pv.* = try self.declareArenaVals(try std.fmt.allocPrint(self.allocator, "{s}__p{d}", .{ base_name, i }), pty.*);
+                        pls[i] = pv;
+                    } else {
+                        pls[i] = null;
+                    }
+                }
+                break :blk .{ .enum_arr = .{ .ty = elem_ty, .tag_arr = ta, .payloads = pls } };
+            },
+            else => blk: {
+                const an = try std.fmt.allocPrint(self.allocator, "{s}__arr", .{base_name});
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Int))", .{an}));
+                break :blk .{ .scalar_arr = .{ .arr_smt = an } };
+            },
+        };
+    }
+
+    fn selectArenaVal(self: *VcGenerator, vals: SymArenaVals, idx_smt: []const u8) anyerror!SymVal {
+        return switch (vals) {
+            .scalar_arr => |sa| .{ .scalar = try self.selectWithBounds(sa.arr_smt, idx_smt, sa.is_bv, sa.min_bound, sa.max_bound) },
+            .struct_arr => |st| blk: {
+                var fields = try self.allocator.alloc(SymField, st.fields.len);
+                for (st.fields, 0..) |f, i| {
+                    fields[i] = .{ .name = f.name, .val = try self.selectArenaVal(f.vals, idx_smt) };
+                }
+                break :blk .{ .struct_val = .{ .ty = st.ty, .fields = fields } };
+            },
+            .opt_arr => |oa| blk: {
+                const iv = try self.allocator.create(SymVal);
+                iv.* = try self.selectArenaVal(oa.inner.*, idx_smt);
+                break :blk .{ .optional = .{
+                    .is_some_smt = try std.fmt.allocPrint(self.allocator, "(select {s} {s})", .{ oa.is_some_arr, idx_smt }),
+                    .val = iv,
+                } };
+            },
+            .handle_arr => |ha| blk: {
+                const idx_v = try self.selectWithBounds(ha.idx_arr, idx_smt, false, 0, null);
+                const gen_v = try self.selectWithBounds(ha.gen_arr, idx_smt, false, 1, null);
+                break :blk .{ .handle_val = .{ .idx_smt = idx_v, .gen_smt = gen_v } };
+            },
+            .enum_arr => |ea| blk: {
+                var pls = try self.allocator.alloc(?*SymVal, ea.payloads.len);
+                for (ea.payloads, 0..) |p_opt, i| {
+                    if (p_opt) |p| {
+                        const pv = try self.allocator.create(SymVal);
+                        pv.* = try self.selectArenaVal(p.*, idx_smt);
+                        pls[i] = pv;
+                    } else {
+                        pls[i] = null;
+                    }
+                }
+                break :blk .{ .enum_val = .{
+                    .ty = ea.ty,
+                    .tag_smt = try std.fmt.allocPrint(self.allocator, "(select {s} {s})", .{ ea.tag_arr, idx_smt }),
+                    .payloads = pls,
+                } };
+            },
+        };
+    }
+
+    fn storeArenaVal(self: *VcGenerator, vals: SymArenaVals, idx_smt: []const u8, elem: SymVal) anyerror!SymArenaVals {
+        return switch (vals) {
+            .scalar_arr => |sa| switch (elem) {
+                .scalar => |es| .{ .scalar_arr = .{
+                    .arr_smt = try std.fmt.allocPrint(self.allocator, "(store {s} {s} {s})", .{ sa.arr_smt, idx_smt, es }),
+                    .min_bound = sa.min_bound,
+                    .max_bound = sa.max_bound,
+                    .is_bv = sa.is_bv,
+                    .bv_bits = sa.bv_bits,
+                } },
+                else => vals,
+            },
+            .struct_arr => |st| switch (elem) {
+                .struct_val => |sv| blk: {
+                    var fields = try self.allocator.alloc(SymArenaField, st.fields.len);
+                    for (st.fields, 0..) |af, i| {
+                        var updated = af.vals;
+                        for (sv.fields) |ef| {
+                            if (std.mem.eql(u8, ef.name, af.name)) {
+                                updated = try self.storeArenaVal(af.vals, idx_smt, ef.val);
+                                break;
+                            }
+                        }
+                        fields[i] = .{ .name = af.name, .vals = updated };
+                    }
+                    break :blk .{ .struct_arr = .{ .ty = st.ty, .fields = fields } };
+                },
+                else => vals,
+            },
+            .opt_arr => |oa| switch (elem) {
+                .optional => |ov| blk: {
+                    const ni = try self.allocator.create(SymArenaVals);
+                    ni.* = try self.storeArenaVal(oa.inner.*, idx_smt, ov.val.*);
+                    break :blk .{ .opt_arr = .{
+                        .is_some_arr = try std.fmt.allocPrint(self.allocator, "(store {s} {s} {s})", .{ oa.is_some_arr, idx_smt, ov.is_some_smt }),
+                        .inner = ni,
+                    } };
+                },
+                else => vals,
+            },
+            .handle_arr => |ha| switch (elem) {
+                .handle_val => |hv| .{ .handle_arr = .{
+                    .idx_arr = try std.fmt.allocPrint(self.allocator, "(store {s} {s} {s})", .{ ha.idx_arr, idx_smt, hv.idx_smt }),
+                    .gen_arr = try std.fmt.allocPrint(self.allocator, "(store {s} {s} {s})", .{ ha.gen_arr, idx_smt, hv.gen_smt }),
+                } },
+                else => vals,
+            },
+            .enum_arr => |ea| switch (elem) {
+                .enum_val => |ev| blk: {
+                    var pls = try self.allocator.alloc(?*SymArenaVals, ea.payloads.len);
+                    for (ea.payloads, 0..) |p_opt, i| {
+                        if (p_opt) |p| {
+                            if (i < ev.payloads.len and ev.payloads[i] != null) {
+                                const np = try self.allocator.create(SymArenaVals);
+                                np.* = try self.storeArenaVal(p.*, idx_smt, ev.payloads[i].?.*);
+                                pls[i] = np;
+                            } else {
+                                pls[i] = p;
+                            }
+                        } else {
+                            pls[i] = null;
+                        }
+                    }
+                    break :blk .{ .enum_arr = .{
+                        .ty = ea.ty,
+                        .tag_arr = try std.fmt.allocPrint(self.allocator, "(store {s} {s} {s})", .{ ea.tag_arr, idx_smt, ev.tag_smt }),
+                        .payloads = pls,
+                    } };
+                },
+                else => vals,
+            },
         };
     }
 
@@ -490,14 +1185,18 @@ pub const VcGenerator = struct {
                 try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} 0)", .{len_name}));
                 // usize upper bound (2^64 - 1) so desugared `for (x in s)` loops and index checks stay in range.
                 try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(<= {s} 18446744073709551615)", .{len_name}));
-                if (!sl.elem_is_bv) {
-                    try self.assumptions.append(try std.fmt.allocPrint(
-                        self.allocator,
-                        "(forall ((__ji Int)) (=> (and (>= __ji 0) (< __ji {s})) (and (>= (select {s} __ji) -9223372036854775808) (<= (select {s} __ji) 9223372036854775807))))",
-                        .{ len_name, arr_name, arr_name },
-                    ));
+                if (sl.fixed_len) |flen| {
+                    try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(= {s} {d})", .{ len_name, flen }));
                 }
-                return .{ .slice = .{ .arr_smt = arr_name, .len_smt = len_name } };
+                // Element range bounds are asserted lazily per-read (`selectWithBounds`) with zero quantifiers.
+                return .{ .slice = .{
+                    .arr_smt = arr_name,
+                    .offset_smt = "0",
+                    .len_smt = len_name,
+                    .elem_min = sl.elem_min,
+                    .elem_max = sl.elem_max,
+                    .elem_is_bv = sl.elem_is_bv,
+                } };
             },
             .struct_sort => |st| {
                 var fields = try self.allocator.alloc(SymField, st.fields.len);
@@ -510,6 +1209,80 @@ pub const VcGenerator = struct {
                 }
                 return .{ .struct_val = .{ .ty = ty, .fields = fields } };
             },
+            .optional_sort => |op| {
+                const some_name = try std.fmt.allocPrint(self.allocator, "{s}__some", .{base_name});
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Bool)", .{some_name}));
+                const inner_val = try self.allocator.create(SymVal);
+                inner_val.* = try self.declareSymVal(try std.fmt.allocPrint(self.allocator, "{s}__val", .{base_name}), op.inner.*);
+                return .{ .optional = .{ .is_some_smt = some_name, .val = inner_val } };
+            },
+            .err_union_sort => |eu| {
+                const etag_name = try std.fmt.allocPrint(self.allocator, "{s}__etag", .{base_name});
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{etag_name}));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} 0)", .{etag_name}));
+                if (eu.err_tags.len > 0) {
+                    try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(<= {s} {d})", .{ etag_name, eu.err_tags.len }));
+                }
+                const ok_val = try self.allocator.create(SymVal);
+                ok_val.* = try self.declareSymVal(try std.fmt.allocPrint(self.allocator, "{s}__ok", .{base_name}), eu.ok_ty.*);
+                return .{ .err_union = .{ .err_tag_smt = etag_name, .payload = ok_val } };
+            },
+            .enum_sort => |en| {
+                const tag_name = try std.fmt.allocPrint(self.allocator, "{s}__tag", .{base_name});
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{tag_name}));
+                if (en.variants.len == 1) {
+                    try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(= {s} {s})", .{ tag_name, try fmtIntLit(self.allocator, en.variants[0].discr) }));
+                } else if (en.variants.len > 1) {
+                    var disj = std.ArrayList(u8).init(self.allocator);
+                    try disj.appendSlice("(or");
+                    for (en.variants) |v| {
+                        try disj.writer().print(" (= {s} {s})", .{ tag_name, try fmtIntLit(self.allocator, v.discr) });
+                    }
+                    try disj.append(')');
+                    try self.assumptions.append(try disj.toOwnedSlice());
+                }
+                var pls = try self.allocator.alloc(?*SymVal, en.variants.len);
+                for (en.variants, 0..) |v, i| {
+                    if (v.payload_ty) |pty| {
+                        const pv = try self.allocator.create(SymVal);
+                        pv.* = try self.declareSymVal(try std.fmt.allocPrint(self.allocator, "{s}__p{d}", .{ base_name, i }), pty.*);
+                        pls[i] = pv;
+                    } else {
+                        pls[i] = null;
+                    }
+                }
+                return .{ .enum_val = .{ .ty = ty, .tag_smt = tag_name, .payloads = pls } };
+            },
+            .arena_sort => |ar| {
+                const alive = try std.fmt.allocPrint(self.allocator, "{s}__alive", .{base_name});
+                const gen = try std.fmt.allocPrint(self.allocator, "{s}__gen", .{base_name});
+                const next = try std.fmt.allocPrint(self.allocator, "{s}__next", .{base_name});
+                const len = try std.fmt.allocPrint(self.allocator, "{s}__len", .{base_name});
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Bool))", .{alive}));
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Int))", .{gen}));
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{next}));
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{len}));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} 0)", .{next}));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} 0)", .{len}));
+                const vals = try self.declareArenaVals(try std.fmt.allocPrint(self.allocator, "{s}__vals", .{base_name}), ar.elem_ty.*);
+                return .{ .arena_val = .{
+                    .elem_ty = ar.elem_ty.*,
+                    .alive_smt = alive,
+                    .gen_smt = gen,
+                    .vals = vals,
+                    .next_smt = next,
+                    .len_smt = len,
+                } };
+            },
+            .handle_sort => {
+                const idx = try std.fmt.allocPrint(self.allocator, "{s}__idx", .{base_name});
+                const gen = try std.fmt.allocPrint(self.allocator, "{s}__gen", .{base_name});
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{idx}));
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{gen}));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} 0)", .{idx}));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} 1)", .{gen}));
+                return .{ .handle_val = .{ .idx_smt = idx, .gen_smt = gen } };
+            },
         }
     }
 
@@ -517,6 +1290,15 @@ pub const VcGenerator = struct {
         self.next_sym_id += 1;
         const name = try std.fmt.allocPrint(self.allocator, "{s}_{d}", .{ prefix, self.next_sym_id });
         return try self.declareSymVal(name, ty);
+    }
+
+    fn freshName(self: *VcGenerator, prefix: []const u8) ![]const u8 {
+        self.next_sym_id += 1;
+        return try std.fmt.allocPrint(self.allocator, "{s}_{d}", .{ prefix, self.next_sym_id });
+    }
+
+    fn arenaIsAliveExpr(self: *VcGenerator, alive_smt: []const u8, gen_smt: []const u8, h_idx: []const u8, h_gen: []const u8) ![]const u8 {
+        return try std.fmt.allocPrint(self.allocator, "(and (select {s} {s}) (= (select {s} {s}) {s}))", .{ alive_smt, h_idx, gen_smt, h_idx, h_gen });
     }
 
     fn emitObligation(
@@ -529,8 +1311,7 @@ pub const VcGenerator = struct {
     ) anyerror!void {
         var buf = std.ArrayList(u8).init(self.allocator);
         const w = buf.writer();
-        const logic = if (self.func.use_bitvec) "ALL" else "ALL";
-        try w.print("(set-option :timeout {d})\n(set-logic {s})\n", .{ self.timeout_ms, logic });
+        try w.print("(set-option :timeout {d})\n(set-logic ALL)\n", .{self.timeout_ms});
         try w.writeAll(
             \\(define-fun jig_div_trunc ((a Int) (b Int)) Int
             \\  (ite (>= a 0)
@@ -563,13 +1344,106 @@ pub const VcGenerator = struct {
         });
     }
 
+    fn evalSymEq(self: *VcGenerator, lv: SymVal, rv: SymVal) anyerror!?[]const u8 {
+        return switch (lv) {
+            .optional => |lo| switch (rv) {
+                .optional => |ro| blk: {
+                    const inner_eq = (try self.evalSymEq(lo.val.*, ro.val.*)) orelse "true";
+                    break :blk try std.fmt.allocPrint(
+                        self.allocator,
+                        "(or (and (not {s}) (not {s})) (and {s} {s} {s}))",
+                        .{ lo.is_some_smt, ro.is_some_smt, lo.is_some_smt, ro.is_some_smt, inner_eq },
+                    );
+                },
+                else => null,
+            },
+            .err_union => |le| switch (rv) {
+                .err_union => |re| blk: {
+                    const ok_eq = (try self.evalSymEq(le.payload.*, re.payload.*)) orelse "true";
+                    break :blk try std.fmt.allocPrint(
+                        self.allocator,
+                        "(and (= {s} {s}) (=> (= {s} 0) {s}))",
+                        .{ le.err_tag_smt, re.err_tag_smt, le.err_tag_smt, ok_eq },
+                    );
+                },
+                else => null,
+            },
+            .enum_val => |le| switch (rv) {
+                .enum_val => |re| blk: {
+                    var conj: []const u8 = try std.fmt.allocPrint(self.allocator, "(= {s} {s})", .{ le.tag_smt, re.tag_smt });
+                    if (le.ty.sort == .enum_sort) {
+                        for (le.ty.sort.enum_sort.variants, 0..) |v, i| {
+                            if (i < le.payloads.len and i < re.payloads.len and le.payloads[i] != null and re.payloads[i] != null) {
+                                const peq = (try self.evalSymEq(le.payloads[i].?.*, re.payloads[i].?.*)) orelse "true";
+                                const imp = try std.fmt.allocPrint(
+                                    self.allocator,
+                                    "(=> (= {s} {s}) {s})",
+                                    .{ le.tag_smt, try fmtIntLit(self.allocator, v.discr), peq },
+                                );
+                                conj = try andPc(self.allocator, conj, imp);
+                            }
+                        }
+                    }
+                    break :blk conj;
+                },
+                else => null,
+            },
+            .handle_val => |lh| switch (rv) {
+                .handle_val => |rh| try std.fmt.allocPrint(
+                    self.allocator,
+                    "(and (= {s} {s}) (= {s} {s}))",
+                    .{ lh.idx_smt, rh.idx_smt, lh.gen_smt, rh.gen_smt },
+                ),
+                else => null,
+            },
+            .struct_val => |ls| switch (rv) {
+                .struct_val => |rs| blk: {
+                    var acc: []const u8 = "true";
+                    for (ls.fields) |lf| {
+                        for (rs.fields) |rf| {
+                            if (std.mem.eql(u8, lf.name, rf.name)) {
+                                const feq = (try self.evalSymEq(lf.val, rf.val)) orelse "true";
+                                acc = try andPc(self.allocator, acc, feq);
+                                break;
+                            }
+                        }
+                    }
+                    break :blk acc;
+                },
+                else => null,
+            },
+            .scalar => |ls| switch (rv) {
+                .scalar => |rs| try std.fmt.allocPrint(self.allocator, "(= {s} {s})", .{ ls, rs }),
+                else => null,
+            },
+            else => null,
+        };
+    }
+
+    fn evalMatchPatternCond(self: *VcGenerator, subj: SymVal, pat: VcMatchPattern) ![]const u8 {
+        return switch (pat) {
+            .wildcard => "true",
+            .bool_lit => |b| try std.fmt.allocPrint(self.allocator, "(= {s} {s})", .{ subj.scalar, if (b) "true" else "false" }),
+            .int_lit => |iv| try std.fmt.allocPrint(self.allocator, "(= {s} {s})", .{ subj.scalar, try fmtIntLit(self.allocator, iv) }),
+            .variant => |v| blk: {
+                const tag_smt = switch (subj) {
+                    .enum_val => |ev| ev.tag_smt,
+                    .scalar => |sc| sc,
+                    else => "0",
+                };
+                break :blk try std.fmt.allocPrint(self.allocator, "(= {s} {s})", .{ tag_smt, try fmtIntLit(self.allocator, v.discr) });
+            },
+        };
+    }
+
     fn evalExpr(
         self: *VcGenerator,
         expr: *const VcExpr,
         env: *const EnvMap,
+        env_mut: ?*EnvMap,
         old_env: *const EnvMap,
         result_val: ?SymVal,
-        pc_smt: []const u8,
+        pc_ptr: *[]const u8,
         emit_obs: bool,
     ) anyerror!SymVal {
         switch (expr.*) {
@@ -580,27 +1454,254 @@ pub const VcGenerator = struct {
                 };
             },
             .bool_lit => |b| return .{ .scalar = if (b) "true" else "false" },
+            .null_lit => |opt_ty| {
+                const inner_ty = if (opt_ty.sort == .optional_sort) opt_ty.sort.optional_sort.inner.* else VcType.unboundedInt();
+                const unused = try self.allocator.create(SymVal);
+                unused.* = try self.freshSymVal("null_unused", inner_ty);
+                return .{ .optional = .{ .is_some_smt = "false", .val = unused } };
+            },
+            .opt_some => |os| {
+                const inner_v = try self.allocator.create(SymVal);
+                inner_v.* = try self.evalExpr(os.value, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                return .{ .optional = .{ .is_some_smt = "true", .val = inner_v } };
+            },
+            .opt_is_some => |oi| {
+                const ov = try self.evalExpr(oi, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                return switch (ov) {
+                    .optional => |op| .{ .scalar = op.is_some_smt },
+                    else => .{ .scalar = "false" },
+                };
+            },
+            .opt_unwrap => |ou| {
+                const ov = try self.evalExpr(ou.operand, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                return switch (ov) {
+                    .optional => |op| blk: {
+                        if (emit_obs) {
+                            try self.emitObligation(.null_deref, "optional != null", ou.span, pc_ptr.*, op.is_some_smt);
+                        }
+                        break :blk op.val.*;
+                    },
+                    else => ov,
+                };
+            },
+            .err_ok => |eo| {
+                const pv = try self.allocator.create(SymVal);
+                pv.* = try self.evalExpr(eo.value, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                return .{ .err_union = .{ .err_tag_smt = "0", .payload = pv } };
+            },
+            .err_lit => |el| {
+                const ok_ty = if (el.err_union_ty.sort == .err_union_sort) el.err_union_ty.sort.err_union_sort.ok_ty.* else VcType.unboundedInt();
+                const unused = try self.allocator.create(SymVal);
+                unused.* = try self.freshSymVal("err_unused", ok_ty);
+                return .{ .err_union = .{
+                    .err_tag_smt = try std.fmt.allocPrint(self.allocator, "{d}", .{el.tag_idx}),
+                    .payload = unused,
+                } };
+            },
+            .err_is_ok => |ei| {
+                const ev = try self.evalExpr(ei, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                return switch (ev) {
+                    .err_union => |eu| .{ .scalar = try std.fmt.allocPrint(self.allocator, "(= {s} 0)", .{eu.err_tag_smt}) },
+                    else => .{ .scalar = "true" },
+                };
+            },
+            .err_tag => |et| {
+                const ev = try self.evalExpr(et, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                return switch (ev) {
+                    .err_union => |eu| .{ .scalar = eu.err_tag_smt },
+                    else => .{ .scalar = "0" },
+                };
+            },
+            .try_expr => |te| {
+                const ev = try self.evalExpr(te.operand, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                return switch (ev) {
+                    .err_union => |eu| blk: {
+                        if (emit_obs) {
+                            const err_cond = try std.fmt.allocPrint(self.allocator, "(> {s} 0)", .{eu.err_tag_smt});
+                            const ok_cond = try std.fmt.allocPrint(self.allocator, "(= {s} 0)", .{eu.err_tag_smt});
+                            const ret_ok_ty = if (te.ret_err_union_ty.sort == .err_union_sort)
+                                te.ret_err_union_ty.sort.err_union_sort.ok_ty.*
+                            else
+                                VcType.unboundedInt();
+                            const unused = try self.allocator.create(SymVal);
+                            unused.* = try self.freshSymVal("try_err_unused", ret_ok_ty);
+                            try self.returns.append(.{
+                                .pc_smt = try andPc(self.allocator, pc_ptr.*, err_cond),
+                                .val = .{ .err_union = .{ .err_tag_smt = eu.err_tag_smt, .payload = unused } },
+                                .final_env = try cloneEnv(self.allocator, env),
+                            });
+                            pc_ptr.* = try andPc(self.allocator, pc_ptr.*, ok_cond);
+                        }
+                        break :blk eu.payload.*;
+                    },
+                    else => ev,
+                };
+            },
+            .catch_expr => |ce| {
+                const ev = try self.evalExpr(ce.operand, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                return switch (ev) {
+                    .err_union => |eu| blk: {
+                        const ok_cond = try std.fmt.allocPrint(self.allocator, "(= {s} 0)", .{eu.err_tag_smt});
+                        const err_cond = try std.fmt.allocPrint(self.allocator, "(> {s} 0)", .{eu.err_tag_smt});
+                        var err_env = try cloneEnv(self.allocator, env);
+                        if (ce.err_bind) |eb| {
+                            try err_env.put(eb, .{ .scalar = eu.err_tag_smt });
+                        }
+                        var err_pc = try andPc(self.allocator, pc_ptr.*, err_cond);
+                        var fb_alive = true;
+                        if (ce.fallback_stmts.len > 0) {
+                            const fb_out = try self.execBlock(ce.fallback_stmts, &err_env, old_env, err_pc);
+                            fb_alive = fb_out.alive;
+                            err_pc = fb_out.pc_smt;
+                        }
+                        var fb_val: SymVal = undefined;
+                        if (fb_alive) {
+                            if (ce.fallback_expr) |fe| {
+                                fb_val = try self.evalExpr(fe, &err_env, &err_env, old_env, result_val, &err_pc, emit_obs);
+                            } else {
+                                fb_val = try self.freshSymVal("catch_fb", ce.result_ty);
+                            }
+                            if (env_mut) |em| {
+                                var keys = std.ArrayList([]const u8).init(self.allocator);
+                                defer keys.deinit();
+                                var it = em.keyIterator();
+                                while (it.next()) |kp| try keys.append(kp.*);
+                                for (keys.items) |k| {
+                                    const tv = em.get(k) orelse continue;
+                                    const fv = err_env.get(k) orelse tv;
+                                    try em.put(k, try mergeSymValIte(self.allocator, ok_cond, tv, fv));
+                                }
+                            }
+                            break :blk try mergeSymValIte(self.allocator, ok_cond, eu.payload.*, fb_val);
+                        } else {
+                            if (emit_obs) {
+                                pc_ptr.* = try andPc(self.allocator, pc_ptr.*, ok_cond);
+                            }
+                            break :blk eu.payload.*;
+                        }
+                    },
+                    else => ev,
+                };
+            },
+            .enum_lit => |el| {
+                if (el.enum_ty.sort != .enum_sort) {
+                    return .{ .scalar = try std.fmt.allocPrint(self.allocator, "{d}", .{el.variant_idx}) };
+                }
+                const en = el.enum_ty.sort.enum_sort;
+                const discr: i128 = if (el.variant_idx < en.variants.len) en.variants[el.variant_idx].discr else @intCast(el.variant_idx);
+                var pls = try self.allocator.alloc(?*SymVal, en.variants.len);
+                for (en.variants, 0..) |v, i| {
+                    if (v.payload_ty) |pty| {
+                        const pv = try self.allocator.create(SymVal);
+                        if (i == el.variant_idx and el.payload != null) {
+                            pv.* = try self.evalExpr(el.payload.?, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                        } else {
+                            pv.* = try self.freshSymVal("enum_unused", pty.*);
+                        }
+                        pls[i] = pv;
+                    } else {
+                        pls[i] = null;
+                    }
+                }
+                return .{ .enum_val = .{
+                    .ty = el.enum_ty,
+                    .tag_smt = try fmtIntLit(self.allocator, discr),
+                    .payloads = pls,
+                } };
+            },
+            .match_expr => |me| {
+                const subj = try self.evalExpr(me.subject, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                var covered: []const u8 = "false";
+                var alive_or: []const u8 = "false";
+                var merged_val: ?SymVal = null;
+                var merged_env: ?EnvMap = null;
+                for (me.arms) |arm| {
+                    const pat_match = try self.evalMatchPatternCond(subj, arm.pattern);
+                    const arm_guard = try andPc(self.allocator, try notPc(self.allocator, covered), pat_match);
+                    covered = try orPc(self.allocator, covered, pat_match);
+                    var arm_pc = try andPc(self.allocator, pc_ptr.*, arm_guard);
+                    var arm_env = try cloneEnv(self.allocator, env);
+                    switch (arm.pattern) {
+                        .variant => |vp| {
+                            if (vp.binding_name) |bn| {
+                                if (subj == .enum_val and vp.payload_idx != null and vp.payload_idx.? < subj.enum_val.payloads.len) {
+                                    if (subj.enum_val.payloads[vp.payload_idx.?]) |pv| {
+                                        try arm_env.put(bn, pv.*);
+                                    }
+                                }
+                            }
+                        },
+                        else => {},
+                    }
+                    var arm_alive = true;
+                    if (arm.body_stmts.len > 0) {
+                        const ao = try self.execBlock(arm.body_stmts, &arm_env, old_env, arm_pc);
+                        arm_alive = ao.alive;
+                        arm_pc = ao.pc_smt;
+                    }
+                    if (!arm_alive) continue;
+                    const aval: SymVal = if (arm.body_expr) |be|
+                        try self.evalExpr(be, &arm_env, &arm_env, old_env, result_val, &arm_pc, emit_obs)
+                    else
+                        try self.freshSymVal("match_arm", me.result_ty);
+                    alive_or = try orPc(self.allocator, alive_or, arm_guard);
+                    if (merged_val) |prev_v| {
+                        merged_val = try mergeSymValIte(self.allocator, arm_guard, aval, prev_v);
+                    } else {
+                        merged_val = aval;
+                    }
+                    if (merged_env) |*prev_e| {
+                        var keys = std.ArrayList([]const u8).init(self.allocator);
+                        defer keys.deinit();
+                        var it = env.keyIterator();
+                        while (it.next()) |kp| try keys.append(kp.*);
+                        for (keys.items) |k| {
+                            const av = arm_env.get(k) orelse continue;
+                            const pv = prev_e.get(k) orelse av;
+                            try prev_e.put(k, try mergeSymValIte(self.allocator, arm_guard, av, pv));
+                        }
+                    } else {
+                        merged_env = arm_env;
+                    }
+                }
+                if (emit_obs and !std.mem.eql(u8, alive_or, "true")) {
+                    pc_ptr.* = try andPc(self.allocator, pc_ptr.*, alive_or);
+                }
+                if (env_mut) |em| {
+                    if (merged_env) |me_final| {
+                        var it = em.keyIterator();
+                        var keys = std.ArrayList([]const u8).init(self.allocator);
+                        defer keys.deinit();
+                        while (it.next()) |kp| try keys.append(kp.*);
+                        for (keys.items) |k| {
+                            if (me_final.get(k)) |nv| try em.put(k, nv);
+                        }
+                    }
+                }
+                return merged_val orelse try self.freshSymVal("match_unreach", me.result_ty);
+            },
             .var_ref => |vr| {
                 if (env.get(vr.name)) |sv| return sv;
                 return .{ .scalar = vr.name };
             },
             .old_ref => |inner| {
-                return try self.evalExpr(inner, old_env, old_env, result_val, pc_smt, false);
+                var old_pc = pc_ptr.*;
+                return try self.evalExpr(inner, old_env, null, old_env, result_val, &old_pc, false);
             },
             .result_ref => {
                 if (result_val) |rv| return rv;
                 return .{ .scalar = "0" };
             },
             .slice_len => |sl_expr| {
-                const sv = try self.evalExpr(sl_expr, env, old_env, result_val, pc_smt, emit_obs);
+                const sv = try self.evalExpr(sl_expr, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
                 return switch (sv) {
                     .slice => |s| .{ .scalar = s.len_smt },
                     else => .{ .scalar = "0" },
                 };
             },
             .slice_index => |ix| {
-                const sv = try self.evalExpr(ix.slice, env, old_env, result_val, pc_smt, emit_obs);
-                const idx_v = try self.evalExpr(ix.idx, env, old_env, result_val, pc_smt, emit_obs);
+                const sv = try self.evalExpr(ix.slice, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                const idx_v = try self.evalExpr(ix.idx, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
                 const idx_smt = idx_v.scalar;
                 switch (sv) {
                     .slice => |s| {
@@ -610,25 +1711,86 @@ pub const VcGenerator = struct {
                                 "(and (>= {s} 0) (< {s} {s}))",
                                 .{ idx_smt, idx_smt, s.len_smt },
                             );
-                            try self.emitObligation(.bounds_check, "0 <= idx < slice.len", ix.span, pc_smt, goal);
+                            try self.emitObligation(.bounds_check, "0 <= idx < slice.len", ix.span, pc_ptr.*, goal);
                         }
-                        return .{ .scalar = try std.fmt.allocPrint(self.allocator, "(select {s} {s})", .{ s.arr_smt, idx_smt }) };
+                        const eff_idx = if (std.mem.eql(u8, s.offset_smt, "0"))
+                            idx_smt
+                        else
+                            try std.fmt.allocPrint(self.allocator, "(+ {s} {s})", .{ s.offset_smt, idx_smt });
+                        const min_b = if (s.elem_min != null) s.elem_min else ix.elem_ty.min_bound;
+                        const max_b = if (s.elem_max != null) s.elem_max else ix.elem_ty.max_bound;
+                        const sel = try self.selectWithBounds(s.arr_smt, eff_idx, s.elem_is_bv, min_b, max_b);
+                        return .{ .scalar = sel };
                     },
                     else => return .{ .scalar = "0" },
                 }
+            },
+            .subslice => |ss| {
+                const sv = try self.evalExpr(ss.slice, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                const start_v = (try self.evalExpr(ss.start, env, env_mut, old_env, result_val, pc_ptr, emit_obs)).scalar;
+                const end_v = (try self.evalExpr(ss.end, env, env_mut, old_env, result_val, pc_ptr, emit_obs)).scalar;
+                return switch (sv) {
+                    .slice => |s| blk: {
+                        if (emit_obs) {
+                            const goal = try std.fmt.allocPrint(
+                                self.allocator,
+                                "(and (>= {s} 0) (<= {s} {s}) (<= {s} {s}))",
+                                .{ start_v, start_v, end_v, end_v, s.len_smt },
+                            );
+                            try self.emitObligation(.bounds_check, "0 <= start <= end <= slice.len", ss.span, pc_ptr.*, goal);
+                        }
+                        const new_off = if (std.mem.eql(u8, s.offset_smt, "0"))
+                            start_v
+                        else
+                            try std.fmt.allocPrint(self.allocator, "(+ {s} {s})", .{ s.offset_smt, start_v });
+                        const new_len = try std.fmt.allocPrint(self.allocator, "(- {s} {s})", .{ end_v, start_v });
+                        break :blk .{ .slice = .{
+                            .arr_smt = s.arr_smt,
+                            .offset_smt = new_off,
+                            .len_smt = new_len,
+                            .elem_min = s.elem_min,
+                            .elem_max = s.elem_max,
+                            .elem_is_bv = s.elem_is_bv,
+                        } };
+                    },
+                    else => sv,
+                };
+            },
+            .array_lit => |al| {
+                const arr_name = try self.freshName("arr_lit");
+                const sl_ty = VcType.arrayOf(al.elems.len, al.elem_ty);
+                const sl_info = sl_ty.sort.slice_sort;
+                if (sl_info.elem_is_bv) {
+                    try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int (_ BitVec {d})))", .{ arr_name, sl_info.elem_bits }));
+                } else {
+                    try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Int))", .{arr_name}));
+                }
+                var cur_arr: []const u8 = arr_name;
+                for (al.elems, 0..) |el, i| {
+                    const ev = (try self.evalExpr(el, env, env_mut, old_env, result_val, pc_ptr, emit_obs)).scalar;
+                    cur_arr = try std.fmt.allocPrint(self.allocator, "(store {s} {d} {s})", .{ cur_arr, i, ev });
+                }
+                return .{ .slice = .{
+                    .arr_smt = cur_arr,
+                    .offset_smt = "0",
+                    .len_smt = try std.fmt.allocPrint(self.allocator, "{d}", .{al.elems.len}),
+                    .elem_min = sl_info.elem_min,
+                    .elem_max = sl_info.elem_max,
+                    .elem_is_bv = sl_info.elem_is_bv,
+                } };
             },
             .struct_lit => |sl| {
                 var fields = try self.allocator.alloc(SymField, sl.fields.len);
                 for (sl.fields, 0..) |fi, i| {
                     fields[i] = .{
                         .name = fi.name,
-                        .val = try self.evalExpr(fi.value, env, old_env, result_val, pc_smt, emit_obs),
+                        .val = try self.evalExpr(fi.value, env, env_mut, old_env, result_val, pc_ptr, emit_obs),
                     };
                 }
                 return .{ .struct_val = .{ .ty = sl.ty, .fields = fields } };
             },
             .field_access => |fa| {
-                const obj = try self.evalExpr(fa.object, env, old_env, result_val, pc_smt, emit_obs);
+                const obj = try self.evalExpr(fa.object, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
                 switch (obj) {
                     .struct_val => |sv| {
                         for (sv.fields) |sf| {
@@ -640,7 +1802,7 @@ pub const VcGenerator = struct {
                 }
             },
             .unary => |u| {
-                const op_v = (try self.evalExpr(u.operand, env, old_env, result_val, pc_smt, emit_obs)).scalar;
+                const op_v = (try self.evalExpr(u.operand, env, env_mut, old_env, result_val, pc_ptr, emit_obs)).scalar;
                 return switch (u.op) {
                     .not => .{ .scalar = try std.fmt.allocPrint(self.allocator, "(not {s})", .{op_v}) },
                     .neg => switch (u.ty.sort) {
@@ -651,12 +1813,19 @@ pub const VcGenerator = struct {
                 };
             },
             .binary => |b| {
-                const lv = (try self.evalExpr(b.left, env, old_env, result_val, pc_smt, emit_obs)).scalar;
-                const rv = (try self.evalExpr(b.right, env, old_env, result_val, pc_smt, emit_obs)).scalar;
-                return .{ .scalar = try self.evalBinary(b.op, lv, rv, b.ty, b.left, b.span, pc_smt, emit_obs) };
+                const lv_sym = try self.evalExpr(b.left, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                const rv_sym = try self.evalExpr(b.right, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                if (b.op == .eq or b.op == .ne) {
+                    if (lv_sym != .scalar or rv_sym != .scalar) {
+                        if (try self.evalSymEq(lv_sym, rv_sym)) |eq_smt| {
+                            return .{ .scalar = if (b.op == .eq) eq_smt else try notPc(self.allocator, eq_smt) };
+                        }
+                    }
+                }
+                return .{ .scalar = try self.evalBinary(b.op, lv_sym.scalar, rv_sym.scalar, b.ty, b.left, b.span, pc_ptr.*, emit_obs) };
             },
             .bv_cast => |bc| {
-                const op_v = (try self.evalExpr(bc.operand, env, old_env, result_val, pc_smt, emit_obs)).scalar;
+                const op_v = (try self.evalExpr(bc.operand, env, env_mut, old_env, result_val, pc_ptr, emit_obs)).scalar;
                 return switch (bc.from_ty.sort) {
                     .bitvec_sort => |fbv| switch (bc.to_ty.sort) {
                         .bitvec_sort => |tbv| blk: {
@@ -690,7 +1859,7 @@ pub const VcGenerator = struct {
             .call => |c| {
                 var evaluated_args = try self.allocator.alloc(SymVal, c.args.len);
                 for (c.args, 0..) |arg, i| {
-                    evaluated_args[i] = try self.evalExpr(arg, env, old_env, result_val, pc_smt, emit_obs);
+                    evaluated_args[i] = try self.evalExpr(arg, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
                 }
 
                 const callee_opt = self.callees.get(c.callee);
@@ -702,17 +1871,19 @@ pub const VcGenerator = struct {
                     }
                     if (emit_obs) {
                         for (cc.requires) |req| {
-                            const req_smt = (try self.evalExpr(req.expr, &callee_env, &callee_env, null, pc_smt, false)).scalar;
-                            try self.emitObligation(.call_precondition, req.raw_text, c.span, pc_smt, req_smt);
+                            var req_pc = pc_ptr.*;
+                            const req_smt = (try self.evalExpr(req.expr, &callee_env, null, &callee_env, null, &req_pc, false)).scalar;
+                            try self.emitObligation(.call_precondition, req.raw_text, c.span, pc_ptr.*, req_smt);
                         }
                     }
                     const ret_sym = try self.freshSymVal("callret", cc.ret_ty);
                     for (cc.ensures) |ens| {
-                        const ens_smt = (try self.evalExpr(ens.expr, &callee_env, &callee_env, ret_sym, pc_smt, false)).scalar;
-                        if (std.mem.eql(u8, pc_smt, "true")) {
+                        var ens_pc = pc_ptr.*;
+                        const ens_smt = (try self.evalExpr(ens.expr, &callee_env, null, &callee_env, ret_sym, &ens_pc, false)).scalar;
+                        if (std.mem.eql(u8, pc_ptr.*, "true")) {
                             try self.assumptions.append(ens_smt);
                         } else {
-                            try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(=> {s} {s})", .{ pc_smt, ens_smt }));
+                            try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(=> {s} {s})", .{ pc_ptr.*, ens_smt }));
                         }
                     }
                     return ret_sym;
@@ -720,6 +1891,144 @@ pub const VcGenerator = struct {
 
                 // Unknown callee: return fresh unconstrained typed symbol (never dummy 0).
                 return try self.freshSymVal("callret", c.ret_ty);
+            },
+            .arena_init => |arena_ty| {
+                const elem_ty = if (arena_ty.sort == .arena_sort) arena_ty.sort.arena_sort.elem_ty.* else VcType.unboundedInt();
+                const vals = try self.declareArenaVals(try self.freshName("arena_init_vals"), elem_ty);
+                return .{ .arena_val = .{
+                    .elem_ty = elem_ty,
+                    .alive_smt = "((as const (Array Int Bool)) false)",
+                    .gen_smt = "((as const (Array Int Int)) 1)",
+                    .vals = vals,
+                    .next_smt = "0",
+                    .len_smt = "0",
+                } };
+            },
+            .arena_alloc => |aa| {
+                const prev = (env.get(aa.arena_var) orelse return try self.freshSymVal("alloc_h", VcType.handleOf("T"))).arena_val;
+                const val = try self.evalExpr(aa.value, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                const slot = try self.freshName("arena_slot");
+                const next_sym = try self.freshName("arena_next");
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{slot}));
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{next_sym}));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} 0)", .{slot}));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(not (select {s} {s}))", .{ prev.alive_smt, slot }));
+                try self.ensureGenPositive(prev.gen_smt, slot);
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} {s})", .{ next_sym, prev.next_smt }));
+
+                const h_gen = try std.fmt.allocPrint(self.allocator, "(select {s} {s})", .{ prev.gen_smt, slot });
+                const h_val = try self.allocator.create(SymVal);
+                h_val.* = .{ .handle_val = .{ .idx_smt = slot, .gen_smt = h_gen } };
+
+                const ok_arena = SymVal{ .arena_val = .{
+                    .elem_ty = prev.elem_ty,
+                    .alive_smt = try std.fmt.allocPrint(self.allocator, "(store {s} {s} true)", .{ prev.alive_smt, slot }),
+                    .gen_smt = prev.gen_smt,
+                    .vals = try self.storeArenaVal(prev.vals, slot, val),
+                    .next_smt = next_sym,
+                    .len_smt = try std.fmt.allocPrint(self.allocator, "(+ {s} 1)", .{prev.len_smt}),
+                } };
+                if (aa.wrap_err_union) {
+                    const aerr = try self.freshName("arena_alloc_err");
+                    try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{aerr}));
+                    try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} 0)", .{aerr}));
+                    const ok_cond = try std.fmt.allocPrint(self.allocator, "(= {s} 0)", .{aerr});
+                    if (env_mut) |em| {
+                        try em.put(aa.arena_var, try mergeSymValIte(self.allocator, ok_cond, ok_arena, .{ .arena_val = prev }));
+                    }
+                    return .{ .err_union = .{ .err_tag_smt = aerr, .payload = h_val } };
+                } else {
+                    if (env_mut) |em| {
+                        try em.put(aa.arena_var, ok_arena);
+                    }
+                    return h_val.*;
+                }
+            },
+            .arena_get => |ag| {
+                const a_sym = try self.evalExpr(ag.arena, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                const h_sym = try self.evalExpr(ag.handle, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                if (a_sym != .arena_val or h_sym != .handle_val) return .{ .scalar = "0" };
+                const a = a_sym.arena_val;
+                const h = h_sym.handle_val;
+                const alive_cond = try self.arenaIsAliveExpr(a.alive_smt, a.gen_smt, h.idx_smt, h.gen_smt);
+                const elem_v = try self.allocator.create(SymVal);
+                elem_v.* = try self.selectArenaVal(a.vals, h.idx_smt);
+                return .{ .optional = .{ .is_some_smt = alive_cond, .val = elem_v } };
+            },
+            .arena_set => |as| {
+                const a_sym = env.get(as.arena_var) orelse return .{ .scalar = "false" };
+                if (a_sym != .arena_val) return .{ .scalar = "false" };
+                const prev = a_sym.arena_val;
+                const h_sym = try self.evalExpr(as.handle, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                const val = try self.evalExpr(as.value, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                if (h_sym != .handle_val) return .{ .scalar = "false" };
+                const h = h_sym.handle_val;
+                const alive_cond = try self.arenaIsAliveExpr(prev.alive_smt, prev.gen_smt, h.idx_smt, h.gen_smt);
+                if (as.require_alive and emit_obs) {
+                    try self.emitObligation(.stale_handle, "arena.isAlive(handle)", as.span, pc_ptr.*, alive_cond);
+                }
+                if (env_mut) |em| {
+                    const updated_vals = try self.storeArenaVal(prev.vals, h.idx_smt, val);
+                    try em.put(as.arena_var, .{ .arena_val = .{
+                        .elem_ty = prev.elem_ty,
+                        .alive_smt = prev.alive_smt,
+                        .gen_smt = prev.gen_smt,
+                        .vals = try mergeArenaValsIte(self.allocator, alive_cond, updated_vals, prev.vals),
+                        .next_smt = prev.next_smt,
+                        .len_smt = prev.len_smt,
+                    } });
+                }
+                return .{ .scalar = alive_cond };
+            },
+            .arena_remove => |ar| {
+                const a_sym = env.get(ar.arena_var) orelse return .{ .scalar = "false" };
+                if (a_sym != .arena_val) return .{ .scalar = "false" };
+                const prev = a_sym.arena_val;
+                const h_sym = try self.evalExpr(ar.handle, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                if (h_sym != .handle_val) return .{ .scalar = "false" };
+                const h = h_sym.handle_val;
+                try self.ensureGenPositive(prev.gen_smt, h.idx_smt);
+                const alive_cond = try self.arenaIsAliveExpr(prev.alive_smt, prev.gen_smt, h.idx_smt, h.gen_smt);
+                if (env_mut) |em| {
+                    const new_alive = try iteSmt(
+                        self.allocator,
+                        alive_cond,
+                        try std.fmt.allocPrint(self.allocator, "(store {s} {s} false)", .{ prev.alive_smt, h.idx_smt }),
+                        prev.alive_smt,
+                    );
+                    const new_gen = try iteSmt(
+                        self.allocator,
+                        alive_cond,
+                        try std.fmt.allocPrint(self.allocator, "(store {s} {s} (+ (select {s} {s}) 1))", .{ prev.gen_smt, h.idx_smt, prev.gen_smt, h.idx_smt }),
+                        prev.gen_smt,
+                    );
+                    const new_len = try iteSmt(
+                        self.allocator,
+                        alive_cond,
+                        try std.fmt.allocPrint(self.allocator, "(- {s} 1)", .{prev.len_smt}),
+                        prev.len_smt,
+                    );
+                    try em.put(ar.arena_var, .{ .arena_val = .{
+                        .elem_ty = prev.elem_ty,
+                        .alive_smt = new_alive,
+                        .gen_smt = new_gen,
+                        .vals = prev.vals,
+                        .next_smt = prev.next_smt,
+                        .len_smt = new_len,
+                    } });
+                }
+                return .{ .scalar = alive_cond };
+            },
+            .arena_is_alive => |ai| {
+                const a_sym = try self.evalExpr(ai.arena, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                const h_sym = try self.evalExpr(ai.handle, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                if (a_sym != .arena_val or h_sym != .handle_val) return .{ .scalar = "false" };
+                return .{ .scalar = try self.arenaIsAliveExpr(a_sym.arena_val.alive_smt, a_sym.arena_val.gen_smt, h_sym.handle_val.idx_smt, h_sym.handle_val.gen_smt) };
+            },
+            .arena_len => |al| {
+                const a_sym = try self.evalExpr(al, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                if (a_sym != .arena_val) return .{ .scalar = "0" };
+                return .{ .scalar = a_sym.arena_val.len_smt };
             },
         }
     }
@@ -862,16 +2171,16 @@ pub const VcGenerator = struct {
         for (stmts) |st| {
             switch (st) {
                 .var_decl => |vd| {
-                    const val = try self.evalExpr(vd.init, env, old_env, null, cur_pc, true);
+                    const val = try self.evalExpr(vd.init, env, env, old_env, null, &cur_pc, true);
                     try env.put(vd.name, val);
                     try self.var_types.put(vd.name, vd.ty);
                 },
                 .assign => |a| {
-                    const val = try self.evalExpr(a.value, env, old_env, null, cur_pc, true);
+                    const val = try self.evalExpr(a.value, env, env, old_env, null, &cur_pc, true);
                     try env.put(a.name, val);
                 },
                 .field_assign => |fa| {
-                    const val = try self.evalExpr(fa.value, env, old_env, null, cur_pc, true);
+                    const val = try self.evalExpr(fa.value, env, env, old_env, null, &cur_pc, true);
                     if (env.get(fa.object)) |cur_obj| {
                         switch (cur_obj) {
                             .struct_val => |sv| {
@@ -897,16 +2206,48 @@ pub const VcGenerator = struct {
                         }
                     }
                 },
+                .index_assign => |ia| {
+                    const idx_v = (try self.evalExpr(ia.idx, env, env, old_env, null, &cur_pc, true)).scalar;
+                    const val_v = (try self.evalExpr(ia.value, env, env, old_env, null, &cur_pc, true)).scalar;
+                    if (env.get(ia.object)) |cur_obj| {
+                        if (cur_obj == .slice) {
+                            const s = cur_obj.slice;
+                            const goal = try std.fmt.allocPrint(self.allocator, "(and (>= {s} 0) (< {s} {s}))", .{ idx_v, idx_v, s.len_smt });
+                            try self.emitObligation(.bounds_check, "0 <= idx < slice.len", ia.span, cur_pc, goal);
+                            const eff_idx = if (std.mem.eql(u8, s.offset_smt, "0"))
+                                idx_v
+                            else
+                                try std.fmt.allocPrint(self.allocator, "(+ {s} {s})", .{ s.offset_smt, idx_v });
+                            try env.put(ia.object, .{ .slice = .{
+                                .arr_smt = try std.fmt.allocPrint(self.allocator, "(store {s} {s} {s})", .{ s.arr_smt, eff_idx, val_v }),
+                                .offset_smt = s.offset_smt,
+                                .len_smt = s.len_smt,
+                                .elem_min = s.elem_min,
+                                .elem_max = s.elem_max,
+                                .elem_is_bv = s.elem_is_bv,
+                            } });
+                        }
+                    }
+                },
+                .arena_assert_alive => |aa| {
+                    const a_sym = try self.evalExpr(aa.arena, env, env, old_env, null, &cur_pc, true);
+                    const h_sym = try self.evalExpr(aa.handle, env, env, old_env, null, &cur_pc, true);
+                    if (a_sym == .arena_val and h_sym == .handle_val) {
+                        const goal = try self.arenaIsAliveExpr(a_sym.arena_val.alive_smt, a_sym.arena_val.gen_smt, h_sym.handle_val.idx_smt, h_sym.handle_val.gen_smt);
+                        try self.emitObligation(.stale_handle, "arena.isAlive(handle)", aa.span, cur_pc, goal);
+                    }
+                },
                 .assert_stmt => |ac| {
-                    const goal = (try self.evalExpr(ac.expr, env, old_env, null, cur_pc, false)).scalar;
+                    var ac_pc = cur_pc;
+                    const goal = (try self.evalExpr(ac.expr, env, null, old_env, null, &ac_pc, false)).scalar;
                     try self.emitObligation(.assert_check, ac.raw_text, ac.span, cur_pc, goal);
                 },
                 .expr_stmt => |es| {
-                    _ = try self.evalExpr(es, env, old_env, null, cur_pc, true);
+                    _ = try self.evalExpr(es, env, env, old_env, null, &cur_pc, true);
                 },
                 .return_stmt => |rs| {
                     const rv: ?SymVal = if (rs.value) |ve|
-                        try self.evalExpr(ve, env, old_env, null, cur_pc, true)
+                        try self.evalExpr(ve, env, env, old_env, null, &cur_pc, true)
                     else
                         null;
                     try self.returns.append(.{
@@ -917,7 +2258,7 @@ pub const VcGenerator = struct {
                     return .{ .alive = false, .pc_smt = cur_pc };
                 },
                 .if_stmt => |ifs| {
-                    const cond_smt = (try self.evalExpr(ifs.cond, env, old_env, null, cur_pc, true)).scalar;
+                    const cond_smt = (try self.evalExpr(ifs.cond, env, env, old_env, null, &cur_pc, true)).scalar;
                     const pc_then = try andPc(self.allocator, cur_pc, cond_smt);
                     const pc_else = try andPc(self.allocator, cur_pc, try notPc(self.allocator, cond_smt));
 
@@ -947,8 +2288,69 @@ pub const VcGenerator = struct {
                         return .{ .alive = false, .pc_smt = cur_pc };
                     }
                 },
+                .match_stmt => |ms| {
+                    const subj = try self.evalExpr(ms.subject, env, env, old_env, null, &cur_pc, true);
+                    var covered: []const u8 = "false";
+                    var alive_or: []const u8 = "false";
+                    var merged_env: ?EnvMap = null;
+                    for (ms.arms) |arm| {
+                        const pat_match = try self.evalMatchPatternCond(subj, arm.pattern);
+                        const arm_guard = try andPc(self.allocator, try notPc(self.allocator, covered), pat_match);
+                        covered = try orPc(self.allocator, covered, pat_match);
+                        var arm_pc = try andPc(self.allocator, cur_pc, arm_guard);
+                        var arm_env = try cloneEnv(self.allocator, env);
+                        switch (arm.pattern) {
+                            .variant => |vp| {
+                                if (vp.binding_name) |bn| {
+                                    if (subj == .enum_val and vp.payload_idx != null and vp.payload_idx.? < subj.enum_val.payloads.len) {
+                                        if (subj.enum_val.payloads[vp.payload_idx.?]) |pv| {
+                                            try arm_env.put(bn, pv.*);
+                                        }
+                                    }
+                                }
+                            },
+                            else => {},
+                        }
+                        var arm_alive = true;
+                        if (arm.body_stmts.len > 0) {
+                            const ao = try self.execBlock(arm.body_stmts, &arm_env, old_env, arm_pc);
+                            arm_alive = ao.alive;
+                            arm_pc = ao.pc_smt;
+                        } else if (arm.body_expr) |be| {
+                            _ = try self.evalExpr(be, &arm_env, &arm_env, old_env, null, &arm_pc, true);
+                        }
+                        if (!arm_alive) continue;
+                        alive_or = try orPc(self.allocator, alive_or, arm_guard);
+                        if (merged_env) |*prev_e| {
+                            var keys = std.ArrayList([]const u8).init(self.allocator);
+                            defer keys.deinit();
+                            var it = env.keyIterator();
+                            while (it.next()) |kp| try keys.append(kp.*);
+                            for (keys.items) |k| {
+                                const av = arm_env.get(k) orelse continue;
+                                const pv = prev_e.get(k) orelse av;
+                                try prev_e.put(k, try mergeSymValIte(self.allocator, arm_guard, av, pv));
+                            }
+                        } else {
+                            merged_env = arm_env;
+                        }
+                    }
+                    if (merged_env) |me_final| {
+                        var keys = std.ArrayList([]const u8).init(self.allocator);
+                        defer keys.deinit();
+                        var it = env.keyIterator();
+                        while (it.next()) |kp| try keys.append(kp.*);
+                        for (keys.items) |k| {
+                            if (me_final.get(k)) |nv| try env.put(k, nv);
+                        }
+                        if (!std.mem.eql(u8, alive_or, "true")) {
+                            cur_pc = try andPc(self.allocator, cur_pc, alive_or);
+                        }
+                    } else {
+                        return .{ .alive = false, .pc_smt = cur_pc };
+                    }
+                },
                 .while_stmt => |ws| {
-                    // Step A: Collect all mutable variable names assigned anywhere in the loop body.
                     var mod_set = std.StringHashMap(void).init(self.allocator);
                     defer mod_set.deinit();
                     try collectAssignedVars(self.allocator, ws.body, &mod_set);
@@ -958,44 +2360,56 @@ pub const VcGenerator = struct {
                     var mit = mod_set.keyIterator();
                     while (mit.next()) |kp| try modifies.append(kp.*);
 
-                    // Step B: Base case — prove every invariant holds on loop entry.
                     for (ws.invariants) |inv| {
-                        const inv_base = (try self.evalExpr(inv.expr, env, old_env, null, cur_pc, false)).scalar;
+                        var inv_pc = cur_pc;
+                        const inv_base = (try self.evalExpr(inv.expr, env, null, old_env, null, &inv_pc, false)).scalar;
                         try self.emitObligation(.loop_invariant_base, inv.raw_text, inv.span, cur_pc, inv_base);
                     }
 
-                    // Step C: Havoc all modified variables at the loop header cut point.
                     var hdr_env = try cloneEnv(self.allocator, env);
                     for (modifies.items) |m_name| {
                         const m_ty = self.var_types.get(m_name) orelse VcType.unboundedInt();
                         const prefix = try std.fmt.allocPrint(self.allocator, "{s}__havoc", .{m_name});
                         const fresh_val = try self.freshSymVal(prefix, m_ty);
+                        if (m_ty.sort == .arena_sort) {
+                            if (env.get(m_name)) |pre_a| {
+                                if (pre_a == .arena_val and fresh_val == .arena_val) {
+                                    try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} {s})", .{ fresh_val.arena_val.next_smt, pre_a.arena_val.next_smt }));
+                                }
+                            }
+                        }
                         try hdr_env.put(m_name, fresh_val);
                     }
 
                     var inv_conj: []const u8 = "true";
                     for (ws.invariants) |inv| {
-                        const inv_hdr = (try self.evalExpr(inv.expr, &hdr_env, old_env, null, cur_pc, false)).scalar;
+                        var inv_pc = cur_pc;
+                        const inv_hdr = (try self.evalExpr(inv.expr, &hdr_env, null, old_env, null, &inv_pc, false)).scalar;
                         inv_conj = try andPc(self.allocator, inv_conj, inv_hdr);
                     }
 
-                    const pc_inv = try andPc(self.allocator, cur_pc, inv_conj);
-                    const cond_hdr = (try self.evalExpr(ws.cond, &hdr_env, old_env, null, pc_inv, true)).scalar;
+                    var pc_inv = try andPc(self.allocator, cur_pc, inv_conj);
+                    const cond_hdr = (try self.evalExpr(ws.cond, &hdr_env, &hdr_env, old_env, null, &pc_inv, true)).scalar;
                     const pc_body_entry = try andPc(self.allocator, pc_inv, cond_hdr);
 
-                    // Step D: Inductive step in an isolated assumption scope.
                     const saved_assumps_len = self.assumptions.items.len;
+                    const saved_sel_len = self.select_bound_keys.items.len;
+                    const saved_gen_len = self.gen_bound_keys.items.len;
                     var body_env = try cloneEnv(self.allocator, &hdr_env);
                     const body_out = try self.execBlock(ws.body, &body_env, old_env, pc_body_entry);
                     if (body_out.alive) {
                         for (ws.invariants) |inv| {
-                            const inv_next = (try self.evalExpr(inv.expr, &body_env, old_env, null, body_out.pc_smt, false)).scalar;
+                            var inv_pc = body_out.pc_smt;
+                            const inv_next = (try self.evalExpr(inv.expr, &body_env, null, old_env, null, &inv_pc, false)).scalar;
                             try self.emitObligation(.loop_invariant_inductive, inv.raw_text, inv.span, body_out.pc_smt, inv_next);
                         }
                     }
                     self.assumptions.shrinkRetainingCapacity(saved_assumps_len);
+                    for (self.select_bound_keys.items[saved_sel_len..]) |k| _ = self.emitted_select_bounds.remove(k);
+                    self.select_bound_keys.shrinkRetainingCapacity(saved_sel_len);
+                    for (self.gen_bound_keys.items[saved_gen_len..]) |k| _ = self.emitted_gen_bounds.remove(k);
+                    self.gen_bound_keys.shrinkRetainingCapacity(saved_gen_len);
 
-                    // Step E: Post-loop continuation uses Havoc'd env + invariant /\ !cond.
                     env.* = hdr_env;
                     const post_loop_fact = try std.fmt.allocPrint(self.allocator, "(and {s} (not {s}))", .{ inv_conj, cond_hdr });
                     if (std.mem.eql(u8, cur_pc, "true")) {
@@ -1024,8 +2438,9 @@ pub const VcGenerator = struct {
             try self.assumptions.append(ea);
         }
 
+        var dummy_pc: []const u8 = "true";
         for (self.func.contract.requires) |req| {
-            const req_smt = (try self.evalExpr(req.expr, &old_env, &old_env, null, "true", false)).scalar;
+            const req_smt = (try self.evalExpr(req.expr, &old_env, null, &old_env, null, &dummy_pc, false)).scalar;
             try self.assumptions.append(req_smt);
         }
 
@@ -1040,7 +2455,8 @@ pub const VcGenerator = struct {
 
         for (self.func.contract.ensures) |ens| {
             for (self.returns.items) |rp| {
-                const ens_smt = (try self.evalExpr(ens.expr, &rp.final_env, &old_env, rp.val, rp.pc_smt, false)).scalar;
+                var epc = rp.pc_smt;
+                const ens_smt = (try self.evalExpr(ens.expr, &rp.final_env, null, &old_env, rp.val, &epc, false)).scalar;
                 try self.emitObligation(.postcondition, ens.raw_text, ens.span, rp.pc_smt, ens_smt);
             }
         }
@@ -1176,7 +2592,6 @@ test "vcgen loop havoc proves inductive invariant and refutes pre-loop value lea
 
     var callees = std.StringHashMap(VcContract).init(a);
 
-    // Sound postcondition: `ensures result >= 0` must be proved via invariant + Havoc.
     const ens_ok = [_]VcClause{
         .{ .raw_text = "result >= 0", .expr = try mkExpr(a, .{ .binary = .{ .op = .ge, .left = res_ref, .right = zero, .ty = VcType.boolType(), .span = sp } }), .span = sp },
     };
@@ -1187,9 +2602,8 @@ test "vcgen loop havoc proves inductive invariant and refutes pre-loop value lea
     const r_ok = try verifyFnWithZ3(a, &fn_ok, &callees, 2000);
     try std.testing.expectEqual(@as(usize, 0), r_ok.refuted);
     try std.testing.expectEqual(@as(usize, 0), r_ok.unknown);
-    try std.testing.expect(r_ok.proved >= 3); // base + inductive + postcondition
+    try std.testing.expect(r_ok.proved >= 3);
 
-    // Adversarial postcondition: `ensures result == 0` MUST be refuted (no pre-loop leak!).
     const ens_bad = [_]VcClause{
         .{ .raw_text = "result == 0", .expr = try mkExpr(a, .{ .binary = .{ .op = .eq, .left = res_ref, .right = zero, .ty = VcType.boolType(), .span = sp } }), .span = sp },
     };
@@ -1420,7 +2834,6 @@ test "vcgen signed vs unsigned BitVec(8) negative literal and right shift" {
     const sp = diag.Span{ .file = "bv_shift.jig" };
     var callees = std.StringHashMap(VcContract).init(a);
 
-    // Signed i8: -4 >> 1 == -2 (arithmetic right shift `bvashr` + `bvneg`).
     const i8_bv = VcType.bitVec(8, true);
     const neg4 = try mkExpr(a, .{ .int_lit = .{ .value = -4, .ty = i8_bv } });
     const neg2 = try mkExpr(a, .{ .int_lit = .{ .value = -2, .ty = i8_bv } });
@@ -1438,10 +2851,9 @@ test "vcgen signed vs unsigned BitVec(8) negative literal and right shift" {
         .use_bitvec = true,
     };
     const r_s = try verifyFnWithZ3(a, &fn_s, &callees, 2000);
-    try std.testing.expectEqual(@as(usize, 2), r_s.proved); // shift_oob + postcondition
+    try std.testing.expectEqual(@as(usize, 2), r_s.proved);
     try std.testing.expectEqual(@as(usize, 0), r_s.refuted);
 
-    // Unsigned u8: 252 >> 1 == 126 (logical right shift `bvlshr`).
     const u8_bv = VcType.bitVec(8, false);
     const v252 = try mkExpr(a, .{ .int_lit = .{ .value = 252, .ty = u8_bv } });
     const v126 = try mkExpr(a, .{ .int_lit = .{ .value = 126, .ty = u8_bv } });
@@ -1463,16 +2875,181 @@ test "vcgen signed vs unsigned BitVec(8) negative literal and right shift" {
     try std.testing.expectEqual(@as(usize, 0), r_u.refuted);
 }
 
+test "M21 T21.1: quantifier-free typed slice bounds (u8 exact, u64 not capped at i64::MAX, subslice offset)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sp = diag.Span{ .file = "qf_slice.jig" };
+    var callees = std.StringHashMap(VcContract).init(a);
+
+    const u8_ty = VcType.u8Type();
+    const u64_ty = VcType.u64Type();
+    const i64_ty = VcType.i64Type();
+    const s_u8 = VcType.sliceOf(u8_ty);
+    const s_u64 = VcType.sliceOf(u64_ty);
+    const zero = try mkExpr(a, .{ .int_lit = .{ .value = 0, .ty = i64_ty } });
+    const one = try mkExpr(a, .{ .int_lit = .{ .value = 1, .ty = i64_ty } });
+    const two = try mkExpr(a, .{ .int_lit = .{ .value = 2, .ty = i64_ty } });
+    const v255 = try mkExpr(a, .{ .int_lit = .{ .value = 255, .ty = i64_ty } });
+    const max_i64 = try mkExpr(a, .{ .int_lit = .{ .value = std.math.maxInt(i64), .ty = u64_ty } });
+
+    // 1. []u8 subslice s[1..2][0] MUST prove 0 <= result <= 255 with zero quantifiers in SMT2.
+    const ref_u8 = try mkExpr(a, .{ .var_ref = .{ .name = "s", .ty = s_u8 } });
+    const sub_e = try mkExpr(a, .{ .subslice = .{ .slice = ref_u8, .start = one, .end = two, .span = sp } });
+    const rd_e = try mkExpr(a, .{ .slice_index = .{ .slice = sub_e, .idx = zero, .elem_ty = u8_ty, .span = sp } });
+    const res_u8 = try mkExpr(a, .{ .result_ref = u8_ty });
+    const fn_u8 = VcFn{
+        .contract = .{
+            .name = "read_u8_sub",
+            .params = &.{.{ .name = "s", .ty = s_u8 }},
+            .ret_ty = u8_ty,
+            .requires = &.{.{
+                .raw_text = "s.len >= 2",
+                .expr = try mkExpr(a, .{ .binary = .{ .op = .ge, .left = try mkExpr(a, .{ .slice_len = ref_u8 }), .right = two, .ty = VcType.boolType(), .span = sp } }),
+                .span = sp,
+            }},
+            .ensures = &.{.{
+                .raw_text = "result >= 0 && result <= 255",
+                .expr = try mkExpr(a, .{ .binary = .{
+                    .op = .and_op,
+                    .left = try mkExpr(a, .{ .binary = .{ .op = .ge, .left = res_u8, .right = zero, .ty = VcType.boolType(), .span = sp } }),
+                    .right = try mkExpr(a, .{ .binary = .{ .op = .le, .left = res_u8, .right = v255, .ty = VcType.boolType(), .span = sp } }),
+                    .ty = VcType.boolType(),
+                    .span = sp,
+                } }),
+                .span = sp,
+            }},
+        },
+        .body = &.{.{ .return_stmt = .{ .value = rd_e, .span = sp } }},
+    };
+    var gen = VcGenerator.init(a, &fn_u8, &callees, 2000);
+    const obs = try gen.generateVCs();
+    for (obs) |ob| {
+        try std.testing.expect(std.mem.indexOf(u8, ob.smt2_query, "for" ++ "all") == null);
+    }
+    const r_u8 = try verifyFnWithZ3(a, &fn_u8, &callees, 2000);
+    try std.testing.expectEqual(@as(usize, 0), r_u8.refuted);
+    try std.testing.expectEqual(@as(usize, 3), r_u8.proved);
+
+    // 2. []u64 element <= i64::MAX MUST be refuted (high bit possible!).
+    const ref_u64 = try mkExpr(a, .{ .var_ref = .{ .name = "s", .ty = s_u64 } });
+    const rd_64 = try mkExpr(a, .{ .slice_index = .{ .slice = ref_u64, .idx = zero, .elem_ty = u64_ty, .span = sp } });
+    const res_u64 = try mkExpr(a, .{ .result_ref = u64_ty });
+    const fn_u64 = VcFn{
+        .contract = .{
+            .name = "bad_u64_cap",
+            .params = &.{.{ .name = "s", .ty = s_u64 }},
+            .ret_ty = u64_ty,
+            .requires = &.{.{
+                .raw_text = "s.len > 0",
+                .expr = try mkExpr(a, .{ .binary = .{ .op = .gt, .left = try mkExpr(a, .{ .slice_len = ref_u64 }), .right = zero, .ty = VcType.boolType(), .span = sp } }),
+                .span = sp,
+            }},
+            .ensures = &.{.{
+                .raw_text = "result <= 9223372036854775807",
+                .expr = try mkExpr(a, .{ .binary = .{ .op = .le, .left = res_u64, .right = max_i64, .ty = VcType.boolType(), .span = sp } }),
+                .span = sp,
+            }},
+        },
+        .body = &.{.{ .return_stmt = .{ .value = rd_64, .span = sp } }},
+    };
+    const r_u64 = try verifyFnWithZ3(a, &fn_u64, &callees, 2000);
+    try std.testing.expectEqual(@as(usize, 1), r_u64.refuted);
+    try std.testing.expectEqualStrings("E_SMT_POSTCONDITION_FAILED", r_u64.first_failed_code.?);
+}
+
+test "M22 T22.1-T22.3: optional null deref, try error propagation, and columnar Arena(Vertex) stale handle" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sp = diag.Span{ .file = "alg_arena.jig" };
+    var callees = std.StringHashMap(VcContract).init(a);
+
+    const i64_ty = VcType.i64Type();
+    const opt_i64 = VcType.optionalOf(&i64_ty);
+    const x_opt = try mkExpr(a, .{ .var_ref = .{ .name = "x", .ty = opt_i64 } });
+    const zero = try mkExpr(a, .{ .int_lit = .{ .value = 0, .ty = i64_ty } });
+
+    // Optional unguarded unwrap -> E_SMT_NULL_DEREF.
+    const fn_null_bad = VcFn{
+        .contract = .{ .name = "bad_unwrap", .params = &.{.{ .name = "x", .ty = opt_i64 }}, .ret_ty = i64_ty },
+        .body = &.{.{ .return_stmt = .{ .value = try mkExpr(a, .{ .opt_unwrap = .{ .operand = x_opt, .span = sp } }), .span = sp } }},
+    };
+    const r_nb = try verifyFnWithZ3(a, &fn_null_bad, &callees, 2000);
+    try std.testing.expectEqual(@as(usize, 1), r_nb.refuted);
+    try std.testing.expectEqualStrings("E_SMT_NULL_DEREF", r_nb.first_failed_code.?);
+
+    // Optional guarded unwrap -> proved.
+    const fn_null_ok = VcFn{
+        .contract = .{
+            .name = "ok_unwrap",
+            .params = &.{.{ .name = "x", .ty = opt_i64 }},
+            .ret_ty = i64_ty,
+            .requires = &.{.{
+                .raw_text = "x != null",
+                .expr = try mkExpr(a, .{ .binary = .{ .op = .ne, .left = x_opt, .right = try mkExpr(a, .{ .null_lit = opt_i64 }), .ty = VcType.boolType(), .span = sp } }),
+                .span = sp,
+            }},
+        },
+        .body = &.{.{ .return_stmt = .{ .value = try mkExpr(a, .{ .opt_unwrap = .{ .operand = x_opt, .span = sp } }), .span = sp } }},
+    };
+    const r_no = try verifyFnWithZ3(a, &fn_null_ok, &callees, 2000);
+    try std.testing.expectEqual(@as(usize, 1), r_no.proved);
+    try std.testing.expectEqual(@as(usize, 0), r_no.refuted);
+
+    // Columnar Arena(Vertex): init -> try alloc -> remove -> try alloc -> assertAlive(stale) -> E_SMT_STALE_HANDLE.
+    const v_fields = [_]StructFieldSort{
+        .{ .name = "id", .ty = i64_ty },
+        .{ .name = "weight", .ty = i64_ty },
+    };
+    const vertex_ty = VcType.structType("Vertex", &v_fields);
+    const arena_ty = VcType.arenaOf(&vertex_ty);
+    const handle_ty = VcType.handleOf("Vertex");
+    const err_h_ty = VcType.errUnionOf(&handle_ty, &.{"OutOfMemory"});
+    const err_v_ty = VcType.errUnionOf(&i64_ty, &.{"OutOfMemory"});
+    const g_ref = try mkExpr(a, .{ .var_ref = .{ .name = "g", .ty = arena_ty } });
+    const h1_ref = try mkExpr(a, .{ .var_ref = .{ .name = "h1", .ty = handle_ty } });
+    const h2_ref = try mkExpr(a, .{ .var_ref = .{ .name = "h2", .ty = handle_ty } });
+    const v1_lit = try mkExpr(a, .{ .struct_lit = .{ .ty = vertex_ty, .fields = &.{
+        .{ .name = "id", .value = try mkExpr(a, .{ .int_lit = .{ .value = 1, .ty = i64_ty } }) },
+        .{ .name = "weight", .value = try mkExpr(a, .{ .int_lit = .{ .value = 10, .ty = i64_ty } }) },
+    } } });
+    const v2_lit = try mkExpr(a, .{ .struct_lit = .{ .ty = vertex_ty, .fields = &.{
+        .{ .name = "id", .value = try mkExpr(a, .{ .int_lit = .{ .value = 2, .ty = i64_ty } }) },
+        .{ .name = "weight", .value = try mkExpr(a, .{ .int_lit = .{ .value = 20, .ty = i64_ty } }) },
+    } } });
+
+    const alloc1 = try mkExpr(a, .{ .arena_alloc = .{ .arena_var = "g", .value = v1_lit, .wrap_err_union = true, .span = sp } });
+    const alloc2 = try mkExpr(a, .{ .arena_alloc = .{ .arena_var = "g", .value = v2_lit, .wrap_err_union = true, .span = sp } });
+    _ = err_h_ty;
+    const fn_arena_stale = VcFn{
+        .contract = .{ .name = "arena_stale", .params = &.{}, .ret_ty = err_v_ty },
+        .body = &.{
+            .{ .var_decl = .{ .name = "g", .ty = arena_ty, .init = try mkExpr(a, .{ .arena_init = arena_ty }), .is_mutable = true, .span = sp } },
+            .{ .var_decl = .{ .name = "h1", .ty = handle_ty, .init = try mkExpr(a, .{ .try_expr = .{ .operand = alloc1, .ret_err_union_ty = err_v_ty, .span = sp } }), .span = sp } },
+            .{ .expr_stmt = try mkExpr(a, .{ .arena_remove = .{ .arena_var = "g", .handle = h1_ref, .span = sp } }) },
+            .{ .var_decl = .{ .name = "h2", .ty = handle_ty, .init = try mkExpr(a, .{ .try_expr = .{ .operand = alloc2, .ret_err_union_ty = err_v_ty, .span = sp } }), .span = sp } },
+            .{ .arena_assert_alive = .{ .arena = g_ref, .handle = h2_ref, .span = sp } },
+            .{ .arena_assert_alive = .{ .arena = g_ref, .handle = h1_ref, .span = sp } },
+            .{ .return_stmt = .{ .value = try mkExpr(a, .{ .err_ok = .{ .value = zero, .err_union_ty = err_v_ty } }), .span = sp } },
+        },
+    };
+    const r_as = try verifyFnWithZ3(a, &fn_arena_stale, &callees, 2000);
+    try std.testing.expectEqual(@as(usize, 1), r_as.proved); // h2 is proved alive!
+    try std.testing.expectEqual(@as(usize, 1), r_as.refuted); // h1 is refuted as stale!
+    try std.testing.expectEqualStrings("E_SMT_STALE_HANDLE", r_as.first_failed_code.?);
+}
+
 // =========================================================================
-// M14 T14.2: SMT Ghost Heap Model for Arena(T) / Handle(T) (Spec 05 §1.3)
+// M14 T14.2: Standalone SMT Ghost Heap Helpers (backward compatible API)
 // =========================================================================
 
 pub const ArenaGhostState = struct {
-    alive: []const u8, // SMT Array Int -> Bool
-    gen: []const u8,   // SMT Array Int -> Int (strictly monotonic >= 1)
-    vals: []const u8,  // SMT Array Int -> elem_sort
-    next: []const u8,  // SMT Int (next free slot index)
-    len: []const u8,   // SMT Int (live element count)
+    alive: []const u8,
+    gen: []const u8,
+    vals: []const u8,
+    next: []const u8,
+    len: []const u8,
 };
 
 pub const ArenaGhostHandle = struct {
@@ -1523,7 +3100,6 @@ pub fn emitArenaAlloc(
     try w.print("(declare-const {s} Int)\n", .{h_idx});
     try w.print("(declare-const {s} Int)\n", .{h_gen});
     try w.print("(assert (= {s} {s}))\n", .{ h_idx, slot_expr });
-    // Slot must not currently be alive when allocated/reused.
     try w.print("(assert (not (select {s} {s})))\n", .{ prev.alive, h_idx });
     try w.print("(assert (>= (select {s} {s}) 1))\n", .{ prev.gen, h_idx });
     try w.print("(assert (= {s} (select {s} {s})))\n", .{ h_gen, prev.gen, h_idx });
@@ -1568,7 +3144,6 @@ pub fn emitArenaRemove(
     try w.print("(assert (= {s} (ite (and (select {s} {s}) (= (select {s} {s}) {s})) (store {s} {s} false) {s})))\n", .{
         alive, prev.alive, h.idx, prev.gen, h.idx, h.gen, prev.alive, h.idx, prev.alive,
     });
-    // Strictly increment generation on live remove so reused slot invalidates stale handles!
     try w.print("(assert (= {s} (ite (and (select {s} {s}) (= (select {s} {s}) {s})) (store {s} {s} (+ (select {s} {s}) 1)) {s})))\n", .{
         gen, prev.alive, h.idx, prev.gen, h.idx, h.gen, prev.gen, h.idx, prev.gen, h.idx, prev.gen,
     });
@@ -1592,11 +3167,8 @@ test "M14 T14.2: live Z3 proves stale handle invalidation after remove and slot-
     const s0 = try emitArenaInit(a, "a", "Int", w);
     const r1 = try emitArenaAlloc(a, "a", 1, "Int", s0, "0", "10", w);
     const s2 = try emitArenaRemove(a, "a", 2, "Int", r1.state, r1.handle, w);
-    // Explicitly reuse the EXACT same slot index `0` for the new allocation `v2 = 99`!
     const r3 = try emitArenaAlloc(a, "a", 3, "Int", s2, r1.handle.idx, "99", w);
 
-    // Negation of safety property: can stale handle r1.handle ever be alive after reuse,
-    // OR can r3.handle fail to be alive, OR can r3's value differ from 99, OR can len != 1?
     try w.writeAll("(assert (or ");
     try emitArenaIsAlive(w, r3.state, r1.handle);
     try w.writeAll(" (not ");

@@ -1,0 +1,9 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_UNSUPPORTED_CONSTRUCT
+spec fn bad_contract(in x: i64) -> i64 caps(pure)
+    ensures @as(f64, result) == 0.0;
+;
+
+impl fn call_bad_contract(in x: i64) -> i64 caps(pure) {
+    return bad_contract(x);
+}

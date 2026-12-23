@@ -165,7 +165,8 @@ pub fn main() !void {
     }
 
     if (std.mem.eql(u8, command, "verify")) {
-        const vs = try smt.verifyModule(allocator, &module, &imported_summaries, &diags, smt_timeout_ms);
+        const typed = sem.asTypedModule();
+        const vs = try smt.verifyModule(allocator, &typed, &imported_summaries, &diags, smt_timeout_ms);
         try emitDiagsWithStats(&diags, format_json, command, sem.decls_analyzed, timer, vs);
         if (diags.hasErrors()) std.process.exit(1);
         return;

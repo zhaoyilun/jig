@@ -1,0 +1,17 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+enum Value {
+    Empty,
+    Num: i64,
+}
+
+spec fn bad_match_eval(in v: Value) -> i64 caps(pure)
+    ensures result >= 0;
+;
+
+impl fn bad_match_eval(in v: Value) -> i64 caps(pure) {
+    return match (v) {
+        .Empty => 0,
+        .Num(x) => x,
+    };
+}

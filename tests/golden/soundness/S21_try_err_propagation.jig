@@ -1,0 +1,23 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+error MathErr {
+    DivZero,
+}
+
+spec fn safe_div(in a: i64, in b: i64) -> MathErr!i64 caps(pure);
+
+impl fn safe_div(in a: i64, in b: i64) -> MathErr!i64 caps(pure) {
+    if (b == 0) {
+        return error.DivZero;
+    }
+    return a / b;
+}
+
+spec fn caller_try(in a: i64, in b: i64) -> MathErr!i64 caps(pure)
+    ensures is_ok(result);
+;
+
+impl fn caller_try(in a: i64, in b: i64) -> MathErr!i64 caps(pure) {
+    let v: i64 = try safe_div(a, b);
+    return v;
+}

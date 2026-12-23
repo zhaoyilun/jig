@@ -1066,6 +1066,13 @@ pub const Parser = struct {
         var expr = try self.parsePrimary(decl_id);
         while (true) {
             if (self.match(.dot)) {
+                if (self.match(.question)) {
+                    const qspan = self.tokens.items[self.pos - 1].span;
+                    const e = try self.allocator.create(ast.Expr);
+                    e.* = .{ .field = .{ .object = expr, .name = "?", .span = qspan } };
+                    expr = e;
+                    continue;
+                }
                 const f = try self.expect(decl_id, .ident, "expected field name after '.'");
                 if (self.match(.lparen) and expr.* == .ident) {
                     var args = std.ArrayList(*ast.Expr).init(self.allocator);

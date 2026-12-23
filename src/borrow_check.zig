@@ -45,8 +45,22 @@ fn rvalueTypeIsSecondClass(rv: tir.Rvalue, func: *const tir.TirFn, pool: *const 
             .move_sink => |p| placeTypeIsSecondClass(p, func, pool),
             else => false,
         },
+        .subslice => |ss| pool.containsSecondClassRef(ss.ty) or (if (operandPlace(ss.base)) |p| placeTypeIsSecondClass(p, func, pool) else false),
         .aggregate_struct => |ag| pool.containsSecondClassRef(ag.ty),
-        else => false,
+        .aggregate_array => |ar| blk: {
+            if (pool.containsSecondClassRef(ar.ty) or pool.containsSecondClassRef(ar.elem_ty)) break :blk true;
+            for (ar.elems) |el| {
+                if (operandPlace(el)) |p| if (placeTypeIsSecondClass(p, func, pool)) break :blk true;
+            }
+            break :blk false;
+        },
+        .aggregate_enum => |en| pool.containsSecondClassRef(en.ty) or (if (en.payload) |pl| (if (operandPlace(pl)) |p| placeTypeIsSecondClass(p, func, pool) else false) else false),
+        .opt_some => |os| pool.containsSecondClassRef(os.opt_ty) or (if (operandPlace(os.val)) |p| placeTypeIsSecondClass(p, func, pool) else false),
+        .opt_unwrap => |ou| pool.containsSecondClassRef(ou.inner_ty) or (if (operandPlace(ou.opt)) |p| placeTypeIsSecondClass(p, func, pool) else false),
+        .err_ok => |eo| pool.containsSecondClassRef(eo.err_union_ty) or (if (operandPlace(eo.val)) |p| placeTypeIsSecondClass(p, func, pool) else false),
+        .err_unwrap_val => |eu| pool.containsSecondClassRef(eu.ok_ty) or (if (operandPlace(eu.union_val)) |p| placeTypeIsSecondClass(p, func, pool) else false),
+        .enum_payload => |ep| pool.containsSecondClassRef(ep.payload_ty) or (if (operandPlace(ep.val)) |p| placeTypeIsSecondClass(p, func, pool) else false),
+        .unary, .binary, .cast, .slice_len, .opt_is_some, .err_is_ok, .err_unwrap_tag, .err_wrap_tag, .enum_tag => false,
     };
 }
 
@@ -283,4 +297,32 @@ test "borrow_check allows disjoint field inout and catches alias laundering, esc
     const c_ret = (try runCase(bad_ret)).?;
     defer std.testing.allocator.free(c_ret);
     try std.testing.expectEqualStrings("E_REF_ESCAPE_RETURN", c_ret);
+
+    // 5. Optional containing a slice cannot escape via return -> E_REF_ESCAPE_RETURN.
+    const bad_opt_ret =
+        \\impl fn leak_opt(s: []i64) -> ?[]i64 caps(pure) {
+        \\    return s;
+        \\}
+    ;
+    const c_opt_ret = (try runCase(bad_opt_ret)).?;
+    defer std.testing.allocator.free(c_opt_ret);
+    try std.testing.expectEqualStrings("E_REF_ESCAPE_RETURN", c_opt_ret);
+
+    // 6. Sink consumed in `catch` fallback and used again -> E_USE_AFTER_SINK.
+    const bad_catch_sink =
+        \\error E { Fail }
+        \\impl fn fallible() -> E!i64 caps(pure) { return error.Fail; }
+        \\impl fn consume(sink x: i64) -> void caps(pure) { let _y: i64 = x; }
+        \\impl fn bad_cs(v: i64) -> void caps(pure) {
+        \\    var x: i64 = v;
+        \\    let _r: i64 = fallible() catch {
+        \\        consume(x);
+        \\        0;
+        \\    };
+        \\    consume(x);
+        \\}
+    ;
+    const c_cs = (try runCase(bad_catch_sink)).?;
+    defer std.testing.allocator.free(c_cs);
+    try std.testing.expectEqualStrings("E_USE_AFTER_SINK", c_cs);
 }

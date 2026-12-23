@@ -1,0 +1,10 @@
+//@ expect-verify: pass
+const u8_dep = @import("deps/u8_dep.jig");
+
+spec fn call_u8_id(in x: u8) -> i64 caps(pure)
+    ensures result >= 0 && result <= 255;
+;
+
+impl fn call_u8_id(in x: u8) -> i64 caps(pure) {
+    return @as(i64, u8_dep.id_u8(x));
+}

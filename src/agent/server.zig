@@ -153,7 +153,8 @@ pub fn runStdioServer(_: std.mem.Allocator) !void {
                     }
                 } else {
                     // Cache miss: run real Z3 verification (zero mocks!).
-                    vs = try smt.verifyModule(ralloc, &module, &imported, &diags, timeout_ms);
+                    const typed_v = sem.asTypedModule();
+                    vs = try smt.verifyModule(ralloc, &typed_v, &imported, &diags, timeout_ms);
                     var d_code: ?[]const u8 = null;
                     var d_msg: ?[]const u8 = null;
                     var d_decl: ?[]const u8 = null;

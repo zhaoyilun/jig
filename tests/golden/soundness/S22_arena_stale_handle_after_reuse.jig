@@ -1,0 +1,15 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_STALE_HANDLE
+struct Vertex {
+    id: i64,
+    weight: i64,
+}
+
+impl fn check_stale() -> !void caps(alloc) {
+    var graph: Arena(Vertex) = Arena(Vertex).init();
+    let h1: Handle(Vertex) = try graph.alloc(Vertex { .id = 1, .weight = 10 });
+    let _rm: bool = graph.remove(h1);
+    let _h2: Handle(Vertex) = try graph.alloc(Vertex { .id = 2, .weight = 20 });
+    graph.assertAlive(h1);
+    graph.deinit();
+}

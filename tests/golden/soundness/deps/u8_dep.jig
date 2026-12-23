@@ -1,0 +1,7 @@
+pub spec fn id_u8(in x: u8) -> u8 caps(pure)
+    ensures result == x;
+;
+
+pub impl fn id_u8(in x: u8) -> u8 caps(pure) {
+    return x;
+}

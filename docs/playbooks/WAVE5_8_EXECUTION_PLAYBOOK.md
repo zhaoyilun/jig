@@ -33,28 +33,28 @@ Read [AGENTS.md](../../AGENTS.md), [docs/ROADMAP_V2.md](../ROADMAP_V2.md), and S
 
 ### Milestone M21: Quantifier-Free Typed Slice SMT, `TypedModule` `tir_bridge`, & Lossless Summaries
 
-#### `T21.1` — Replace `forall` Slice Bounds with Quantifier-Free Per-`select` Bounds `[NEON-ARCH]`
+#### `T21.1` — Replace `forall` Slice Bounds with Quantifier-Free Per-`select` Bounds `[COMPLETED BY CORE ARCHITECT]`
 - **Spec**: `docs/specs/08` §1
 - **Files**: `src/smt/vcgen.zig`
 - **Checklist**: Remove `forall ((__ji Int))` (`lines 493-499`); extend `SmtSort.slice_sort` with `elem_is_bv`, `elem_bits`, `elem_is_signed`, `elem_min`, `elem_max`, `fixed_len`; add `VcType.sliceOf`, `VcType.arrayOf`, `SymVal.slice.offset_smt`; implement lazy deduplicated per-`select` range assertions keyed by `"{arr}|{eff_idx}"`.
 - **Tests**: Unit tests for `[]u8` (`0..255`), `[]u64` (high bit `> i64::MAX` NOT falsely bounded), `[4]i32` fixed length, and `s[a..b]` subslice offset math. Assert zero `forall` substrings in emitted SMT-LIB2.
 - **Done**: `zig build test` passes.
 
-#### `T21.2` — Enrich `ModuleInterfaceSummary` Without Weakening `interface_hash` Invariance `[HELIUM-IMPL]`
+#### `T21.2` — Enrich `ModuleInterfaceSummary` Without Weakening `interface_hash` Invariance `[COMPLETED BY CORE ARCHITECT]`
 - **Spec**: `docs/specs/08` §2.3
 - **Files**: `src/interface_summary.zig`
 - **Checklist**: Add `StructSummary`, `EnumSummary`, `ErrorSetSummary`, and `ConstSummary` (strictly excluding `impl fn` bodies); include them in canonical hash & `writeJson`.
 - **Tests**: Unit test confirming `impl fn` edits preserve `interface_hash`, while public struct field or enum variant edits change `interface_hash`.
 - **Done**: `zig build test` and `golden_runner.py` cross-module checks pass.
 
-#### `T21.3` — Rebase `tir_bridge.zig` on `sema.TypedModule` & Ban Silent Contract Drops `[NEON-ARCH]`
+#### `T21.3` — Rebase `tir_bridge.zig` on `sema.TypedModule` & Ban Silent Contract Drops `[COMPLETED BY CORE ARCHITECT]`
 - **Spec**: `docs/specs/08` §2.1–§2.2
 - **Files**: `src/smt/tir_bridge.zig`, `src/main.zig`, `src/agent/server.zig`, `src/lsp/server.zig`
 - **Checklist**: Change `verifyModule` to take `*const sema.TypedModule`; implement canonical `typeIdToVcType`; delete `inferVcType` `i64` guesses; remove both `catch continue` blocks (`lines 576, 638`) so unmodeled contracts emit `E_SMT_UNSUPPORTED_CONSTRUCT`; parse canonical param/return types in `importContractsFromSummaries`.
 - **Tests**: Add `S16_u64_slice_high_bit_unsound.jig`, `S17_u8_slice_range_ok.jig`, `S18_cross_mod_u8_contract.jig`, and `S19_unsupported_contract_no_drop.jig`.
 - **Done**: All 4 baseline gates + `S16`–`S19` pass.
 
-#### `T21.4` — Verify Subslices & Fixed Arrays `[N]T` in `tir_bridge.zig` `[HELIUM-IMPL]`
+#### `T21.4` — Verify Subslices & Fixed Arrays `[N]T` in `tir_bridge.zig` `[COMPLETED BY CORE ARCHITECT]`
 - **Spec**: `docs/specs/08` §1.3–§1.4
 - **Files**: `src/smt/tir_bridge.zig`, `src/smt/vcgen.zig`
 - **Checklist**: Lower `ast.Expr.slice_expr` (`s[start..end]`) and `ast.Expr.array_lit` (`[e0, ...]`) plus `a[i] = val` mutations into `VcExpr`/`VcStmt`; emit `E_SMT_BOUNDS_FAILED` on out-of-range subslice or index.
@@ -63,28 +63,28 @@ Read [AGENTS.md](../../AGENTS.md), [docs/ROADMAP_V2.md](../ROADMAP_V2.md), and S
 
 ### Milestone M22: Algebraic Types (`?T`, `Err!T`, `enum`/`match`) & First-Class `ArenaGhostState`
 
-#### `T22.1` — Optionals (`?T`) & Error Unions (`Err!T`) in `vcgen.zig` + `tir_bridge.zig` `[NEON-ARCH]`
+#### `T22.1` — Optionals (`?T`) & Error Unions (`Err!T`) in `vcgen.zig` + `tir_bridge.zig` `[COMPLETED BY CORE ARCHITECT]`
 - **Spec**: `docs/specs/08` §3.1–§3.2
 - **Files**: `src/smt/vcgen.zig`, `src/smt/tir_bridge.zig`
 - **Checklist**: Add `optional_sort`, `err_union_sort`, `ObligationKind.null_deref` (`E_SMT_NULL_DEREF`), `null`, `opt_some`, `x == null`/`x != null`, `x.?`, `error.Tag`, `try expr` early-return strengthening, `catch |e| fallback` `mergeSymValIte`, and `is_ok`/`is_err`/`err_tag` contract predicates.
 - **Tests**: Add `S20_optional_null_deref.jig`, `S21_try_err_propagation.jig`, and paired verify-pass `.jig` fixtures.
 - **Done**: Live Z3 proves ok cases and outputs concrete counterexamples on bad cases.
 
-#### `T22.2` — Tagged `enum` & Path-Sensitive `match` Verification `[HELIUM-IMPL]`
+#### `T22.2` — Tagged `enum` & Path-Sensitive `match` Verification `[COMPLETED BY CORE ARCHITECT]`
 - **Spec**: `docs/specs/08` §3.3
 - **Files**: `src/smt/vcgen.zig`, `src/smt/tir_bridge.zig`
 - **Checklist**: Add `enum_sort` & `SymVal.enum_val`; lower `variant_lit`, `match_stmt`, and `match_expr` with exact per-arm path guards, payload bindings, early-return filtering, and `mergeSymValIte`.
 - **Tests**: Add `S23_match_payload_postcond_bug.jig` + paired `verify-pass/enum_match_ok.jig`.
 - **Done**: `zig build test` and `golden_runner.py` pass.
 
-#### `T22.3` — Wire `ArenaGhostState` & `ArenaGhostHandle` Into `VcGenerator` `[NEON-ARCH]`
+#### `T22.3` — Wire `ArenaGhostState` & `ArenaGhostHandle` Into `VcGenerator` `[COMPLETED BY CORE ARCHITECT]`
 - **Spec**: `docs/specs/08` §4
 - **Files**: `src/smt/vcgen.zig`, `src/smt/tir_bridge.zig`
 - **Checklist**: Add `arena_sort`, `handle_sort`, `SymVal.arena_val`, `SymVal.handle_val`, `ObligationKind.stale_handle` (`E_SMT_STALE_HANDLE`), `mergeSymValIte` across all 5 ghost arrays/counters, loop-header Havoc, and lowering for `Arena.init`, `alloc`, `get`, `set`, `remove`, `is_alive`, and `len`.
 - **Tests**: Add `S22_arena_stale_handle_after_reuse.jig` + `verify-pass/arena_ghost_ok.jig`.
 - **Done**: All live Z3 proofs are quantifier-free (`QF_AUFLIA`) and pass in `< 500 ms`.
 
-#### `T22.4` — Wave 5 Soundness Audit & Error Registry Update `[HELIUM-IMPL]`
+#### `T22.4` — Wave 5 Soundness Audit & Error Registry Update `[COMPLETED BY CORE ARCHITECT]`
 - **Spec**: `docs/specs/08` §4.3, `docs/playbooks/VERIFICATION_AND_TEST_MATRIX.md`
 - **Files**: `docs/agent_protocol.json`, `docs/playbooks/VERIFICATION_AND_TEST_MATRIX.md`
 - **Checklist**: Register `E_SMT_NULL_DEREF` and `E_SMT_STALE_HANDLE`; verify `git diff` touches zero prior golden negatives or `.lock.json` files.
@@ -96,14 +96,14 @@ Read [AGENTS.md](../../AGENTS.md), [docs/ROADMAP_V2.md](../ROADMAP_V2.md), and S
 
 ### Milestone M23: Complete `tir.Rvalue`, `tir_lower.zig` 5-Bug Closure & Unified `MonoTir` C11 Backend
 
-#### `T23.1` — Add 12 `tir.Rvalue` Variants & Exhaustive `borrow_check.zig` Propagation `[NEON-ARCH]`
+#### `T23.1` — Add 12 `tir.Rvalue` Variants & Exhaustive `borrow_check.zig` Propagation `[COMPLETED BY CORE ARCHITECT]`
 - **Spec**: `docs/specs/09` §1
 - **Files**: `src/tir.zig`, `src/borrow_check.zig`
 - **Checklist**: Add `subslice`, `aggregate_array`, `opt_some`, `opt_is_some`, `opt_unwrap`, `err_ok`, `err_is_ok`, `err_unwrap_val`, `err_unwrap_tag`, `err_wrap_tag`, `enum_tag`, `enum_payload`; update `validateCfg`, `computeLoopModifies`, `checkSinkLinearity`, and escape propagation for every variant.
 - **Tests**: Negative escape test for returning `opt_some(slice)` (`E_REF_ESCAPE_RETURN`) and sink test for moving an `Arena` into an array/optional (`E_USE_AFTER_SINK`).
 - **Done**: `zig build test` passes.
 
-#### `T23.2` — Fix All 5 Placeholder Bugs in `src/tir_lower.zig` `[NEON-ARCH]`
+#### `T23.2` — Fix All 5 Placeholder Bugs in `src/tir_lower.zig` `[COMPLETED BY CORE ARCHITECT]`
 - **Spec**: `docs/specs/09` §2
 - **Files**: `src/tir_lower.zig`
 - **Checklist**: Replace `catch_expr`'s hardcoded `const_bool = true`; make `try_expr` handle non-call `Err!T` and propagate `err_wrap_tag`; emit `Rvalue.subslice` for `slice_expr`, `Rvalue.aggregate_array` for `array_lit`, and `Rvalue.aggregate_enum` + `Rvalue.enum_payload` (true payload `TypeId`) for `variant_lit`/`match`. Wire implicit `opt_some`/`err_ok` wraps.

@@ -539,6 +539,113 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
             try w.print("    %t{d} =l loadl %t{d}\n", .{ r, len_addr });
             return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r});
         },
+        .subslice => |ss| {
+            const base_r = try emitQbeOperand(ctx, w, f, ss.base);
+            const start_r = try emitQbeOperand(ctx, w, f, ss.start);
+            const end_r = try emitQbeOperand(ctx, w, f, ss.end);
+            const slot = ctx.freshTmp();
+            const len_r = ctx.freshTmp();
+            const off_r = ctx.freshTmp();
+            const ptr_r = ctx.freshTmp();
+            const len_slot = ctx.freshTmp();
+            try w.print("    %t{d} =l alloc8 16\n", .{slot});
+            try w.print("    %t{d} =l sub {s}, {s}\n", .{ len_r, end_r, start_r });
+            try w.print("    %t{d} =l mul {s}, 8\n", .{ off_r, start_r });
+            try w.print("    %t{d} =l add {s}, %t{d}\n", .{ ptr_r, base_r, off_r });
+            try w.print("    storel %t{d}, %t{d}\n", .{ ptr_r, slot });
+            try w.print("    %t{d} =l add %t{d}, 8\n", .{ len_slot, slot });
+            try w.print("    storel %t{d}, %t{d}\n", .{ len_r, len_slot });
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{slot});
+        },
+        .aggregate_array => |ar| {
+            const sz: u64 = @max(@as(u64, ar.elems.len) * 8, 8);
+            const slot = ctx.freshTmp();
+            try w.print("    %t{d} =l alloc8 {d}\n", .{ slot, sz });
+            for (ar.elems, 0..) |el, idx| {
+                const er = try emitQbeOperand(ctx, w, f, el);
+                const addr = ctx.freshTmp();
+                try w.print("    %t{d} =l add %t{d}, {d}\n", .{ addr, slot, @as(u64, idx) * 8 });
+                try w.print("    storel {s}, %t{d}\n", .{ er, addr });
+            }
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{slot});
+        },
+        .opt_some => |os| {
+            const vr = try emitQbeOperand(ctx, w, f, os.val);
+            const slot = ctx.freshTmp();
+            const val_addr = ctx.freshTmp();
+            try w.print("    %t{d} =l alloc8 16\n", .{slot});
+            try w.print("    storel 1, %t{d}\n", .{slot});
+            try w.print("    %t{d} =l add %t{d}, 8\n", .{ val_addr, slot });
+            try w.print("    storel {s}, %t{d}\n", .{ vr, val_addr });
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{slot});
+        },
+        .opt_is_some => |oi| {
+            const r = try emitQbeOperand(ctx, w, f, oi);
+            const out = ctx.freshTmp();
+            try w.print("    %t{d} =l loadl {s}\n", .{ out, r });
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
+        },
+        .opt_unwrap => |ou| {
+            const r = try emitQbeOperand(ctx, w, f, ou.opt);
+            const val_addr = ctx.freshTmp();
+            const out = ctx.freshTmp();
+            try w.print("    %t{d} =l add {s}, 8\n", .{ val_addr, r });
+            try w.print("    %t{d} =l loadl %t{d}\n", .{ out, val_addr });
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
+        },
+        .err_ok => |eo| {
+            const vr = try emitQbeOperand(ctx, w, f, eo.val);
+            const slot = ctx.freshTmp();
+            const val_addr = ctx.freshTmp();
+            try w.print("    %t{d} =l alloc8 16\n", .{slot});
+            try w.print("    storel 0, %t{d}\n", .{slot});
+            try w.print("    %t{d} =l add %t{d}, 8\n", .{ val_addr, slot });
+            try w.print("    storel {s}, %t{d}\n", .{ vr, val_addr });
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{slot});
+        },
+        .err_is_ok => |ei| {
+            const r = try emitQbeOperand(ctx, w, f, ei);
+            const tag = ctx.freshTmp();
+            const out = ctx.freshTmp();
+            try w.print("    %t{d} =l loadl {s}\n", .{ tag, r });
+            try w.print("    %t{d} =w ceql %t{d}, 0\n", .{ out, tag });
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
+        },
+        .err_unwrap_val => |eu| {
+            const r = try emitQbeOperand(ctx, w, f, eu.union_val);
+            const val_addr = ctx.freshTmp();
+            const out = ctx.freshTmp();
+            try w.print("    %t{d} =l add {s}, 8\n", .{ val_addr, r });
+            try w.print("    %t{d} =l loadl %t{d}\n", .{ out, val_addr });
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
+        },
+        .err_unwrap_tag => |et| {
+            const r = try emitQbeOperand(ctx, w, f, et);
+            const out = ctx.freshTmp();
+            try w.print("    %t{d} =l loadl {s}\n", .{ out, r });
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
+        },
+        .err_wrap_tag => |ew| {
+            const tr = try emitQbeOperand(ctx, w, f, ew.tag_op);
+            const slot = ctx.freshTmp();
+            try w.print("    %t{d} =l alloc8 16\n", .{slot});
+            try w.print("    storel {s}, %t{d}\n", .{ tr, slot });
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{slot});
+        },
+        .enum_tag => |et| {
+            const r = try emitQbeOperand(ctx, w, f, et);
+            const out = ctx.freshTmp();
+            try w.print("    %t{d} =l loadl {s}\n", .{ out, r });
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
+        },
+        .enum_payload => |ep| {
+            const r = try emitQbeOperand(ctx, w, f, ep.val);
+            const p_addr = ctx.freshTmp();
+            const out = ctx.freshTmp();
+            try w.print("    %t{d} =l add {s}, 8\n", .{ p_addr, r });
+            try w.print("    %t{d} =l loadl %t{d}\n", .{ out, p_addr });
+            return try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{out});
+        },
         .aggregate_struct, .aggregate_enum => unreachable,
     }
 }

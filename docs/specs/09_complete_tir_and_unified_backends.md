@@ -18,7 +18,7 @@ err_ok: struct { val: Operand, err_union_ty: types.TypeId },
 err_is_ok: Operand,
 err_unwrap_val: struct { union_val: Operand, ok_ty: types.TypeId },
 err_unwrap_tag: Operand,
-err_wrap_tag: struct { tag: []const u8, err_union_ty: types.TypeId },
+err_wrap_tag: struct { tag_op: Operand, err_union_ty: types.TypeId },
 enum_tag: Operand,
 enum_payload: struct { val: Operand, variant_idx: u32, payload_ty: types.TypeId },
 ```

@@ -456,6 +456,22 @@ pub const TypePool = struct {
         });
     }
 
+    pub fn setEnumVariants(
+        self: *TypePool,
+        enum_id: TypeId,
+        backing_int: ?TypeId,
+        variants: []const VariantType,
+    ) void {
+        std.debug.assert(enum_id < self.items.items.len);
+        switch (self.items.items[enum_id]) {
+            .enum_type => |*en| {
+                en.backing_int = backing_int;
+                en.variants = variants;
+            },
+            else => @panic("setEnumVariants called on non-enum TypeId"),
+        }
+    }
+
     pub fn registerErrorSet(
         self: *TypePool,
         name: []const u8,

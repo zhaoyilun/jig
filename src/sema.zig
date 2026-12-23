@@ -190,11 +190,10 @@ pub const Sema = struct {
                     if (env.get(te.name)) |tpid| return tpid;
                 }
                 if (self.struct_ids.get(te.name)) |sid| return sid;
-                if (self.enum_map.contains(te.name)) return types.i64_ty;
                 if (self.enum_ids.get(te.name)) |eid| return eid;
                 if (self.iface_ids.get(te.name)) |iid| return iid;
                 if (self.error_set_ids.get(te.name)) |esid| return esid;
-                // Check imported structs
+                // Check imported structs and enums
                 if (self.opts.imported_summaries) |sums| {
                     if (std.mem.indexOfScalar(u8, te.name, '.')) |dot_idx| {
                         const alias = te.name[0..dot_idx];
@@ -205,6 +204,13 @@ pub const Sema = struct {
                                     const sid = try self.pool.registerStruct(alias, name, &.{});
                                     try self.struct_ids.put(te.name, sid);
                                     return sid;
+                                }
+                            }
+                            for (summary.enums) |es| {
+                                if (std.mem.eql(u8, es.name, name)) {
+                                    const eid = try self.pool.registerEnum(alias, name, null, &.{});
+                                    try self.enum_ids.put(te.name, eid);
+                                    return eid;
                                 }
                             }
                         }
@@ -282,6 +288,7 @@ pub const Sema = struct {
             return try self.pool.internHandle(inner);
         }
         if (self.struct_ids.get(s)) |sid| return sid;
+        if (self.enum_ids.get(s)) |eid| return eid;
         if (self.iface_ids.get(s)) |iid| return iid;
         return types.invalid;
     }
@@ -395,6 +402,8 @@ pub const Sema = struct {
                     }
                     try seen_type_or_val.put(ed.name, {});
                     try self.enum_map.put(ed.name, ed);
+                    const eid = try self.pool.registerEnum(self.mod_id, ed.name, null, &.{});
+                    try self.enum_ids.put(ed.name, eid);
                     if (ed.backing_int != null) {
                         var seen_discr = std.AutoHashMap(i128, void).init(self.allocator);
                         for (ed.variants, 0..) |v, vi| {
@@ -479,6 +488,25 @@ pub const Sema = struct {
                         }
                     }
                     self.pool.setStructFields(sid, fields);
+                },
+                .enum_decl => |ed| {
+                    const eid = self.enum_ids.get(ed.name) orelse continue;
+                    const backing: ?types.TypeId = if (ed.backing_int) |bi| blk: {
+                        const r = try self.resolveTypeExpr(bi, ed.name, null);
+                        break :blk if (r != types.invalid) r else null;
+                    } else null;
+                    var variants = try self.allocator.alloc(types.VariantType, ed.variants.len);
+                    var next_d: i128 = 0;
+                    for (ed.variants, 0..) |v, vi| {
+                        const dv: i128 = if (v.discr_expr) |de| (if (de.* == .int_lit) de.int_lit.value else next_d) else next_d;
+                        next_d = dv + 1;
+                        const pty: ?types.TypeId = if (v.payload_type) |pt| blk: {
+                            const r = try self.resolveTypeExpr(pt, ed.name, null);
+                            break :blk if (r != types.invalid) r else null;
+                        } else null;
+                        variants[vi] = .{ .name = v.name, .payload = pty, .discr = dv };
+                    }
+                    self.pool.setEnumVariants(eid, backing, variants);
                 },
                 .interface_decl => |ifc| {
                     var methods_map = std.StringHashMap(types.TypeId).init(self.allocator);
@@ -801,7 +829,17 @@ pub const Sema = struct {
                 }
                 var child_locals = try self.locals.clone();
                 if (arm.pattern.binding_name) |bn| {
-                    try child_locals.put(bn, .{ .name = bn, .ty = types.i64_ty, .is_mutable = false, .pass_mode = .value, .is_second_class = false, .span = arm.span });
+                    var bind_ty: types.TypeId = types.i64_ty;
+                    if (subj_ty != types.invalid and self.sema.pool.get(subj_ty) == .enum_type and arm.pattern.kind == .variant) {
+                        for (self.sema.pool.get(subj_ty).enum_type.variants) |vt| {
+                            if (std.mem.eql(u8, vt.name, arm.pattern.variant_name)) {
+                                if (vt.payload) |pt| bind_ty = pt;
+                                break;
+                            }
+                        }
+                    }
+                    const is_sc = self.sema.pool.containsSecondClassRef(bind_ty);
+                    try child_locals.put(bn, .{ .name = bn, .ty = bind_ty, .is_mutable = false, .pass_mode = .value, .is_second_class = is_sc, .span = arm.span });
                 }
                 var child = self.*;
                 child.locals = &child_locals;
@@ -1127,7 +1165,21 @@ pub const Sema = struct {
                     try self.sema.addDiag(self.fn_decl.name, "E_FIELD_NOT_FOUND", span, msg, &.{});
                     return types.invalid;
                 },
+                .optional => |op| {
+                    if (std.mem.eql(u8, field_name, "?")) {
+                        try self.sema.expr_types.put(expr, op.inner);
+                        return op.inner;
+                    }
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "optional has no field `{s}` (use `.?` to unwrap)", .{field_name});
+                    try self.sema.addDiag(self.fn_decl.name, "E_FIELD_NOT_FOUND", span, msg, &.{});
+                    return types.invalid;
+                },
                 else => {
+                    if (std.mem.eql(u8, field_name, "?")) {
+                        const msg = try std.fmt.allocPrint(self.sema.allocator, "cannot unwrap non-optional type `{s}` with `.?`", .{try self.typeName(obj_ty)});
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", span, msg, &.{});
+                        return types.invalid;
+                    }
                     const msg = try std.fmt.allocPrint(self.sema.allocator, "type `{s}` has no field `{s}`", .{ try self.typeName(obj_ty), field_name });
                     try self.sema.addDiag(self.fn_decl.name, "E_FIELD_NOT_FOUND", span, msg, &.{});
                     return types.invalid;
@@ -1392,8 +1444,34 @@ pub const Sema = struct {
                     return try self.sema.pool.internArray(elem_ty, al.elems.len);
                 },
                 .variant_lit => |vl| {
-                    if (vl.payload) |pl| _ = try self.checkExpr(pl, null);
-                    return expected orelse types.i64_ty;
+                    var enum_ty: types.TypeId = types.invalid;
+                    if (vl.enum_name) |enm| {
+                        enum_ty = self.sema.enum_ids.get(enm) orelse types.invalid;
+                    } else if (expected) |exp| {
+                        if (exp != types.invalid) {
+                            switch (self.sema.pool.get(exp)) {
+                                .enum_type => enum_ty = exp,
+                                .optional => |op| if (self.sema.pool.get(op.inner) == .enum_type) {
+                                    enum_ty = op.inner;
+                                },
+                                .error_union => |eu| if (self.sema.pool.get(eu.payload) == .enum_type) {
+                                    enum_ty = eu.payload;
+                                },
+                                else => {},
+                            }
+                        }
+                    }
+                    var payload_exp: ?types.TypeId = null;
+                    if (enum_ty != types.invalid and self.sema.pool.get(enum_ty) == .enum_type) {
+                        for (self.sema.pool.get(enum_ty).enum_type.variants) |vt| {
+                            if (std.mem.eql(u8, vt.name, vl.variant_name)) {
+                                payload_exp = vt.payload;
+                                break;
+                            }
+                        }
+                    }
+                    if (vl.payload) |pl| _ = try self.checkExpr(pl, payload_exp);
+                    return if (enum_ty != types.invalid) enum_ty else (expected orelse types.i64_ty);
                 },
                 .slice_expr => |se| {
                     const obj_ty = try self.checkExpr(se.object, null);
@@ -1484,11 +1562,23 @@ pub const Sema = struct {
                 return types.bool_ty;
             }
 
-            // Synthesize both sides, propagating concrete int type to untyped literals.
-            var lt = try self.checkExpr(b.left, null);
-            const rt = try self.checkExpr(b.right, if (lt != types.invalid and lt != types.untyped_int_ty and self.sema.pool.get(lt) == .int_type) lt else null);
-            if (lt == types.untyped_int_ty and rt != types.invalid and self.sema.pool.get(rt) == .int_type) {
-                lt = try self.checkExpr(b.left, rt);
+            // Synthesize both sides, propagating concrete int or peer algebraic type for == / !=.
+            var lt: types.TypeId = types.invalid;
+            var rt: types.TypeId = types.invalid;
+            if ((b.op == .eq or b.op == .ne) and (b.left.* == .null_lit or b.left.* == .error_val or b.left.* == .variant_lit)) {
+                rt = try self.checkExpr(b.right, null);
+                lt = try self.checkExpr(b.left, if (rt != types.invalid) rt else null);
+            } else {
+                lt = try self.checkExpr(b.left, null);
+                const r_exp: ?types.TypeId = if (lt != types.invalid and lt != types.untyped_int_ty and lt != types.untyped_float_ty) blk: {
+                    if (self.sema.pool.get(lt) == .int_type) break :blk lt;
+                    if (b.op == .eq or b.op == .ne) break :blk lt;
+                    break :blk null;
+                } else null;
+                rt = try self.checkExpr(b.right, r_exp);
+                if (lt == types.untyped_int_ty and rt != types.invalid and self.sema.pool.get(rt) == .int_type) {
+                    lt = try self.checkExpr(b.left, rt);
+                }
             }
             if (lt == types.invalid or rt == types.invalid) return types.invalid;
 
@@ -1536,7 +1626,20 @@ pub const Sema = struct {
 
         fn checkCallExpr(self: *BodyCtx, call_expr: *const ast.Expr, c: anytype, expected: ?types.TypeId) anyerror!types.TypeId {
             _ = expected;
-            // 1. Check builtins
+            // 1. Check builtins and pure algebraic contract predicates
+            if (std.mem.eql(u8, c.callee, "is_ok") or std.mem.eql(u8, c.callee, "is_err") or std.mem.eql(u8, c.callee, "err_tag")) {
+                if (c.args.len != 1) {
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "predicate `{s}` expects 1 argument, got {d}", .{ c.callee, c.args.len });
+                    try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, msg, &.{});
+                } else {
+                    const aty = try self.checkExpr(c.args[0], null);
+                    if (aty != types.invalid and self.sema.pool.get(aty) != .error_union) {
+                        const msg = try std.fmt.allocPrint(self.sema.allocator, "predicate `{s}` expects an error-union `!T` argument", .{c.callee});
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", c.args[0].span(), msg, &.{});
+                    }
+                }
+                return if (std.mem.eql(u8, c.callee, "err_tag")) types.i64_ty else types.bool_ty;
+            }
             if (findBuiltin(c.callee)) |bi| {
                 const expected_arity: usize = if (bi.param_ty != null) 1 else 0;
                 if (c.args.len != expected_arity) {
@@ -1627,7 +1730,7 @@ pub const Sema = struct {
                                 }
                             }
                             return try self.sema.pool.internOptional(elem_ty);
-                        } else if (std.mem.eql(u8, mname, "set")) {
+                        } else if (std.mem.eql(u8, mname, "set") or std.mem.eql(u8, mname, "setChecked")) {
                             if (c.args.len != 2) {
                                 try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, "`Arena.set` expects 2 arguments", &.{});
                             } else {
@@ -1640,8 +1743,18 @@ pub const Sema = struct {
                                     try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", c.args[1].span(), "`Arena.set` value type mismatch", &.{});
                                 }
                             }
-                            return types.bool_ty;
-                        } else if (std.mem.eql(u8, mname, "remove") or std.mem.eql(u8, mname, "isAlive")) {
+                            return if (std.mem.eql(u8, mname, "setChecked")) types.void_ty else types.bool_ty;
+                        } else if (std.mem.eql(u8, mname, "assertAlive") or std.mem.eql(u8, mname, "assert_alive")) {
+                            if (c.args.len != 1) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, "`Arena.assertAlive` expects 1 argument", &.{});
+                            } else {
+                                const hty = try self.checkExpr(c.args[0], handle_ty);
+                                if (hty != types.invalid and hty != handle_ty) {
+                                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", c.args[0].span(), "`Arena.assertAlive` handle type mismatch", &.{});
+                                }
+                            }
+                            return types.void_ty;
+                        } else if (std.mem.eql(u8, mname, "remove") or std.mem.eql(u8, mname, "isAlive") or std.mem.eql(u8, mname, "is_alive")) {
                             if (c.args.len != 1) {
                                 try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, "Arena handle method expects 1 argument", &.{});
                             } else {

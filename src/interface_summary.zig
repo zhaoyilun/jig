@@ -20,12 +20,49 @@ pub const SpecSummary = struct {
     doc_comment: ?[]const u8 = null,
 };
 
+pub const FieldSummary = struct {
+    name: []const u8,
+    type_canonical: []const u8,
+};
+
+pub const StructSummary = struct {
+    name: []const u8,
+    fields: []const FieldSummary = &.{},
+};
+
+pub const VariantSummary = struct {
+    name: []const u8,
+    payload_type_canonical: ?[]const u8 = null,
+    discr: ?i128 = null,
+};
+
+pub const EnumSummary = struct {
+    name: []const u8,
+    variants: []const VariantSummary = &.{},
+};
+
+pub const ErrorSetSummary = struct {
+    name: []const u8,
+    tags: []const []const u8 = &.{},
+};
+
+pub const ConstSummary = struct {
+    name: []const u8,
+    type_canonical: []const u8 = "",
+    int_val: ?i128 = null,
+    bool_val: ?bool = null,
+};
+
 pub const ModuleInterfaceSummary = struct {
     module_id: []const u8,
     interface_hash: []const u8,
     specs: []const SpecSummary,
     struct_names: []const []const u8,
     interface_names: []const []const u8,
+    structs: []const StructSummary = &.{},
+    enums: []const EnumSummary = &.{},
+    error_sets: []const ErrorSetSummary = &.{},
+    consts: []const ConstSummary = &.{},
 
     pub fn hasSpec(self: *const ModuleInterfaceSummary, decl_id: []const u8) ?SpecSummary {
         for (self.specs) |s| {
@@ -88,6 +125,10 @@ pub fn buildSummary(allocator: std.mem.Allocator, module: *const ast.Module) !Mo
     var specs = std.ArrayList(SpecSummary).init(allocator);
     var struct_names = std.ArrayList([]const u8).init(allocator);
     var interface_names = std.ArrayList([]const u8).init(allocator);
+    var structs = std.ArrayList(StructSummary).init(allocator);
+    var enums = std.ArrayList(EnumSummary).init(allocator);
+    var error_sets = std.ArrayList(ErrorSetSummary).init(allocator);
+    var consts = std.ArrayList(ConstSummary).init(allocator);
     var canon = std.ArrayList(u8).init(allocator);
 
     try canon.appendSlice("module:");
@@ -128,16 +169,22 @@ pub fn buildSummary(allocator: std.mem.Allocator, module: *const ast.Module) !Mo
             },
             .struct_decl => |sd| {
                 try struct_names.append(sd.name);
+                var fsums = std.ArrayList(FieldSummary).init(allocator);
                 try canon.appendSlice("struct:");
                 try canon.appendSlice(sd.name);
                 try canon.append('\n');
                 for (sd.fields) |fld| {
+                    var fbuf = std.ArrayList(u8).init(allocator);
+                    try fld.type_expr.formatCanonical(&fbuf);
+                    const ftc = try fbuf.toOwnedSlice();
+                    try fsums.append(.{ .name = fld.name, .type_canonical = ftc });
                     try canon.appendSlice("  field:");
                     try canon.appendSlice(fld.name);
                     try canon.append(':');
-                    try fld.type_expr.formatCanonical(&canon);
+                    try canon.appendSlice(ftc);
                     try canon.append('\n');
                 }
+                try structs.append(.{ .name = sd.name, .fields = try fsums.toOwnedSlice() });
             },
             .interface_decl => |ifc| {
                 try interface_names.append(ifc.name);
@@ -152,16 +199,27 @@ pub fn buildSummary(allocator: std.mem.Allocator, module: *const ast.Module) !Mo
             },
             // Strictly EXCLUDE impl_fn bodies and private globals from interface summary!
             .enum_decl => |ed| {
+                var vsums = std.ArrayList(VariantSummary).init(allocator);
                 try canon.appendSlice("enum:");
                 try canon.appendSlice(ed.name);
                 try canon.append('\n');
                 for (ed.variants) |v| {
+                    var ptc: ?[]const u8 = null;
+                    if (v.payload_type) |pt| {
+                        var vbuf = std.ArrayList(u8).init(allocator);
+                        try pt.formatCanonical(&vbuf);
+                        ptc = try vbuf.toOwnedSlice();
+                    }
+                    const dv: ?i128 = if (v.discr_expr) |de| (if (de.* == .int_lit) de.int_lit.value else null) else null;
+                    try vsums.append(.{ .name = v.name, .payload_type_canonical = ptc, .discr = dv });
                     try canon.appendSlice("  variant:");
                     try canon.appendSlice(v.name);
                     try canon.append('\n');
                 }
+                try enums.append(.{ .name = ed.name, .variants = try vsums.toOwnedSlice() });
             },
             .error_set_decl => |esd| {
+                try error_sets.append(.{ .name = esd.name, .tags = esd.tags });
                 try canon.appendSlice("error:");
                 try canon.appendSlice(esd.name);
                 try canon.append('\n');
@@ -171,7 +229,22 @@ pub fn buildSummary(allocator: std.mem.Allocator, module: *const ast.Module) !Mo
                     try canon.append('\n');
                 }
             },
-            .impl_fn, .extern_fn, .const_decl, .global_var => {},
+            .const_decl => |cd| {
+                if (cd.is_pub) {
+                    var cbuf = std.ArrayList(u8).init(allocator);
+                    if (cd.type_expr) |te| try te.formatCanonical(&cbuf);
+                    const ctc = try cbuf.toOwnedSlice();
+                    const iv: ?i128 = if (cd.value.* == .int_lit) cd.value.int_lit.value else null;
+                    const bv: ?bool = if (cd.value.* == .bool_lit) cd.value.bool_lit.value else null;
+                    try consts.append(.{ .name = cd.name, .type_canonical = ctc, .int_val = iv, .bool_val = bv });
+                    try canon.appendSlice("const:");
+                    try canon.appendSlice(cd.name);
+                    try canon.append(':');
+                    try canon.appendSlice(ctc);
+                    try canon.append('\n');
+                }
+            },
+            .impl_fn, .extern_fn, .global_var => {},
         }
     }
 
@@ -185,5 +258,9 @@ pub fn buildSummary(allocator: std.mem.Allocator, module: *const ast.Module) !Mo
         .specs = try specs.toOwnedSlice(),
         .struct_names = try struct_names.toOwnedSlice(),
         .interface_names = try interface_names.toOwnedSlice(),
+        .structs = try structs.toOwnedSlice(),
+        .enums = try enums.toOwnedSlice(),
+        .error_sets = try error_sets.toOwnedSlice(),
+        .consts = try consts.toOwnedSlice(),
     };
 }

@@ -67,6 +67,8 @@ Every error code below must emit a valid JSON diagnostic conforming to `docs/age
 | `E_SMT_DIV_BY_ZERO` | VCGen/Z3 | Z3 witnessed divisor `== 0` |
 | `E_SMT_SHIFT_OOB` | VCGen/Z3 | Z3 witnessed shift count `>= bit_width` |
 | `E_SMT_ASSERT_FAILED` | VCGen/Z3 | Z3 refuted explicit `assert(cond);` |
+| `E_SMT_NULL_DEREF` | VCGen/Z3 | Z3 could not prove optional `?T` is non-null before `.?` unwrap |
+| `E_SMT_STALE_HANDLE` | VCGen/Z3 | Z3 could not prove `Arena(T)` `Handle(T)` generation is alive |
 | `E_SMT_TIMEOUT` | VCGen/Z3 | Z3 returned `unknown`, timed out, or failed to spawn |
 | `E_SMT_UNSUPPORTED_CONSTRUCT` | TIR Bridge | Unmodeled SMT construct rejected explicitly (Iron Law #1) |
 
@@ -105,6 +107,8 @@ Every test below targets a concrete shortcut that fools naive verifiers. **M12 e
 Extend `tools/golden_runner.py` to scan `tests/golden/soundness/*.jig` supporting:
 - `//@ expect-verify: pass` (must exit `0`, `ok: true`, `smt_refuted == 0`, `smt_proved >= 1`)
 - `//@ expect-verify: fail` + `//@ expect-error: E_SMT_...` (must exit non-zero, matching code, valid `counterexample` dict for refuted obligations — `E_SMT_UNSUPPORTED_CONSTRUCT` exempt from `counterexample`)
+
+> Extended Wave 5–8 soundness traps (`S16`–`S25`, covering typed slice bounds, cross-module contracts, algebraic `?T`/`Err!T`/`enum`/`match`, `Arena(T)` generational handles, and subslices) are tracked in `docs/playbooks/WAVE5_8_EXECUTION_PLAYBOOK.md`.
 
 ---
 

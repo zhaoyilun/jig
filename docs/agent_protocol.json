@@ -23,9 +23,19 @@
     "E_SPEC_IMPL_MISMATCH": "`impl fn` signature, mode, or `caps(...)` disagrees with `spec fn`",
     "E_SPEC_LOCK_MISMATCH": "Locked `spec fn` signature, caps, or contract hash mismatch under `--lock-specs`",
     "E_CODEGEN_FAILED": "Zig backend failed to compile lowered code",
-    "E_SMT_PRECONDITION_UNPROVEN": "Reserved M2: Z3 could not prove callee `requires` obligation",
-    "E_SMT_POSTCONDITION_FAILED": "Reserved M2: Z3 refuted `ensures` contract with counterexample",
-    "E_SMT_TIMEOUT_UNKNOWN": "Reserved M2: Real Z3 solver returned `unknown`"
+    "E_SMT_PRECONDITION_UNPROVEN": "Z3 could not prove callee `requires` obligation",
+    "E_SMT_POSTCONDITION_FAILED": "Z3 refuted `ensures` contract with counterexample",
+    "E_SMT_INVARIANT_FAILED": "Z3 refuted loop invariant base case or inductive step",
+    "E_SMT_BOUNDS_FAILED": "Z3 could not prove `0 <= idx < slice.len` or subslice bounds",
+    "E_SMT_OVERFLOW": "Z3 witnessed fixed-width integer overflow (including `INT_MIN / -1`)",
+    "E_SMT_DIV_BY_ZERO": "Z3 witnessed divisor `== 0`",
+    "E_SMT_SHIFT_OOB": "Z3 witnessed shift count `>= bit_width`",
+    "E_SMT_ASSERT_FAILED": "Z3 refuted explicit `assert(cond);`",
+    "E_SMT_NULL_DEREF": "Z3 could not prove optional `?T` is non-null before `.?` unwrap",
+    "E_SMT_STALE_HANDLE": "Z3 could not prove `Arena(T)` `Handle(T)` generation is alive",
+    "E_SMT_TIMEOUT": "Real Z3 solver returned `unknown`, timed out, or failed to spawn",
+    "E_SMT_TIMEOUT_UNKNOWN": "Alias reserved for v0.1 clients: Real Z3 solver returned `unknown`",
+    "E_SMT_UNSUPPORTED_CONSTRUCT": "Unmodeled SMT construct rejected explicitly (Iron Law #1)"
   },
   "rpc_methods": {
     "jig/check": {

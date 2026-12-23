@@ -1,0 +1,73 @@
+//@ expect-verify: pass
+struct Vertex {
+    id: i64,
+    weight: i64,
+}
+
+enum Value {
+    Empty,
+    Num: i64,
+}
+
+spec fn guarded_unwrap(in x: ?i64) -> i64 caps(pure)
+    ensures result >= 0;
+;
+
+impl fn guarded_unwrap(in x: ?i64) -> i64 caps(pure) {
+    if (x == null) {
+        return 0;
+    }
+    let v: i64 = x.?;
+    if (v < 0) {
+        return 0;
+    }
+    return v;
+}
+
+spec fn clamp_nonneg(in x: i64) -> i64 caps(pure)
+    ensures result >= 0;
+;
+
+impl fn clamp_nonneg(in x: i64) -> i64 caps(pure) {
+    if (x < 0) {
+        return 0;
+    }
+    return x;
+}
+
+spec fn match_value_nonneg(in v: Value) -> i64 caps(pure)
+    ensures result >= 0;
+;
+
+impl fn match_value_nonneg(in v: Value) -> i64 caps(pure) {
+    return match (v) {
+        .Empty => 0,
+        .Num(x) => clamp_nonneg(x),
+    };
+}
+
+spec fn arena_roundtrip_ok() -> !i64 caps(alloc);
+
+impl fn arena_roundtrip_ok() -> !i64 caps(alloc) {
+    var a: Arena(Vertex) = Arena(Vertex).init();
+    let h: Handle(Vertex) = try a.alloc(Vertex { .id = 7, .weight = 42 });
+    let _ok: bool = a.set(h, Vertex { .id = 7, .weight = 99 });
+    let v_opt: ?Vertex = a.get(h);
+    assert(v_opt != null);
+    let w: i64 = v_opt.?.weight;
+    assert(w == 99);
+    let _rm: bool = a.remove(h);
+    assert(!a.isAlive(h));
+    a.deinit();
+    return w;
+}
+
+spec fn subslice_sum_ok() -> u8 caps(pure)
+    ensures result == 50;
+;
+
+impl fn subslice_sum_ok() -> u8 caps(pure) {
+    let arr: [4]u8 = [10, 20, 30, 40];
+    let sub: []const u8 = arr[1..3];
+    return sub[0] + sub[1];
+}

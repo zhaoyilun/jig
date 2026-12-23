@@ -141,8 +141,20 @@ pub const Rvalue = union(enum) {
     binary: struct { op: ast.BinOp, left: Operand, right: Operand, ty: types.TypeId },
     cast: struct { operand: Operand, target_ty: types.TypeId },
     slice_len: Place,
+    subslice: struct { base: Operand, start: Operand, end: Operand, ty: types.TypeId },
     aggregate_struct: struct { ty: types.TypeId, fields: []const Operand },
+    aggregate_array: struct { ty: types.TypeId, elem_ty: types.TypeId, elems: []const Operand },
     aggregate_enum: struct { ty: types.TypeId, variant_idx: u32, payload: ?Operand },
+    opt_some: struct { val: Operand, opt_ty: types.TypeId },
+    opt_is_some: Operand,
+    opt_unwrap: struct { opt: Operand, inner_ty: types.TypeId },
+    err_ok: struct { val: Operand, err_union_ty: types.TypeId },
+    err_is_ok: Operand,
+    err_unwrap_val: struct { union_val: Operand, ok_ty: types.TypeId },
+    err_unwrap_tag: Operand,
+    err_wrap_tag: struct { tag_op: Operand, err_union_ty: types.TypeId },
+    enum_tag: Operand,
+    enum_payload: struct { val: Operand, variant_idx: u32, payload_ty: types.TypeId },
 };
 
 pub const TirStmt = union(enum) {
@@ -321,9 +333,29 @@ fn checkRvalueUse(
                 if (checkOperandUse(f, moved, block_id, span)) |v| return v;
             }
         },
+        .aggregate_array => |ar| {
+            for (ar.elems) |el| {
+                if (checkOperandUse(el, moved, block_id, span)) |v| return v;
+            }
+        },
         .aggregate_enum => |en| {
             if (en.payload) |pl| return checkOperandUse(pl, moved, block_id, span);
         },
+        .subslice => |ss| {
+            if (checkOperandUse(ss.base, moved, block_id, span)) |v| return v;
+            if (checkOperandUse(ss.start, moved, block_id, span)) |v| return v;
+            return checkOperandUse(ss.end, moved, block_id, span);
+        },
+        .opt_some => |os| return checkOperandUse(os.val, moved, block_id, span),
+        .opt_is_some => |oi| return checkOperandUse(oi, moved, block_id, span),
+        .opt_unwrap => |ou| return checkOperandUse(ou.opt, moved, block_id, span),
+        .err_ok => |eo| return checkOperandUse(eo.val, moved, block_id, span),
+        .err_is_ok => |ei| return checkOperandUse(ei, moved, block_id, span),
+        .err_unwrap_val => |eu| return checkOperandUse(eu.union_val, moved, block_id, span),
+        .err_unwrap_tag => |et| return checkOperandUse(et, moved, block_id, span),
+        .err_wrap_tag => |ew| return checkOperandUse(ew.tag_op, moved, block_id, span),
+        .enum_tag => |et| return checkOperandUse(et, moved, block_id, span),
+        .enum_payload => |ep| return checkOperandUse(ep.val, moved, block_id, span),
     }
     return null;
 }
@@ -649,4 +681,37 @@ test "TIR validateCfg rejects out-of-bounds targets and mismatched IDs" {
         .span = sp,
     };
     try std.testing.expect(try validateCfg(std.testing.allocator, &fn_good));
+}
+
+test "M23 T23.1: checkSinkLinearity catches moved operands in opt_some, aggregate_array, and subslice" {
+    const sp = diag.Span{ .file = "rvalue_sink.jig" };
+    const locals = [_]LocalDecl{
+        .{ .id = 0, .name = "x", .ty = types.i64_ty, .is_mutable = true, .kind = .user_var, .span = sp },
+        .{ .id = 1, .name = "dst", .ty = types.i64_ty, .is_mutable = true, .kind = .user_var, .span = sp },
+    };
+    const cases = [_]Rvalue{
+        .{ .opt_some = .{ .val = .{ .copy = .{ .local = 0 } }, .opt_ty = types.i64_ty } },
+        .{ .aggregate_array = .{ .ty = types.i64_ty, .elem_ty = types.i64_ty, .elems = &.{.{ .copy = .{ .local = 0 } }} } },
+        .{ .subslice = .{ .base = .{ .copy = .{ .local = 0 } }, .start = .{ .const_int = .{ .value = 0, .ty = types.i64_ty } }, .end = .{ .const_int = .{ .value = 1, .ty = types.i64_ty } }, .ty = types.i64_ty } },
+    };
+    for (cases) |rv| {
+        const blocks = [_]BasicBlock{
+            .{ .id = 0, .stmts = &.{
+                .{ .assign = .{ .dst = .{ .local = 1 }, .src = .{ .use = .{ .move_sink = .{ .local = 0 } } }, .span = sp } },
+                .{ .assign = .{ .dst = .{ .local = 1 }, .src = rv, .span = sp } },
+            }, .terminator = .{ .ret = .{ .value = null, .span = sp } } },
+        };
+        const f = TirFn{
+            .name = "sink_rv",
+            .is_pub = false,
+            .locals = &locals,
+            .param_count = 0,
+            .ret_ty = types.void_ty,
+            .caps = types.CapSet.pure,
+            .blocks = &blocks,
+            .span = sp,
+        };
+        const viol = (try checkSinkLinearity(std.testing.allocator, &f)).?;
+        try std.testing.expectEqual(@as(LocalId, 0), viol.local);
+    }
 }

@@ -1,0 +1,7 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_NULL_DEREF
+spec fn bad_unwrap(in x: ?i64) -> i64 caps(pure);
+
+impl fn bad_unwrap(in x: ?i64) -> i64 caps(pure) {
+    return x.?;
+}

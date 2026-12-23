@@ -596,9 +596,27 @@ fn scanRvalue(
         .aggregate_struct => |st| {
             for (st.fields) |f| try scanOperand(f, str_set, str_lits, err_set, err_tags);
         },
+        .aggregate_array => |ar| {
+            for (ar.elems) |el| try scanOperand(el, str_set, str_lits, err_set, err_tags);
+        },
         .aggregate_enum => |en| {
             if (en.payload) |p| try scanOperand(p, str_set, str_lits, err_set, err_tags);
         },
+        .subslice => |ss| {
+            try scanOperand(ss.base, str_set, str_lits, err_set, err_tags);
+            try scanOperand(ss.start, str_set, str_lits, err_set, err_tags);
+            try scanOperand(ss.end, str_set, str_lits, err_set, err_tags);
+        },
+        .opt_some => |os| try scanOperand(os.val, str_set, str_lits, err_set, err_tags),
+        .opt_is_some => |oi| try scanOperand(oi, str_set, str_lits, err_set, err_tags),
+        .opt_unwrap => |ou| try scanOperand(ou.opt, str_set, str_lits, err_set, err_tags),
+        .err_ok => |eo| try scanOperand(eo.val, str_set, str_lits, err_set, err_tags),
+        .err_is_ok => |ei| try scanOperand(ei, str_set, str_lits, err_set, err_tags),
+        .err_unwrap_val => |eu| try scanOperand(eu.union_val, str_set, str_lits, err_set, err_tags),
+        .err_unwrap_tag => |et| try scanOperand(et, str_set, str_lits, err_set, err_tags),
+        .err_wrap_tag => |ew| try scanOperand(ew.tag_op, str_set, str_lits, err_set, err_tags),
+        .enum_tag => |et| try scanOperand(et, str_set, str_lits, err_set, err_tags),
+        .enum_payload => |ep| try scanOperand(ep.val, str_set, str_lits, err_set, err_tags),
         .slice_len => {},
     }
 }

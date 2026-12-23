@@ -315,6 +315,16 @@ pub const FnLowerer = struct {
             .float_lit => |fl| return .{ .const_str = fl.raw },
             .field => |f| {
                 const obj_ty = self.exprType(f.object);
+                if (std.mem.eql(u8, f.name, "?") and self.typed.pool.get(obj_ty) == .optional) {
+                    const opt_op = try self.lowerExprToOperand(f.object);
+                    const tmp = try self.newTemp(ty, f.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = tmp },
+                        .src = .{ .opt_unwrap = .{ .opt = opt_op, .inner_ty = ty } },
+                        .span = f.span,
+                    } });
+                    return .{ .copy = .{ .local = tmp } };
+                }
                 if (self.typed.pool.get(obj_ty) == .slice and std.mem.eql(u8, f.name, "len")) {
                     const base_place = (try self.lowerPlace(f.object)) orelse blk: {
                         const obj_op = try self.lowerExprToOperand(f.object);
@@ -403,20 +413,30 @@ pub const FnLowerer = struct {
                 return .{ .copy = .{ .local = tmp } };
             },
             .slice_expr => |se| {
-                // Keep slice lowering clean as a temp holding the sliced base.
                 const base = try self.lowerExprToOperand(se.object);
-                _ = try self.lowerExprToOperand(se.start);
-                _ = try self.lowerExprToOperand(se.end);
+                const start_op = try self.lowerExprToOperand(se.start);
+                const end_op = try self.lowerExprToOperand(se.end);
                 const tmp = try self.newTemp(ty, se.span);
+                if (try self.lowerPlace(se.object)) |bp| {
+                    self.alias_origins.items[tmp] = bp;
+                }
                 try self.emitStmt(.{ .assign = .{
                     .dst = .{ .local = tmp },
-                    .src = .{ .use = base },
+                    .src = .{ .subslice = .{ .base = base, .start = start_op, .end = end_op, .ty = ty } },
                     .span = se.span,
                 } });
                 return .{ .copy = .{ .local = tmp } };
             },
             .match_expr => |me| {
-                const discr = try self.lowerExprToOperand(me.subject);
+                const subj_ty = self.exprType(me.subject);
+                const subj_op = try self.lowerExprToOperand(me.subject);
+                const is_enum = (subj_ty != types.invalid and self.typed.pool.get(subj_ty) == .enum_type);
+                const discr: tir.Operand = if (is_enum) blk: {
+                    const dt = try self.newTemp(types.i64_ty, me.span);
+                    try self.emitStmt(.{ .assign = .{ .dst = .{ .local = dt }, .src = .{ .enum_tag = subj_op }, .span = me.span } });
+                    break :blk .{ .copy = .{ .local = dt } };
+                } else subj_op;
+
                 const tmp = try self.newTemp(ty, me.span);
                 if (me.arms.len == 0) return .{ .copy = .{ .local = tmp } };
                 const switch_bb = self.cur_bb;
@@ -427,8 +447,32 @@ pub const FnLowerer = struct {
                     const arm_bb = try self.newBlock();
                     self.cur_bb = arm_bb;
                     try self.pushScope();
+                    var variant_discr: i128 = @intCast(i);
+                    var variant_idx: u32 = @intCast(i);
+                    var payload_ty: types.TypeId = types.i64_ty;
+                    if (is_enum and arm.pattern.kind == .variant) {
+                        const en = self.typed.pool.get(subj_ty).enum_type;
+                        var next_d: i128 = 0;
+                        for (en.variants, 0..) |v, vi| {
+                            const dv = v.discr orelse next_d;
+                            next_d = dv + 1;
+                            if (std.mem.eql(u8, v.name, arm.pattern.variant_name)) {
+                                variant_discr = dv;
+                                variant_idx = @intCast(vi);
+                                if (v.payload) |pt| payload_ty = pt;
+                                break;
+                            }
+                        }
+                    }
                     if (arm.pattern.binding_name) |bn| {
-                        const bid = try self.addLocal(bn, types.i64_ty, false, .value, .user_let, arm.span);
+                        const bid = try self.addLocal(bn, payload_ty, false, .value, .user_let, arm.span);
+                        if (is_enum and arm.pattern.kind == .variant) {
+                            try self.emitStmt(.{ .assign = .{
+                                .dst = .{ .local = bid },
+                                .src = .{ .enum_payload = .{ .val = subj_op, .variant_idx = variant_idx, .payload_ty = payload_ty } },
+                                .span = arm.span,
+                            } });
+                        }
                         try self.bindLocal(bn, bid);
                     }
                     if (arm.body_expr) |be| {
@@ -446,7 +490,8 @@ pub const FnLowerer = struct {
                         const val: i128 = switch (arm.pattern.kind) {
                             .int_lit => arm.pattern.int_val,
                             .bool_lit => if (arm.pattern.bool_val) 1 else 0,
-                            else => @intCast(i),
+                            .variant => variant_discr,
+                            .wildcard => unreachable,
                         };
                         try targets.append(.{ .value = val, .target_bb = arm_bb });
                     }
@@ -464,19 +509,34 @@ pub const FnLowerer = struct {
             .catch_expr => |ce| {
                 const tmp = try self.newTemp(ty, ce.span);
                 const v = try self.lowerExprToOperand(ce.operand);
+                const ok_flag = try self.newTemp(types.bool_ty, ce.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = ok_flag },
+                    .src = .{ .err_is_ok = v },
+                    .span = ce.span,
+                } });
                 const branch_bb = self.cur_bb;
                 const ok_bb = try self.newBlock();
                 const err_bb = try self.newBlock();
                 const join_bb = try self.newBlock();
 
                 self.cur_bb = ok_bb;
-                try self.emitStmt(.{ .assign = .{ .dst = .{ .local = tmp }, .src = .{ .use = v }, .span = ce.span } });
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .err_unwrap_val = .{ .union_val = v, .ok_ty = ty } },
+                    .span = ce.span,
+                } });
                 if (!self.curTerminated()) self.setTerminator(.{ .goto = join_bb });
 
                 self.cur_bb = err_bb;
                 try self.pushScope();
                 if (ce.err_binding) |eb| {
-                    const eid = try self.addLocal(eb, types.i64_ty, false, .value, .user_let, ce.span);
+                    const eid = try self.addLocal(eb, types.u16_ty, false, .value, .user_let, ce.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = eid },
+                        .src = .{ .err_unwrap_tag = v },
+                        .span = ce.span,
+                    } });
                     try self.bindLocal(eb, eid);
                 }
                 if (ce.fallback_expr) |fe| {
@@ -489,7 +549,7 @@ pub const FnLowerer = struct {
 
                 self.cur_bb = branch_bb;
                 self.setTerminator(.{ .branch = .{
-                    .cond = .{ .const_bool = true },
+                    .cond = .{ .copy = .{ .local = ok_flag } },
                     .then_bb = ok_bb,
                     .else_bb = err_bb,
                     .span = ce.span,
@@ -498,27 +558,92 @@ pub const FnLowerer = struct {
                 return .{ .copy = .{ .local = tmp } };
             },
             .array_lit => |al| {
-                for (al.elems) |el| _ = try self.lowerExprToOperand(el);
+                var elem_ops = try self.allocator.alloc(tir.Operand, al.elems.len);
+                var elem_ty: types.TypeId = if (ty != types.invalid and self.typed.pool.get(ty) == .array)
+                    self.typed.pool.get(ty).array.elem
+                else
+                    types.i64_ty;
+                for (al.elems, 0..) |el, i| {
+                    if (i == 0 and (ty == types.invalid or self.typed.pool.get(ty) != .array)) {
+                        elem_ty = self.exprType(el);
+                    }
+                    elem_ops[i] = try self.lowerExprToOperand(el);
+                }
                 const tmp = try self.newTemp(ty, al.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .aggregate_array = .{ .ty = ty, .elem_ty = elem_ty, .elems = elem_ops } },
+                    .span = al.span,
+                } });
                 return .{ .copy = .{ .local = tmp } };
             },
             .variant_lit => |vl| {
-                if (vl.payload) |pl| _ = try self.lowerExprToOperand(pl);
+                const pl_op: ?tir.Operand = if (vl.payload) |pl| try self.lowerExprToOperand(pl) else null;
+                var v_idx: u32 = 0;
+                if (ty != types.invalid and self.typed.pool.get(ty) == .enum_type) {
+                    for (self.typed.pool.get(ty).enum_type.variants, 0..) |v, i| {
+                        if (std.mem.eql(u8, v.name, vl.variant_name)) {
+                            v_idx = @intCast(i);
+                            break;
+                        }
+                    }
+                }
                 const tmp = try self.newTemp(ty, vl.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .aggregate_enum = .{ .ty = ty, .variant_idx = v_idx, .payload = pl_op } },
+                    .span = vl.span,
+                } });
                 return .{ .copy = .{ .local = tmp } };
             },
             .try_expr => |te| {
-                if (te.operand.* == .call) {
-                    const tmp = try self.newTemp(ty, te.span);
-                    const err_bb = try self.newBlock();
-                    try self.lowerCallInto(te.operand, .{ .local = tmp }, err_bb);
-                    const saved_bb = self.cur_bb;
-                    self.cur_bb = err_bb;
-                    self.setTerminator(.{ .ret = .{ .value = null, .span = te.span } });
-                    self.cur_bb = saved_bb;
-                    return .{ .copy = .{ .local = tmp } };
-                }
-                return self.lowerExprToOperand(te.operand);
+                const eu_ty = self.exprType(te.operand);
+                const eu_op = try self.lowerExprToOperand(te.operand);
+                const ok_flag = try self.newTemp(types.bool_ty, te.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = ok_flag },
+                    .src = .{ .err_is_ok = eu_op },
+                    .span = te.span,
+                } });
+                const branch_bb = self.cur_bb;
+                const ok_bb = try self.newBlock();
+                const err_bb = try self.newBlock();
+
+                self.cur_bb = err_bb;
+                const tag_tmp = try self.newTemp(types.u16_ty, te.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tag_tmp },
+                    .src = .{ .err_unwrap_tag = eu_op },
+                    .span = te.span,
+                } });
+                const ret_eu_tmp = try self.newTemp(self.ret_ty, te.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = ret_eu_tmp },
+                    .src = .{ .err_wrap_tag = .{ .tag_op = .{ .copy = .{ .local = tag_tmp } }, .err_union_ty = self.ret_ty } },
+                    .span = te.span,
+                } });
+                self.setTerminator(.{ .ret = .{ .value = .{ .copy = .{ .local = ret_eu_tmp } }, .span = te.span } });
+
+                self.cur_bb = branch_bb;
+                self.setTerminator(.{ .branch = .{
+                    .cond = .{ .copy = .{ .local = ok_flag } },
+                    .then_bb = ok_bb,
+                    .else_bb = err_bb,
+                    .span = te.span,
+                } });
+
+                self.cur_bb = ok_bb;
+                const ok_ty: types.TypeId = if (eu_ty != types.invalid and self.typed.pool.get(eu_ty) == .error_union)
+                    self.typed.pool.get(eu_ty).error_union.payload
+                else
+                    ty;
+                const tmp = try self.newTemp(ok_ty, te.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .err_unwrap_val = .{ .union_val = eu_op, .ok_ty = ok_ty } },
+                    .span = te.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
             },
             .call => {
                 const tmp = try self.newTemp(ty, expr.span());
@@ -683,18 +808,17 @@ pub const FnLowerer = struct {
                 }
                 if (ls.value.* == .call) {
                     try self.lowerCallInto(ls.value, .{ .local = lid }, null);
-                } else if (ls.value.* == .try_expr and ls.value.try_expr.operand.* == .call) {
-                    const err_bb = try self.newBlock();
-                    try self.lowerCallInto(ls.value.try_expr.operand, .{ .local = lid }, err_bb);
-                    const saved_bb = self.cur_bb;
-                    self.cur_bb = err_bb;
-                    self.setTerminator(.{ .ret = .{ .value = null, .span = ls.span } });
-                    self.cur_bb = saved_bb;
                 } else {
                     const val = try self.lowerExprToOperand(ls.value);
+                    const val_ty = self.exprType(ls.value);
+                    const rv: tir.Rvalue = if (ty != types.invalid and val_ty != types.invalid and
+                        self.typed.pool.get(ty) == .optional and self.typed.pool.get(val_ty) != .optional and ls.value.* != .null_lit)
+                        .{ .opt_some = .{ .val = val, .opt_ty = ty } }
+                    else
+                        .{ .use = val };
                     try self.emitStmt(.{ .assign = .{
                         .dst = .{ .local = lid },
-                        .src = .{ .use = val },
+                        .src = rv,
                         .span = ls.span,
                     } });
                 }
@@ -708,18 +832,17 @@ pub const FnLowerer = struct {
                 }
                 if (vs.value.* == .call) {
                     try self.lowerCallInto(vs.value, .{ .local = lid }, null);
-                } else if (vs.value.* == .try_expr and vs.value.try_expr.operand.* == .call) {
-                    const err_bb = try self.newBlock();
-                    try self.lowerCallInto(vs.value.try_expr.operand, .{ .local = lid }, err_bb);
-                    const saved_bb = self.cur_bb;
-                    self.cur_bb = err_bb;
-                    self.setTerminator(.{ .ret = .{ .value = null, .span = vs.span } });
-                    self.cur_bb = saved_bb;
                 } else {
                     const val = try self.lowerExprToOperand(vs.value);
+                    const val_ty = self.exprType(vs.value);
+                    const rv: tir.Rvalue = if (ty != types.invalid and val_ty != types.invalid and
+                        self.typed.pool.get(ty) == .optional and self.typed.pool.get(val_ty) != .optional and vs.value.* != .null_lit)
+                        .{ .opt_some = .{ .val = val, .opt_ty = ty } }
+                    else
+                        .{ .use = val };
                     try self.emitStmt(.{ .assign = .{
                         .dst = .{ .local = lid },
-                        .src = .{ .use = val },
+                        .src = rv,
                         .span = vs.span,
                     } });
                 }
@@ -729,8 +852,13 @@ pub const FnLowerer = struct {
                 const dst = (try self.lowerPlace(as.target)) orelse return;
                 const rhs_op = try self.lowerExprToOperand(as.value);
                 const dst_ty = self.exprType(as.target);
+                const rhs_ty = self.exprType(as.value);
                 const rval: tir.Rvalue = switch (as.op) {
-                    .assign => .{ .use = rhs_op },
+                    .assign => if (dst_ty != types.invalid and rhs_ty != types.invalid and
+                        self.typed.pool.get(dst_ty) == .optional and self.typed.pool.get(rhs_ty) != .optional and as.value.* != .null_lit)
+                        .{ .opt_some = .{ .val = rhs_op, .opt_ty = dst_ty } }
+                    else
+                        .{ .use = rhs_op },
                     .add_assign => .{ .binary = .{ .op = .add, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty } },
                     .sub_assign => .{ .binary = .{ .op = .sub, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty } },
                     .mul_assign => .{ .binary = .{ .op = .mul, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty } },
@@ -839,7 +967,31 @@ pub const FnLowerer = struct {
                 self.cur_bb = exit_bb;
             },
             .return_stmt => |rs| {
-                const val = if (rs.value) |ve| try self.lowerExprToOperand(ve) else null;
+                const val: ?tir.Operand = if (rs.value) |ve| blk: {
+                    const raw_op = try self.lowerExprToOperand(ve);
+                    const vty = self.exprType(ve);
+                    if (self.is_err_ret and vty != types.invalid and self.typed.pool.get(vty) != .error_union and ve.* != .error_val) {
+                        const wrapped = try self.newTemp(self.ret_ty, rs.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = wrapped },
+                            .src = .{ .err_ok = .{ .val = raw_op, .err_union_ty = self.ret_ty } },
+                            .span = rs.span,
+                        } });
+                        break :blk .{ .copy = .{ .local = wrapped } };
+                    }
+                    if (self.ret_ty != types.invalid and vty != types.invalid and
+                        self.typed.pool.get(self.ret_ty) == .optional and self.typed.pool.get(vty) != .optional and ve.* != .null_lit)
+                    {
+                        const wrapped = try self.newTemp(self.ret_ty, rs.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = wrapped },
+                            .src = .{ .opt_some = .{ .val = raw_op, .opt_ty = self.ret_ty } },
+                            .span = rs.span,
+                        } });
+                        break :blk .{ .copy = .{ .local = wrapped } };
+                    }
+                    break :blk raw_op;
+                } else null;
                 self.setTerminator(.{ .ret = .{ .value = val, .span = rs.span } });
             },
             .break_stmt => {
@@ -861,7 +1013,15 @@ pub const FnLowerer = struct {
                 try self.lowerBlock(bs.stmts);
             },
             .match_stmt => |ms| {
-                const discr = try self.lowerExprToOperand(ms.subject);
+                const subj_ty = self.exprType(ms.subject);
+                const subj_op = try self.lowerExprToOperand(ms.subject);
+                const is_enum = (subj_ty != types.invalid and self.typed.pool.get(subj_ty) == .enum_type);
+                const discr: tir.Operand = if (is_enum) blk: {
+                    const dt = try self.newTemp(types.i64_ty, ms.span);
+                    try self.emitStmt(.{ .assign = .{ .dst = .{ .local = dt }, .src = .{ .enum_tag = subj_op }, .span = ms.span } });
+                    break :blk .{ .copy = .{ .local = dt } };
+                } else subj_op;
+
                 if (ms.arms.len == 0) return;
                 const switch_bb = self.cur_bb;
                 const join_bb = try self.newBlock();
@@ -871,8 +1031,32 @@ pub const FnLowerer = struct {
                     const arm_bb = try self.newBlock();
                     self.cur_bb = arm_bb;
                     try self.pushScope();
+                    var variant_discr: i128 = @intCast(i);
+                    var variant_idx: u32 = @intCast(i);
+                    var payload_ty: types.TypeId = types.i64_ty;
+                    if (is_enum and arm.pattern.kind == .variant) {
+                        const en = self.typed.pool.get(subj_ty).enum_type;
+                        var next_d: i128 = 0;
+                        for (en.variants, 0..) |v, vi| {
+                            const dv = v.discr orelse next_d;
+                            next_d = dv + 1;
+                            if (std.mem.eql(u8, v.name, arm.pattern.variant_name)) {
+                                variant_discr = dv;
+                                variant_idx = @intCast(vi);
+                                if (v.payload) |pt| payload_ty = pt;
+                                break;
+                            }
+                        }
+                    }
                     if (arm.pattern.binding_name) |bn| {
-                        const bid = try self.addLocal(bn, types.i64_ty, false, .value, .user_let, arm.span);
+                        const bid = try self.addLocal(bn, payload_ty, false, .value, .user_let, arm.span);
+                        if (is_enum and arm.pattern.kind == .variant) {
+                            try self.emitStmt(.{ .assign = .{
+                                .dst = .{ .local = bid },
+                                .src = .{ .enum_payload = .{ .val = subj_op, .variant_idx = variant_idx, .payload_ty = payload_ty } },
+                                .span = arm.span,
+                            } });
+                        }
                         try self.bindLocal(bn, bid);
                     }
                     if (arm.body_expr) |be| _ = try self.lowerExprToOperand(be);
@@ -887,7 +1071,8 @@ pub const FnLowerer = struct {
                         const val: i128 = switch (arm.pattern.kind) {
                             .int_lit => arm.pattern.int_val,
                             .bool_lit => if (arm.pattern.bool_val) 1 else 0,
-                            else => @intCast(i),
+                            .variant => variant_discr,
+                            .wildcard => unreachable,
                         };
                         try targets.append(.{ .value = val, .target_bb = arm_bb });
                     }
@@ -908,13 +1093,6 @@ pub const FnLowerer = struct {
             .expr_stmt => |es| {
                 if (es.expr.* == .call) {
                     try self.lowerCallInto(es.expr, null, null);
-                } else if (es.expr.* == .try_expr and es.expr.try_expr.operand.* == .call) {
-                    const err_bb = try self.newBlock();
-                    try self.lowerCallInto(es.expr.try_expr.operand, null, err_bb);
-                    const saved_bb = self.cur_bb;
-                    self.cur_bb = err_bb;
-                    self.setTerminator(.{ .ret = .{ .value = null, .span = es.span } });
-                    self.cur_bb = saved_bb;
                 } else {
                     _ = try self.lowerExprToOperand(es.expr);
                 }

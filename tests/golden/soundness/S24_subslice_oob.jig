@@ -1,0 +1,8 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_BOUNDS_FAILED
+spec fn bad_subslice(in s: []const u8, in a: usize, in b: usize) -> usize caps(pure);
+
+impl fn bad_subslice(in s: []const u8, in a: usize, in b: usize) -> usize caps(pure) {
+    let sub: []const u8 = s[a..b];
+    return sub.len;
+}
