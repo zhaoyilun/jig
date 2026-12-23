@@ -42,6 +42,10 @@ pub const jig_qbe_rt_c: []const u8 =
     \\void println_str(const char* s) { puts(s ? s : ""); }
     \\void print_str(const char* s) { if (s) fputs(s, stdout); }
     \\void println_bool(int64_t v) { puts(v ? "true" : "false"); }
+    \\int64_t jig_check_bounds(int64_t idx, int64_t len) { if ((uint64_t)idx >= (uint64_t)len) jig_panic(); return idx; }
+    \\void jig_check_subslice(int64_t start, int64_t end, int64_t len) { if ((uint64_t)start > (uint64_t)end || (uint64_t)end > (uint64_t)len) jig_panic(); }
+    \\int64_t jig_shl_i64(int64_t a, int64_t b) { if ((uint64_t)b >= 64u) jig_panic(); return (int64_t)((uint64_t)a << (uint64_t)b); }
+    \\int64_t jig_shr_i64(int64_t a, int64_t b) { if ((uint64_t)b >= 64u) jig_panic(); return a >> (uint64_t)b; }
     \\
 ;
 
@@ -234,7 +238,7 @@ pub fn emitQbeIl(
                         const d_ty = placeResolvedType(&f, dst);
                         const qt = qbeBaseTypeOrWord(d_ty, pool);
                         const r = ctx.freshTmp();
-                        try bw.print("    %t{d} ={s} call ${s}(", .{ r, qt, c.callee_name });
+                        try bw.print("    %t{d} ={s} call ${s}(", .{ r, qt, try sanitizeQbeSym(allocator, c.callee_name) });
                         for (arg_regs.items, 0..) |ar, idx| {
                             if (idx > 0) try bw.writeAll(", ");
                             try bw.print("l {s}", .{ar});
@@ -243,7 +247,7 @@ pub fn emitQbeIl(
                         const dst_addr = try emitPlaceAddr(&ctx, bw, &f, dst);
                         try bw.print("    {s} %t{d}, {s}\n", .{ qbeStoreOp(d_ty, pool), r, dst_addr });
                     } else {
-                        try bw.print("    call ${s}(", .{c.callee_name});
+                        try bw.print("    call ${s}(", .{try sanitizeQbeSym(allocator, c.callee_name)});
                         for (arg_regs.items, 0..) |ar, idx| {
                             if (idx > 0) try bw.writeAll(", ");
                             try bw.print("l {s}", .{ar});
@@ -287,7 +291,8 @@ pub fn emitQbeIl(
 
     for (ctx.str_list.items, 0..) |lit, idx| {
         try w.print("data $jig_str_{d} = {{ b \"", .{idx});
-        for (lit) |ch| {
+        const inner = if (lit.len >= 2 and lit[0] == '"' and lit[lit.len - 1] == '"') lit[1 .. lit.len - 1] else lit;
+        for (inner) |ch| {
             switch (ch) {
                 '"' => try w.writeAll("\\\""),
                 '\\' => try w.writeAll("\\\\"),
@@ -337,6 +342,18 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
     try cc_child.spawn();
     const cc_term = try cc_child.wait();
     if (cc_term != .Exited or cc_term.Exited != 0) return error.QbeLinkFailed;
+}
+
+fn sanitizeQbeSym(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+    var out = std.ArrayList(u8).init(allocator);
+    for (name) |ch| {
+        if (std.ascii.isAlphanumeric(ch) or ch == '_') {
+            try out.append(ch);
+        } else {
+            try out.append('_');
+        }
+    }
+    return out.toOwnedSlice();
 }
 
 fn localType(f: *const tir.TirFn, id: tir.LocalId) types.TypeId {
