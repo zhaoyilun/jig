@@ -1,6 +1,6 @@
 const std = @import("std");
 const ast = @import("../ast.zig");
-const jir = @import("../jir.zig");
+const jir = @import("../codegen.zig");
 const parser = @import("../parser.zig");
 const diag = @import("../diag.zig");
 

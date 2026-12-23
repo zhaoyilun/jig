@@ -33,13 +33,32 @@ pub const ArenaSpec = struct {
     mangled_name: []const u8,
 };
 
+pub const ImportAlias = struct {
+    alias: []const u8,
+    target_module_id: []const u8,
+};
+
+pub const ModuleUnit = struct {
+    module_id: []const u8,
+    source_file: []const u8,
+    tir_mod: *const tir.TirModule,
+    import_aliases: []const ImportAlias = &.{},
+};
+
+pub const ExternFnSpec = struct {
+    name: []const u8,
+    params: []const types.TypeId,
+    ret_ty: types.TypeId,
+};
+
 pub const MonoTirModule = struct {
     entry_fn: []const u8, // mangled symbol for `main`
     functions: []const tir.TirFn, // all generic params eliminated
     layouts: []const TypeLayout,
-    error_tags: []const []const u8, // index 1..N (0 = "Ok")
+    error_tags: []const []const u8, // index 1..N (0 = "Ok", sorted deterministically)
     string_literals: []const []const u8,
     arenas: []const ArenaSpec = &.{},
+    extern_fns: []const ExternFnSpec = &.{},
 };
 
 pub const MonoError = error{
@@ -814,4 +833,356 @@ test "M18 T18.3: Arena specialization discovered and zero generics asserted" {
     const mono_mod = try monomorphize(alloc, &mod, &pool, &diags);
     try std.testing.expectEqual(@as(usize, 1), mono_mod.arenas.len);
     try std.testing.expect(std.mem.startsWith(u8, mono_mod.arenas[0].mangled_name, "JigArena_N4Node"));
+}
+
+
+const MultiWorkItem = struct {
+    module_id: []const u8,
+    decl_name: []const u8,
+    type_args: []const types.TypeId,
+    mangled: []const u8,
+    depth: usize,
+};
+
+/// Multi-module reachability-based `MonoTirModule` linker (Spec 09 §3.1, T23.3).
+/// Traverses the transitive import DAG, deduplicates generic instantiations across
+/// diamond dependencies, sorts `error_tags` globally (index 0 strictly `"Ok"`),
+/// preserves unmangled `extern fn` C symbols, and verifies zero generic leakage.
+pub fn monomorphizeModules(
+    allocator: std.mem.Allocator,
+    root_mod_id: []const u8,
+    units: []const ModuleUnit,
+    extern_fns: []const ExternFnSpec,
+    pool: *types.TypePool,
+    diags: *diag.DiagList,
+) MonoError!MonoTirModule {
+    var unit_map = std.StringHashMap(*const ModuleUnit).init(allocator);
+    defer unit_map.deinit();
+    var fn_map = std.StringHashMap(*const tir.TirFn).init(allocator);
+    defer fn_map.deinit();
+
+    for (units) |*u| {
+        try unit_map.put(u.module_id, u);
+        for (u.tir_mod.functions) |*f| {
+            const key = try std.fmt.allocPrint(allocator, "{s}::{s}", .{ u.module_id, f.name });
+            try fn_map.put(key, f);
+        }
+    }
+
+    var extern_set = std.StringHashMap(void).init(allocator);
+    defer extern_set.deinit();
+    for (extern_fns) |ex| {
+        try extern_set.put(ex.name, {});
+    }
+
+    var visited = std.StringHashMap(void).init(allocator);
+    defer visited.deinit();
+    var worklist = std.ArrayList(MultiWorkItem).init(allocator);
+    defer worklist.deinit();
+
+    var out_fns = std.ArrayList(tir.TirFn).init(allocator);
+    var layout_cache = std.AutoHashMap(types.TypeId, TypeLayout).init(allocator);
+    defer layout_cache.deinit();
+    var str_set = std.StringHashMap(void).init(allocator);
+    defer str_set.deinit();
+    var str_lits = std.ArrayList([]const u8).init(allocator);
+    var err_set = std.StringHashMap(u32).init(allocator);
+    defer err_set.deinit();
+    var err_tags = std.ArrayList([]const u8).init(allocator);
+    try err_tags.append("Ok");
+    try err_set.put("Ok", 0);
+
+    var arena_set = std.AutoHashMap(types.TypeId, void).init(allocator);
+    defer arena_set.deinit();
+    var arena_specs = std.ArrayList(ArenaSpec).init(allocator);
+
+    var entry_mangled: []const u8 = "";
+    const main_key = try std.fmt.allocPrint(allocator, "{s}::main", .{root_mod_id});
+    if (fn_map.contains(main_key)) {
+        const m = try mangleSymbol(allocator, root_mod_id, "main", &.{}, pool);
+        entry_mangled = m;
+        try visited.put(m, {});
+        try worklist.append(.{ .module_id = root_mod_id, .decl_name = "main", .type_args = &.{}, .mangled = m, .depth = 0 });
+    } else if (unit_map.get(root_mod_id)) |ru| {
+        for (ru.tir_mod.functions) |f| {
+            const m = try mangleSymbol(allocator, root_mod_id, f.name, &.{}, pool);
+            if (entry_mangled.len == 0) entry_mangled = m;
+            if (!visited.contains(m)) {
+                try visited.put(m, {});
+                try worklist.append(.{ .module_id = root_mod_id, .decl_name = f.name, .type_args = &.{}, .mangled = m, .depth = 0 });
+            }
+        }
+    }
+
+    while (worklist.items.len > 0) {
+        const item = worklist.orderedRemove(0);
+        if (item.depth > max_mono_depth) {
+            const src_file = if (unit_map.get(item.module_id)) |u| u.source_file else "";
+            try diags.add(item.decl_name, "E_MONO_DEPTH_EXCEEDED", .{
+                .file = src_file,
+                .start_line = 1,
+                .start_col = 1,
+                .end_line = 1,
+                .end_col = 1,
+            }, "monomorphization recursion depth exceeded limit of 64", &.{}, "");
+            return MonoError.DepthExceeded;
+        }
+        const fn_key = try std.fmt.allocPrint(allocator, "{s}::{s}", .{ item.module_id, item.decl_name });
+        const orig = fn_map.get(fn_key) orelse continue;
+        const cur_unit = unit_map.get(item.module_id);
+
+        var param_map = std.StringHashMap(types.TypeId).init(allocator);
+        defer param_map.deinit();
+        if (item.type_args.len > 0) {
+            var ta_idx: usize = 0;
+            for (orig.locals) |loc| {
+                const info = pool.get(loc.ty);
+                if (info == .type_param) {
+                    if (!param_map.contains(info.type_param.name) and ta_idx < item.type_args.len) {
+                        try param_map.put(info.type_param.name, item.type_args[ta_idx]);
+                        ta_idx += 1;
+                    }
+                }
+            }
+        }
+
+        var new_locals = std.ArrayList(tir.LocalDecl).init(allocator);
+        for (orig.locals) |loc| {
+            const sub_ty = try substituteTypeWithPool(loc.ty, pool, &param_map);
+            var nloc = loc;
+            nloc.ty = sub_ty;
+            try new_locals.append(nloc);
+            _ = try computeTypeLayout(allocator, sub_ty, pool, &layout_cache);
+            const li = pool.get(sub_ty);
+            if (li == .arena and !arena_set.contains(li.arena.elem)) {
+                try arena_set.put(li.arena.elem, {});
+                var abuf = std.ArrayList(u8).init(allocator);
+                try abuf.writer().writeAll("JigArena_");
+                try mangleType(abuf.writer(), li.arena.elem, pool);
+                try arena_specs.append(.{
+                    .elem_ty = li.arena.elem,
+                    .mangled_name = try abuf.toOwnedSlice(),
+                });
+            }
+        }
+
+        const new_ret = try substituteTypeWithPool(orig.ret_ty, pool, &param_map);
+        _ = try computeTypeLayout(allocator, new_ret, pool, &layout_cache);
+
+        var new_blocks = std.ArrayList(tir.BasicBlock).init(allocator);
+        for (orig.blocks) |bb| {
+            var new_stmts = std.ArrayList(tir.TirStmt).init(allocator);
+            for (bb.stmts) |st| {
+                switch (st) {
+                    .assign => |a| {
+                        try scanRvalue(a.src, &str_set, &str_lits, &err_set, &err_tags);
+                        try new_stmts.append(st);
+                    },
+                    .assert_stmt => |as| {
+                        try scanOperand(as.cond, &str_set, &str_lits, &err_set, &err_tags);
+                        try new_stmts.append(st);
+                    },
+                }
+            }
+
+            var new_term = bb.terminator;
+            switch (bb.terminator) {
+                .call => |c| {
+                    for (c.args) |arg| {
+                        try scanOperand(arg, &str_set, &str_lits, &err_set, &err_tags);
+                    }
+                    // Preserve extern fn C symbols unmangled.
+                    if (c.callee_module == null and extern_set.contains(c.callee_name)) {
+                        new_term = .{ .call = c };
+                    } else {
+                        var target_mod_id: []const u8 = item.module_id;
+                        if (c.callee_module) |alias| {
+                            if (cur_unit) |cu| {
+                                for (cu.import_aliases) |ia| {
+                                    if (std.mem.eql(u8, ia.alias, alias)) {
+                                        target_mod_id = ia.target_module_id;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        const tkey = try std.fmt.allocPrint(allocator, "{s}::{s}", .{ target_mod_id, c.callee_name });
+                        if (fn_map.contains(tkey)) {
+                            var sub_targs = std.ArrayList(types.TypeId).init(allocator);
+                            for (c.type_args) |ta| {
+                                try sub_targs.append(try substituteTypeWithPool(ta, pool, &param_map));
+                            }
+                            const targs_slice = try sub_targs.toOwnedSlice();
+                            const callee_mangled = try mangleSymbol(allocator, target_mod_id, c.callee_name, targs_slice, pool);
+                            if (!visited.contains(callee_mangled)) {
+                                try visited.put(callee_mangled, {});
+                                try worklist.append(.{
+                                    .module_id = target_mod_id,
+                                    .decl_name = c.callee_name,
+                                    .type_args = targs_slice,
+                                    .mangled = callee_mangled,
+                                    .depth = item.depth + 1,
+                                });
+                            }
+                            var nc = c;
+                            nc.callee_module = null;
+                            nc.callee_name = callee_mangled;
+                            nc.type_args = targs_slice;
+                            new_term = .{ .call = nc };
+                        }
+                    }
+                },
+                .ret => |r| {
+                    if (r.value) |rv| try scanOperand(rv, &str_set, &str_lits, &err_set, &err_tags);
+                },
+                .branch => |br| try scanOperand(br.cond, &str_set, &str_lits, &err_set, &err_tags),
+                .switch_int => |sw| try scanOperand(sw.discr, &str_set, &str_lits, &err_set, &err_tags),
+                else => {},
+            }
+
+            try new_blocks.append(.{
+                .id = bb.id,
+                .stmts = try new_stmts.toOwnedSlice(),
+                .terminator = new_term,
+            });
+        }
+
+        try out_fns.append(.{
+            .name = item.mangled,
+            .is_pub = orig.is_pub,
+            .locals = try new_locals.toOwnedSlice(),
+            .param_count = orig.param_count,
+            .ret_ty = new_ret,
+            .caps = orig.caps,
+            .entry_bb = orig.entry_bb,
+            .blocks = try new_blocks.toOwnedSlice(),
+            .loops = orig.loops,
+            .span = orig.span,
+        });
+    }
+
+    // Sort error_tags[1..] deterministically while keeping index 0 strictly "Ok".
+    if (err_tags.items.len > 2) {
+        std.sort.pdq([]const u8, err_tags.items[1..], {}, struct {
+            fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.lessThan(u8, a, b);
+            }
+        }.lessThan);
+    }
+
+    var layouts_list = std.ArrayList(TypeLayout).init(allocator);
+    var lit = layout_cache.valueIterator();
+    while (lit.next()) |lv| {
+        try layouts_list.append(lv.*);
+    }
+
+    const result: MonoTirModule = .{
+        .entry_fn = entry_mangled,
+        .functions = try out_fns.toOwnedSlice(),
+        .layouts = try layouts_list.toOwnedSlice(),
+        .error_tags = try err_tags.toOwnedSlice(),
+        .string_literals = try str_lits.toOwnedSlice(),
+        .arenas = try arena_specs.toOwnedSlice(),
+        .extern_fns = extern_fns,
+    };
+    try assertZeroGenerics(&result, pool);
+    return result;
+}
+
+test "T23.3: monomorphizeModules deduplicates diamond generics and sorts error_tags" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var pool = try types.TypePool.init(alloc);
+    var diags = diag.DiagList.init(alloc);
+    const sp: diag.Span = .{ .file = "diamond.jig", .start_line = 1, .start_col = 1, .end_line = 1, .end_col = 1 };
+
+    const tp_t = try pool.registerTypeParam("id", "T", types.invalid);
+
+    const id_fn = tir.TirFn{
+        .name = "id",
+        .is_pub = true,
+        .locals = &.{.{ .id = 0, .name = "x", .ty = tp_t, .is_mutable = false, .kind = .param, .span = sp }},
+        .param_count = 1,
+        .ret_ty = tp_t,
+        .caps = types.CapSet.pure,
+        .blocks = &.{.{
+            .id = 0,
+            .stmts = &.{},
+            .terminator = .{ .ret = .{ .value = .{ .copy = .{ .local = 0 } }, .span = sp } },
+        }},
+        .span = sp,
+    };
+    const mod_d = tir.TirModule{ .module_id = "d", .source_file = "d.jig", .functions = &.{id_fn} };
+
+    const call_id_b = tir.BasicBlock{
+        .id = 0,
+        .stmts = &.{},
+        .terminator = .{ .call = .{
+            .dst = null,
+            .callee_module = "d",
+            .callee_name = "id",
+            .type_args = &.{types.i64_ty},
+            .args = &.{.{ .error_val = .{ .tag = "ZetaErr", .ty = types.i64_ty } }},
+            .next_bb = 1,
+            .span = sp,
+        } },
+    };
+    const ret_bb = tir.BasicBlock{ .id = 1, .stmts = &.{}, .terminator = .{ .ret = .{ .value = null, .span = sp } } };
+    const mod_b = tir.TirModule{
+        .module_id = "b",
+        .source_file = "b.jig",
+        .functions = &.{.{ .name = "fb", .is_pub = true, .locals = &.{}, .param_count = 0, .ret_ty = types.void_ty, .caps = types.CapSet.pure, .blocks = &.{ call_id_b, ret_bb }, .span = sp }},
+    };
+
+    const call_id_c = tir.BasicBlock{
+        .id = 0,
+        .stmts = &.{},
+        .terminator = .{ .call = .{
+            .dst = null,
+            .callee_module = "d",
+            .callee_name = "id",
+            .type_args = &.{types.i64_ty},
+            .args = &.{.{ .error_val = .{ .tag = "AlphaErr", .ty = types.i64_ty } }},
+            .next_bb = 1,
+            .span = sp,
+        } },
+    };
+    const mod_c = tir.TirModule{
+        .module_id = "c",
+        .source_file = "c.jig",
+        .functions = &.{.{ .name = "fc", .is_pub = true, .locals = &.{}, .param_count = 0, .ret_ty = types.void_ty, .caps = types.CapSet.pure, .blocks = &.{ call_id_c, ret_bb }, .span = sp }},
+    };
+
+    const main_bb0 = tir.BasicBlock{
+        .id = 0,
+        .stmts = &.{},
+        .terminator = .{ .call = .{ .dst = null, .callee_module = "b", .callee_name = "fb", .args = &.{}, .next_bb = 1, .span = sp } },
+    };
+    const main_bb1 = tir.BasicBlock{
+        .id = 1,
+        .stmts = &.{},
+        .terminator = .{ .call = .{ .dst = null, .callee_module = "c", .callee_name = "fc", .args = &.{}, .next_bb = 2, .span = sp } },
+    };
+    const main_bb2 = tir.BasicBlock{ .id = 2, .stmts = &.{}, .terminator = .{ .ret = .{ .value = null, .span = sp } } };
+    const mod_a = tir.TirModule{
+        .module_id = "a",
+        .source_file = "a.jig",
+        .functions = &.{.{ .name = "main", .is_pub = true, .locals = &.{}, .param_count = 0, .ret_ty = types.void_ty, .caps = types.CapSet.pure, .blocks = &.{ main_bb0, main_bb1, main_bb2 }, .span = sp }},
+    };
+
+    const units = [_]ModuleUnit{
+        .{ .module_id = "a", .source_file = "a.jig", .tir_mod = &mod_a, .import_aliases = &.{ .{ .alias = "b", .target_module_id = "b" }, .{ .alias = "c", .target_module_id = "c" } } },
+        .{ .module_id = "b", .source_file = "b.jig", .tir_mod = &mod_b, .import_aliases = &.{.{ .alias = "d", .target_module_id = "d" }} },
+        .{ .module_id = "c", .source_file = "c.jig", .tir_mod = &mod_c, .import_aliases = &.{.{ .alias = "d", .target_module_id = "d" }} },
+        .{ .module_id = "d", .source_file = "d.jig", .tir_mod = &mod_d },
+    };
+
+    const mm = try monomorphizeModules(alloc, "a", &units, &.{}, &pool, &diags);
+    // Exact 4 functions: main, fb, fc, and DEDUPLICATED d::id<i64> (NOT duplicated!)
+    try std.testing.expectEqual(@as(usize, 4), mm.functions.len);
+    // Sorted global error_tags with index 0 == "Ok"
+    try std.testing.expectEqualStrings("Ok", mm.error_tags[0]);
+    try std.testing.expectEqualStrings("AlphaErr", mm.error_tags[1]);
+    try std.testing.expectEqualStrings("ZetaErr", mm.error_tags[2]);
 }
