@@ -1,4 +1,5 @@
-// expect-error: E_SMT_OVERFLOW
+//@ expect-verify: fail
+//@ expect-error: E_SMT_OVERFLOW
 // S33: Function using bitwise `&` (BitVec mode) must still check overflow on `y + 1`!
 pub spec fn bv_checked_add(in x: i64, in y: i64) -> i64 caps(pure)
 ;

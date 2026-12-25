@@ -13,9 +13,11 @@ pub impl fn set_nested(inout b: Box, in idx: usize, in v: i64) -> i64 caps(pure)
 }
 
 pub spec fn main() -> i64 caps(pure)
-    ensures result == 42;
+    ensures result == 0;
 ;
 pub impl fn main() -> i64 caps(pure) {
     var b: Box = Box { .data = [0, 0, 0, 0], .len = 4 };
-    return set_nested(b, 2, 42);
+    let r: i64 = set_nested(b, 2, 42);
+    assert(r == 42);
+    return 0;
 }

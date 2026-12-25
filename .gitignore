@@ -5,3 +5,4 @@ zig-out/
 *.lock.tmp
 __pycache__/
 *.pyc
+.jig-cache/

@@ -84,7 +84,7 @@ pub const Z3Session = struct {
         const stdin = child.stdin orelse return error.BrokenPipe;
         const stdout = child.stdout orelse return error.BrokenPipe;
 
-        const write_res = blk: {
+        const write_res: ?anyerror = blk: {
             stdin.writeAll("(reset)\n") catch |e| break :blk e;
             stdin.writeAll(smt2_query) catch |e| break :blk e;
             stdin.writeAll("\n(echo \"__JIG_DONE__\")\n") catch |e| break :blk e;

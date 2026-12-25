@@ -1,4 +1,5 @@
-// expect-error: E_SMT_ASSERT_FAILED
+//@ expect-verify: fail
+//@ expect-error: E_SMT_ASSERT_FAILED
 // S31: Callee ensures x == old(x) + 1 must NOT become (= x (+ x 1)) = false (vacuous unsat!).
 pub spec fn inc(inout x: i64) -> void caps(pure)
     requires x < 1000;

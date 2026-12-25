@@ -286,9 +286,13 @@ def run_soundness_tests() -> tuple[int, int]:
                 print(f"[FAIL] {f.relative_to(ROOT)} (expected verify-pass, got: {rv.stdout.strip()})")
                 failed += 1
         else:
+            if "expect-error" not in dirs or not dirs["expect-error"]:
+                print(f"[FAIL] {f.relative_to(ROOT)} (missing //@ expect-error directive)")
+                failed += 1
+                continue
             expected_code = dirs["expect-error"][0]
             diags = vp.get("diagnostics", [])
-            exempt_ce = expected_code == "E_SMT_UNSUPPORTED_CONSTRUCT"
+            exempt_ce = (expected_code == "E_SMT_UNSUPPORTED_CONSTRUCT" or not expected_code.startswith("E_SMT_"))
             matching = [
                 d for d in diags
                 if d.get("error_code") == expected_code

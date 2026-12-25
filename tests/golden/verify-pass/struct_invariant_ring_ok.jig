@@ -27,3 +27,15 @@ impl fn push_one(inout rb: RingBuf16) -> void
 {
     rb.len = rb.len + 1;
 }
+
+pub spec fn main() -> i64
+    caps(pure)
+;
+
+pub impl fn main() -> i64
+    caps(pure)
+{
+    var rb: RingBuf16 = make_empty();
+    push_one(rb);
+    return 0;
+}

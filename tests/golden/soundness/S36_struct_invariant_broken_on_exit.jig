@@ -1,3 +1,5 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_STRUCT_INVARIANT_FAILED
 pub struct RingBuf16
     invariant self.head < 16 && self.len <= 16;
 {

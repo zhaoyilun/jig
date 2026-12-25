@@ -250,7 +250,8 @@ pub fn parseModelToJson(
     var entries = std.StringHashMap([]const u8).init(allocator);
     var arr_map = std.StringHashMap([]const u8).init(allocator);
     var len_map = std.StringHashMap([]const u8).init(allocator);
-    var agg_map = std.StringHashMap(std.ArrayList(struct { field: []const u8, val: []const u8 })).init(allocator);
+    const AggField = struct { field: []const u8, val: []const u8 };
+    var agg_map = std.StringHashMap(std.ArrayList(AggField)).init(allocator);
     var order = std.ArrayList([]const u8).init(allocator);
 
     for (root_opt.list) |item| {
@@ -292,7 +293,7 @@ pub fn parseModelToJson(
             const fname = matched_suffix[2..];
             var list_ptr = agg_map.getPtr(base);
             if (list_ptr == null) {
-                try agg_map.put(base, std.ArrayList(struct { field: []const u8, val: []const u8 }).init(allocator));
+                try agg_map.put(base, std.ArrayList(AggField).init(allocator));
                 list_ptr = agg_map.getPtr(base);
             }
             try list_ptr.?.append(.{ .field = fname, .val = json_val });

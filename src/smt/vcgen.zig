@@ -1531,11 +1531,16 @@ pub const VcGenerator = struct {
         const eff_rlimit = if (self.rlimit > 0) self.rlimit else global_rlimit;
         var has_bv = self.func.use_bitvec;
         var has_int = !self.func.use_bitvec;
+        var has_const_arr = (std.mem.indexOf(u8, pc_smt, "(as const") != null or std.mem.indexOf(u8, goal_smt, "(as const") != null);
         for (coi.decls) |d| {
             if (std.mem.indexOf(u8, d, "(_ BitVec") != null) has_bv = true;
             if (std.mem.indexOf(u8, d, " Int") != null) has_int = true;
+            if (std.mem.indexOf(u8, d, "(as const") != null) has_const_arr = true;
         }
-        const logic = if (has_bv and has_int)
+        for (coi.assumptions) |a| {
+            if (std.mem.indexOf(u8, a, "(as const") != null) has_const_arr = true;
+        }
+        const logic = if (has_const_arr or (has_bv and has_int))
             "ALL"
         else if (has_bv)
             "QF_ABV"
