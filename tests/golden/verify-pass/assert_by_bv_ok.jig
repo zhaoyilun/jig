@@ -1,0 +1,16 @@
+pub spec fn slice_with_bv_assert(in buf: []const u8, in x: i64) -> i64 caps(pure)
+    requires buf.len >= 1;
+;
+pub impl fn slice_with_bv_assert(in buf: []const u8, in x: i64) -> i64 caps(pure) {
+    let b: u8 = buf[0];
+    assert((x & 0) == 0) by(bv);
+    return @as(i64, b);
+}
+
+pub spec fn main() -> i64 caps(pure)
+    ensures result == 42;
+;
+pub impl fn main() -> i64 caps(pure) {
+    let arr: [1]u8 = [42];
+    return slice_with_bv_assert(arr[0..1], 7);
+}

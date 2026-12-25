@@ -1,0 +1,20 @@
+// expect-error: E_SMT_POSTCONDITION_FAILED
+// S35: Early `break` inside a while loop must NOT be dropped (violates result == 10!).
+pub spec fn bad_break(in n: i64) -> i64 caps(pure)
+    requires n >= 0;
+    requires n <= 20;
+    ensures result == 10;
+;
+pub impl fn bad_break(in n: i64) -> i64 caps(pure) {
+    var i: i64 = 0;
+    while (i < 10)
+        invariant i >= 0;
+        invariant i <= 10;
+    {
+        if (i == n) {
+            break;
+        }
+        i = i + 1;
+    }
+    return i;
+}

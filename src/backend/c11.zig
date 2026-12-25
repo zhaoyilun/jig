@@ -197,6 +197,25 @@ const jig_mono_rt_c: []const u8 =
     \\static inline void print_i64(int64_t v) { printf("%lld", (long long)v); }
     \\static inline void println_str(const char* s) { puts(s ? s : ""); }
     \\static inline void print_str(const char* s) { if (s) fputs(s, stdout); }
+    \\#define JIG_DEF_I(name, T, minv) \
+    \\  static inline T jig_m_add_##name(T a, T b) { T r; if (__builtin_add_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
+    \\  static inline T jig_m_sub_##name(T a, T b) { T r; if (__builtin_sub_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
+    \\  static inline T jig_m_mul_##name(T a, T b) { T r; if (__builtin_mul_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
+    \\  static inline T jig_m_div_##name(T a, T b) { if (b == 0) jig_m_panic("division by zero"); if (a == (minv) && b == -1) jig_m_panic("integer overflow"); return (T)(a / b); } \
+    \\  static inline T jig_m_mod_##name(T a, T b) { if (b == 0) jig_m_panic("division by zero"); if (a == (minv) && b == -1) jig_m_panic("integer overflow"); return (T)(a % b); }
+    \\#define JIG_DEF_U(name, T) \
+    \\  static inline T jig_m_add_##name(T a, T b) { T r; if (__builtin_add_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
+    \\  static inline T jig_m_sub_##name(T a, T b) { T r; if (__builtin_sub_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
+    \\  static inline T jig_m_mul_##name(T a, T b) { T r; if (__builtin_mul_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
+    \\  static inline T jig_m_div_##name(T a, T b) { if (b == 0) jig_m_panic("division by zero"); return (T)(a / b); } \
+    \\  static inline T jig_m_mod_##name(T a, T b) { if (b == 0) jig_m_panic("division by zero"); return (T)(a % b); }
+    \\JIG_DEF_I(i8, int8_t, INT8_MIN)
+    \\JIG_DEF_I(i16, int16_t, INT16_MIN)
+    \\JIG_DEF_I(i32, int32_t, INT32_MIN)
+    \\JIG_DEF_U(u8, uint8_t)
+    \\JIG_DEF_U(u16, uint16_t)
+    \\JIG_DEF_U(u32, uint32_t)
+    \\JIG_DEF_U(u64, uint64_t)
     \\static inline void println_bool(int64_t v) { puts(v ? "true" : "false"); }
     \\typedef struct {
     \\    uint8_t* slots; uint32_t* gens; uint8_t* alive; uint32_t* free_list;
@@ -219,7 +238,21 @@ const jig_mono_rt_c: []const u8 =
     \\}
     \\static inline uint64_t jig_m_arena_alloc(void* ap, const void* val_ptr) {
     \\    JigDynArena* a = (JigDynArena*)ap;
-    \\    if (!a || a->free_top == 0) jig_m_panic("arena full");
+    \\    if (!a) jig_m_panic("arena null");
+    \\    if (a->free_top == 0) {
+    \\        size_t old_cap = a->cap;
+    \\        size_t new_cap = old_cap ? old_cap * 2 : 16;
+    \\        uint8_t* ns = (uint8_t*)realloc(a->slots, new_cap * a->elem_size);
+    \\        uint32_t* ng = (uint32_t*)realloc(a->gens, new_cap * sizeof(uint32_t));
+    \\        uint8_t* na = (uint8_t*)realloc(a->alive, new_cap * sizeof(uint8_t));
+    \\        uint32_t* nf = (uint32_t*)realloc(a->free_list, new_cap * sizeof(uint32_t));
+    \\        if (!ns || !ng || !na || !nf) jig_m_panic("oom");
+    \\        memset(ns + old_cap * a->elem_size, 0, (new_cap - old_cap) * a->elem_size);
+    \\        memset(ng + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
+    \\        memset(na + old_cap, 0, (new_cap - old_cap) * sizeof(uint8_t));
+    \\        a->slots = ns; a->gens = ng; a->alive = na; a->free_list = nf; a->cap = new_cap;
+    \\        for (size_t i = old_cap; i < new_cap; i++) a->free_list[a->free_top++] = (uint32_t)(new_cap - 1 - (i - old_cap));
+    \\    }
     \\    uint32_t idx = a->free_list[--a->free_top];
     \\    a->alive[idx] = 1;
     \\    a->gens[idx] += 1;
@@ -253,7 +286,10 @@ const jig_mono_rt_c: []const u8 =
     \\    if (!a || idx >= a->cap || !a->alive[idx] || a->gens[idx] != gen) return 0;
     \\    a->alive[idx] = 0;
     \\    a->len -= 1;
-    \\    a->free_list[a->free_top++] = idx;
+    \\    if (a->gens[idx] != UINT32_MAX) {
+    \\        a->gens[idx] += 1;
+    \\        a->free_list[a->free_top++] = idx;
+    \\    }
     \\    return 1;
     \\}
     \\static inline int64_t jig_m_arena_is_alive(void* ap, uint64_t h) {
@@ -273,6 +309,36 @@ const jig_mono_rt_c: []const u8 =
     \\}
     \\
 ;
+
+fn lookupErrorTag(mono_mod: *const mono.MonoTirModule, tag: []const u8) u16 {
+    for (mono_mod.error_tags, 0..) |t, i| {
+        if (std.mem.eql(u8, t, tag)) return @intCast(i);
+    }
+    return 1;
+}
+
+fn intHelperSuffix(pool: *const types.TypePool, ty: types.TypeId) []const u8 {
+    return switch (pool.get(ty)) {
+        .int_type => |im| switch (im.bits) {
+            8 => if (im.is_signed) "i8" else "u8",
+            16 => if (im.is_signed) "i16" else "u16",
+            32 => if (im.is_signed) "i32" else "u32",
+            else => if (im.is_signed) "i64" else "u64",
+        },
+        else => "i64",
+    };
+}
+
+fn intCType(suf: []const u8) []const u8 {
+    if (std.mem.eql(u8, suf, "i8")) return "int8_t";
+    if (std.mem.eql(u8, suf, "i16")) return "int16_t";
+    if (std.mem.eql(u8, suf, "i32")) return "int32_t";
+    if (std.mem.eql(u8, suf, "u8")) return "uint8_t";
+    if (std.mem.eql(u8, suf, "u16")) return "uint16_t";
+    if (std.mem.eql(u8, suf, "u32")) return "uint32_t";
+    if (std.mem.eql(u8, suf, "u64")) return "uint64_t";
+    return "int64_t";
+}
 
 const Ctx = struct {
     allocator: std.mem.Allocator,
@@ -634,7 +700,7 @@ pub fn emitC11FromMono(
                     } else if (has_sret) {
                         if (r.value) |rv| {
                             switch (rv) {
-                                .error_val => try w.writeAll("    *(int64_t*)_sret = 1LL;\n"),
+                                .error_val => |ev| try w.print("    *(int64_t*)_sret = {d}LL;\n", .{lookupErrorTag(ctx.mono_mod, ev.tag)}),
                                 .null_val => try w.writeAll("    *(int64_t*)_sret = 0LL;\n"),
                                 else => {
                                     const vr = try emitOperand(&ctx, w, f, rv);
@@ -906,7 +972,7 @@ fn emitOperand(ctx: *Ctx, w: anytype, f: *const tir.TirFn, op: tir.Operand) ![]c
         .const_int => |ci| return try std.fmt.allocPrint(ctx.allocator, "{d}LL", .{ci.value}),
         .const_bool => |b| return if (b) "1" else "0",
         .null_val => return "0",
-        .error_val => return "1",
+        .error_val => |ev| return try std.fmt.allocPrint(ctx.allocator, "{d}", .{lookupErrorTag(ctx.mono_mod, ev.tag)}),
         .const_str => |s| {
             var buf = std.ArrayList(u8).init(ctx.allocator);
             const dec = @import("../lexer.zig").decodeStringLiteral(ctx.allocator, s) catch
@@ -975,17 +1041,31 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
                 return try std.fmt.allocPrint(ctx.allocator, "({s} {s} {s})", .{ lhs_t, cmp_op, rhs_t });
             }
             return switch (b.op) {
-                .add => try std.fmt.allocPrint(ctx.allocator, "jig_m_add_i64((int64_t)({s}), (int64_t)({s}))", .{ lr, rr }),
-                .sub => try std.fmt.allocPrint(ctx.allocator, "jig_m_sub_i64((int64_t)({s}), (int64_t)({s}))", .{ lr, rr }),
-                .mul => try std.fmt.allocPrint(ctx.allocator, "jig_m_mul_i64((int64_t)({s}), (int64_t)({s}))", .{ lr, rr }),
-                .div => if (!is_u)
-                    try std.fmt.allocPrint(ctx.allocator, "jig_m_div_i64((int64_t)({s}), (int64_t)({s}))", .{ lr, rr })
-                else
-                    try std.fmt.allocPrint(ctx.allocator, "((uint64_t)({s}) / (uint64_t)({s}))", .{ lr, rr }),
-                .mod => if (!is_u)
-                    try std.fmt.allocPrint(ctx.allocator, "jig_m_mod_i64((int64_t)({s}), (int64_t)({s}))", .{ lr, rr })
-                else
-                    try std.fmt.allocPrint(ctx.allocator, "((uint64_t)({s}) % (uint64_t)({s}))", .{ lr, rr }),
+                .add => blk: {
+                    const suf = intHelperSuffix(ctx.pool, b.ty);
+                    const ct = intCType(suf);
+                    break :blk try std.fmt.allocPrint(ctx.allocator, "jig_m_add_{s}(({s})({s}), ({s})({s}))", .{ suf, ct, lr, ct, rr });
+                },
+                .sub => blk: {
+                    const suf = intHelperSuffix(ctx.pool, b.ty);
+                    const ct = intCType(suf);
+                    break :blk try std.fmt.allocPrint(ctx.allocator, "jig_m_sub_{s}(({s})({s}), ({s})({s}))", .{ suf, ct, lr, ct, rr });
+                },
+                .mul => blk: {
+                    const suf = intHelperSuffix(ctx.pool, b.ty);
+                    const ct = intCType(suf);
+                    break :blk try std.fmt.allocPrint(ctx.allocator, "jig_m_mul_{s}(({s})({s}), ({s})({s}))", .{ suf, ct, lr, ct, rr });
+                },
+                .div => blk: {
+                    const suf = intHelperSuffix(ctx.pool, b.ty);
+                    const ct = intCType(suf);
+                    break :blk try std.fmt.allocPrint(ctx.allocator, "jig_m_div_{s}(({s})({s}), ({s})({s}))", .{ suf, ct, lr, ct, rr });
+                },
+                .mod => blk: {
+                    const suf = intHelperSuffix(ctx.pool, b.ty);
+                    const ct = intCType(suf);
+                    break :blk try std.fmt.allocPrint(ctx.allocator, "jig_m_mod_{s}(({s})({s}), ({s})({s}))", .{ suf, ct, lr, ct, rr });
+                },
                 .add_wrap => try std.fmt.allocPrint(ctx.allocator, "((int64_t)((uint64_t)({s}) + (uint64_t)({s})))", .{ lr, rr }),
                 .sub_wrap => try std.fmt.allocPrint(ctx.allocator, "((int64_t)((uint64_t)({s}) - (uint64_t)({s})))", .{ lr, rr }),
                 .mul_wrap => try std.fmt.allocPrint(ctx.allocator, "((int64_t)((uint64_t)({s}) * (uint64_t)({s})))", .{ lr, rr }),

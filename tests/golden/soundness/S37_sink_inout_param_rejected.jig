@@ -1,0 +1,6 @@
+// expect-error: E_SINK_BORROWED_PARAM
+// S37: Calling sink deinit on an `inout` Arena param must be rejected with E_SINK_BORROWED_PARAM.
+pub spec fn bad_deinit(inout a: Arena(i64)) -> void caps(alloc);
+pub impl fn bad_deinit(inout a: Arena(i64)) -> void caps(alloc) {
+    a.deinit();
+}

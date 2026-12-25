@@ -1,0 +1,17 @@
+pub struct Node {
+    val: i64,
+}
+
+pub spec fn good_slots(in h: Handle(Node)) -> Handle(Node) caps(pure);
+pub impl fn good_slots(in h: Handle(Node)) -> Handle(Node) caps(pure) {
+    var slots: [4]?Handle(Node) = [null, null, null, null];
+    slots[0] = h;
+    return slots[0].?;
+}
+
+pub spec fn main() -> i64 caps(pure)
+    ensures result == 0;
+;
+pub impl fn main() -> i64 caps(pure) {
+    return 0;
+}

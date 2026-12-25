@@ -1,0 +1,20 @@
+//@ expect-stdout: 42
+const BASE_VAL: i64 = 40;
+
+error MyErr {
+    TagA,
+    TagB,
+}
+
+spec fn fail_b() -> MyErr!i64 caps(pure);
+impl fn fail_b() -> MyErr!i64 caps(pure) {
+    return error.TagB;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    let v: i64 = fail_b() catch {
+        println_i64(BASE_VAL + 2);
+        return;
+    };
+    println_i64(v);
+}

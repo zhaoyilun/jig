@@ -1,0 +1,16 @@
+//@ expect-stdout: 99
+impl fn main() -> !void caps(alloc, io.stdout) {
+    var a: Arena(i64) = Arena(i64).init();
+    var i: i64 = 0;
+    var last: ?Handle(i64) = null;
+    while (i < 100)
+        invariant i >= 0;
+    {
+        let h: Handle(i64) = try a.alloc(i);
+        last = h;
+        i = i + 1;
+    }
+    let opt: ?i64 = a.get(last.?);
+    println_i64(opt.?);
+    a.deinit();
+}

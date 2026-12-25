@@ -1,6 +1,8 @@
 const std = @import("std");
 const diag = @import("diag.zig");
 
+pub const ProverHint = enum { default, bv };
+
 pub const PassMode = enum {
     value,
     in,
@@ -261,7 +263,7 @@ pub const Stmt = union(enum) {
     break_stmt: struct { span: diag.Span },
     continue_stmt: struct { span: diag.Span },
     unsafe_block: struct { body: []const *Stmt, span: diag.Span },
-    assert_stmt: struct { cond: *Expr, span: diag.Span },
+    assert_stmt: struct { cond: *Expr, prover_hint: ProverHint = .default, span: diag.Span },
     expr_stmt: struct { expr: *Expr, span: diag.Span },
     match_stmt: struct { subject: *Expr, arms: []const MatchArm, span: diag.Span },
     block_stmt: struct { stmts: []const *Stmt, span: diag.Span },
@@ -288,11 +290,18 @@ pub const FnDecl = struct {
     doc_comment: ?[]const u8 = null,
 };
 
+pub const StructInvariant = struct {
+    expr: *Expr,
+    raw_text: []const u8,
+    span: diag.Span,
+};
+
 pub const StructDecl = struct {
     is_pub: bool,
     name: []const u8,
     generic_param: ?GenericParam = null,
     generic_params: []const GenericParam = &.{},
+    invariant: ?StructInvariant = null,
     fields: []const StructField,
     span: diag.Span,
     decl_span: diag.Span = .{},

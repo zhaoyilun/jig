@@ -1,0 +1,25 @@
+pub spec fn inc(inout x: i64) -> void caps(pure)
+    requires x < 1000;
+    ensures x == old(x) + 1;
+;
+pub impl fn inc(inout x: i64) -> void caps(pure) {
+    x = x + 1;
+}
+
+pub spec fn caller_ok(in a: i64) -> i64 caps(pure)
+    requires a == 10;
+    ensures result == 12;
+;
+pub impl fn caller_ok(in a: i64) -> i64 caps(pure) {
+    var x: i64 = a;
+    inc(x);
+    inc(x);
+    return x;
+}
+
+pub spec fn main() -> i64 caps(pure)
+    ensures result == 12;
+;
+pub impl fn main() -> i64 caps(pure) {
+    return caller_ok(10);
+}

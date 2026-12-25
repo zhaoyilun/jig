@@ -104,7 +104,11 @@ pub fn findCallBorrowConflict(
         const m_i = param_modes[i];
         const borrows_i = (m_i == .inout or m_i == .in or m_i == .sink or pool.containsSecondClassRef(param_types[i]));
         if (!borrows_i) continue;
-        const excl_i = (m_i == .inout or m_i == .sink);
+        const mut_slice_i = switch (pool.get(param_types[i])) {
+            .slice => |sl| !sl.is_const,
+            else => false,
+        };
+        const excl_i = (m_i == .inout or m_i == .sink or mut_slice_i);
 
         var j: usize = i + 1;
         while (j < n) : (j += 1) {
@@ -112,7 +116,11 @@ pub fn findCallBorrowConflict(
             const m_j = param_modes[j];
             const borrows_j = (m_j == .inout or m_j == .in or m_j == .sink or pool.containsSecondClassRef(param_types[j]));
             if (!borrows_j) continue;
-            const excl_j = (m_j == .inout or m_j == .sink);
+            const mut_slice_j = switch (pool.get(param_types[j])) {
+                .slice => |sl| !sl.is_const,
+                else => false,
+            };
+            const excl_j = (m_j == .inout or m_j == .sink or mut_slice_j);
 
             if (!excl_i and !excl_j) continue;
 
@@ -282,6 +290,7 @@ pub const SinkViolation = struct {
     local: LocalId,
     block: BlockId,
     span: diag.Span,
+    is_borrowed_param: bool = false,
 };
 
 fn checkOperandUse(
@@ -451,6 +460,13 @@ pub fn checkSinkLinearity(allocator: std.mem.Allocator, func: *const TirFn) !?Si
             .ret => |r| {
                 if (r.value) |rv| {
                     if (checkOperandUse(rv, cur_state, bb_id, r.span)) |v| return v;
+                }
+                for (func.locals) |ld| {
+                    if (ld.kind == .param and (ld.pass_mode == .in or ld.pass_mode == .inout)) {
+                        if (ld.id < cur_state.len and cur_state[ld.id]) {
+                            return .{ .local = ld.id, .block = bb_id, .span = r.span, .is_borrowed_param = true };
+                        }
+                    }
                 }
             },
             .unreachable_term => {},

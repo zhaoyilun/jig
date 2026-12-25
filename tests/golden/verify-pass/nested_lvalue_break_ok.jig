@@ -1,0 +1,21 @@
+pub struct Box {
+    data: [4]i64,
+    len: usize,
+}
+
+pub spec fn set_nested(inout b: Box, in idx: usize, in v: i64) -> i64 caps(pure)
+    requires idx < 4;
+    ensures result == v;
+;
+pub impl fn set_nested(inout b: Box, in idx: usize, in v: i64) -> i64 caps(pure) {
+    b.data[idx] = v;
+    return b.data[idx];
+}
+
+pub spec fn main() -> i64 caps(pure)
+    ensures result == 42;
+;
+pub impl fn main() -> i64 caps(pure) {
+    var b: Box = Box { .data = [0, 0, 0, 0], .len = 4 };
+    return set_nested(b, 2, 42);
+}

@@ -1,0 +1,15 @@
+pub struct RingBuf16
+    invariant self.head < 16 && self.len <= 16;
+{
+    head: usize,
+    len: usize,
+}
+
+spec fn corrupt_len(inout rb: RingBuf16) -> void
+    caps(pure);
+
+impl fn corrupt_len(inout rb: RingBuf16) -> void
+    caps(pure)
+{
+    rb.len = 20;
+}

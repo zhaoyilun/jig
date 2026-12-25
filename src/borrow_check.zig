@@ -190,10 +190,14 @@ pub fn checkFunction(
     // Rule 4: Linear `sink` ownership check across CFG.
     if (try tir.checkSinkLinearity(allocator, func)) |viol| {
         const name = if (viol.local < func.locals.len) func.locals[viol.local].name else "<local>";
-        const msg = try std.fmt.allocPrint(allocator, "use of '{s}' after ownership was moved via `sink`", .{name});
+        const err_code: []const u8 = if (viol.is_borrowed_param) "E_SINK_BORROWED_PARAM" else "E_USE_AFTER_SINK";
+        const msg = if (viol.is_borrowed_param)
+            try std.fmt.allocPrint(allocator, "cannot move/sink borrowed parameter '{s}' (must be declared `sink`)", .{name})
+        else
+            try std.fmt.allocPrint(allocator, "use of '{s}' after ownership was moved via `sink`", .{name});
         try diags.add(
             "borrow_check",
-            "E_USE_AFTER_SINK",
+            err_code,
             viol.span,
             msg,
             &.{},

@@ -50,6 +50,25 @@ pub const jig_qbe_rt_c: []const u8 =
     \\int64_t jig_shr_i64(int64_t a, int64_t b) { if ((uint64_t)b >= 64u) jig_panic(); return a >> (uint64_t)b; }
     \\int64_t jig_shr_u64(uint64_t a, uint64_t b) { if (b >= 64u) jig_panic(); return (int64_t)(a >> b); }
     \\
+    \\#define JIG_Q_I(name, T, minv) \
+    \\  T jig_add_##name(T a, T b) { T r; if (__builtin_add_overflow(a, b, &r)) jig_panic(); return r; } \
+    \\  T jig_sub_##name(T a, T b) { T r; if (__builtin_sub_overflow(a, b, &r)) jig_panic(); return r; } \
+    \\  T jig_mul_##name(T a, T b) { T r; if (__builtin_mul_overflow(a, b, &r)) jig_panic(); return r; } \
+    \\  T jig_div_##name(T a, T b) { if (b == 0 || (a == (minv) && b == -1)) jig_panic(); return (T)(a / b); } \
+    \\  T jig_mod_##name(T a, T b) { if (b == 0 || (a == (minv) && b == -1)) jig_panic(); return (T)(a % b); }
+    \\#define JIG_Q_U(name, T) \
+    \\  T jig_add_##name(T a, T b) { T r; if (__builtin_add_overflow(a, b, &r)) jig_panic(); return r; } \
+    \\  T jig_sub_##name(T a, T b) { T r; if (__builtin_sub_overflow(a, b, &r)) jig_panic(); return r; } \
+    \\  T jig_mul_##name(T a, T b) { T r; if (__builtin_mul_overflow(a, b, &r)) jig_panic(); return r; } \
+    \\  T jig_div_##name(T a, T b) { if (b == 0) jig_panic(); return (T)(a / b); } \
+    \\  T jig_mod_##name(T a, T b) { if (b == 0) jig_panic(); return (T)(a % b); }
+    \\JIG_Q_I(i8, int8_t, INT8_MIN)
+    \\JIG_Q_I(i16, int16_t, INT16_MIN)
+    \\JIG_Q_I(i32, int32_t, INT32_MIN)
+    \\JIG_Q_U(u8, uint8_t)
+    \\JIG_Q_U(u16, uint16_t)
+    \\JIG_Q_U(u32, uint32_t)
+    \\JIG_Q_U(u64, uint64_t)
     \\typedef struct {
     \\    uint8_t* slots;
     \\    uint32_t* gens;
@@ -83,7 +102,21 @@ pub const jig_qbe_rt_c: []const u8 =
     \\}
     \\uint64_t jig_arena_alloc(void* ap, const void* val_ptr) {
     \\    JigDynArena* a = (JigDynArena*)ap;
-    \\    if (!a || a->free_top == 0) jig_panic();
+    \\    if (!a) jig_panic();
+    \\    if (a->free_top == 0) {
+    \\        size_t old_cap = a->cap;
+    \\        size_t new_cap = old_cap ? old_cap * 2 : 16;
+    \\        uint8_t* ns = (uint8_t*)realloc(a->slots, new_cap * a->elem_size);
+    \\        uint32_t* ng = (uint32_t*)realloc(a->gens, new_cap * sizeof(uint32_t));
+    \\        uint8_t* na = (uint8_t*)realloc(a->alive, new_cap * sizeof(uint8_t));
+    \\        uint32_t* nf = (uint32_t*)realloc(a->free_list, new_cap * sizeof(uint32_t));
+    \\        if (!ns || !ng || !na || !nf) jig_panic();
+    \\        memset(ns + old_cap * a->elem_size, 0, (new_cap - old_cap) * a->elem_size);
+    \\        memset(ng + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
+    \\        memset(na + old_cap, 0, (new_cap - old_cap) * sizeof(uint8_t));
+    \\        a->slots = ns; a->gens = ng; a->alive = na; a->free_list = nf; a->cap = new_cap;
+    \\        for (size_t i = old_cap; i < new_cap; i++) a->free_list[a->free_top++] = (uint32_t)(new_cap - 1 - (i - old_cap));
+    \\    }
     \\    uint32_t idx = a->free_list[--a->free_top];
     \\    a->alive[idx] = 1;
     \\    a->gens[idx] += 1;
@@ -124,7 +157,10 @@ pub const jig_qbe_rt_c: []const u8 =
     \\    if (!a || idx >= a->cap || !a->alive[idx] || a->gens[idx] != gen) return 0;
     \\    a->alive[idx] = 0;
     \\    a->len -= 1;
-    \\    a->free_list[a->free_top++] = idx;
+    \\    if (a->gens[idx] != UINT32_MAX) {
+    \\        a->gens[idx] += 1;
+    \\        a->free_list[a->free_top++] = idx;
+    \\    }
     \\    return 1;
     \\}
     \\int64_t jig_arena_is_alive(void* ap, uint64_t h) {
@@ -144,6 +180,25 @@ pub const jig_qbe_rt_c: []const u8 =
     \\}
     \\
 ;
+
+fn lookupErrorTag(mono_mod: *const mono.MonoTirModule, tag: []const u8) u16 {
+    for (mono_mod.error_tags, 0..) |t, i| {
+        if (std.mem.eql(u8, t, tag)) return @intCast(i);
+    }
+    return 1;
+}
+
+fn intHelperSuffix(pool: *const types.TypePool, ty: types.TypeId) []const u8 {
+    return switch (pool.get(ty)) {
+        .int_type => |im| switch (im.bits) {
+            8 => if (im.is_signed) "i8" else "u8",
+            16 => if (im.is_signed) "i16" else "u16",
+            32 => if (im.is_signed) "i32" else "u32",
+            else => if (im.is_signed) "i64" else "u64",
+        },
+        else => "i64",
+    };
+}
 
 const QbeVal = struct {
     repr: []const u8,
@@ -753,7 +808,7 @@ pub fn emitQbeIl(
                     } else if (has_sret) {
                         if (r.value) |rv| {
                             switch (rv) {
-                                .error_val => try bw.writeAll("    storel 1, %sret\n"),
+                                .error_val => |ev| try bw.print("    storel {d}, %sret\n", .{lookupErrorTag(ctx.mono_mod, ev.tag)}),
                                 .null_val => try bw.writeAll("    storel 0, %sret\n"),
                                 else => {
                                     const vr = try emitQbeOperand(&ctx, bw, f, rv);
@@ -1082,7 +1137,7 @@ fn emitQbeOperand(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, op: tir.Operand
         },
         .const_bool => |b| return .{ .repr = if (b) "1" else "0", .cls = "w", .is_const = true, .is_unsigned = true },
         .null_val => return .{ .repr = "0", .cls = "l", .is_const = true },
-        .error_val => return .{ .repr = "1", .cls = "l", .is_const = true },
+        .error_val => |ev| return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "{d}", .{lookupErrorTag(ctx.mono_mod, ev.tag)}), .cls = "l", .is_const = true },
         .const_str => |s| return .{ .repr = try ctx.internStr(s), .cls = "l", .is_const = true },
         .copy, .move_sink => |p| {
             const addr = try emitPlaceAddr(ctx, w, f, p);
@@ -1136,30 +1191,29 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
             const is_unsigned = if (is_cmp_op) isUnsignedType(cmp_op_ty, ctx.pool) else (isUnsignedType(b.ty, ctx.pool) or isUnsignedType(operandType(f, b.left), ctx.pool));
             switch (b.op) {
                 .add => {
-                    try w.print("    %t{d} =l call $jig_add_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
+                    const suf = intHelperSuffix(ctx.pool, b.ty);
+                    try w.print("    %t{d} =l call $jig_add_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .sub => {
-                    try w.print("    %t{d} =l call $jig_sub_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
+                    const suf = intHelperSuffix(ctx.pool, b.ty);
+                    try w.print("    %t{d} =l call $jig_sub_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .mul => {
-                    try w.print("    %t{d} =l call $jig_mul_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
+                    const suf = intHelperSuffix(ctx.pool, b.ty);
+                    try w.print("    %t{d} =l call $jig_mul_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
-                .div => if (!is_unsigned) {
-                    try w.print("    %t{d} =l call $jig_div_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
-                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l" };
-                } else {
-                    try w.print("    %t{d} =l udiv {s}, {s}\n", .{ r, lv.repr, rv_op.repr });
-                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = true };
+                .div => {
+                    const suf = intHelperSuffix(ctx.pool, b.ty);
+                    try w.print("    %t{d} =l call $jig_div_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
-                .mod => if (!is_unsigned) {
-                    try w.print("    %t{d} =l call $jig_mod_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
-                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l" };
-                } else {
-                    try w.print("    %t{d} =l urem {s}, {s}\n", .{ r, lv.repr, rv_op.repr });
-                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = true };
+                .mod => {
+                    const suf = intHelperSuffix(ctx.pool, b.ty);
+                    try w.print("    %t{d} =l call $jig_mod_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .shl => {
                     try w.print("    %t{d} =l call $jig_shl_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });

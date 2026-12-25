@@ -1,0 +1,13 @@
+// expect-error: E_SMT_NULL_DEREF
+// S34: Columnar [4]?Handle(Node) tracks null overwrite precisely (no elem_read havoc!).
+pub struct Node {
+    val: i64,
+}
+
+pub spec fn bad_slots(in h: Handle(Node)) -> Handle(Node) caps(pure);
+pub impl fn bad_slots(in h: Handle(Node)) -> Handle(Node) caps(pure) {
+    var slots: [4]?Handle(Node) = [null, null, null, null];
+    slots[0] = h;
+    slots[0] = null;
+    return slots[0].?;
+}

@@ -18,9 +18,9 @@ pub impl fn store_arena_new() -> Arena(KvEntry) caps(alloc) {
     return Arena(KvEntry).init();
 }
 
-pub spec fn store_arena_deinit(inout arena: Arena(KvEntry)) -> void caps(alloc);
+pub spec fn store_arena_deinit(sink arena: Arena(KvEntry)) -> void caps(alloc);
 
-pub impl fn store_arena_deinit(inout arena: Arena(KvEntry)) -> void caps(alloc) {
+pub impl fn store_arena_deinit(sink arena: Arena(KvEntry)) -> void caps(alloc) {
     arena.deinit();
 }
 

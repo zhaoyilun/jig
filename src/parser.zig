@@ -296,6 +296,23 @@ pub const Parser = struct {
             gparams = try self.parseGenericParamList(name_tok.lexeme);
             if (gparams.len > 0) gparam = gparams[0];
         }
+        var struct_inv: ?ast.StructInvariant = null;
+        if (self.match(.kw_invariant)) {
+            const inv_tok = self.tokens.items[self.pos - 1];
+            const raw_start = inv_tok.span.byte_end;
+            const inv_expr = try self.parseExpr(name_tok.lexeme);
+            const raw_end = if (self.pos > 0) self.tokens.items[self.pos - 1].span.byte_end else raw_start;
+            const raw_slice = if (raw_start <= raw_end and raw_end <= self.source.len)
+                std.mem.trim(u8, self.source[raw_start..raw_end], " \t\r\n")
+            else
+                "";
+            _ = self.match(.semicolon);
+            struct_inv = .{
+                .expr = inv_expr,
+                .raw_text = raw_slice,
+                .span = inv_tok.span,
+            };
+        }
         _ = try self.expect(name_tok.lexeme, .lbrace, "expected '{' in struct declaration");
         var fields = std.ArrayList(ast.StructField).init(self.allocator);
         while (!self.check(.rbrace) and !self.check(.eof)) {
@@ -316,6 +333,7 @@ pub const Parser = struct {
             .name = name_tok.lexeme,
             .generic_param = gparam,
             .generic_params = gparams,
+            .invariant = struct_inv,
             .fields = try fields.toOwnedSlice(),
             .span = name_tok.span,
             .decl_span = self.makeDeclSpan(start_tok, close_tok),
@@ -793,8 +811,21 @@ pub const Parser = struct {
             _ = try self.expect(decl_id, .lparen, "expected '(' after assert");
             const cond = try self.parseExpr(decl_id);
             _ = try self.expect(decl_id, .rparen, "expected ')' after assert condition");
+            var prover_hint: ast.ProverHint = .default;
+            if (self.check(.ident) and std.mem.eql(u8, self.peek().lexeme, "by")) {
+                _ = self.advance();
+                _ = try self.expect(decl_id, .lparen, "expected '(' after 'by'");
+                const tactic_tok = try self.expect(decl_id, .ident, "expected tactic name inside by(...)");
+                if (std.mem.eql(u8, tactic_tok.lexeme, "bv")) {
+                    prover_hint = .bv;
+                } else {
+                    try self.diags.add(decl_id, "E_PARSE_ERROR", tactic_tok.span, "unknown prover tactic; expected 'bv'", &.{}, "");
+                    return error.ParseError;
+                }
+                _ = try self.expect(decl_id, .rparen, "expected ')' after tactic name");
+            }
             _ = try self.expect(decl_id, .semicolon, "expected ';' after assert");
-            s.* = .{ .assert_stmt = .{ .cond = cond, .span = tok.span } };
+            s.* = .{ .assert_stmt = .{ .cond = cond, .prover_hint = prover_hint, .span = tok.span } };
             return s;
         }
         if (self.match(.kw_if)) {

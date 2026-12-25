@@ -309,8 +309,11 @@ pub const FnLowerer = struct {
                 if (self.lookupLocal(id.name)) |lid| {
                     return .{ .copy = .{ .local = lid } };
                 }
-                // Global const or unknown identifier fallback to const_int 0 placeholder
-                // only when referencing a module-level symbol not in local scope.
+                for (self.typed.module.decls) |td| {
+                    if (td == .const_decl and std.mem.eql(u8, td.const_decl.name, id.name)) {
+                        return self.lowerExprToOperand(td.const_decl.value);
+                    }
+                }
                 return .{ .const_str = id.name };
             },
             .result_ref => return .{ .copy = .{ .local = 0 } },

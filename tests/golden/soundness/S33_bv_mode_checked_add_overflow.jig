@@ -1,0 +1,9 @@
+// expect-error: E_SMT_OVERFLOW
+// S33: Function using bitwise `&` (BitVec mode) must still check overflow on `y + 1`!
+pub spec fn bv_checked_add(in x: i64, in y: i64) -> i64 caps(pure)
+;
+pub impl fn bv_checked_add(in x: i64, in y: i64) -> i64 caps(pure) {
+    let parity: i64 = x & 1;
+    let next: i64 = y + 1;
+    return parity + next;
+}

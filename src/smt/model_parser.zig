@@ -224,8 +224,13 @@ fn writeSExpr(w: anytype, expr: SExpr) anyerror!void {
 }
 
 pub fn unmangleName(allocator: std.mem.Allocator, raw: []const u8) ![]const u8 {
-    if (std.mem.startsWith(u8, raw, "__havoc_")) {
-        return std.fmt.allocPrint(allocator, "loop_state({s})", .{raw["__havoc_".len..]});
+    if (std.mem.indexOf(u8, raw, "__havoc_")) |idx| {
+        const base = raw[0..idx];
+        const suffix = raw[idx + "__havoc_".len ..];
+        if (base.len == 0) {
+            return std.fmt.allocPrint(allocator, "loop_state({s})", .{suffix});
+        }
+        return std.fmt.allocPrint(allocator, "loop_state({s}, {s})", .{ base, suffix });
     }
     return raw;
 }
@@ -245,6 +250,7 @@ pub fn parseModelToJson(
     var entries = std.StringHashMap([]const u8).init(allocator);
     var arr_map = std.StringHashMap([]const u8).init(allocator);
     var len_map = std.StringHashMap([]const u8).init(allocator);
+    var agg_map = std.StringHashMap(std.ArrayList(struct { field: []const u8, val: []const u8 })).init(allocator);
     var order = std.ArrayList([]const u8).init(allocator);
 
     for (root_opt.list) |item| {
@@ -269,6 +275,30 @@ pub fn parseModelToJson(
             const base = raw_name[0 .. raw_name.len - "__len".len];
             try len_map.put(base, json_val);
             if (!entries.contains(base) and !arr_map.contains(base)) try order.append(base);
+        } else if (std.mem.endsWith(u8, raw_name, "__some") or
+            std.mem.endsWith(u8, raw_name, "__etag") or
+            std.mem.endsWith(u8, raw_name, "__tag") or
+            std.mem.endsWith(u8, raw_name, "__alive"))
+        {
+            const suffixes = [_][]const u8{ "__some", "__etag", "__tag", "__alive" };
+            var matched_suffix: []const u8 = "";
+            for (suffixes) |sfx| {
+                if (std.mem.endsWith(u8, raw_name, sfx)) {
+                    matched_suffix = sfx;
+                    break;
+                }
+            }
+            const base = raw_name[0 .. raw_name.len - matched_suffix.len];
+            const fname = matched_suffix[2..];
+            var list_ptr = agg_map.getPtr(base);
+            if (list_ptr == null) {
+                try agg_map.put(base, std.ArrayList(struct { field: []const u8, val: []const u8 }).init(allocator));
+                list_ptr = agg_map.getPtr(base);
+            }
+            try list_ptr.?.append(.{ .field = fname, .val = json_val });
+            if (!entries.contains(base) and !arr_map.contains(base) and !len_map.contains(base) and list_ptr.?.items.len == 1) {
+                try order.append(base);
+            }
         } else {
             const pretty = try unmangleName(allocator, raw_name);
             if (!entries.contains(pretty)) try order.append(pretty);
@@ -302,6 +332,16 @@ pub fn parseModelToJson(
                 if (!f2) try w.writeByte(',');
                 try w.writeAll("\"arr\":");
                 try w.writeAll(aval);
+                f2 = false;
+            }
+            if (agg_map.get(k)) |aglist| {
+                for (aglist.items) |af| {
+                    if (!f2) try w.writeByte(',');
+                    try w.writeAll(try formatJsonString(allocator, af.field));
+                    try w.writeByte(':');
+                    try w.writeAll(af.val);
+                    f2 = false;
+                }
             }
             try w.writeByte('}');
         }
@@ -348,4 +388,18 @@ test "model_parser decodes 6 real Z3 4.8.12 model snapshots" {
     // 6. Havoc loop state unmangling
     const m6 = "(model\n  (define-fun __havoc_i_1 () Int\n    (- 1))\n)";
     try std.testing.expectEqualStrings("{\"loop_state(i_1)\":-1}", try parseModelToJson(alloc, m6, null));
+}
+
+test "T30.4: model_parser unmangles mid-string __havoc_ and groups aggregate suffixes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const u = try unmangleName(a, "i__havoc_1");
+    try std.testing.expectEqualStrings("loop_state(i, 1)", u);
+
+    const model = "(model (define-fun i__havoc_1 () Int 7) (define-fun opt__some () Bool false) (define-fun opt__tag () Int 0))";
+    const json = try parseModelToJson(a, model, null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"loop_state(i, 1)\":7") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"opt\":{\"some\":false,\"tag\":0}") != null);
 }

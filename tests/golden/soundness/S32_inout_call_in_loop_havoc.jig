@@ -1,0 +1,27 @@
+// expect-error: E_SMT_POSTCONDITION_FAILED
+// S32: while loop calling mut_x(inout x) must Havoc x so pre-loop x == 0 is NOT preserved.
+pub spec fn mut_x(inout x: i64) -> void caps(pure)
+    requires x < 1000;
+    ensures x == old(x) + 1;
+;
+pub impl fn mut_x(inout x: i64) -> void caps(pure) {
+    x = x + 1;
+}
+
+pub spec fn loop_mut(in n: i64) -> i64 caps(pure)
+    requires n >= 0;
+    requires n <= 10;
+    ensures result == 0;
+;
+pub impl fn loop_mut(in n: i64) -> i64 caps(pure) {
+    var x: i64 = 0;
+    var i: i64 = 0;
+    while (i < n)
+        invariant i >= 0;
+        invariant i <= n;
+    {
+        mut_x(x);
+        i = i + 1;
+    }
+    return x;
+}

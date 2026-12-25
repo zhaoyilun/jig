@@ -1,0 +1,29 @@
+pub struct RingBuf16
+    invariant self.head < 16 && self.len <= 16;
+{
+    head: usize,
+    len: usize,
+}
+
+spec fn make_empty() -> RingBuf16
+    caps(pure)
+    ensures result.head == 0 && result.len == 0;
+;
+
+impl fn make_empty() -> RingBuf16
+    caps(pure)
+{
+    return RingBuf16 { .head = 0, .len = 0 };
+}
+
+spec fn push_one(inout rb: RingBuf16) -> void
+    caps(pure)
+    requires rb.len < 16;
+    ensures rb.len == old(rb.len) + 1;
+;
+
+impl fn push_one(inout rb: RingBuf16) -> void
+    caps(pure)
+{
+    rb.len = rb.len + 1;
+}

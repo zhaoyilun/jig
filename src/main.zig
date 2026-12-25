@@ -1,4 +1,5 @@
 const std = @import("std");
+const vcgen = @import("smt/vcgen.zig");
 const diag = @import("diag.zig");
 const parser = @import("parser.zig");
 const sema = @import("sema.zig");
@@ -170,6 +171,10 @@ pub fn main() !void {
             lock_specs_path = args[i];
         } else if (std.mem.startsWith(u8, a, "--timeout-ms=")) {
             smt_timeout_ms = std.fmt.parseInt(u32, a["--timeout-ms=".len..], 10) catch 500;
+        } else if (std.mem.startsWith(u8, a, "--rlimit=")) {
+            vcgen.global_rlimit = std.fmt.parseInt(u64, a["--rlimit=".len..], 10) catch 5_000_000;
+        } else if (std.mem.eql(u8, a, "--no-vc-cache")) {
+            vcgen.global_use_vc_cache = false;
         } else if (std.mem.eql(u8, a, "-o") and i + 1 < args.len) {
             i += 1;
             out_path = args[i];

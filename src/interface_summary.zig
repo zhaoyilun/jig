@@ -28,6 +28,7 @@ pub const FieldSummary = struct {
 pub const StructSummary = struct {
     name: []const u8,
     fields: []const FieldSummary = &.{},
+    invariant_raw: ?[]const u8 = null,
 };
 
 pub const VariantSummary = struct {
@@ -184,7 +185,13 @@ pub fn buildSummary(allocator: std.mem.Allocator, module: *const ast.Module) !Mo
                     try canon.appendSlice(ftc);
                     try canon.append('\n');
                 }
-                try structs.append(.{ .name = sd.name, .fields = try fsums.toOwnedSlice() });
+                const inv_raw = if (sd.invariant) |inv| inv.raw_text else null;
+                if (inv_raw) |ir| {
+                    try canon.appendSlice("  invariant:");
+                    try canon.appendSlice(ir);
+                    try canon.append('\n');
+                }
+                try structs.append(.{ .name = sd.name, .fields = try fsums.toOwnedSlice(), .invariant_raw = inv_raw });
             },
             .interface_decl => |ifc| {
                 try interface_names.append(ifc.name);

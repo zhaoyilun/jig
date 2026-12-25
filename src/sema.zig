@@ -719,6 +719,40 @@ pub const Sema = struct {
         var test_idx: usize = 0;
         for (self.module.decls) |d| {
             switch (d) {
+                .struct_decl => |sd| {
+                    if (sd.invariant) |inv| {
+                        const sid = self.struct_ids.get(sd.name) orelse continue;
+                        const dummy_fn = ast.FnDecl{
+                            .is_spec = true,
+                            .is_pub = sd.is_pub,
+                            .name = sd.name,
+                            .params = &.{},
+                            .ret_type = blk: { const te = try self.allocator.create(ast.TypeExpr); te.* = .{ .kind = .primitive, .name = "bool", .span = inv.span }; break :blk te; },
+                            .caps = &.{"pure"},
+                            .contracts = &.{},
+                            .body = &.{},
+                            .span = inv.span,
+                        };
+                        var locals = std.StringHashMap(LocalBinding).init(self.allocator);
+                        try locals.put("self", .{ .name = "self", .ty = sid, .pass_mode = .in, .is_mutable = false, .is_second_class = false, .span = inv.span });
+                        var ctx = BodyCtx{
+                            .sema = self,
+                            .fn_decl = &dummy_fn,
+                            .fn_caps = types.CapSet.pure,
+                            .fn_ret_ty = types.bool_ty,
+                            .locals = &locals,
+                            .tp_env = try self.buildTypeParamEnv(sd.name, sd.generic_params),
+                            .in_unsafe = false,
+                            .in_contract = true,
+                            .allow_result = false,
+                            .allow_old = false,
+                        };
+                        const ity = try ctx.checkExpr(inv.expr, types.bool_ty);
+                        if (ity != types.invalid and ity != types.bool_ty) {
+                            try self.addDiag(sd.name, "E_TYPE_MISMATCH", inv.span, "struct `invariant` must have type `bool`", &.{});
+                        }
+                    }
+                },
                 .spec_fn => |f| {
                     try self.checkFnContracts(&f);
                 },
@@ -1113,9 +1147,12 @@ pub const Sema = struct {
                     }
                     for (ws.invariants) |inv| {
                         const prev_c = self.in_contract;
+                        const prev_old = self.allow_old;
                         self.in_contract = true;
+                        self.allow_old = true;
                         const ity = try self.checkExpr(inv.expr, types.bool_ty);
                         self.in_contract = prev_c;
+                        self.allow_old = prev_old;
                         if (ity != types.invalid and ity != types.bool_ty) {
                             try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", inv.span, "loop `invariant` must have type `bool`", &.{});
                         }

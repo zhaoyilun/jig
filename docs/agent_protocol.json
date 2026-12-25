@@ -26,6 +26,7 @@
     "E_SMT_PRECONDITION_UNPROVEN": "Z3 could not prove callee `requires` obligation",
     "E_SMT_POSTCONDITION_FAILED": "Z3 refuted `ensures` contract with counterexample",
     "E_SMT_INVARIANT_FAILED": "Z3 refuted loop invariant base case or inductive step",
+    "E_SMT_STRUCT_INVARIANT_FAILED": "Z3 refuted quantifier-free struct invariant on construction, return, or inout exit",
     "E_SMT_BOUNDS_FAILED": "Z3 could not prove `0 <= idx < slice.len` or subslice bounds",
     "E_SMT_OVERFLOW": "Z3 witnessed fixed-width integer overflow (including `INT_MIN / -1`)",
     "E_SMT_DIV_BY_ZERO": "Z3 witnessed divisor `== 0`",

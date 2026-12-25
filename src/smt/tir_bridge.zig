@@ -106,6 +106,7 @@ const BridgeCtx = struct {
     enum_defs: *const std.StringHashMap(vcgen.VcType),
     err_tags: *ErrTagTable,
     callee_ret_types: *const std.StringHashMap(vcgen.VcType),
+    callee_contracts: ?*const std.StringHashMap(vcgen.VcContract) = null,
     failed_callees: *const std.StringHashMap([]const u8),
 
     fn unsupported(self: *BridgeCtx, span: diag.Span, construct: []const u8) BridgeError {
@@ -579,15 +580,59 @@ const BridgeCtx = struct {
                 for (c.args, 0..) |a, i| {
                     args[i] = try self.lowerExpr(a, null);
                 }
+                var inout_targets: []const ?vcgen.VcLvalue = &.{};
+                if (self.callee_contracts) |cmap| {
+                    if (cmap.get(c.callee)) |cc| {
+                        var tgts = try self.allocator.alloc(?vcgen.VcLvalue, c.args.len);
+                        var any_inout = false;
+                        for (c.args, 0..) |a, i| {
+                            if (i < cc.params.len and cc.params[i].mode == .inout) {
+                                tgts[i] = try self.tryLowerLvalue(a);
+                                if (tgts[i] != null) any_inout = true;
+                            } else {
+                                tgts[i] = null;
+                            }
+                        }
+                        if (any_inout) inout_targets = tgts;
+                    }
+                }
                 const rt = self.callee_ret_types.get(c.callee) orelse try self.exprVcType(e, hint_ty);
                 break :blk try self.mkExpr(.{ .call = .{
                     .callee = c.callee,
                     .args = args,
+                    .inout_targets = inout_targets,
                     .ret_ty = rt,
                     .span = c.span,
                 } });
             },
         };
+    }
+
+    fn tryLowerLvalue(self: *BridgeCtx, e: *const ast.Expr) BridgeError!?vcgen.VcLvalue {
+        var rev_steps = std.ArrayList(vcgen.VcLvalueStep).init(self.allocator);
+        defer rev_steps.deinit();
+        var cur = e;
+        while (true) {
+            switch (cur.*) {
+                .ident => |id| {
+                    var steps = try self.allocator.alloc(vcgen.VcLvalueStep, rev_steps.items.len);
+                    for (rev_steps.items, 0..) |st, i| {
+                        steps[rev_steps.items.len - 1 - i] = st;
+                    }
+                    return .{ .root = id.name, .steps = steps };
+                },
+                .field => |fa| {
+                    try rev_steps.append(.{ .field = fa.name });
+                    cur = fa.object;
+                },
+                .index => |ix| {
+                    const idx_e = try self.lowerExpr(ix.idx, null);
+                    try rev_steps.append(.{ .index = .{ .idx = idx_e, .span = ix.span } });
+                    cur = ix.object;
+                },
+                else => return null,
+            }
+        }
     }
 
     fn lowerStmts(self: *BridgeCtx, stmts: []const *ast.Stmt) BridgeError![]const vcgen.VcStmt {
@@ -666,6 +711,12 @@ const BridgeCtx = struct {
                                     .value = full_rhs,
                                     .span = asg.span,
                                 } });
+                            } else if (try self.tryLowerLvalue(asg.target)) |lv| {
+                                try out.append(.{ .lvalue_assign = .{
+                                    .target = lv,
+                                    .value = full_rhs,
+                                    .span = asg.span,
+                                } });
                             } else {
                                 return self.unsupported(asg.span, "nested_field_assign");
                             }
@@ -676,6 +727,12 @@ const BridgeCtx = struct {
                                 try out.append(.{ .index_assign = .{
                                     .object = ix.object.ident.name,
                                     .idx = idx_e,
+                                    .value = full_rhs,
+                                    .span = asg.span,
+                                } });
+                            } else if (try self.tryLowerLvalue(asg.target)) |lv| {
+                                try out.append(.{ .lvalue_assign = .{
+                                    .target = lv,
                                     .value = full_rhs,
                                     .span = asg.span,
                                 } });
@@ -735,9 +792,14 @@ const BridgeCtx = struct {
                     } });
                 },
                 .assert_stmt => |ac| {
+                    const prev_bv = self.use_bitvec;
+                    if (ac.prover_hint == .bv) self.use_bitvec = true;
+                    defer self.use_bitvec = prev_bv;
+                    const cond_e = try self.lowerExpr(ac.cond, vcgen.VcType.boolType());
                     try out.append(.{ .assert_stmt = .{
                         .raw_text = "assert",
-                        .expr = try self.lowerExpr(ac.cond, vcgen.VcType.boolType()),
+                        .expr = cond_e,
+                        .prover_hint = ac.prover_hint,
                         .span = ac.span,
                     } });
                 },
@@ -780,8 +842,8 @@ const BridgeCtx = struct {
                     const inner = try self.lowerStmts(ub.body);
                     try out.appendSlice(inner);
                 },
-                .break_stmt => return self.unsupported(st.break_stmt.span, "break_stmt"),
-                .continue_stmt => return self.unsupported(st.continue_stmt.span, "continue_stmt"),
+                .break_stmt => |bs| try out.append(.{ .break_stmt = bs.span }),
+                .continue_stmt => |cs| try out.append(.{ .continue_stmt = cs.span }),
                 .block_stmt => |bs| {
                     const inner = try self.lowerStmts(bs.stmts);
                     try out.appendSlice(inner);
@@ -1025,7 +1087,7 @@ fn stmtsNeedBitVec(stmts: []const *ast.Stmt) bool {
                 if (exprNeedsBitVec(ws.cond) or stmtsNeedBitVec(ws.body)) return true;
                 for (ws.invariants) |inv| if (exprNeedsBitVec(inv.expr)) return true;
             },
-            .assert_stmt => |ac| if (exprNeedsBitVec(ac.cond)) return true,
+            .assert_stmt => |ac| if (ac.prover_hint != .bv and exprNeedsBitVec(ac.cond)) return true,
             .return_stmt => |rs| if (rs.value) |v| {
                 if (exprNeedsBitVec(v)) return true;
             },
@@ -1464,6 +1526,7 @@ pub fn verifyModule(
             .enum_defs = &defs.enums,
             .err_tags = &err_tags,
             .callee_ret_types = &callee_ret_types,
+            .callee_contracts = &callees,
             .failed_callees = &failed_callees,
         };
         for (contract.params) |pm| try ctx.var_types.put(pm.name, pm.ty);
@@ -1485,11 +1548,46 @@ pub fn verifyModule(
             }
         }
 
+        var struct_invs = std.ArrayList(vcgen.VcStructInvariant).init(allocator);
+        for (module.decls) |td| {
+            if (td == .struct_decl) {
+                const sd = td.struct_decl;
+                if (sd.invariant) |sinv| {
+                    if (defs.structs.get(sd.name)) |sty| {
+                        var sctx = BridgeCtx{
+                            .allocator = allocator,
+                            .typed = typed,
+                            .diags = diags,
+                            .decl_id = sd.name,
+                            .use_bitvec = use_bv,
+                            .var_types = std.StringHashMap(vcgen.VcType).init(allocator),
+                            .ret_ty = vcgen.VcType.boolType(),
+                            .struct_defs = &defs.structs,
+                            .enum_defs = &defs.enums,
+                            .err_tags = &err_tags,
+                            .callee_ret_types = &callee_ret_types,
+                            .callee_contracts = &callees,
+                            .failed_callees = &failed_callees,
+                        };
+                        try sctx.var_types.put("self", sty);
+                        const iexpr = sctx.lowerExpr(sinv.expr, vcgen.VcType.boolType()) catch continue;
+                        try struct_invs.append(.{
+                            .name = sd.name,
+                            .expr = iexpr,
+                            .raw_text = sinv.raw_text,
+                            .span = sinv.span,
+                        });
+                    }
+                }
+            }
+        }
+
         const vc_fn = vcgen.VcFn{
             .contract = contract,
             .body = body,
             .use_bitvec = use_bv,
             .entry_assumptions = try entry_assumps.toOwnedSlice(),
+            .struct_invariants = try struct_invs.toOwnedSlice(),
         };
 
         const vr = try vcgen.verifyFnWithZ3(allocator, &vc_fn, &callees, timeout_ms);

@@ -31,6 +31,13 @@ pub fn Arena(comptime T: type) type {
             };
         }
 
+        pub fn withCapacity(allocator: std.mem.Allocator, cap: usize) !Self {
+            var s = Self.init(allocator);
+            try s.slots.ensureTotalCapacity(cap);
+            try s.free_list.ensureTotalCapacity(cap);
+            return s;
+        }
+
         pub fn deinit(self: *Self) void {
             self.slots.deinit();
             self.free_list.deinit();
@@ -65,9 +72,10 @@ pub fn Arena(comptime T: type) type {
             var slot = &self.slots.items[h.index];
             if (!slot.alive or slot.generation != h.generation) return false;
             slot.alive = false;
-            slot.generation +%= 1; // invalidate all existing handles to this slot
-            if (slot.generation == 0) slot.generation = 1;
-            self.free_list.append(h.index) catch {};
+            if (slot.generation != std.math.maxInt(u32)) {
+                slot.generation += 1; // invalidate all existing handles to this slot
+                self.free_list.append(h.index) catch {};
+            } // else: permanently retire slot to prevent u32 ABA wrap
             return true;
         }
     };
@@ -92,4 +100,27 @@ test "Arena generational handle invalidation prevents UAF" {
     try std.testing.expect(h2.generation != h3.generation); // generation bumped!
     try std.testing.expect(arena.get(h2) == null); // stale handle STILL rejected!
     try std.testing.expectEqual(@as(i64, 99), arena.get(h3).?.val);
+}
+
+test "T29.3: Arena permanently retires slot at maxInt(u32) generation and grows >64" {
+    var arena = try Arena(i64).withCapacity(std.testing.allocator, 4);
+    defer arena.deinit();
+
+    // Test dynamic growth past 64 live elements (100 live).
+    var handles: [100]Handle(i64) = undefined;
+    for (0..100) |i| {
+        handles[i] = try arena.alloc(@intCast(i));
+    }
+    for (0..100) |i| {
+        try std.testing.expectEqual(@as(i64, @intCast(i)), arena.get(handles[i]).?);
+    }
+
+    // Simulate maxInt(u32) generation exhaustion on slot 0.
+    arena.slots.items[0].generation = std.math.maxInt(u32);
+    const old_h = Handle(i64){ .index = 0, .generation = std.math.maxInt(u32) };
+    try std.testing.expect(arena.remove(old_h));
+    try std.testing.expect(arena.get(old_h) == null);
+    const next_h = try arena.alloc(777);
+    try std.testing.expect(next_h.index != 0); // slot 0 retired permanently!
+    try std.testing.expectEqual(@as(i64, 777), arena.get(next_h).?);
 }

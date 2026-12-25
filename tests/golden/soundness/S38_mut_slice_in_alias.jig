@@ -1,0 +1,13 @@
+// expect-error: E_MUT_ALIAS
+// S38: Passing the same mutable []i64 slice twice as `in` params must trigger E_MUT_ALIAS.
+pub spec fn swap_both(in a: []i64, in b: []i64) -> void caps(pure);
+pub impl fn swap_both(in a: []i64, in b: []i64) -> void caps(pure) {
+    if (a.len > 0 && b.len > 0) {
+        a[0] = b[0];
+    }
+}
+
+pub spec fn caller(inout s: []i64) -> void caps(pure);
+pub impl fn caller(inout s: []i64) -> void caps(pure) {
+    swap_both(s, s);
+}
