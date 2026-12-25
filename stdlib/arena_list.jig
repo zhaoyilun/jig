@@ -1,11 +1,19 @@
-// Jig Verified Zero-GC Standard Library — stdlib/arena_list.jig (Spec 05 §2.5)
-// Verified list node metadata and slot accounting contracts for Arena(ListNode).
+// Jig Verified Zero-GC Standard Library — stdlib/arena_list.jig (Spec 10 §2.3)
+// Generational doubly-linked list backed by Arena(ListNode) and Handle(ListNode).
 
 pub struct ListNode {
     value: i64,
-    active: bool,
+    next: ?Handle(ListNode),
+    prev: ?Handle(ListNode),
 }
 
+pub struct ArenaList {
+    head: ?Handle(ListNode),
+    tail: ?Handle(ListNode),
+    len: usize,
+}
+
+// Legacy M14 slot accounting helpers kept for backwards compatibility.
 pub spec fn arena_list_init_len() -> i64 caps(pure)
     ensures result == 0;
 ;
@@ -35,15 +43,9 @@ pub impl fn arena_list_remove_len(in len: i64) -> i64 caps(pure) {
     return len - 1;
 }
 
-// Spec 10 §2.3: Generational doubly-linked list over Arena(ListNode)
-pub struct ArenaList {
-    head: ?Handle(ListNode),
-    tail: ?Handle(ListNode),
-    len: usize,
-}
-
+// Spec 10 §2.3: Real generational Arena(ListNode) doubly-linked list API.
 pub spec fn arena_list_new() -> ArenaList caps(pure)
-    ensures result.len == 0;
+    ensures result.head == null && result.tail == null && result.len == 0;
 ;
 
 pub impl fn arena_list_new() -> ArenaList caps(pure) {
@@ -52,4 +54,90 @@ pub impl fn arena_list_new() -> ArenaList caps(pure) {
         .tail = null,
         .len = 0,
     };
+}
+
+pub spec fn arena_list_push_front(inout list: ArenaList, inout arena: Arena(ListNode), in value: i64) -> !Handle(ListNode) caps(alloc)
+    requires list.len < 9223372036854775800;
+;
+
+pub impl fn arena_list_push_front(inout list: ArenaList, inout arena: Arena(ListNode), in value: i64) -> !Handle(ListNode) caps(alloc) {
+    let old_head: ?Handle(ListNode) = list.head;
+    let h: Handle(ListNode) = try arena.alloc(ListNode {
+        .value = value,
+        .next = old_head,
+        .prev = null,
+    });
+    if (old_head != null) {
+        let oh: Handle(ListNode) = old_head.?;
+        let prev_opt: ?ListNode = arena.get(oh);
+        if (prev_opt != null) {
+            let pn: ListNode = prev_opt.?;
+            let _ok: bool = arena.set(oh, ListNode {
+                .value = pn.value,
+                .next = pn.next,
+                .prev = h,
+            });
+        }
+    } else {
+        list.tail = h;
+    }
+    list.head = h;
+    list.len = list.len + 1;
+    return h;
+}
+
+pub spec fn arena_list_get(in arena: Arena(ListNode), in h: Handle(ListNode)) -> ?i64 caps(pure);
+
+pub impl fn arena_list_get(in arena: Arena(ListNode), in h: Handle(ListNode)) -> ?i64 caps(pure) {
+    let node_opt: ?ListNode = arena.get(h);
+    if (node_opt == null) {
+        return null;
+    }
+    return node_opt.?.value;
+}
+
+pub spec fn arena_list_remove(inout list: ArenaList, inout arena: Arena(ListNode), in h: Handle(ListNode)) -> bool caps(pure);
+
+pub impl fn arena_list_remove(inout list: ArenaList, inout arena: Arena(ListNode), in h: Handle(ListNode)) -> bool caps(pure) {
+    let node_opt: ?ListNode = arena.get(h);
+    if (node_opt == null) {
+        return false;
+    }
+    let node: ListNode = node_opt.?;
+    let removed: bool = arena.remove(h);
+    if (!removed) {
+        return false;
+    }
+    if (node.prev != null) {
+        let ph: Handle(ListNode) = node.prev.?;
+        let p_opt: ?ListNode = arena.get(ph);
+        if (p_opt != null) {
+            let pn: ListNode = p_opt.?;
+            let _ok: bool = arena.set(ph, ListNode {
+                .value = pn.value,
+                .next = node.next,
+                .prev = pn.prev,
+            });
+        }
+    } else {
+        list.head = node.next;
+    }
+    if (node.next != null) {
+        let nh: Handle(ListNode) = node.next.?;
+        let n_opt: ?ListNode = arena.get(nh);
+        if (n_opt != null) {
+            let nn: ListNode = n_opt.?;
+            let _ok: bool = arena.set(nh, ListNode {
+                .value = nn.value,
+                .next = nn.next,
+                .prev = node.prev,
+            });
+        }
+    } else {
+        list.tail = node.prev;
+    }
+    if (list.len > 0) {
+        list.len = list.len - 1;
+    }
+    return true;
 }

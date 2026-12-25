@@ -35,7 +35,9 @@
     "E_SMT_STALE_HANDLE": "Z3 could not prove `Arena(T)` `Handle(T)` generation is alive",
     "E_SMT_TIMEOUT": "Real Z3 solver returned `unknown`, timed out, or failed to spawn",
     "E_SMT_TIMEOUT_UNKNOWN": "Alias reserved for v0.1 clients: Real Z3 solver returned `unknown`",
-    "E_SMT_UNSUPPORTED_CONSTRUCT": "Unmodeled SMT construct rejected explicitly (Iron Law #1)"
+    "E_SMT_UNSUPPORTED_CONSTRUCT": "Unmodeled SMT construct rejected explicitly (Iron Law #1)",
+    "E_PKG_MANIFEST_INVALID": "Invalid `jig.toml` manifest key, syntax, or path traversal escape",
+    "E_PKG_LOCK_MISMATCH": "Dependency `interface_hash` or Merkle `spec_lock_merkle` disagrees with `jig.lock`"
   },
   "rpc_methods": {
     "jig/check": {

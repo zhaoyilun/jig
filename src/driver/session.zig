@@ -174,10 +174,10 @@ pub const Session = struct {
                         try new_spec_hashes.put(k, v);
                     }
                 }
-                // Update reverse dependency edges for @import targets.
+                // Update reverse dependency edges for @import targets (including std/ and <dep>/).
                 const mod_dir = std.fs.path.dirname(path) orelse ".";
                 for (m.imports) |imp| {
-                    const resolved = std.fs.path.resolve(ralloc, &[_][]const u8{ mod_dir, imp.path }) catch continue;
+                    const resolved = @import("../loader.zig").resolveImportPath(ralloc, mod_dir, imp.path) catch continue;
                     try self.addReverseDep(resolved, path);
                 }
             }

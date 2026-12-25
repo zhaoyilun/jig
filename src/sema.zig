@@ -7,6 +7,7 @@ const types = @import("types.zig");
 pub const Options = struct {
     forbid_unsafe: bool = false,
     imported_summaries: ?*const std.StringHashMap(iface_sum.ModuleInterfaceSummary) = null,
+    shared_pool: ?*types.TypePool = null,
 };
 
 pub const ExprTypeMap = std.AutoHashMap(*const ast.Expr, types.TypeId);
@@ -81,7 +82,8 @@ pub const Sema = struct {
     module: *const ast.Module,
     diags: *diag.DiagList,
     opts: Options,
-    pool: types.TypePool,
+    pool: *types.TypePool,
+    importing_types: std.StringHashMap(void),
     expr_types: ExprTypeMap,
     local_types: StmtLocalMap,
     call_targets: CallTargetMap,
@@ -106,12 +108,18 @@ pub const Sema = struct {
     mod_id: []const u8,
 
     pub fn init(allocator: std.mem.Allocator, module: *const ast.Module, diags: *diag.DiagList, opts: Options) Sema {
+        const pool_ptr: *types.TypePool = opts.shared_pool orelse blk: {
+            const p = allocator.create(types.TypePool) catch @panic("TypePool alloc OOM");
+            p.* = types.TypePool.init(allocator) catch @panic("TypePool init OOM");
+            break :blk p;
+        };
         return .{
             .allocator = allocator,
             .module = module,
             .diags = diags,
             .opts = opts,
-            .pool = types.TypePool.init(allocator) catch @panic("TypePool init OOM"),
+            .pool = pool_ptr,
+            .importing_types = std.StringHashMap(void).init(allocator),
             .expr_types = ExprTypeMap.init(allocator),
             .local_types = StmtLocalMap.init(allocator),
             .call_targets = CallTargetMap.init(allocator),
@@ -138,7 +146,7 @@ pub const Sema = struct {
     pub fn asTypedModule(self: *Sema) TypedModule {
         return .{
             .module = self.module,
-            .pool = &self.pool,
+            .pool = self.pool,
             .expr_types = self.expr_types,
             .local_types = self.local_types,
             .call_targets = self.call_targets,
@@ -199,19 +207,13 @@ pub const Sema = struct {
                         const alias = te.name[0..dot_idx];
                         const name = te.name[dot_idx + 1 ..];
                         if (sums.get(alias)) |summary| {
-                            for (summary.struct_names) |sn| {
-                                if (std.mem.eql(u8, sn, name)) {
-                                    const sid = try self.pool.registerStruct(alias, name, &.{});
-                                    try self.struct_ids.put(te.name, sid);
-                                    return sid;
-                                }
+                            if (try self.internImportedStructFromSummary(summary, alias, name)) |sid| {
+                                try self.struct_ids.put(te.name, sid);
+                                return sid;
                             }
-                            for (summary.enums) |es| {
-                                if (std.mem.eql(u8, es.name, name)) {
-                                    const eid = try self.pool.registerEnum(alias, name, null, &.{});
-                                    try self.enum_ids.put(te.name, eid);
-                                    return eid;
-                                }
+                            if (try self.internImportedEnumFromSummary(summary, alias, name)) |eid| {
+                                try self.enum_ids.put(te.name, eid);
+                                return eid;
                             }
                         }
                     }
@@ -253,6 +255,71 @@ pub const Sema = struct {
         }
     }
 
+    fn internImportedStructFromSummary(
+        self: *Sema,
+        summary: iface_sum.ModuleInterfaceSummary,
+        alias_fallback: []const u8,
+        name: []const u8,
+    ) anyerror!?types.TypeId {
+        for (summary.struct_names) |sn| {
+            if (std.mem.eql(u8, sn, name)) {
+                const mod_key = if (summary.module_id.len > 0) summary.module_id else alias_fallback;
+                const sid = try self.pool.registerStruct(mod_key, name, &.{});
+                const guard_key = try std.fmt.allocPrint(self.allocator, "s:{s}:{s}", .{ mod_key, name });
+                if (self.pool.get(sid).struct_type.fields.len == 0 and !self.importing_types.contains(guard_key)) {
+                    try self.importing_types.put(guard_key, {});
+                    defer _ = self.importing_types.remove(guard_key);
+                    for (summary.structs) |ss| {
+                        if (std.mem.eql(u8, ss.name, name)) {
+                            var fields = try self.allocator.alloc(types.FieldType, ss.fields.len);
+                            for (ss.fields, 0..) |sf, fi| {
+                                const fty = try self.resolveCanonicalTypeString(sf.type_canonical);
+                                fields[fi] = .{ .name = sf.name, .ty = fty };
+                            }
+                            self.pool.setStructFields(sid, fields);
+                            break;
+                        }
+                    }
+                }
+                return sid;
+            }
+        }
+        return null;
+    }
+
+    fn internImportedEnumFromSummary(
+        self: *Sema,
+        summary: iface_sum.ModuleInterfaceSummary,
+        alias_fallback: []const u8,
+        name: []const u8,
+    ) anyerror!?types.TypeId {
+        for (summary.enums) |es| {
+            if (std.mem.eql(u8, es.name, name)) {
+                const mod_key = if (summary.module_id.len > 0) summary.module_id else alias_fallback;
+                const eid = try self.pool.registerEnum(mod_key, name, null, &.{});
+                const guard_key = try std.fmt.allocPrint(self.allocator, "e:{s}:{s}", .{ mod_key, name });
+                if (self.pool.get(eid).enum_type.variants.len == 0 and es.variants.len > 0 and !self.importing_types.contains(guard_key)) {
+                    try self.importing_types.put(guard_key, {});
+                    defer _ = self.importing_types.remove(guard_key);
+                    var vtypes = try self.allocator.alloc(types.VariantType, es.variants.len);
+                    for (es.variants, 0..) |ev, vi| {
+                        const pty: ?types.TypeId = if (ev.payload_type_canonical) |ptc|
+                            blk: {
+                                const resolved = try self.resolveCanonicalTypeString(ptc);
+                                break :blk if (resolved == types.invalid) null else resolved;
+                            }
+                        else
+                            null;
+                        vtypes[vi] = .{ .name = ev.name, .payload = pty, .discr = ev.discr };
+                    }
+                    self.pool.setEnumVariants(eid, null, vtypes);
+                }
+                return eid;
+            }
+        }
+        return null;
+    }
+
     fn resolveCanonicalTypeString(self: *Sema, raw_in: []const u8) anyerror!types.TypeId {
         const s = std.mem.trim(u8, raw_in, " \t\r\n");
         if (s.len == 0) return types.invalid;
@@ -267,6 +334,14 @@ pub const Sema = struct {
             if (inner == types.invalid) return types.invalid;
             return try self.pool.internSlice(inner, false);
         }
+        if (std.mem.startsWith(u8, s, "[")) {
+            if (std.mem.indexOfScalar(u8, s, ']')) |rb| {
+                const len = std.fmt.parseInt(u64, s[1..rb], 10) catch return types.invalid;
+                const inner = try self.resolveCanonicalTypeString(s[rb + 1 ..]);
+                if (inner == types.invalid) return types.invalid;
+                return try self.pool.internArray(inner, len);
+            }
+        }
         if (std.mem.startsWith(u8, s, "?")) {
             const inner = try self.resolveCanonicalTypeString(s[1..]);
             if (inner == types.invalid) return types.invalid;
@@ -276,6 +351,13 @@ pub const Sema = struct {
             const inner = try self.resolveCanonicalTypeString(s[1..]);
             if (inner == types.invalid) return types.invalid;
             return try self.pool.internErrorUnion(null, inner);
+        }
+        if (std.mem.indexOfScalar(u8, s, '!')) |bang| {
+            const err_name = std.mem.trim(u8, s[0..bang], " \t");
+            const inner = try self.resolveCanonicalTypeString(s[bang + 1 ..]);
+            if (inner == types.invalid) return types.invalid;
+            const es_id: ?types.TypeId = self.error_set_ids.get(err_name);
+            return try self.pool.internErrorUnion(es_id, inner);
         }
         if (std.mem.startsWith(u8, s, "Arena(") and std.mem.endsWith(u8, s, ")")) {
             const inner = try self.resolveCanonicalTypeString(s["Arena(".len .. s.len - 1]);
@@ -290,6 +372,22 @@ pub const Sema = struct {
         if (self.struct_ids.get(s)) |sid| return sid;
         if (self.enum_ids.get(s)) |eid| return eid;
         if (self.iface_ids.get(s)) |iid| return iid;
+        if (self.opts.imported_summaries) |sums| {
+            if (std.mem.indexOfScalar(u8, s, '.')) |dot_idx| {
+                const alias = s[0..dot_idx];
+                const tname = s[dot_idx + 1 ..];
+                if (sums.get(alias)) |summary| {
+                    if (try self.internImportedStructFromSummary(summary, alias, tname)) |sid| return sid;
+                    if (try self.internImportedEnumFromSummary(summary, alias, tname)) |eid| return eid;
+                }
+            } else {
+                var it = sums.iterator();
+                while (it.next()) |entry| {
+                    if (try self.internImportedStructFromSummary(entry.value_ptr.*, entry.key_ptr.*, s)) |sid| return sid;
+                    if (try self.internImportedEnumFromSummary(entry.value_ptr.*, entry.key_ptr.*, s)) |eid| return eid;
+                }
+            }
+        }
         return types.invalid;
     }
 
@@ -465,6 +563,7 @@ pub const Sema = struct {
                         );
                     }
                 },
+                .test_decl => {},
             }
         }
 
@@ -617,6 +716,7 @@ pub const Sema = struct {
         // =====================================================================
         // Pass 3: Bidirectional Expression & Contract Checking
         // =====================================================================
+        var test_idx: usize = 0;
         for (self.module.decls) |d| {
             switch (d) {
                 .spec_fn => |f| {
@@ -627,6 +727,28 @@ pub const Sema = struct {
                     if (f.generic_param != null) self.generic_defs_checked += 1;
                     try self.checkFnContracts(&f);
                     try self.checkFnCapsAndBody(&f);
+                },
+                .test_decl => |td| {
+                    const tname = try std.fmt.allocPrint(self.allocator, "__jig_test_{d}", .{test_idx});
+                    test_idx += 1;
+                    const void_te = try self.allocator.create(ast.TypeExpr);
+                    void_te.* = .{ .kind = .primitive, .name = "void", .span = td.span };
+                    const tf = ast.FnDecl{
+                        .is_spec = false,
+                        .is_pub = false,
+                        .name = tname,
+                        .params = &.{},
+                        .ret_type = void_te,
+                        .caps = td.caps,
+                        .contracts = &.{},
+                        .body = td.body,
+                        .span = td.span,
+                    };
+                    var empty_env = std.StringHashMap(types.TypeId).init(self.allocator);
+                    const tsig = try self.resolveFnSig(&tf, &empty_env);
+                    try self.impl_sigs.put(tname, tsig);
+                    try self.fn_sigs.put(tname, tsig);
+                    try self.checkFnCapsAndBody(&tf);
                 },
                 else => {},
             }
@@ -1679,8 +1801,10 @@ pub const Sema = struct {
                 if (std.mem.eql(u8, recv, "Arena") and c.type_arg != null) {
                     const elem_ty = self.sema.struct_ids.get(c.type_arg.?) orelse
                         self.sema.enum_ids.get(c.type_arg.?) orelse
-                        types.TypePool.lookupPrimitive(c.type_arg.?) orelse
-                        types.invalid;
+                        types.TypePool.lookupPrimitive(c.type_arg.?) orelse blk: {
+                        const tmp_te = ast.TypeExpr{ .kind = .named, .name = c.type_arg.?, .span = c.span };
+                        break :blk self.sema.resolveTypeExpr(&tmp_te, self.fn_decl.name, &self.tp_env) catch types.invalid;
+                    };
                     if (elem_ty != types.invalid and self.sema.pool.containsSecondClassRef(elem_ty)) {
                         try self.sema.addDiag(self.fn_decl.name, "E_REF_ESCAPE_FIELD", c.span, "`Arena(T)` element type cannot contain second-class references", &.{});
                     }

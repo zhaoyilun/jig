@@ -342,6 +342,14 @@ pub const ErrorSetDecl = struct {
     doc_comment: ?[]const u8 = null,
 };
 
+pub const TestDecl = struct {
+    name: []const u8,
+    caps: []const []const u8,
+    body: []const *Stmt,
+    span: diag.Span,
+    decl_span: diag.Span = .{},
+};
+
 pub const TopDecl = union(enum) {
     spec_fn: FnDecl,
     impl_fn: FnDecl,
@@ -352,6 +360,7 @@ pub const TopDecl = union(enum) {
     interface_decl: InterfaceDecl,
     enum_decl: EnumDecl,
     error_set_decl: ErrorSetDecl,
+    test_decl: TestDecl,
 };
 
 pub const ImportDecl = struct {

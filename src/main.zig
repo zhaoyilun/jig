@@ -68,7 +68,7 @@ pub fn main() !void {
         }
         const out_w = std.io.getStdOut().writer();
         if (replay_ce_path) |rpath| {
-            const rep = try test_runner.replayCounterexample(allocator, rpath);
+            const rep = try test_runner.replayCounterexample(allocator, target_file, rpath);
             if (json_out) {
                 try out_w.print("{{\"schema_version\":\"1.0\",\"command\":\"test\",\"replay\":\"{s}\",\"reproduced\":{s}}}\n", .{ rep.status, if (rep.reproduced) "true" else "false" });
             } else {
@@ -78,7 +78,11 @@ pub fn main() !void {
             return;
         }
         if (fuzz_n) |fn_count| {
-            const summary = try test_runner.runFuzzNonlinearCheck(allocator, fn_count, seed);
+            const tf = target_file orelse {
+                try printUsage();
+                std.process.exit(1);
+            };
+            const summary = try test_runner.runFuzzOnFile(allocator, tf, fn_count, seed);
             if (json_out) {
                 try summary.writeJson(out_w);
             } else {
@@ -116,41 +120,10 @@ pub fn main() !void {
             std.process.exit(1);
         };
         const mdir = std.fs.path.dirname(manifest_path) orelse ".";
-        var locked_pkgs = std.ArrayList(pkg_mod.PackageLockEntry).init(allocator);
-        for (manifest.dependencies) |dep| {
-            const dep_dir = try std.fs.path.resolve(allocator, &[_][]const u8{ mdir, dep.path });
-            var dir_h = std.fs.cwd().openDir(dep_dir, .{ .iterate = true }) catch continue;
-            defer dir_h.close();
-            var mod_entries = std.ArrayList(pkg_mod.ModuleHashEntry).init(allocator);
-            var dit = dir_h.iterate();
-            while (try dit.next()) |ent| {
-                if (ent.kind != .file or !std.mem.endsWith(u8, ent.name, ".jig")) continue;
-                const fp = try std.fs.path.join(allocator, &[_][]const u8{ dep_dir, ent.name });
-                const fsrc = try std.fs.cwd().readFileAlloc(allocator, fp, 4 * 1024 * 1024);
-                var fd = diag.DiagList.init(allocator);
-                var fp_p = try parser.Parser.init(allocator, fp, fsrc, &fd);
-                const fmod = try fp_p.parseModule();
-                const sum = try iface_sum.buildSummary(allocator, &fmod);
-                try mod_entries.append(.{
-                    .rel_path = try allocator.dupe(u8, ent.name),
-                    .interface_hash = try allocator.dupe(u8, sum.interface_hash),
-                });
-            }
-            const entries_slice = try mod_entries.toOwnedSlice();
-            const merkle = try pkg_mod.computeSpecLockMerkle(allocator, entries_slice);
-            const merkle_dup = try allocator.dupe(u8, &merkle);
-            try locked_pkgs.append(.{
-                .name = dep.name,
-                .version = "0.1.0",
-                .interface_hash = merkle_dup,
-                .spec_lock_merkle = merkle_dup,
-                .modules = entries_slice,
-            });
-        }
-        const lock_json = try pkg_mod.formatLockfileJson(allocator, manifest.name, locked_pkgs.items);
+        const lock_json = try pkg_mod.buildLockfileJson(allocator, mdir, &manifest);
         if (std.mem.eql(u8, sub, "lock")) {
             try std.fs.cwd().writeFile(.{ .sub_path = lock_path, .data = lock_json });
-            try std.io.getStdOut().writer().print("locked {d} dependency package(s) -> {s}\n", .{ locked_pkgs.items.len, lock_path });
+            try std.io.getStdOut().writer().print("locked {d} dependency package(s) -> {s}\n", .{ manifest.dependencies.len, lock_path });
             return;
         } else if (std.mem.eql(u8, sub, "verify")) {
             const existing = std.fs.cwd().readFileAlloc(allocator, lock_path, 4 * 1024 * 1024) catch {
@@ -161,7 +134,7 @@ pub fn main() !void {
                 std.debug.print("E_PKG_LOCK_MISMATCH: dependency interface hash or spec_lock_merkle mismatch against {s}\n", .{lock_path});
                 std.process.exit(1);
             }
-            try std.io.getStdOut().writer().print("verified jig.lock OK ({d} dependency package(s))\n", .{locked_pkgs.items.len});
+            try std.io.getStdOut().writer().print("verified jig.lock OK ({d} dependency package(s))\n", .{manifest.dependencies.len});
             return;
         }
         try printUsage();
@@ -240,7 +213,7 @@ pub fn main() !void {
     var imported_summaries = std.StringHashMap(iface_sum.ModuleInterfaceSummary).init(allocator);
     const mod_dir = std.fs.path.dirname(file_path) orelse ".";
     for (module.imports) |imp| {
-        const imp_path = try std.fs.path.resolve(allocator, &[_][]const u8{ mod_dir, imp.path });
+        const imp_path = try loader.resolveImportPath(allocator, mod_dir, imp.path);
         const imp_src = std.fs.cwd().readFileAlloc(allocator, imp_path, 8 * 1024 * 1024) catch continue;
         var dummy_diags = diag.DiagList.init(allocator);
         var ip = try parser.Parser.init(allocator, imp_path, imp_src, &dummy_diags);
@@ -282,6 +255,7 @@ pub fn main() !void {
     if (lock_specs_path) |lp| {
         try spec_lock.verifyLockManifest(allocator, &module, lp, &diags);
     }
+    try pkg_mod.checkWorkspaceLockForFile(allocator, file_path, &diags);
 
     if (std.mem.eql(u8, command, "check")) {
         try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
@@ -356,12 +330,16 @@ pub fn main() !void {
                 std.process.exit(1);
             };
         } else {
-            var emitted_set = std.StringHashMap(void).init(allocator);
+            const rt_path = try std.fmt.allocPrint(allocator, "{s}/__jig_rt.zig", .{build_dir});
+            try std.fs.cwd().writeFile(.{ .sub_path = rt_path, .data = codegen.shared_runtime_zig });
+            var emitted_map = std.StringHashMap(*const codegen.JirModule).init(allocator);
+            var imported_jms = std.ArrayList(codegen.ImportedJir).init(allocator);
             for (module.imports) |imp| {
-                const imp_path = try std.fs.path.resolve(allocator, &[_][]const u8{ mod_dir, imp.path });
-                try emitModuleGraphZig(allocator, imp_path, build_dir, &emitted_set);
+                const imp_path = try loader.resolveImportPath(allocator, mod_dir, imp.path);
+                const imp_jm = try emitModuleGraphZig(allocator, imp_path, build_dir, &emitted_map);
+                try imported_jms.append(.{ .alias = imp.alias, .jm = imp_jm });
             }
-            const zig_code = try codegen.emitZigWithOptions(allocator, &jm, module.imports, false);
+            const zig_code = try codegen.emitZigModuleGraph(allocator, &jm, module.imports, imported_jms.items, false, true);
             const tmp_zig = try std.fmt.allocPrint(allocator, "{s}/main.zig", .{build_dir});
             try std.fs.cwd().writeFile(.{ .sub_path = tmp_zig, .data = zig_code });
             codegen.compileZigToExe(allocator, tmp_zig, exe_path) catch {
@@ -394,6 +372,35 @@ pub fn main() !void {
 }
 
 
+fn collectExternFnSpecs(
+    allocator: std.mem.Allocator,
+    root_mod: *const @import("ast.zig").Module,
+    root_typed: *const sema.TypedModule,
+    extern_fns: *std.ArrayList(mono.ExternFnSpec),
+) !void {
+    for (root_mod.decls) |d| {
+        if (d == .extern_fn) {
+            const ef = d.extern_fn;
+            var params_list = std.ArrayList(@import("types.zig").TypeId).init(allocator);
+            var ret_ty: @import("types.zig").TypeId = @import("types.zig").i64_ty;
+            if (root_typed.fn_sigs.get(ef.name)) |sig_id| {
+                const sn = root_typed.pool.get(sig_id);
+                if (sn == .fn_sig) {
+                    for (sn.fn_sig.params) |pm| {
+                        try params_list.append(pm.ty);
+                    }
+                    ret_ty = sn.fn_sig.ret;
+                }
+            }
+            try extern_fns.append(.{
+                .name = ef.name,
+                .params = try params_list.toOwnedSlice(),
+                .ret_ty = ret_ty,
+            });
+        }
+    }
+}
+
 fn collectMonoUnits(
     allocator: std.mem.Allocator,
     file_path: []const u8,
@@ -410,7 +417,7 @@ fn collectMonoUnits(
     const dir = std.fs.path.dirname(norm) orelse ".";
     var aliases = std.ArrayList(mono.ImportAlias).init(allocator);
     for (root_mod.imports) |imp| {
-        const child_path = try std.fs.path.resolve(allocator, &[_][]const u8{ dir, imp.path });
+        const child_path = try loader.resolveImportPath(allocator, dir, imp.path);
         const child_src = std.fs.cwd().readFileAlloc(allocator, child_path, 8 * 1024 * 1024) catch continue;
         var cd = diag.DiagList.init(allocator);
         var cp = try parser.Parser.init(allocator, child_path, child_src, &cd);
@@ -421,7 +428,7 @@ fn collectMonoUnits(
         var child_summaries = std.StringHashMap(iface_sum.ModuleInterfaceSummary).init(allocator);
         const cdir = std.fs.path.dirname(child_path) orelse ".";
         for (cmod.imports) |ci| {
-            const gcp = try std.fs.path.resolve(allocator, &[_][]const u8{ cdir, ci.path });
+            const gcp = try loader.resolveImportPath(allocator, cdir, ci.path);
             const gcs = std.fs.cwd().readFileAlloc(allocator, gcp, 8 * 1024 * 1024) catch continue;
             var gd = diag.DiagList.init(allocator);
             var gp = try parser.Parser.init(allocator, gcp, gcs, &gd);
@@ -434,6 +441,7 @@ fn collectMonoUnits(
         const csem_ptr = try allocator.create(sema.Sema);
         csem_ptr.* = sema.Sema.init(allocator, cmod_ptr, &cd, .{
             .imported_summaries = &child_summaries,
+            .shared_pool = root_typed.pool,
         });
         csem_ptr.analyze() catch {};
         const ctyped = csem_ptr.asTypedModule();
@@ -443,11 +451,7 @@ fn collectMonoUnits(
     const lowered = try tir_lower.lowerModule(allocator, root_typed);
     const tir_mod_ptr = try allocator.create(@import("tir.zig").TirModule);
     tir_mod_ptr.* = lowered.tir_mod;
-    for (root_mod.decls) |d| {
-        if (d == .extern_fn) {
-            try extern_fns.append(.{ .name = d.extern_fn.name, .params = &.{}, .ret_ty = @import("types.zig").i64_ty });
-        }
-    }
+    try collectExternFnSpecs(allocator, root_mod, root_typed, extern_fns);
     try units.append(.{
         .module_id = tir_mod_ptr.module_id,
         .source_file = file_path,
@@ -464,13 +468,27 @@ fn buildMonoFromGraph(
     diags: *diag.DiagList,
 ) anyerror!mono.MonoTirModule {
     const lowered = try tir_lower.lowerModule(allocator, root_typed);
+    var extern_fns = std.ArrayList(mono.ExternFnSpec).init(allocator);
     if (root_mod.imports.len == 0) {
-        return try mono.monomorphize(allocator, &lowered.tir_mod, root_typed.pool, diags);
+        try collectExternFnSpecs(allocator, root_mod, root_typed, &extern_fns);
+        const units = [_]mono.ModuleUnit{.{
+            .module_id = lowered.tir_mod.module_id,
+            .source_file = file_path,
+            .tir_mod = &lowered.tir_mod,
+            .import_aliases = &.{},
+        }};
+        return try mono.monomorphizeModules(
+            allocator,
+            lowered.tir_mod.module_id,
+            &units,
+            extern_fns.items,
+            root_typed.pool,
+            diags,
+        );
     }
     var visited = std.StringHashMap(void).init(allocator);
     defer visited.deinit();
     var units = std.ArrayList(mono.ModuleUnit).init(allocator);
-    var extern_fns = std.ArrayList(mono.ExternFnSpec).init(allocator);
     try collectMonoUnits(allocator, file_path, root_mod, root_typed, &visited, &units, &extern_fns);
     return try mono.monomorphizeModules(
         allocator,
@@ -486,26 +504,30 @@ fn emitModuleGraphZig(
     allocator: std.mem.Allocator,
     file_path: []const u8,
     build_dir: []const u8,
-    emitted: *std.StringHashMap(void),
-) anyerror!void {
+    emitted: *std.StringHashMap(*const codegen.JirModule),
+) anyerror!*const codegen.JirModule {
     const norm = try std.fs.path.resolve(allocator, &[_][]const u8{file_path});
-    if (emitted.contains(norm)) return;
-    try emitted.put(norm, {});
+    if (emitted.get(norm)) |cached| return cached;
 
     const src = try std.fs.cwd().readFileAlloc(allocator, norm, 8 * 1024 * 1024);
     var d = diag.DiagList.init(allocator);
     var p = try parser.Parser.init(allocator, norm, src, &d);
     const mod = try p.parseModule();
     const dir = std.fs.path.dirname(norm) orelse ".";
+    var imported_jms = std.ArrayList(codegen.ImportedJir).init(allocator);
     for (mod.imports) |imp| {
-        const child_path = try std.fs.path.resolve(allocator, &[_][]const u8{ dir, imp.path });
-        try emitModuleGraphZig(allocator, child_path, build_dir, emitted);
+        const child_path = try loader.resolveImportPath(allocator, dir, imp.path);
+        const child_jm = try emitModuleGraphZig(allocator, child_path, build_dir, emitted);
+        try imported_jms.append(.{ .alias = imp.alias, .jm = child_jm });
     }
-    const jm = try jir.lowerFromAst(allocator, &mod);
-    const zig_code = try codegen.emitZigWithOptions(allocator, &jm, mod.imports, true);
+    const jm_ptr = try allocator.create(codegen.JirModule);
+    jm_ptr.* = try jir.lowerFromAst(allocator, &mod);
+    try emitted.put(norm, jm_ptr);
+    const zig_code = try codegen.emitZigModuleGraph(allocator, jm_ptr, mod.imports, imported_jms.items, true, true);
     const stem = std.fs.path.stem(norm);
     const out_path = try std.fmt.allocPrint(allocator, "{s}/{s}.zig", .{ build_dir, stem });
     try std.fs.cwd().writeFile(.{ .sub_path = out_path, .data = zig_code });
+    return jm_ptr;
 }
 
 fn emitDiags(diags: *const diag.DiagList, format_json: bool, command: []const u8, decls: usize, start_ms: i64) !void {

@@ -50,6 +50,7 @@ pub const TokenKind = enum {
     kw_error,
     kw_try,
     kw_interface,
+    kw_test,
     kw_as_builtin, // @as
     kw_import_builtin, // @import
     kw_sizeof_builtin, // @sizeOf
@@ -658,6 +659,7 @@ fn keywordKind(s: []const u8) TokenKind {
     if (std.mem.eql(u8, s, "error")) return .kw_error;
     if (std.mem.eql(u8, s, "try")) return .kw_try;
     if (std.mem.eql(u8, s, "interface")) return .kw_interface;
+    if (std.mem.eql(u8, s, "test")) return .kw_test;
     return .ident;
 }
 

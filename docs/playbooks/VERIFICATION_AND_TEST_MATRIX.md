@@ -78,6 +78,8 @@ Every error code below must emit a valid JSON diagnostic conforming to `docs/age
 | `E_MONO_DEPTH_EXCEEDED` | Mono | Polymorphic recursion exceeded depth limit (64) |
 | `E_BACKEND_UNSUPPORTED` | Backend | Selected backend does not support target feature/OS |
 | `E_CODEGEN_FAILED` | Backend | Downstream C/QBE/LLVM/Zig compilation unexpectedly failed |
+| `E_PKG_MANIFEST_INVALID` | Pkg | Invalid `jig.toml` manifest key, value, or path traversal escape |
+| `E_PKG_LOCK_MISMATCH` | Pkg | Dependency `interface_hash` or Merkle root mismatches `jig.lock` |
 
 ---
 

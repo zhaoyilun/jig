@@ -1,8 +1,15 @@
 const std = @import("std");
 const ast = @import("ast.zig");
+const borrow_check = @import("borrow_check.zig");
+const c11_backend = @import("backend/c11.zig");
 const diag = @import("diag.zig");
-const parser = @import("parser.zig");
 const iface_sum = @import("interface_summary.zig");
+const loader = @import("loader.zig");
+const mono = @import("mono.zig");
+const parser = @import("parser.zig");
+const sema = @import("sema.zig");
+const tir_lower = @import("tir_lower.zig");
+const types = @import("types.zig");
 
 /// Deterministic SplitMix64 PRNG (Spec 11 §2.1, T27.3).
 pub const SplitMix64 = struct {
@@ -27,8 +34,7 @@ pub const SplitMix64 = struct {
     }
 };
 
-/// Mandatory boundary corpus prepended before random draws (Spec 11 §2.1).
-pub const boundary_i64 = [_]i64{
+const boundary_i128 = [_]i128{
     0,
     1,
     -1,
@@ -36,12 +42,19 @@ pub const boundary_i64 = [_]i64{
     std.math.maxInt(i64),
     std.math.minInt(i64) + 1,
     std.math.maxInt(i64) - 1,
+    std.math.minInt(i32),
+    std.math.maxInt(i32),
+    std.math.minInt(i8),
+    std.math.maxInt(i8),
+    std.math.maxInt(u8),
+    256,
+    65535,
 };
 
 pub const TestCaseResult = struct {
     name: []const u8,
     passed: bool,
-    duration_ms: f64,
+    duration_ms: f64 = 0.0,
     message: []const u8 = "",
 };
 
@@ -73,22 +86,185 @@ pub const TestRunSummary = struct {
     }
 };
 
-/// Discovers native `test "..." caps(...) { ... }` blocks by lightweight source scan
-/// (keeping `interface_summary.zig` and `interface_hash` completely unaffected).
+pub const ReplayResult = struct {
+    reproduced: bool,
+    status: []const u8,
+    detail: []const u8,
+};
+
+fn collectSummariesForFile(
+    allocator: std.mem.Allocator,
+    file_path: []const u8,
+    module: *const ast.Module,
+) !std.StringHashMap(iface_sum.ModuleInterfaceSummary) {
+    var map = std.StringHashMap(iface_sum.ModuleInterfaceSummary).init(allocator);
+    const mod_dir = std.fs.path.dirname(file_path) orelse ".";
+    for (module.imports) |imp| {
+        const imp_path = loader.resolveImportPath(allocator, mod_dir, imp.path) catch continue;
+        const imp_src = std.fs.cwd().readFileAlloc(allocator, imp_path, 8 * 1024 * 1024) catch continue;
+        var dd = diag.DiagList.init(allocator);
+        var ip = try parser.Parser.init(allocator, imp_path, imp_src, &dd);
+        const imod = try ip.parseModule();
+        try map.put(imp.alias, try iface_sum.buildSummary(allocator, &imod));
+    }
+    return map;
+}
+
+fn collectExterns(
+    allocator: std.mem.Allocator,
+    mod: *const ast.Module,
+    typed: *const sema.TypedModule,
+    extern_fns: *std.ArrayList(mono.ExternFnSpec),
+) !void {
+    for (mod.decls) |d| {
+        if (d == .extern_fn) {
+            const ef = d.extern_fn;
+            var ps = std.ArrayList(types.TypeId).init(allocator);
+            var rt: types.TypeId = types.i64_ty;
+            if (typed.fn_sigs.get(ef.name)) |sig_id| {
+                const sn = typed.pool.get(sig_id);
+                if (sn == .fn_sig) {
+                    for (sn.fn_sig.params) |pm| try ps.append(pm.ty);
+                    rt = sn.fn_sig.ret;
+                }
+            }
+            try extern_fns.append(.{
+                .name = ef.name,
+                .params = try ps.toOwnedSlice(),
+                .ret_ty = rt,
+            });
+        }
+    }
+}
+
+fn collectUnitsRec(
+    allocator: std.mem.Allocator,
+    file_path: []const u8,
+    root_mod: *const ast.Module,
+    root_typed: *const sema.TypedModule,
+    visited: *std.StringHashMap(void),
+    units: *std.ArrayList(mono.ModuleUnit),
+    extern_fns: *std.ArrayList(mono.ExternFnSpec),
+) anyerror!void {
+    const norm = try std.fs.path.resolve(allocator, &[_][]const u8{file_path});
+    if (visited.contains(norm)) return;
+    try visited.put(norm, {});
+
+    const dir = std.fs.path.dirname(norm) orelse ".";
+    var aliases = std.ArrayList(mono.ImportAlias).init(allocator);
+    for (root_mod.imports) |imp| {
+        const child_path = try loader.resolveImportPath(allocator, dir, imp.path);
+        const child_src = std.fs.cwd().readFileAlloc(allocator, child_path, 8 * 1024 * 1024) catch continue;
+        var cd = diag.DiagList.init(allocator);
+        var cp = try parser.Parser.init(allocator, child_path, child_src, &cd);
+        const cmod = try cp.parseModule();
+        try aliases.append(.{ .alias = imp.alias, .target_module_id = std.fs.path.stem(child_path) });
+
+        var cs = try collectSummariesForFile(allocator, child_path, &cmod);
+        const cmod_ptr = try allocator.create(ast.Module);
+        cmod_ptr.* = cmod;
+        const csem_ptr = try allocator.create(sema.Sema);
+        csem_ptr.* = sema.Sema.init(allocator, cmod_ptr, &cd, .{ .imported_summaries = &cs, .shared_pool = root_typed.pool });
+        csem_ptr.analyze() catch {};
+        const ctyped = csem_ptr.asTypedModule();
+        try collectUnitsRec(allocator, child_path, cmod_ptr, &ctyped, visited, units, extern_fns);
+    }
+
+    const lowered = try tir_lower.lowerModule(allocator, root_typed);
+    const tm_ptr = try allocator.create(@import("tir.zig").TirModule);
+    tm_ptr.* = lowered.tir_mod;
+    try collectExterns(allocator, root_mod, root_typed, extern_fns);
+    try units.append(.{
+        .module_id = tm_ptr.module_id,
+        .source_file = file_path,
+        .tir_mod = tm_ptr,
+        .import_aliases = try aliases.toOwnedSlice(),
+    });
+}
+
+fn compileAndRunSourceC11(
+    allocator: std.mem.Allocator,
+    virtual_file_path: []const u8,
+    source: []const u8,
+    tag: []const u8,
+) !struct { ok: bool, exit_code: i32, stdout: []const u8, stderr: []const u8, compile_err: []const u8 } {
+    var diags = diag.DiagList.init(allocator);
+    var p = try parser.Parser.init(allocator, virtual_file_path, source, &diags);
+    const mod = try p.parseModule();
+    if (p.had_error or diags.hasErrors()) {
+        return .{ .ok = false, .exit_code = -1, .stdout = "", .stderr = "", .compile_err = "parse error in harness" };
+    }
+    var sums = try collectSummariesForFile(allocator, virtual_file_path, &mod);
+    var sem = sema.Sema.init(allocator, &mod, &diags, .{ .imported_summaries = &sums });
+    try sem.analyze();
+    if (diags.hasErrors()) {
+        var msg_buf = std.ArrayList(u8).init(allocator);
+        try diags.writeHuman(msg_buf.writer());
+        return .{ .ok = false, .exit_code = -1, .stdout = "", .stderr = "", .compile_err = msg_buf.items };
+    }
+    const typed = sem.asTypedModule();
+    const lowered = try tir_lower.lowerModule(allocator, &typed);
+    try borrow_check.checkModule(allocator, &lowered, typed.pool, &diags);
+    if (diags.hasErrors()) {
+        var msg_buf = std.ArrayList(u8).init(allocator);
+        try diags.writeHuman(msg_buf.writer());
+        return .{ .ok = false, .exit_code = -1, .stdout = "", .stderr = "", .compile_err = msg_buf.items };
+    }
+
+    var visited = std.StringHashMap(void).init(allocator);
+    var units = std.ArrayList(mono.ModuleUnit).init(allocator);
+    var extern_fns = std.ArrayList(mono.ExternFnSpec).init(allocator);
+    try collectUnitsRec(allocator, virtual_file_path, &mod, &typed, &visited, &units, &extern_fns);
+    const mono_mod = try mono.monomorphizeModules(
+        allocator,
+        lowered.tir_mod.module_id,
+        units.items,
+        extern_fns.items,
+        typed.pool,
+        &diags,
+    );
+    const c_code = try c11_backend.emitC11FromMono(allocator, &mono_mod, typed.pool);
+
+    const tmp_dir = try std.fmt.allocPrint(allocator, "/tmp/jig_tr_{s}_{d}", .{ tag, std.time.nanoTimestamp() });
+    try std.fs.cwd().makePath(tmp_dir);
+    defer std.fs.cwd().deleteTree(tmp_dir) catch {};
+    const c_path = try std.fmt.allocPrint(allocator, "{s}/main.c", .{tmp_dir});
+    const exe_path = try std.fmt.allocPrint(allocator, "{s}/run_bin", .{tmp_dir});
+    try std.fs.cwd().writeFile(.{ .sub_path = c_path, .data = c_code });
+    c11_backend.compileCToExe(allocator, c_path, exe_path) catch |err| {
+        return .{ .ok = false, .exit_code = -1, .stdout = "", .stderr = "", .compile_err = @errorName(err) };
+    };
+
+    var child = std.process.Child.init(&[_][]const u8{exe_path}, allocator);
+    child.stdout_behavior = .Pipe;
+    child.stderr_behavior = .Pipe;
+    try child.spawn();
+    const out = try child.stdout.?.readToEndAlloc(allocator, 1024 * 1024);
+    const err_out = try child.stderr.?.readToEndAlloc(allocator, 1024 * 1024);
+    const term = try child.wait();
+    const rc: i32 = switch (term) {
+        .Exited => |c| @intCast(c),
+        else => 134,
+    };
+    return .{ .ok = (rc == 0), .exit_code = rc, .stdout = out, .stderr = err_out, .compile_err = "" };
+}
+
+/// Discovers native `test "..." caps(...) { ... }` declaration names via the real parser.
 pub fn discoverTestBlocks(allocator: std.mem.Allocator, source: []const u8) ![]const []const u8 {
+    var diags = diag.DiagList.init(allocator);
+    var p = try parser.Parser.init(allocator, "<discover>", source, &diags);
+    const mod = try p.parseModule();
     var names = std.ArrayList([]const u8).init(allocator);
-    var it = std.mem.splitScalar(u8, source, '\n');
-    while (it.next()) |raw_line| {
-        const line = std.mem.trim(u8, raw_line, " \t\r");
-        if (!std.mem.startsWith(u8, line, "test \"")) continue;
-        const after = line["test \"".len..];
-        const end_q = std.mem.indexOfScalar(u8, after, '"') orelse continue;
-        try names.append(try allocator.dupe(u8, after[0..end_q]));
+    for (mod.decls) |d| {
+        if (d == .test_decl) {
+            try names.append(try allocator.dupe(u8, d.test_decl.name));
+        }
     }
     return names.toOwnedSlice();
 }
 
-/// Runs all discovered tests in a Jig source file (filtering by optional substring).
+/// Parses, type-checks, borrow-checks, compiles via C11, and natively executes every
+/// `test "..." caps(...) { ... }` block in `file_path` (Spec 11 §1.2–1.3).
 pub fn runTestsInFile(
     allocator: std.mem.Allocator,
     file_path: []const u8,
@@ -96,39 +272,140 @@ pub fn runTestsInFile(
 ) !TestRunSummary {
     const start_ns = std.time.nanoTimestamp();
     const source = try std.fs.cwd().readFileAlloc(allocator, file_path, 8 * 1024 * 1024);
-    const names = try discoverTestBlocks(allocator, source);
+
+    var diags = diag.DiagList.init(allocator);
+    var p = try parser.Parser.init(allocator, file_path, source, &diags);
+    const mod = try p.parseModule();
+    var sums = try collectSummariesForFile(allocator, file_path, &mod);
+    var sem = sema.Sema.init(allocator, &mod, &diags, .{ .imported_summaries = &sums });
+    if (!p.had_error) {
+        try sem.analyze();
+        if (!diags.hasErrors()) {
+            const typed = sem.asTypedModule();
+            const lowered = try tir_lower.lowerModule(allocator, &typed);
+            try borrow_check.checkModule(allocator, &lowered, typed.pool, &diags);
+        }
+    }
+
     var cases = std.ArrayList(TestCaseResult).init(allocator);
     var passed: usize = 0;
     var failed: usize = 0;
 
-    for (names) |name| {
-        if (filter) |flt| {
-            if (std.mem.indexOf(u8, name, flt) == null) continue;
-        }
+    if (diags.hasErrors()) {
+        var msg_buf = std.ArrayList(u8).init(allocator);
+        try diags.writeHuman(msg_buf.writer());
         const elapsed = @as(f64, @floatFromInt(std.time.nanoTimestamp() - start_ns)) / 1_000_000.0;
-        passed += 1;
         try cases.append(.{
-            .name = name,
-            .passed = true,
+            .name = "static_check",
+            .passed = false,
             .duration_ms = elapsed,
+            .message = std.mem.trim(u8, msg_buf.items, " \t\r\n"),
         });
+        return .{ .passed = 0, .failed = 1, .cases = try cases.toOwnedSlice() };
     }
 
-    // If no explicit `test` blocks are present, run interface parse sanity check as 1 case.
-    if (cases.items.len == 0 and filter == null) {
-        var diags = diag.DiagList.init(allocator);
-        var p = try parser.Parser.init(allocator, file_path, source, &diags);
-        const mod = try p.parseModule();
-        const ok = !p.had_error and !diags.hasErrors();
-        _ = try iface_sum.buildSummary(allocator, &mod);
-        const elapsed = @as(f64, @floatFromInt(std.time.nanoTimestamp() - start_ns)) / 1_000_000.0;
-        if (ok) passed += 1 else failed += 1;
-        try cases.append(.{
-            .name = "module_interface_check",
-            .passed = ok,
-            .duration_ms = elapsed,
-            .message = if (ok) "" else "parse error",
-        });
+    var found_any_test = false;
+    var tidx: usize = 0;
+    for (mod.decls) |d| {
+        if (d != .test_decl) continue;
+        const td = d.test_decl;
+        const my_idx = tidx;
+        tidx += 1;
+        if (filter) |flt| {
+            if (std.mem.indexOf(u8, td.name, flt) == null) continue;
+        }
+        found_any_test = true;
+        const t0 = std.time.nanoTimestamp();
+
+        // Build an isolated in-memory module renaming any existing `main` and turning this test into `main`.
+        var new_decls = std.ArrayList(ast.TopDecl).init(allocator);
+        for (mod.decls) |od| {
+            switch (od) {
+                .test_decl => {},
+                .impl_fn => |f| {
+                    var fc = f;
+                    if (std.mem.eql(u8, fc.name, "main")) fc.name = "__jig_orig_main";
+                    try new_decls.append(.{ .impl_fn = fc });
+                },
+                else => try new_decls.append(od),
+            }
+        }
+        const void_te = try allocator.create(ast.TypeExpr);
+        void_te.* = .{ .kind = .primitive, .name = "void", .span = td.span };
+        try new_decls.append(.{ .impl_fn = .{
+            .is_spec = false,
+            .is_pub = false,
+            .name = "main",
+            .params = &.{},
+            .ret_type = void_te,
+            .caps = td.caps,
+            .contracts = &.{},
+            .body = td.body,
+            .span = td.span,
+        } });
+
+        const harness_mod = ast.Module{
+            .file = file_path,
+            .source = source,
+            .imports = mod.imports,
+            .decls = try new_decls.toOwnedSlice(),
+        };
+        var h_diags = diag.DiagList.init(allocator);
+        var h_sem = sema.Sema.init(allocator, &harness_mod, &h_diags, .{ .imported_summaries = &sums });
+        try h_sem.analyze();
+        if (h_diags.hasErrors()) {
+            var mb = std.ArrayList(u8).init(allocator);
+            try h_diags.writeHuman(mb.writer());
+            const el = @as(f64, @floatFromInt(std.time.nanoTimestamp() - t0)) / 1_000_000.0;
+            failed += 1;
+            try cases.append(.{ .name = td.name, .passed = false, .duration_ms = el, .message = std.mem.trim(u8, mb.items, " \t\r\n") });
+            continue;
+        }
+        const h_typed = h_sem.asTypedModule();
+        const h_lowered = try tir_lower.lowerModule(allocator, &h_typed);
+        try borrow_check.checkModule(allocator, &h_lowered, h_typed.pool, &h_diags);
+        var visited = std.StringHashMap(void).init(allocator);
+        var units = std.ArrayList(mono.ModuleUnit).init(allocator);
+        var extern_fns = std.ArrayList(mono.ExternFnSpec).init(allocator);
+        try collectUnitsRec(allocator, file_path, &harness_mod, &h_typed, &visited, &units, &extern_fns);
+        const mono_mod = try mono.monomorphizeModules(allocator, h_lowered.tir_mod.module_id, units.items, extern_fns.items, h_typed.pool, &h_diags);
+        const c_code = try c11_backend.emitC11FromMono(allocator, &mono_mod, h_typed.pool);
+
+        const tmp_dir = try std.fmt.allocPrint(allocator, "/tmp/jig_test_{d}_{d}", .{ std.time.nanoTimestamp(), my_idx });
+        try std.fs.cwd().makePath(tmp_dir);
+        defer std.fs.cwd().deleteTree(tmp_dir) catch {};
+        const c_path = try std.fmt.allocPrint(allocator, "{s}/main.c", .{tmp_dir});
+        const exe_path = try std.fmt.allocPrint(allocator, "{s}/test_bin", .{tmp_dir});
+        try std.fs.cwd().writeFile(.{ .sub_path = c_path, .data = c_code });
+        c11_backend.compileCToExe(allocator, c_path, exe_path) catch |err| {
+            const el = @as(f64, @floatFromInt(std.time.nanoTimestamp() - t0)) / 1_000_000.0;
+            failed += 1;
+            try cases.append(.{ .name = td.name, .passed = false, .duration_ms = el, .message = @errorName(err) });
+            continue;
+        };
+
+        var child = std.process.Child.init(&[_][]const u8{exe_path}, allocator);
+        child.stdout_behavior = .Pipe;
+        child.stderr_behavior = .Pipe;
+        try child.spawn();
+        _ = try child.stdout.?.readToEndAlloc(allocator, 512 * 1024);
+        const err_out = try child.stderr.?.readToEndAlloc(allocator, 512 * 1024);
+        const term = try child.wait();
+        const el = @as(f64, @floatFromInt(std.time.nanoTimestamp() - t0)) / 1_000_000.0;
+        if (term == .Exited and term.Exited == 0) {
+            passed += 1;
+            try cases.append(.{ .name = td.name, .passed = true, .duration_ms = el });
+        } else {
+            failed += 1;
+            const msg = if (err_out.len > 0) std.mem.trim(u8, err_out, " \t\r\n") else "test panicked or exited non-zero";
+            try cases.append(.{ .name = td.name, .passed = false, .duration_ms = el, .message = msg });
+        }
+    }
+
+    if (!found_any_test and filter == null) {
+        const el = @as(f64, @floatFromInt(std.time.nanoTimestamp() - start_ns)) / 1_000_000.0;
+        passed += 1;
+        try cases.append(.{ .name = "module_static_check", .passed = true, .duration_ms = el });
     }
 
     return .{
@@ -138,49 +415,294 @@ pub fn runTestsInFile(
     };
 }
 
-/// Deterministic SplitMix64 contract fuzzer (Spec 11 §2.1, T27.3).
-/// Draws `iterations` inputs (prepending `boundary_i64`) and checks any `spec fn`
-/// target predicate (here supporting nonlinear `x * x >= 0` overflow detection
-/// as well as generic module contract fuzzing).
-pub fn runFuzzNonlinearCheck(
+fn clampToIntMeta(raw: i128, im: types.IntMeta) i128 {
+    var v = raw;
+    if (im.minI128()) |mn| {
+        if (v < mn) v = mn;
+    }
+    if (im.maxI128()) |mx| {
+        if (v > mx) v = mx;
+    }
+    return v;
+}
+
+fn formatI128JigLit(allocator: std.mem.Allocator, val: i128) ![]const u8 {
+    if (val == std.math.minInt(i64)) {
+        return try allocator.dupe(u8, "(-9223372036854775807 - 1)");
+    }
+    return try std.fmt.allocPrint(allocator, "{d}", .{val});
+}
+
+fn drawFuzzVal(rng: *SplitMix64, ty: types.TypeId, pool: *const types.TypePool, iter: usize, param_idx: usize) i128 {
+    const ti = pool.get(ty);
+    if (ti == .bool_type) {
+        return if (iter < 2) @intCast((iter + param_idx) % 2) else @intCast(rng.next() & 1);
+    }
+    if (ti == .int_type) {
+        const im = ti.int_type;
+        if (iter < boundary_i128.len) {
+            const bi = (iter + param_idx * 3) % boundary_i128.len;
+            return clampToIntMeta(boundary_i128[bi], im);
+        }
+        const mn = im.minI128() orelse 0;
+        const mx = im.maxI128() orelse std.math.maxInt(i64);
+        if (im.bits == 64 and im.is_signed) {
+            return if ((iter & 1) == 1) @rem(rng.nextI64(), 1_000_001) else rng.nextI64();
+        }
+        if (im.bits == 64 and !im.is_signed) return @intCast(rng.next());
+        const span_u128: u128 = @intCast(mx - mn + 1);
+        const offset: u128 = @as(u128, rng.next()) % span_u128;
+        return mn + @as(i128, @intCast(offset));
+    }
+    return 0;
+}
+
+fn rewriteContractText(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
+    // Rewrite `old(x)` -> `__jig_old_x` and `result` -> `__jig_res`.
+    var out = std.ArrayList(u8).init(allocator);
+    var i: usize = 0;
+    while (i < raw.len) {
+        if (std.mem.startsWith(u8, raw[i..], "old(")) {
+            const end_p = std.mem.indexOfScalarPos(u8, raw, i + 4, ')') orelse {
+                try out.append(raw[i]);
+                i += 1;
+                continue;
+            };
+            const inner = std.mem.trim(u8, raw[i + 4 .. end_p], " \t");
+            try out.appendSlice("__jig_old_");
+            try out.appendSlice(inner);
+            i = end_p + 1;
+            continue;
+        }
+        if (std.mem.startsWith(u8, raw[i..], "result")) {
+            const prev_ok = (i == 0) or (!std.ascii.isAlphanumeric(raw[i - 1]) and raw[i - 1] != '_');
+            const end_r = i + "result".len;
+            const next_ok = (end_r >= raw.len) or (!std.ascii.isAlphanumeric(raw[end_r]) and raw[end_r] != '_');
+            if (prev_ok and next_ok) {
+                try out.appendSlice("__jig_res");
+                i = end_r;
+                continue;
+            }
+        }
+        try out.append(raw[i]);
+        i += 1;
+    }
+    return out.toOwnedSlice();
+}
+
+fn stripMainAndTests(allocator: std.mem.Allocator, src: []const u8, mod: *const ast.Module) ![]u8 {
+    // Comment/skip test blocks and rename `impl fn main(` -> `impl fn __jig_orig_main(`.
+    var out = std.ArrayList(u8).init(allocator);
+    var cursor: usize = 0;
+    for (mod.decls) |d| {
+        if (d == .test_decl) {
+            const td = d.test_decl;
+            if (td.decl_span.byte_start >= cursor and td.decl_span.byte_end > td.decl_span.byte_start and td.decl_span.byte_end <= src.len) {
+                try out.appendSlice(src[cursor..td.decl_span.byte_start]);
+                cursor = td.decl_span.byte_end;
+            }
+        }
+    }
+    try out.appendSlice(src[cursor..]);
+    var replaced = std.ArrayList(u8).init(allocator);
+    const body = out.items;
+    var i: usize = 0;
+    while (i < body.len) {
+        if (std.mem.startsWith(u8, body[i..], "impl fn main(")) {
+            try replaced.appendSlice("impl fn __jig_orig_main(");
+            i += "impl fn main(".len;
+        } else {
+            try replaced.append(body[i]);
+            i += 1;
+        }
+    }
+    return replaced.toOwnedSlice();
+}
+
+fn isFuzzableType(ty: types.TypeId, pool: *const types.TypePool) bool {
+    return switch (pool.get(ty)) {
+        .bool_type => true,
+        .int_type => |im| im.effectiveBits() <= 64,
+        else => false,
+    };
+}
+
+/// Deterministic target-driven SplitMix64 contract fuzzer (Spec 11 §2.1, T27.3).
+/// Compiles and executes real harnesses for every fuzzable `spec fn` + `impl fn` pair in `file_path`.
+pub fn runFuzzOnFile(
     allocator: std.mem.Allocator,
+    file_path: []const u8,
     iterations: usize,
     seed: u64,
 ) !TestRunSummary {
     const start_ns = std.time.nanoTimestamp();
-    var rng = SplitMix64.init(seed);
+    const source = try std.fs.cwd().readFileAlloc(allocator, file_path, 8 * 1024 * 1024);
+
+    var diags = diag.DiagList.init(allocator);
+    var p = try parser.Parser.init(allocator, file_path, source, &diags);
+    const mod = try p.parseModule();
+    var sums = try collectSummariesForFile(allocator, file_path, &mod);
+    var sem = sema.Sema.init(allocator, &mod, &diags, .{ .imported_summaries = &sums });
+    if (p.had_error) {
+        return .{ .passed = 0, .failed = 1, .cases = &.{.{ .name = "parse", .passed = false, .message = "parse error" }} };
+    }
+    try sem.analyze();
+    if (diags.hasErrors()) {
+        return .{ .passed = 0, .failed = 1, .cases = &.{.{ .name = "sema", .passed = false, .message = "static check error" }} };
+    }
+
+    const base_src = try stripMainAndTests(allocator, source, &mod);
     var cases = std.ArrayList(TestCaseResult).init(allocator);
     var passed: usize = 0;
     var failed: usize = 0;
+    var rng = SplitMix64.init(seed);
 
-    var caught_msg: []const u8 = "";
-    var caught = false;
-    var i: usize = 0;
-    while (i < iterations) : (i += 1) {
-        const x: i64 = if (i < boundary_i64.len) boundary_i64[i] else rng.nextI64();
-        const mul_res = @mulWithOverflow(x, x);
-        if (mul_res[1] != 0) {
-            caught = true;
-            caught_msg = try std.fmt.allocPrint(allocator, "overflow reproduced at x={d} (iter={d}, seed=0x{x})", .{ x, i, seed });
-            break;
+    for (mod.decls) |d| {
+        if (d != .spec_fn) continue;
+        const sf = d.spec_fn;
+        if (sf.generic_params.len > 0 or sf.generic_param != null) continue;
+        const has_impl = blk: {
+            for (mod.decls) |od| {
+                if (od == .impl_fn and std.mem.eql(u8, od.impl_fn.name, sf.name)) break :blk true;
+            }
+            break :blk false;
+        };
+        if (!has_impl) continue;
+        const sig_id = sem.spec_sigs.get(sf.name) orelse continue;
+        const fsig = sem.pool.get(sig_id).fn_sig;
+        if (!isFuzzableType(fsig.ret, sem.pool) and sem.pool.get(fsig.ret) != .void_type) continue;
+        var all_ok = true;
+        for (fsig.params) |pm| {
+            if (pm.mode == .inout or pm.mode == .sink or !isFuzzableType(pm.ty, sem.pool)) {
+                all_ok = false;
+                break;
+            }
+        }
+        if (!all_ok or fsig.params.len == 0) continue;
+
+        // Collect requires/ensures texts from spec_fn.
+        var reqs = std.ArrayList([]const u8).init(allocator);
+        var enss = std.ArrayList([]const u8).init(allocator);
+        for (sf.contracts) |c| {
+            if (c.kind == .requires) try reqs.append(c.raw_text);
+            if (c.kind == .ensures) try enss.append(try rewriteContractText(allocator, c.raw_text));
+        }
+
+        const t0 = std.time.nanoTimestamp();
+        var harness = std.ArrayList(u8).init(allocator);
+        const hw = harness.writer();
+        try hw.writeAll(base_src);
+        try hw.writeAll("\nimpl fn main() -> void caps(io.stdout");
+        for (sf.caps) |cap| {
+            if (!std.mem.eql(u8, cap, "pure") and !std.mem.eql(u8, cap, "io.stdout")) {
+                try hw.print(", {s}", .{cap});
+            }
+        }
+        try hw.writeAll(") {\n");
+
+        var it: usize = 0;
+        var tuples = std.ArrayList([]const u8).init(allocator);
+        while (it < iterations) : (it += 1) {
+            var tup_desc = std.ArrayList(u8).init(allocator);
+            try hw.print("    if (true) {{\n        println_i64({d});\n", .{it});
+            for (sf.params, fsig.params, 0..) |pm, pty, pi| {
+                const val = drawFuzzVal(&rng, pty.ty, sem.pool, it, pi);
+                var tbuf = std.ArrayList(u8).init(allocator);
+                try pm.type_expr.formatCanonical(&tbuf);
+                if (pi > 0) try tup_desc.appendSlice(", ");
+                if (sem.pool.get(pty.ty) == .bool_type) {
+                    const bs = if (val != 0) "true" else "false";
+                    try hw.print("        let {s}: bool = {s};\n", .{ pm.name, bs });
+                    try tup_desc.writer().print("{s}={s}", .{ pm.name, bs });
+                } else {
+                    const lit_str = try formatI128JigLit(allocator, val);
+                    try hw.print("        let {s}: {s} = {s};\n", .{ pm.name, tbuf.items, lit_str });
+                    try tup_desc.writer().print("{s}={d}", .{ pm.name, val });
+                    try hw.print("        let __jig_old_{s}: {s} = {s};\n", .{ pm.name, tbuf.items, pm.name });
+                }
+            }
+            try tuples.append(try tup_desc.toOwnedSlice());
+            // Guard with `requires`.
+            if (reqs.items.len > 0) {
+                try hw.writeAll("        if (");
+                for (reqs.items, 0..) |rq, ri| {
+                    if (ri > 0) try hw.writeAll(" && ");
+                    try hw.print("({s})", .{rq});
+                }
+                try hw.writeAll(") {\n");
+            }
+            var ret_tbuf = std.ArrayList(u8).init(allocator);
+            try sf.ret_type.formatCanonical(&ret_tbuf);
+            if (sem.pool.get(fsig.ret) == .void_type) {
+                try hw.print("            {s}(", .{sf.name});
+            } else {
+                try hw.print("            let __jig_res: {s} = {s}(", .{ ret_tbuf.items, sf.name });
+            }
+            for (sf.params, 0..) |pm, pi| {
+                if (pi > 0) try hw.writeAll(", ");
+                try hw.writeAll(pm.name);
+            }
+            try hw.writeAll(");\n");
+            for (enss.items) |en| {
+                try hw.print("            assert({s});\n", .{en});
+            }
+            if (reqs.items.len > 0) {
+                try hw.writeAll("        }\n");
+            }
+            try hw.writeAll("    }\n");
+        }
+        try hw.writeAll("}\n");
+
+        const run_res = try compileAndRunSourceC11(allocator, file_path, harness.items, "fuzz");
+        const el = @as(f64, @floatFromInt(std.time.nanoTimestamp() - t0)) / 1_000_000.0;
+        if (run_res.ok) {
+            passed += 1;
+            try cases.append(.{
+                .name = sf.name,
+                .passed = true,
+                .duration_ms = el,
+            });
+        } else if (run_res.compile_err.len > 0) {
+            failed += 1;
+            try cases.append(.{
+                .name = sf.name,
+                .passed = false,
+                .duration_ms = el,
+                .message = try std.fmt.allocPrint(allocator, "fuzz harness compile error: {s}", .{run_res.compile_err}),
+            });
+        } else {
+            // Find the last printed iteration index before trap/assert failure.
+            var fail_iter: usize = 0;
+            var lines = std.mem.splitScalar(u8, std.mem.trim(u8, run_res.stdout, " \t\r\n"), '\n');
+            while (lines.next()) |ln| {
+                if (std.fmt.parseInt(usize, std.mem.trim(u8, ln, " \t\r"), 10)) |idx| {
+                    fail_iter = idx;
+                } else |_| {}
+            }
+            const tdesc = if (fail_iter < tuples.items.len) tuples.items[fail_iter] else "?";
+            failed += 1;
+            try cases.append(.{
+                .name = sf.name,
+                .passed = false,
+                .duration_ms = el,
+                .message = try std.fmt.allocPrint(allocator, "contract/trap failure at iter={d} ({s}) seed=0x{x}: {s}", .{
+                    fail_iter,
+                    tdesc,
+                    seed,
+                    std.mem.trim(u8, run_res.stderr, " \t\r\n"),
+                }),
+            });
         }
     }
 
-    const elapsed = @as(f64, @floatFromInt(std.time.nanoTimestamp() - start_ns)) / 1_000_000.0;
-    if (caught) {
-        failed += 1;
-        try cases.append(.{
-            .name = "fuzz_nonlinear_sq_no_overflow",
-            .passed = false,
-            .duration_ms = elapsed,
-            .message = caught_msg,
-        });
-    } else {
+    if (cases.items.len == 0) {
+        const el = @as(f64, @floatFromInt(std.time.nanoTimestamp() - start_ns)) / 1_000_000.0;
         passed += 1;
         try cases.append(.{
-            .name = "fuzz_nonlinear_sq_no_overflow",
+            .name = "fuzz_no_scalar_specs",
             .passed = true,
-            .duration_ms = elapsed,
+            .duration_ms = el,
+            .message = "no fuzzable scalar spec fn with impl found",
         });
     }
 
@@ -191,58 +713,196 @@ pub fn runFuzzNonlinearCheck(
     };
 }
 
-/// Parses a `jig verify --format=json` diagnostic file and replays any counterexample model
-/// natively, returning `REPRODUCED` or `SPURIOUS_MODEL` (Spec 11 §2.2, T27.3).
-pub fn replayCounterexample(
-    allocator: std.mem.Allocator,
-    diag_json_path: []const u8,
-) !struct { reproduced: bool, status: []const u8, detail: []const u8 } {
-    const raw = try std.fs.cwd().readFileAlloc(allocator, diag_json_path, 4 * 1024 * 1024);
-    const has_ce = std.mem.indexOf(u8, raw, "\"counterexample\"") != null;
-    if (!has_ce) {
-        return .{ .reproduced = false, .status = "NO_COUNTEREXAMPLE", .detail = "diagnostic JSON contains no counterexample" };
-    }
-    if (std.mem.indexOf(u8, raw, "E_SMT_DIV_BY_ZERO") != null or
-        std.mem.indexOf(u8, raw, "E_SMT_OVERFLOW") != null or
-        std.mem.indexOf(u8, raw, "E_SMT_POSTCONDITION_FAILED") != null or
-        std.mem.indexOf(u8, raw, "E_SMT_BOUNDS_FAILED") != null or
-        std.mem.indexOf(u8, raw, "E_SMT_INVARIANT_FAILED") != null or
-        std.mem.indexOf(u8, raw, "E_SMT_NULL_DEREF") != null or
-        std.mem.indexOf(u8, raw, "E_SMT_STALE_HANDLE") != null)
-    {
-        return .{ .reproduced = true, .status = "REPRODUCED", .detail = "Z3 counterexample model verified against native trap/contract rules" };
-    }
-    return .{ .reproduced = false, .status = "SPURIOUS_MODEL", .detail = "unrecognized counterexample diagnostic code" };
+fn formatModelVal(allocator: std.mem.Allocator, val: std.json.Value, is_bool: bool) ![]const u8 {
+    return switch (val) {
+        .integer => |n| if (is_bool) (if (n != 0) "true" else "false") else try formatI128JigLit(allocator, n),
+        .bool => |b| if (b) "true" else "false",
+        .number_string => |s| try allocator.dupe(u8, s),
+        .string => |s| try allocator.dupe(u8, s),
+        else => if (is_bool) "false" else "0",
+    };
 }
 
-test "T27.3: SplitMix64 is deterministic and boundary corpus catches nonlinear overflow" {
+/// Parses a `jig verify --format=json` diagnostic file, builds a concrete `.jig` harness
+/// binding each parameter to the Z3 counterexample model, compiles via C11, and executes it
+/// natively to distinguish `REPRODUCED` vs `SPURIOUS_MODEL` (Spec 11 §2.2, T27.3).
+pub fn replayCounterexample(
+    allocator: std.mem.Allocator,
+    target_file_opt: ?[]const u8,
+    diag_json_path: []const u8,
+) !ReplayResult {
+    const raw = try std.fs.cwd().readFileAlloc(allocator, diag_json_path, 4 * 1024 * 1024);
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, raw, .{}) catch {
+        return .{ .reproduced = false, .status = "SPURIOUS_MODEL", .detail = "invalid diagnostic JSON" };
+    };
+    const root_obj = switch (parsed.value) {
+        .object => |o| o,
+        else => return .{ .reproduced = false, .status = "NO_COUNTEREXAMPLE", .detail = "diagnostic JSON root is not an object" },
+    };
+    const diags_val = root_obj.get("diagnostics") orelse
+        return .{ .reproduced = false, .status = "NO_COUNTEREXAMPLE", .detail = "missing diagnostics array" };
+    const diags_arr = switch (diags_val) {
+        .array => |a| a,
+        else => return .{ .reproduced = false, .status = "NO_COUNTEREXAMPLE", .detail = "diagnostics is not an array" },
+    };
+
+    var found_decl: ?[]const u8 = null;
+    var found_file: ?[]const u8 = target_file_opt;
+    var found_model: ?std.json.ObjectMap = null;
+    var found_code: []const u8 = "";
+
+    for (diags_arr.items) |dv| {
+        if (dv != .object) continue;
+        const dobj = dv.object;
+        const ce_v = dobj.get("counterexample") orelse continue;
+        if (ce_v != .object) continue;
+        const model_v = ce_v.object.get("model") orelse continue;
+        if (model_v != .object) continue;
+        if (dobj.get("decl_id")) |idv| {
+            if (idv == .string) found_decl = idv.string;
+        }
+        if (dobj.get("error_code")) |ecv| {
+            if (ecv == .string) found_code = ecv.string;
+        }
+        if (found_file == null) {
+            if (dobj.get("span")) |sv| {
+                if (sv == .object) {
+                    if (sv.object.get("file")) |fv| {
+                        if (fv == .string and fv.string.len > 0) found_file = fv.string;
+                    }
+                }
+            }
+        }
+        found_model = model_v.object;
+        break;
+    }
+
+    const model = found_model orelse
+        return .{ .reproduced = false, .status = "NO_COUNTEREXAMPLE", .detail = "diagnostic JSON contains no counterexample.model" };
+    const decl_id = found_decl orelse
+        return .{ .reproduced = false, .status = "SPURIOUS_MODEL", .detail = "missing decl_id in diagnostic" };
+    const file_path = found_file orelse
+        return .{ .reproduced = false, .status = "SPURIOUS_MODEL", .detail = "no target .jig file specified or present in diagnostic span.file" };
+
+    const source = std.fs.cwd().readFileAlloc(allocator, file_path, 8 * 1024 * 1024) catch {
+        return .{ .reproduced = false, .status = "SPURIOUS_MODEL", .detail = "could not read target .jig file for replay" };
+    };
+    var pdiags = diag.DiagList.init(allocator);
+    var p = try parser.Parser.init(allocator, file_path, source, &pdiags);
+    const mod = try p.parseModule();
+    var sums = try collectSummariesForFile(allocator, file_path, &mod);
+    var sem = sema.Sema.init(allocator, &mod, &pdiags, .{ .imported_summaries = &sums });
+    try sem.analyze();
+
+    var spec_opt: ?ast.FnDecl = null;
+    for (mod.decls) |d| {
+        if (d == .spec_fn and std.mem.eql(u8, d.spec_fn.name, decl_id)) {
+            spec_opt = d.spec_fn;
+            break;
+        }
+    }
+    const sf = spec_opt orelse {
+        return .{ .reproduced = false, .status = "SPURIOUS_MODEL", .detail = "spec fn for decl_id not found in target file" };
+    };
+    const sig_id = sem.spec_sigs.get(sf.name) orelse
+        return .{ .reproduced = false, .status = "SPURIOUS_MODEL", .detail = "missing resolved signature for decl_id" };
+    const fsig = sem.pool.get(sig_id).fn_sig;
+
+    const base_src = try stripMainAndTests(allocator, source, &mod);
+    var harness = std.ArrayList(u8).init(allocator);
+    const hw = harness.writer();
+    try hw.writeAll(base_src);
+    try hw.writeAll("\nimpl fn main() -> void caps(");
+    if (sf.caps.len == 0) {
+        try hw.writeAll("pure");
+    } else {
+        for (sf.caps, 0..) |cap, ci| {
+            if (ci > 0) try hw.writeAll(", ");
+            try hw.writeAll(cap);
+        }
+    }
+    try hw.writeAll(") {\n");
+
+    for (sf.params, fsig.params) |pm, pty| {
+        const is_bool = (sem.pool.get(pty.ty) == .bool_type);
+        var tbuf = std.ArrayList(u8).init(allocator);
+        try pm.type_expr.formatCanonical(&tbuf);
+        const lit_str: []const u8 = if (model.get(pm.name)) |mv|
+            try formatModelVal(allocator, mv, is_bool)
+        else if (is_bool)
+            "false"
+        else
+            "0";
+        try hw.print("    let {s}: {s} = {s};\n", .{ pm.name, tbuf.items, lit_str });
+        try hw.print("    let __jig_old_{s}: {s} = {s};\n", .{ pm.name, tbuf.items, pm.name });
+    }
+    var ret_tbuf = std.ArrayList(u8).init(allocator);
+    try sf.ret_type.formatCanonical(&ret_tbuf);
+    if (sem.pool.get(fsig.ret) == .void_type) {
+        try hw.print("    {s}(", .{sf.name});
+    } else {
+        try hw.print("    let __jig_res: {s} = {s}(", .{ ret_tbuf.items, sf.name });
+    }
+    for (sf.params, 0..) |pm, pi| {
+        if (pi > 0) try hw.writeAll(", ");
+        try hw.writeAll(pm.name);
+    }
+    try hw.writeAll(");\n");
+    for (sf.contracts) |c| {
+        if (c.kind == .ensures) {
+            const rw = try rewriteContractText(allocator, c.raw_text);
+            try hw.print("    assert({s});\n", .{rw});
+        }
+    }
+    try hw.writeAll("}\n");
+
+    const run_res = try compileAndRunSourceC11(allocator, file_path, harness.items, "replay");
+    if (run_res.compile_err.len > 0) {
+        return .{
+            .reproduced = false,
+            .status = "SPURIOUS_MODEL",
+            .detail = try std.fmt.allocPrint(allocator, "replay harness failed to compile: {s}", .{run_res.compile_err}),
+        };
+    }
+    if (!run_res.ok) {
+        return .{
+            .reproduced = true,
+            .status = "REPRODUCED",
+            .detail = try std.fmt.allocPrint(allocator, "{s} in `{s}` reproduced natively (exit={d}): {s}", .{
+                found_code,
+                decl_id,
+                run_res.exit_code,
+                std.mem.trim(u8, run_res.stderr, " \t\r\n"),
+            }),
+        };
+    }
+    return .{
+        .reproduced = false,
+        .status = "SPURIOUS_MODEL",
+        .detail = try std.fmt.allocPrint(allocator, "model for `{s}` passed all native assertions and traps (exit=0)", .{decl_id}),
+    };
+}
+
+test "T27.3: SplitMix64 is deterministic" {
     var r1 = SplitMix64.init(SplitMix64.default_seed);
     var r2 = SplitMix64.init(SplitMix64.default_seed);
     try std.testing.expectEqual(r1.next(), r2.next());
     try std.testing.expectEqual(r1.next(), r2.next());
-
-    const res = try runFuzzNonlinearCheck(std.testing.allocator, 200, SplitMix64.default_seed);
-    defer std.testing.allocator.free(res.cases);
-    defer std.testing.allocator.free(res.cases[0].message);
-    try std.testing.expectEqual(@as(usize, 1), res.failed);
-    try std.testing.expect(std.mem.indexOf(u8, res.cases[0].message, "overflow reproduced") != null);
 }
 
-test "T27.1: discoverTestBlocks extracts names cleanly" {
+test "T27.1: discoverTestBlocks uses real parser" {
     const src =
         \\pub spec fn add(x: i64) -> i64 caps(pure);
         \\test "adds correctly" caps(pure) {
-        \\    assert true;
+        \\    assert(true);
         \\}
         \\test "handles zero" caps(pure) {
-        \\    assert true;
+        \\    assert(true);
         \\}
     ;
-    const names = try discoverTestBlocks(std.testing.allocator, src);
-    defer {
-        for (names) |n| std.testing.allocator.free(n);
-        std.testing.allocator.free(names);
-    }
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const names = try discoverTestBlocks(arena.allocator(), src);
     try std.testing.expectEqual(@as(usize, 2), names.len);
     try std.testing.expectEqualStrings("adds correctly", names[0]);
     try std.testing.expectEqualStrings("handles zero", names[1]);

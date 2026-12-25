@@ -338,6 +338,9 @@ const BridgeCtx = struct {
             .array_lit => |al| blk: {
                 const elem_ty = if (hint_ty != null and hint_ty.?.sort == .slice_sort) blk2: {
                     const sl = hint_ty.?.sort.slice_sort;
+                    if (al.elems.len > 0 and al.elems[0].* == .null_lit) {
+                        break :blk2 try self.exprVcType(al.elems[0], null);
+                    }
                     break :blk2 if (sl.elem_is_bv) vcgen.VcType.bitVec(sl.elem_bits, sl.elem_is_signed) else vcgen.VcType.intBounded(sl.elem_min, sl.elem_max);
                 } else if (al.elems.len > 0)
                     try self.exprVcType(al.elems[0], null)
@@ -345,7 +348,8 @@ const BridgeCtx = struct {
                     vcgen.VcType.i64Type();
                 var elems = try self.allocator.alloc(*const vcgen.VcExpr, al.elems.len);
                 for (al.elems, 0..) |el, i| {
-                    elems[i] = try self.lowerExpr(el, elem_ty);
+                    const el_hint: ?vcgen.VcType = if (el.* == .null_lit and elem_ty.sort != .optional_sort) null else elem_ty;
+                    elems[i] = try self.lowerExpr(el, el_hint);
                 }
                 break :blk try self.mkExpr(.{ .array_lit = .{ .elems = elems, .elem_ty = elem_ty } });
             },
@@ -820,8 +824,12 @@ fn lowerTypeExpr(
             const inner = if (te.inner) |inn| (lowerTypeExpr(allocator, struct_defs, enum_defs, err_tags, inn, use_bv) orelse return null) else vcgen.VcType.i64Type();
             break :blk if (te.array_len) |al| vcgen.VcType.arrayOf(@intCast(al), inner) else vcgen.VcType.sliceOf(inner);
         },
-        .named => struct_defs.get(te.name) orelse enum_defs.get(te.name),
-        .handle => vcgen.VcType.handleOf(if (te.inner) |inn| inn.name else te.name),
+        .named => struct_defs.get(te.name) orelse enum_defs.get(te.name) orelse if (std.mem.indexOfScalar(u8, te.name, '.')) |dot| (struct_defs.get(te.name[dot + 1 ..]) orelse enum_defs.get(te.name[dot + 1 ..])) else null,
+        .handle => blk: {
+            const raw_h = if (te.inner) |inn| inn.name else te.name;
+            const h_name = if (std.mem.indexOfScalar(u8, raw_h, '.')) |dot| raw_h[dot + 1 ..] else raw_h;
+            break :blk vcgen.VcType.handleOf(h_name);
+        },
         .arena => blk: {
             const inner = if (te.inner) |inn| (lowerTypeExpr(allocator, struct_defs, enum_defs, err_tags, inn, use_bv) orelse return null) else return null;
             const boxed = allocator.create(vcgen.VcType) catch return null;
@@ -856,6 +864,11 @@ fn parseCanonicalVcType(
     if (parsePrimitiveVcType(s, use_bv)) |pt| return pt;
     if (struct_defs.get(s)) |st| return st;
     if (enum_defs.get(s)) |et| return et;
+    if (std.mem.indexOfScalar(u8, s, '.')) |dot| {
+        const tail = s[dot + 1 ..];
+        if (struct_defs.get(tail)) |st| return st;
+        if (enum_defs.get(tail)) |et| return et;
+    }
     if (std.mem.startsWith(u8, s, "[]const ")) {
         const inner = parseCanonicalVcType(allocator, s["[]const ".len..], struct_defs, enum_defs, err_tags, use_bv) orelse return null;
         return vcgen.VcType.sliceOf(inner);

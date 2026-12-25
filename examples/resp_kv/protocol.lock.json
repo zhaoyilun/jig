@@ -3,6 +3,7 @@
   "specs": {
     "proto_classify": "37995d7f6fea189373f3c6c23162fb0f40b1de498e9e11f2fe4cdfeb65865587",
     "proto_span_ok": "bad37cf28b1d9e6ac8f5bb199a67d2d167eb53270f7d7a30e619864151dfae33",
-    "proto_bulk_payload_len": "66949d72b8b64dd65b74b9f68c7caa74f21f9daf5c3d6cd8996e33920c85a973"
+    "proto_parse_cmd": "566e504d01d93b38457f87928bedb8a31d3a07055c89065cd7fd1f4c50c8496f",
+    "proto_extract_value": "c737dee4ecd181d6c05958239e651601f451a5c8bae4091d279b1f205f9882d1"
   }
 }

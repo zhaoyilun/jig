@@ -216,6 +216,89 @@ pub fn formatLockfileJson(
     return buf.toOwnedSlice();
 }
 
+/// Computes canonical `jig.lock` JSON for a parsed manifest rooted at `manifest_dir`.
+pub fn buildLockfileJson(
+    allocator: std.mem.Allocator,
+    manifest_dir: []const u8,
+    manifest: *const PackageManifest,
+) ![]u8 {
+    const diag_mod = @import("diag.zig");
+    const parser_mod = @import("parser.zig");
+    const iface_sum = @import("interface_summary.zig");
+
+    var locked_pkgs = std.ArrayList(PackageLockEntry).init(allocator);
+    for (manifest.dependencies) |dep| {
+        const dep_dir = try std.fs.path.resolve(allocator, &[_][]const u8{ manifest_dir, dep.path });
+        var dir_h = std.fs.cwd().openDir(dep_dir, .{ .iterate = true }) catch continue;
+        defer dir_h.close();
+        var mod_entries = std.ArrayList(ModuleHashEntry).init(allocator);
+        var dit = dir_h.iterate();
+        while (try dit.next()) |ent| {
+            if (ent.kind != .file or !std.mem.endsWith(u8, ent.name, ".jig")) continue;
+            const fp = try std.fs.path.join(allocator, &[_][]const u8{ dep_dir, ent.name });
+            const fsrc = try std.fs.cwd().readFileAlloc(allocator, fp, 4 * 1024 * 1024);
+            var fd = diag_mod.DiagList.init(allocator);
+            var fp_p = try parser_mod.Parser.init(allocator, fp, fsrc, &fd);
+            const fmod = try fp_p.parseModule();
+            const sum = try iface_sum.buildSummary(allocator, &fmod);
+            try mod_entries.append(.{
+                .rel_path = try allocator.dupe(u8, ent.name),
+                .interface_hash = try allocator.dupe(u8, sum.interface_hash),
+            });
+        }
+        const entries_slice = try mod_entries.toOwnedSlice();
+        const merkle = try computeSpecLockMerkle(allocator, entries_slice);
+        const merkle_dup = try allocator.dupe(u8, &merkle);
+        try locked_pkgs.append(.{
+            .name = dep.name,
+            .version = "0.1.0",
+            .interface_hash = merkle_dup,
+            .spec_lock_merkle = merkle_dup,
+            .modules = entries_slice,
+        });
+    }
+    return formatLockfileJson(allocator, manifest.name, locked_pkgs.items);
+}
+
+/// Checks nearest ancestor `jig.toml` / `jig.lock` (up to 3 parent dirs) for `file_path`.
+/// Emits `E_PKG_MANIFEST_INVALID` or `E_PKG_LOCK_MISMATCH` into `diags` when violated.
+/// Returns immediately (no-op) for standalone `.jig` files with no `jig.toml`.
+pub fn checkWorkspaceLockForFile(
+    allocator: std.mem.Allocator,
+    file_path: []const u8,
+    diags: *@import("diag.zig").DiagList,
+) !void {
+    const start_dir = std.fs.path.dirname(file_path) orelse ".";
+    var cur_dir = try allocator.dupe(u8, start_dir);
+    var level: usize = 0;
+    while (level < 3) : (level += 1) {
+        const toml_path = try std.fs.path.join(allocator, &[_][]const u8{ cur_dir, "jig.toml" });
+        const toml_src = std.fs.cwd().readFileAlloc(allocator, toml_path, 1024 * 1024) catch {
+            const parent = std.fs.path.dirname(cur_dir) orelse return;
+            if (std.mem.eql(u8, parent, cur_dir)) return;
+            cur_dir = try allocator.dupe(u8, parent);
+            continue;
+        };
+        const manifest = parseManifest(allocator, toml_src) catch |err| {
+            const msg = try std.fmt.allocPrint(allocator, "invalid jig.toml manifest: {s}", .{@errorName(err)});
+            try diags.add("<pkg>", "E_PKG_MANIFEST_INVALID", .{ .file = toml_path }, msg, &.{}, "");
+            return;
+        };
+        const lock_path = try std.fs.path.join(allocator, &[_][]const u8{ cur_dir, "jig.lock" });
+        const existing_opt = std.fs.cwd().readFileAlloc(allocator, lock_path, 4 * 1024 * 1024) catch null;
+        if (existing_opt == null and !manifest.require_spec_lock) return;
+        const existing = existing_opt orelse {
+            try diags.add("<pkg>", "E_PKG_LOCK_MISMATCH", .{ .file = lock_path }, "missing jig.lock required by jig.toml policy", &.{}, "");
+            return;
+        };
+        const expected = try buildLockfileJson(allocator, cur_dir, &manifest);
+        if (!std.mem.eql(u8, existing, expected)) {
+            try diags.add("<pkg>", "E_PKG_LOCK_MISMATCH", .{ .file = lock_path }, "dependency interface_hash or spec_lock_merkle mismatches jig.lock", &.{}, "");
+        }
+        return;
+    }
+}
+
 test "pkg: parses valid jig.toml" {
     const alloc = std.testing.allocator;
     const toml =

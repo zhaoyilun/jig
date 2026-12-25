@@ -1,9 +1,27 @@
 // Flagship RESP2 zero-copy frame parser (Spec 10 §3, T26.1)
-// Second-class-safe SliceSpan offset discipline under caps(pure).
+// Parses real []const u8 RESP2 frames using std/byte_cursor SliceSpan offsets under caps(pure).
 
-pub struct SliceSpan {
-    start: usize,
-    len: usize,
+import bc = "std/byte_cursor";
+
+pub error ProtoErr {
+    BadPrefix,
+    Truncated,
+    InvalidLength,
+}
+
+pub enum CmdKind {
+    Ping,
+    Set,
+    Get,
+    Del,
+    Incr,
+    Unknown,
+}
+
+pub struct ParsedFrame {
+    cmd: CmdKind,
+    key_tag: u64,
+    value: i64,
 }
 
 pub spec fn proto_classify(in prefix: u8) -> i64 caps(pure)
@@ -12,12 +30,12 @@ pub spec fn proto_classify(in prefix: u8) -> i64 caps(pure)
 ;
 
 pub impl fn proto_classify(in prefix: u8) -> i64 caps(pure) {
-    if (prefix == 43) { return 1; }  // '+' simple string
-    if (prefix == 45) { return 2; }  // '-' error
-    if (prefix == 58) { return 3; }  // ':' integer
-    if (prefix == 36) { return 4; }  // '$' bulk string
-    if (prefix == 42) { return 5; }  // '*' array
-    return 0;                        // malformed prefix
+    if (prefix == 43) { return 1; }  // '+'
+    if (prefix == 45) { return 2; }  // '-'
+    if (prefix == 58) { return 3; }  // ':'
+    if (prefix == 36) { return 4; }  // '$'
+    if (prefix == 42) { return 5; }  // '*'
+    return 0;
 }
 
 pub spec fn proto_span_ok(in start: usize, in len: usize, in buf_len: usize) -> bool caps(pure)
@@ -30,14 +48,117 @@ pub impl fn proto_span_ok(in start: usize, in len: usize, in buf_len: usize) -> 
     return start + len <= buf_len;
 }
 
-pub spec fn proto_bulk_payload_len(in total_len: i64, in hdr_len: i64) -> i64 caps(pure)
-    requires total_len >= 0;
-    requires hdr_len >= 0;
-    requires hdr_len <= total_len;
-    ensures result >= 0;
-    ensures result == total_len - hdr_len;
+/// Parses a RESP2 frame (`*<n>\r\n...` or inline) from raw bytes without heap allocation.
+pub spec fn proto_parse_cmd(in buf: []const u8) -> ProtoErr!CmdKind caps(pure)
+    requires buf.len <= 9223372036854775800;
 ;
 
-pub impl fn proto_bulk_payload_len(in total_len: i64, in hdr_len: i64) -> i64 caps(pure) {
-    return total_len - hdr_len;
+pub impl fn proto_parse_cmd(in buf: []const u8) -> ProtoErr!CmdKind caps(pure) {
+    if (buf.len < 4) {
+        return error.Truncated;
+    }
+    let first_opt: ?u8 = bc.cursor_peek_u8(buf, 0);
+    if (first_opt == null) {
+        return error.Truncated;
+    }
+    let first: u8 = first_opt.?;
+    let cls: i64 = proto_classify(first);
+    if (cls == 0) {
+        return error.BadPrefix;
+    }
+    let crlf_opt: ?usize = bc.cursor_find_crlf(buf, 0);
+    if (crlf_opt == null) {
+        return error.Truncated;
+    }
+    // Check bulk command header `*<argc>\r\n$<len>\r\n<VERB>\r\n...`
+    if (first == 42) { // '*'
+        let hdr_end: usize = crlf_opt.?;
+        if (hdr_end < 2 || hdr_end >= buf.len - 2) {
+            return error.InvalidLength;
+        }
+        if (buf[1] < 48 || buf[1] > 57) {
+            return error.InvalidLength;
+        }
+        let bulk_pos: usize = hdr_end + 2;
+        if (buf[bulk_pos] != 36) { // '$'
+            return error.Truncated;
+        }
+        let bulk_eol_opt: ?usize = bc.cursor_find_crlf(buf, bulk_pos);
+        if (bulk_eol_opt == null) {
+            return error.Truncated;
+        }
+        let bulk_eol: usize = bulk_eol_opt.?;
+        if (bulk_eol >= buf.len - 2) {
+            return error.Truncated;
+        }
+        let verb_pos: usize = bulk_eol + 2;
+        let v0: u8 = buf[verb_pos];
+        if (v0 == 80) { let k: CmdKind = .Ping; return k; } // 'P' -> PING
+        if (v0 == 83) { let k: CmdKind = .Set; return k; }  // 'S' -> SET
+        if (v0 == 71) { let k: CmdKind = .Get; return k; }  // 'G' -> GET
+        if (v0 == 68) { let k: CmdKind = .Del; return k; }  // 'D' -> DEL
+        if (v0 == 73) { let k: CmdKind = .Incr; return k; } // 'I' -> INCR
+        let k_unk: CmdKind = .Unknown;
+        return k_unk;
+    }
+    let k_def: CmdKind = .Unknown;
+    return k_def;
+}
+
+pub spec fn proto_extract_value(in buf: []const u8) -> ProtoErr!i64 caps(pure)
+    requires buf.len <= 9223372036854775800;
+;
+
+pub impl fn proto_extract_value(in buf: []const u8) -> ProtoErr!i64 caps(pure) {
+    if (buf.len < 2) {
+        return error.Truncated;
+    }
+    // Parse trailing ASCII decimal integer after the last '$' bulk string header.
+    var pos: usize = 0;
+    var last_val_start: usize = 0;
+    var found_dollar: bool = false;
+    while (pos < buf.len)
+        invariant pos <= buf.len;
+        invariant last_val_start <= buf.len;
+    {
+        if (buf[pos] == 36) { // '$'
+            let eol_opt: ?usize = bc.cursor_find_crlf(buf, pos);
+            if (eol_opt != null) {
+                let eol: usize = eol_opt.?;
+                if (eol <= buf.len - 2) {
+                    last_val_start = eol + 2;
+                    found_dollar = true;
+                }
+            }
+        }
+        pos += 1;
+    }
+    if (!found_dollar) {
+        return error.Truncated;
+    }
+    var acc: i64 = 0;
+    var i: usize = last_val_start;
+    var saw_digit: bool = false;
+    var done: bool = false;
+    while (i < buf.len && !done)
+        invariant i <= buf.len;
+        invariant acc >= 0;
+        invariant acc <= 100000000;
+    {
+        let ch: u8 = buf[i];
+        if (ch == 13 || ch == 10) {
+            done = true;
+        } else {
+            if (ch >= 48 && ch <= 57 && acc <= 1000000) {
+                let d: i64 = @as(i64, ch - 48);
+                acc = (acc * 10) + d;
+                saw_digit = true;
+            }
+            i += 1;
+        }
+    }
+    if (!saw_digit) {
+        return error.InvalidLength;
+    }
+    return acc;
 }

@@ -1703,6 +1703,7 @@ pub const VcGenerator = struct {
                 const sv = try self.evalExpr(ix.slice, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
                 const idx_v = try self.evalExpr(ix.idx, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
                 const idx_smt = idx_v.scalar;
+                const is_scalar = (ix.elem_ty.sort == .int_sort or ix.elem_ty.sort == .bool_sort or ix.elem_ty.sort == .bitvec_sort);
                 switch (sv) {
                     .slice => |s| {
                         if (emit_obs) {
@@ -1713,6 +1714,9 @@ pub const VcGenerator = struct {
                             );
                             try self.emitObligation(.bounds_check, "0 <= idx < slice.len", ix.span, pc_ptr.*, goal);
                         }
+                        if (!is_scalar) {
+                            return try self.freshSymVal("elem_read", ix.elem_ty);
+                        }
                         const eff_idx = if (std.mem.eql(u8, s.offset_smt, "0"))
                             idx_smt
                         else
@@ -1722,7 +1726,7 @@ pub const VcGenerator = struct {
                         const sel = try self.selectWithBounds(s.arr_smt, eff_idx, s.elem_is_bv, min_b, max_b);
                         return .{ .scalar = sel };
                     },
-                    else => return .{ .scalar = "0" },
+                    else => return if (is_scalar) .{ .scalar = "0" } else try self.freshSymVal("elem_read", ix.elem_ty),
                 }
             },
             .subslice => |ss| {
@@ -1767,8 +1771,10 @@ pub const VcGenerator = struct {
                 }
                 var cur_arr: []const u8 = arr_name;
                 for (al.elems, 0..) |el, i| {
-                    const ev = (try self.evalExpr(el, env, env_mut, old_env, result_val, pc_ptr, emit_obs)).scalar;
-                    cur_arr = try std.fmt.allocPrint(self.allocator, "(store {s} {d} {s})", .{ cur_arr, i, ev });
+                    const ev_sym = try self.evalExpr(el, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                    if (ev_sym == .scalar) {
+                        cur_arr = try std.fmt.allocPrint(self.allocator, "(store {s} {d} {s})", .{ cur_arr, i, ev_sym.scalar });
+                    }
                 }
                 return .{ .slice = .{
                     .arr_smt = cur_arr,
@@ -1815,12 +1821,13 @@ pub const VcGenerator = struct {
             .binary => |b| {
                 const lv_sym = try self.evalExpr(b.left, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
                 const rv_sym = try self.evalExpr(b.right, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
-                if (b.op == .eq or b.op == .ne) {
-                    if (lv_sym != .scalar or rv_sym != .scalar) {
+                if (lv_sym != .scalar or rv_sym != .scalar) {
+                    if (b.op == .eq or b.op == .ne) {
                         if (try self.evalSymEq(lv_sym, rv_sym)) |eq_smt| {
                             return .{ .scalar = if (b.op == .eq) eq_smt else try notPc(self.allocator, eq_smt) };
                         }
                     }
+                    return try self.freshSymVal("cmp_nonscalar", VcType.boolType());
                 }
                 return .{ .scalar = try self.evalBinary(b.op, lv_sym.scalar, rv_sym.scalar, b.ty, b.left, b.span, pc_ptr.*, emit_obs) };
             },
@@ -2208,7 +2215,7 @@ pub const VcGenerator = struct {
                 },
                 .index_assign => |ia| {
                     const idx_v = (try self.evalExpr(ia.idx, env, env, old_env, null, &cur_pc, true)).scalar;
-                    const val_v = (try self.evalExpr(ia.value, env, env, old_env, null, &cur_pc, true)).scalar;
+                    const val_sym = try self.evalExpr(ia.value, env, env, old_env, null, &cur_pc, true);
                     if (env.get(ia.object)) |cur_obj| {
                         if (cur_obj == .slice) {
                             const s = cur_obj.slice;
@@ -2218,14 +2225,29 @@ pub const VcGenerator = struct {
                                 idx_v
                             else
                                 try std.fmt.allocPrint(self.allocator, "(+ {s} {s})", .{ s.offset_smt, idx_v });
-                            try env.put(ia.object, .{ .slice = .{
-                                .arr_smt = try std.fmt.allocPrint(self.allocator, "(store {s} {s} {s})", .{ s.arr_smt, eff_idx, val_v }),
-                                .offset_smt = s.offset_smt,
-                                .len_smt = s.len_smt,
-                                .elem_min = s.elem_min,
-                                .elem_max = s.elem_max,
-                                .elem_is_bv = s.elem_is_bv,
-                            } });
+                            if (val_sym == .scalar) {
+                                try env.put(ia.object, .{ .slice = .{
+                                    .arr_smt = try std.fmt.allocPrint(self.allocator, "(store {s} {s} {s})", .{ s.arr_smt, eff_idx, val_sym.scalar }),
+                                    .offset_smt = s.offset_smt,
+                                    .len_smt = s.len_smt,
+                                    .elem_min = s.elem_min,
+                                    .elem_max = s.elem_max,
+                                    .elem_is_bv = s.elem_is_bv,
+                                } });
+                            } else {
+                                const havoc_arr = try self.freshName("arr_havoc");
+                                if (!s.elem_is_bv) {
+                                    try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Int))", .{havoc_arr}));
+                                }
+                                try env.put(ia.object, .{ .slice = .{
+                                    .arr_smt = havoc_arr,
+                                    .offset_smt = s.offset_smt,
+                                    .len_smt = s.len_smt,
+                                    .elem_min = s.elem_min,
+                                    .elem_max = s.elem_max,
+                                    .elem_is_bv = s.elem_is_bv,
+                                } });
+                            }
                         }
                     }
                 },

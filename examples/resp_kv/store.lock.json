@@ -1,9 +1,12 @@
 {
   "version": "0.1.0",
   "specs": {
-    "store_init_count": "629c52047056fa1aa06258d9348e6e1d7a6edee21ad9e3bf0d2281527b7ee4fc",
-    "store_set_count": "0b2247071de976a52c7e9066e2b35b1ef972690630087c1b666b9b02180638f7",
-    "store_del_count": "41035ebe335348c59fc6c9fb931b25f66317619d9ee954e5e425f3b9e70d1df7",
-    "store_incr_val": "2f4929c9fe4b6a757ed895b4ed05b8e695fa2c336db3e0a720f12e89b5379353"
+    "store_arena_new": "f056b1e5cbd6a22f0966217e480d96ef459181993c4d1e357e730f5c67f5c15b",
+    "store_arena_deinit": "d27382ce25d89c89e2cd831aa5c89f8b960a57005529a60efbd5b2830e7d15b7",
+    "store_index_init": "c00bd7f4971508c8a3a8fe70f4cbb4320b18b1cafc952819afc1dd63ce81ecdc",
+    "store_set": "a74f822c7e3110f28504481a1182d16069e95d37ea721d4b5978de21ebebba5c",
+    "store_get": "b2359a74a6256400f04071608209b611744039b08694c83517b6d6a7cf86c808",
+    "store_del": "a22f12bc7b0efae60e827315a4f064c137762ad4b7a48a3132d3c955bb298d1b",
+    "store_incr": "a47320bfe10d4f6a3dcd950e04c926c3e3c12ee00f4b6560d86c31507b70aa4b"
   }
 }

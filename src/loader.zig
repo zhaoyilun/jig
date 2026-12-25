@@ -98,7 +98,7 @@ fn normalizeRelPath(allocator: std.mem.Allocator, raw: []const u8) ![]const u8 {
     return try allocator.dupe(u8, s);
 }
 
-fn resolveImportPath(allocator: std.mem.Allocator, base_dir: []const u8, raw_path: []const u8) ![]const u8 {
+pub fn resolveImportPath(allocator: std.mem.Allocator, base_dir: []const u8, raw_path: []const u8) ![]const u8 {
     if (std.mem.startsWith(u8, raw_path, "std/")) {
         const mod_name = raw_path["std/".len..];
         const file_name = if (std.mem.endsWith(u8, mod_name, ".jig"))
@@ -120,5 +120,41 @@ fn resolveImportPath(allocator: std.mem.Allocator, base_dir: []const u8, raw_pat
 
         return try std.fs.path.resolve(allocator, &[_][]const u8{ "stdlib", file_name });
     }
+
+    // Check `<dep>/<mod>` against nearest ancestor `jig.toml` (Spec 11 §3.2).
+    if (!std.mem.startsWith(u8, raw_path, ".") and !std.fs.path.isAbsolute(raw_path)) {
+        if (std.mem.indexOfScalar(u8, raw_path, '/')) |slash| {
+            const dep_name = raw_path[0..slash];
+            const mod_part = raw_path[slash + 1 ..];
+            const mod_file = if (std.mem.endsWith(u8, mod_part, ".jig"))
+                try allocator.dupe(u8, mod_part)
+            else
+                try std.fmt.allocPrint(allocator, "{s}.jig", .{mod_part});
+            const pkg_mod = @import("pkg.zig");
+            var cur_dir = try allocator.dupe(u8, base_dir);
+            var level: usize = 0;
+            while (level < 4) : (level += 1) {
+                const toml_path = try std.fs.path.join(allocator, &[_][]const u8{ cur_dir, "jig.toml" });
+                if (std.fs.cwd().readFileAlloc(allocator, toml_path, 1024 * 1024)) |toml_src| {
+                    if (pkg_mod.parseManifest(allocator, toml_src)) |manifest| {
+                        for (manifest.dependencies) |dep| {
+                            if (std.mem.eql(u8, dep.name, dep_name)) {
+                                const c1 = try std.fs.path.resolve(allocator, &[_][]const u8{ cur_dir, dep.path, mod_file });
+                                if (std.fs.cwd().access(c1, .{})) |_| return c1 else |_| {}
+                                const c2 = try std.fs.path.resolve(allocator, &[_][]const u8{ cur_dir, dep.path, "src", mod_file });
+                                if (std.fs.cwd().access(c2, .{})) |_| return c2 else |_| {}
+                                return c1;
+                            }
+                        }
+                    } else |_| {}
+                    break;
+                } else |_| {}
+                const parent = std.fs.path.dirname(cur_dir) orelse break;
+                if (std.mem.eql(u8, parent, cur_dir)) break;
+                cur_dir = try allocator.dupe(u8, parent);
+            }
+        }
+    }
+
     return try std.fs.path.resolve(allocator, &[_][]const u8{ base_dir, raw_path });
 }

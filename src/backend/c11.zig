@@ -227,6 +227,17 @@ const jig_mono_rt_c: []const u8 =
     \\    if (val_ptr) memcpy(a->slots + (size_t)idx * a->elem_size, val_ptr, a->elem_size);
     \\    return ((uint64_t)a->gens[idx] << 32) | (uint64_t)idx;
     \\}
+    \\static inline void jig_m_arena_get_opt(void* ap, uint64_t h, void* out_opt) {
+    \\    JigDynArena* a = (JigDynArena*)ap;
+    \\    uint32_t idx = (uint32_t)(h & 0xFFFFFFFFu);
+    \\    uint32_t gen = (uint32_t)(h >> 32);
+    \\    if (!a || idx >= a->cap || !a->alive[idx] || a->gens[idx] != gen) {
+    \\        *(int64_t*)out_opt = 0LL;
+    \\        return;
+    \\    }
+    \\    *(int64_t*)out_opt = 1LL;
+    \\    memcpy((uint8_t*)out_opt + 8, a->slots + (size_t)idx * a->elem_size, a->elem_size);
+    \\}
     \\static inline int64_t jig_m_arena_set(void* ap, uint64_t h, const void* val_ptr) {
     \\    JigDynArena* a = (JigDynArena*)ap;
     \\    uint32_t idx = (uint32_t)(h & 0xFFFFFFFFu);
@@ -414,6 +425,23 @@ pub fn emitC11FromMono(
     try w.writeAll(jig_mono_rt_c);
     try w.writeByte('\n');
 
+    // Extern C FFI declarations
+    for (mono_mod.extern_fns) |ex| {
+        const ret_ct = if (isAggType(ex.ret_ty, pool)) "void" else cScalarType(ex.ret_ty, pool);
+        try w.print("extern {s} {s}(", .{ ret_ct, ex.name });
+        for (ex.params, 0..) |pt, ei| {
+            if (ei > 0) try w.writeAll(", ");
+            if (isAggType(pt, pool)) {
+                try w.writeAll("const void*");
+            } else {
+                try w.writeAll(cScalarType(pt, pool));
+            }
+        }
+        if (ex.params.len == 0) try w.writeAll("void");
+        try w.writeAll(");\n");
+    }
+    try w.writeByte('\n');
+
     // Forward declarations
     for (mono_mod.functions) |*f| {
         if (isEntryFn(f, mono_mod)) continue;
@@ -434,6 +462,10 @@ pub fn emitC11FromMono(
         }
 
         for (f.locals) |loc| {
+            if (loc.kind == .param and loc.pass_mode == .inout) {
+                try w.print("    uint8_t* _s{d} = _p{d};\n", .{ loc.id, loc.id });
+                continue;
+            }
             const sz: u64 = @max(ctx.typeSize(loc.ty), 8);
             try w.print("    _Alignas(8) uint8_t _s{d}[{d}] = {{0}};\n", .{ loc.id, sz });
             if (loc.kind == .param) {
@@ -461,7 +493,9 @@ pub fn emitC11FromMono(
                                     const vr = try emitOperand(&ctx, w, f, fv);
                                     const off: u64 = if (lay) |l| (if (fi < l.fields.len) l.fields[fi].offset else @as(u64, fi) * 8) else @as(u64, fi) * 8;
                                     const f_ty: types.TypeId = if (lay) |l| (if (fi < l.fields.len) l.fields[fi].ty else types.i64_ty) else types.i64_ty;
-                                    if (isAggType(f_ty, pool)) {
+                                    if (isAggType(f_ty, pool) and fv == .null_val) {
+                                        try w.print("    memset((uint8_t*)({s}) + {d}, 0, {d});\n", .{ dst_addr, off, ctx.typeSize(f_ty) });
+                                    } else if (isAggType(f_ty, pool)) {
                                         try w.print("    memcpy((uint8_t*)({s}) + {d}, (const void*)({s}), {d});\n", .{ dst_addr, off, vr, ctx.typeSize(f_ty) });
                                     } else {
                                         try w.print("    *({s}*)((uint8_t*)({s}) + {d}) = ({s})({s});\n", .{ cScalarType(f_ty, pool), dst_addr, off, cScalarType(f_ty, pool), vr });
@@ -508,11 +542,15 @@ pub fn emitC11FromMono(
                             .aggregate_array => |ar| {
                                 const elem_sz = @max(ctx.typeSize(ar.elem_ty), 1);
                                 for (ar.elems, 0..) |el, idx| {
-                                    const er = try emitOperand(&ctx, w, f, el);
-                                    if (isAggType(ar.elem_ty, pool)) {
-                                        try w.print("    memcpy((uint8_t*)({s}) + {d}, (const void*)({s}), {d});\n", .{ dst_addr, @as(u64, idx) * elem_sz, er, elem_sz });
+                                    if (isAggType(ar.elem_ty, pool) and el == .null_val) {
+                                        try w.print("    memset((uint8_t*)({s}) + {d}, 0, {d});\n", .{ dst_addr, @as(u64, idx) * elem_sz, elem_sz });
                                     } else {
-                                        try w.print("    *({s}*)((uint8_t*)({s}) + {d}) = ({s})({s});\n", .{ cScalarType(ar.elem_ty, pool), dst_addr, @as(u64, idx) * elem_sz, cScalarType(ar.elem_ty, pool), er });
+                                        const er = try emitOperand(&ctx, w, f, el);
+                                        if (isAggType(ar.elem_ty, pool)) {
+                                            try w.print("    memcpy((uint8_t*)({s}) + {d}, (const void*)({s}), {d});\n", .{ dst_addr, @as(u64, idx) * elem_sz, er, elem_sz });
+                                        } else {
+                                            try w.print("    *({s}*)((uint8_t*)({s}) + {d}) = ({s})({s});\n", .{ cScalarType(ar.elem_ty, pool), dst_addr, @as(u64, idx) * elem_sz, cScalarType(ar.elem_ty, pool), er });
+                                        }
                                     }
                                 }
                             },
@@ -520,20 +558,24 @@ pub fn emitC11FromMono(
                                 const vr = try emitOperand(&ctx, w, f, os.val);
                                 const v_ty = operandType(f, os.val);
                                 try w.print("    *(int64_t*)({s}) = 1LL;\n", .{dst_addr});
-                                if (isAggType(v_ty, pool)) {
-                                    try w.print("    memcpy((uint8_t*)({s}) + 8, (const void*)({s}), {d});\n", .{ dst_addr, vr, ctx.typeSize(v_ty) });
-                                } else {
-                                    try w.print("    *(int64_t*)((uint8_t*)({s}) + 8) = (int64_t)({s});\n", .{ dst_addr, vr });
+                                if (pool.get(v_ty) != .void_type and pool.get(v_ty) != .never_type) {
+                                    if (isAggType(v_ty, pool)) {
+                                        try w.print("    memcpy((uint8_t*)({s}) + 8, (const void*)({s}), {d});\n", .{ dst_addr, vr, ctx.typeSize(v_ty) });
+                                    } else {
+                                        try w.print("    *(int64_t*)((uint8_t*)({s}) + 8) = (int64_t)({s});\n", .{ dst_addr, vr });
+                                    }
                                 }
                             },
                             .err_ok => |eo| {
                                 const vr = try emitOperand(&ctx, w, f, eo.val);
                                 const v_ty = operandType(f, eo.val);
                                 try w.print("    *(int64_t*)({s}) = 0LL;\n", .{dst_addr});
-                                if (isAggType(v_ty, pool)) {
-                                    try w.print("    memcpy((uint8_t*)({s}) + 8, (const void*)({s}), {d});\n", .{ dst_addr, vr, ctx.typeSize(v_ty) });
-                                } else {
-                                    try w.print("    *(int64_t*)((uint8_t*)({s}) + 8) = (int64_t)({s});\n", .{ dst_addr, vr });
+                                if (pool.get(v_ty) != .void_type and pool.get(v_ty) != .never_type) {
+                                    if (isAggType(v_ty, pool)) {
+                                        try w.print("    memcpy((uint8_t*)({s}) + 8, (const void*)({s}), {d});\n", .{ dst_addr, vr, ctx.typeSize(v_ty) });
+                                    } else {
+                                        try w.print("    *(int64_t*)((uint8_t*)({s}) + 8) = (int64_t)({s});\n", .{ dst_addr, vr });
+                                    }
                                 }
                             },
                             .err_wrap_tag => |ew| {
@@ -541,12 +583,23 @@ pub fn emitC11FromMono(
                                 try w.print("    *(int64_t*)({s}) = (int64_t)({s});\n", .{ dst_addr, tv });
                             },
                             else => {
-                                const rv = try emitRvalue(&ctx, w, f, a.src);
-                                if (isAggType(dst_ty, pool)) {
-                                    try w.print("    memcpy((uint8_t*)({s}), (const void*)({s}), {d});\n", .{ dst_addr, rv, ctx.typeSize(dst_ty) });
+                                if (ctx.pool.get(dst_ty) == .slice and a.src == .use and a.src.use == .const_str) {
+                                    const raw_s = a.src.use.const_str;
+                                    const c_str = try emitOperand(&ctx, w, f, a.src.use);
+                                    const dec_len: usize = if (@import("../lexer.zig").decodeStringLiteral(ctx.allocator, raw_s)) |dec| dec.len else |_| (if (raw_s.len >= 2 and raw_s[0] == '"' and raw_s[raw_s.len - 1] == '"') raw_s.len - 2 else raw_s.len);
+                                    try w.print("    *(const uint8_t**)({s}) = (const uint8_t*)({s}); *(size_t*)((uint8_t*)({s}) + 8) = {d}u;\n", .{ dst_addr, c_str, dst_addr, dec_len });
+                                } else if (isAggType(dst_ty, pool) and a.src == .use and a.src.use == .null_val) {
+                                    try w.print("    memset((uint8_t*)({s}), 0, {d});\n", .{ dst_addr, ctx.typeSize(dst_ty) });
+                                } else if (pool.get(dst_ty) == .void_type or pool.get(dst_ty) == .never_type) {
+                                    _ = try emitRvalue(&ctx, w, f, a.src);
                                 } else {
-                                    const ct = cScalarType(dst_ty, pool);
-                                    try w.print("    *({s}*)({s}) = ({s})({s});\n", .{ ct, dst_addr, ct, rv });
+                                    const rv = try emitRvalue(&ctx, w, f, a.src);
+                                    if (isAggType(dst_ty, pool)) {
+                                        try w.print("    memcpy((uint8_t*)({s}), (const void*)({s}), {d});\n", .{ dst_addr, rv, ctx.typeSize(dst_ty) });
+                                    } else {
+                                        const ct = cScalarType(dst_ty, pool);
+                                        try w.print("    *({s}*)({s}) = ({s})({s});\n", .{ ct, dst_addr, ct, rv });
+                                    }
                                 }
                             },
                         }
@@ -588,6 +641,8 @@ pub fn emitC11FromMono(
                                     try w.print("    memcpy(_sret, (const void*)({s}), {d});\n", .{ vr, ctx.typeSize(f.ret_ty) });
                                 },
                             }
+                        } else if (pool.get(f.ret_ty) == .error_union) {
+                            try w.writeAll("    *(int64_t*)_sret = 0LL;\n");
                         }
                         try w.writeAll("    return;\n");
                     } else if (r.value) |rv| {
@@ -622,7 +677,9 @@ fn emitFnProto(w: anytype, ctx: *const Ctx, f: *const tir.TirFn) !void {
     for (f.locals) |loc| {
         if (loc.kind != .param) continue;
         if (pi > 0) try w.writeAll(", ");
-        if (isAggType(loc.ty, ctx.pool)) {
+        if (loc.pass_mode == .inout) {
+            try w.print("uint8_t* _p{d}", .{loc.id});
+        } else if (isAggType(loc.ty, ctx.pool)) {
             try w.print("const uint8_t* _p{d}", .{loc.id});
         } else {
             try w.print("{s} _p{d}", .{ cScalarType(loc.ty, ctx.pool), loc.id });
@@ -651,20 +708,35 @@ fn emitCall(ctx: *Ctx, w: anytype, f: *const tir.TirFn, c: anytype) !void {
         const method = if (dot_idx) |di| c.callee_name[di + 1 ..] else c.callee_name;
         const ap = try emitOperand(ctx, w, f, c.args[0]);
         if (std.mem.eql(u8, method, "alloc") and c.args.len >= 2) {
+            const v_ty = operandType(f, c.args[1]);
             const vp = try emitOperand(ctx, w, f, c.args[1]);
+            const ptr_expr: []const u8 = if (isAggType(v_ty, ctx.pool))
+                vp
+            else blk: {
+                try w.print("    {{ {s} _atmp = ({s})({s}); ", .{ cScalarType(v_ty, ctx.pool), cScalarType(v_ty, ctx.pool), vp });
+                break :blk "&_atmp";
+            };
+            const close_b: []const u8 = if (isAggType(v_ty, ctx.pool)) "" else " }";
             if (c.dst) |dst| {
                 const dty = placeResolvedType(f, dst);
                 const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
                 if (ctx.pool.get(dty) == .error_union) {
-                    try w.print("    *(int64_t*)({s}) = 0LL; *(uint64_t*)((uint8_t*)({s}) + 8) = jig_m_arena_alloc((void*)({s}), (const void*)({s}));\n", .{ dst_addr, dst_addr, ap, vp });
+                    try w.print("    *(int64_t*)({s}) = 0LL; *(uint64_t*)((uint8_t*)({s}) + 8) = jig_m_arena_alloc((void*)({s}), (const void*)({s}));{s}\n", .{ dst_addr, dst_addr, ap, ptr_expr, close_b });
                 } else {
-                    try w.print("    *(uint64_t*)({s}) = jig_m_arena_alloc((void*)({s}), (const void*)({s}));\n", .{ dst_addr, ap, vp });
+                    try w.print("    *(uint64_t*)({s}) = jig_m_arena_alloc((void*)({s}), (const void*)({s}));{s}\n", .{ dst_addr, ap, ptr_expr, close_b });
                 }
             } else {
-                try w.print("    (void)jig_m_arena_alloc((void*)({s}), (const void*)({s}));\n", .{ ap, vp });
+                try w.print("    (void)jig_m_arena_alloc((void*)({s}), (const void*)({s}));{s}\n", .{ ap, ptr_expr, close_b });
             }
             return;
-        } else if (std.mem.eql(u8, method, "isAlive") and c.args.len >= 2) {
+        } else if (std.mem.eql(u8, method, "get") and c.args.len >= 2) {
+            const hp = try emitOperand(ctx, w, f, c.args[1]);
+            if (c.dst) |dst| {
+                const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
+                try w.print("    jig_m_arena_get_opt((void*)({s}), (uint64_t)({s}), (void*)({s}));\n", .{ ap, hp, dst_addr });
+            }
+            return;
+        } else if ((std.mem.eql(u8, method, "isAlive") or std.mem.eql(u8, method, "is_alive")) and c.args.len >= 2) {
             const hp = try emitOperand(ctx, w, f, c.args[1]);
             if (c.dst) |dst| {
                 const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
@@ -672,21 +744,40 @@ fn emitCall(ctx: *Ctx, w: anytype, f: *const tir.TirFn, c: anytype) !void {
                 try w.print("    *({s}*)({s}) = ({s})jig_m_arena_is_alive((void*)({s}), (uint64_t)({s}));\n", .{ ct, dst_addr, ct, ap, hp });
             }
             return;
+        } else if ((std.mem.eql(u8, method, "assertAlive") or std.mem.eql(u8, method, "assert_alive")) and c.args.len >= 2) {
+            const hp = try emitOperand(ctx, w, f, c.args[1]);
+            try w.print("    if (!jig_m_arena_is_alive((void*)({s}), (uint64_t)({s}))) jig_m_panic(\"stale arena handle\");\n", .{ ap, hp });
+            return;
         } else if (std.mem.eql(u8, method, "remove") and c.args.len >= 2) {
             const hp = try emitOperand(ctx, w, f, c.args[1]);
             if (c.dst) |dst| {
                 const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
                 const ct = cScalarType(placeResolvedType(f, dst), ctx.pool);
                 try w.print("    *({s}*)({s}) = ({s})jig_m_arena_remove((void*)({s}), (uint64_t)({s}));\n", .{ ct, dst_addr, ct, ap, hp });
+            } else {
+                try w.print("    (void)jig_m_arena_remove((void*)({s}), (uint64_t)({s}));\n", .{ ap, hp });
             }
             return;
-        } else if (std.mem.eql(u8, method, "set") and c.args.len >= 3) {
+        } else if ((std.mem.eql(u8, method, "set") or std.mem.eql(u8, method, "setChecked")) and c.args.len >= 3) {
             const hp = try emitOperand(ctx, w, f, c.args[1]);
+            const v_ty = operandType(f, c.args[2]);
             const vp = try emitOperand(ctx, w, f, c.args[2]);
-            if (c.dst) |dst| {
+            const is_chk = std.mem.eql(u8, method, "setChecked");
+            const ptr_expr: []const u8 = if (isAggType(v_ty, ctx.pool))
+                vp
+            else blk: {
+                try w.print("    {{ {s} _stmp = ({s})({s}); ", .{ cScalarType(v_ty, ctx.pool), cScalarType(v_ty, ctx.pool), vp });
+                break :blk "&_stmp";
+            };
+            const close_b: []const u8 = if (isAggType(v_ty, ctx.pool)) "" else " }";
+            if (is_chk) {
+                try w.print("    if (!jig_m_arena_set((void*)({s}), (uint64_t)({s}), (const void*)({s}))) jig_m_panic(\"stale arena handle\");{s}\n", .{ ap, hp, ptr_expr, close_b });
+            } else if (c.dst) |dst| {
                 const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
                 const ct = cScalarType(placeResolvedType(f, dst), ctx.pool);
-                try w.print("    *({s}*)({s}) = ({s})jig_m_arena_set((void*)({s}), (uint64_t)({s}), (const void*)({s}));\n", .{ ct, dst_addr, ct, ap, hp, vp });
+                try w.print("    *({s}*)({s}) = ({s})jig_m_arena_set((void*)({s}), (uint64_t)({s}), (const void*)({s}));{s}\n", .{ ct, dst_addr, ct, ap, hp, ptr_expr, close_b });
+            } else {
+                try w.print("    (void)jig_m_arena_set((void*)({s}), (uint64_t)({s}), (const void*)({s}));{s}\n", .{ ap, hp, ptr_expr, close_b });
             }
             return;
         } else if (std.mem.eql(u8, method, "len")) {
@@ -708,27 +799,38 @@ fn emitCall(ctx: *Ctx, w: anytype, f: *const tir.TirFn, c: anytype) !void {
     var arg_strs = std.ArrayList([]const u8).init(ctx.allocator);
     defer arg_strs.deinit();
     for (c.args, 0..) |arg, ai| {
-        const av = try emitOperand(ctx, w, f, arg);
         if (callee_opt) |cf| {
             var pi: usize = 0;
-            var matched_ty: ?types.TypeId = null;
+            var matched_loc: ?tir.LocalDecl = null;
             for (cf.locals) |loc| {
                 if (loc.kind != .param) continue;
                 if (pi == ai) {
-                    matched_ty = loc.ty;
+                    matched_loc = loc;
                     break;
                 }
                 pi += 1;
             }
-            if (matched_ty) |mty| {
-                if (isAggType(mty, ctx.pool)) {
+            if (matched_loc) |ml| {
+                if (ml.pass_mode == .inout) {
+                    switch (arg) {
+                        .copy, .move_sink => |p| {
+                            const pa = try emitPlaceAddr(ctx, w, f, p);
+                            try arg_strs.append(try std.fmt.allocPrint(ctx.allocator, "(uint8_t*)({s})", .{pa}));
+                            continue;
+                        },
+                        else => {},
+                    }
+                }
+                const av = try emitOperand(ctx, w, f, arg);
+                if (isAggType(ml.ty, ctx.pool)) {
                     try arg_strs.append(try std.fmt.allocPrint(ctx.allocator, "(const uint8_t*)({s})", .{av}));
                 } else {
-                    try arg_strs.append(try std.fmt.allocPrint(ctx.allocator, "({s})({s})", .{ cScalarType(mty, ctx.pool), av }));
+                    try arg_strs.append(try std.fmt.allocPrint(ctx.allocator, "({s})({s})", .{ cScalarType(ml.ty, ctx.pool), av }));
                 }
                 continue;
             }
         }
+        const av = try emitOperand(ctx, w, f, arg);
         try arg_strs.append(av);
     }
 
@@ -807,16 +909,23 @@ fn emitOperand(ctx: *Ctx, w: anytype, f: *const tir.TirFn, op: tir.Operand) ![]c
         .error_val => return "1",
         .const_str => |s| {
             var buf = std.ArrayList(u8).init(ctx.allocator);
-            const inner = if (s.len >= 2 and s[0] == '"' and s[s.len - 1] == '"') s[1 .. s.len - 1] else s;
+            const dec = @import("../lexer.zig").decodeStringLiteral(ctx.allocator, s) catch
+                (if (s.len >= 2 and s[0] == '"' and s[s.len - 1] == '"') s[1 .. s.len - 1] else s);
             try buf.append('"');
-            for (inner) |ch| {
+            for (dec) |ch| {
                 switch (ch) {
                     '"' => try buf.appendSlice("\\\""),
                     '\\' => try buf.appendSlice("\\\\"),
                     '\n' => try buf.appendSlice("\\n"),
                     '\r' => try buf.appendSlice("\\r"),
                     '\t' => try buf.appendSlice("\\t"),
-                    else => try buf.append(ch),
+                    else => {
+                        if (ch < 32 or ch == 127) {
+                            try buf.writer().print("\\x{x:0>2}", .{ch});
+                        } else {
+                            try buf.append(ch);
+                        }
+                    },
                 }
             }
             try buf.append('"');
@@ -845,7 +954,26 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
         .binary => |b| {
             const lr = try emitOperand(ctx, w, f, b.left);
             const rr = try emitOperand(ctx, w, f, b.right);
-            const is_u = isUnsignedType(b.ty, ctx.pool) or isUnsignedType(operandType(f, b.left), ctx.pool);
+            const l_ty = operandType(f, b.left);
+            const r_ty = operandType(f, b.right);
+            const is_cmp = switch (b.op) { .lt, .le, .gt, .ge, .eq, .ne => true, else => false };
+            const cmp_ty = if (b.left == .const_int) r_ty else l_ty;
+            const is_u = if (is_cmp) isUnsignedType(cmp_ty, ctx.pool) else (isUnsignedType(b.ty, ctx.pool) or isUnsignedType(l_ty, ctx.pool));
+            if ((b.op == .eq or b.op == .ne) and
+                (ctx.pool.get(l_ty) == .enum_type or ctx.pool.get(r_ty) == .enum_type or
+                ctx.pool.get(l_ty) == .optional or ctx.pool.get(r_ty) == .optional))
+            {
+                const cmp_op = if (b.op == .eq) "==" else "!=";
+                const lhs_t = if (ctx.pool.get(l_ty) == .enum_type or ctx.pool.get(l_ty) == .optional)
+                    try std.fmt.allocPrint(ctx.allocator, "(*(int64_t*)({s}))", .{lr})
+                else
+                    try std.fmt.allocPrint(ctx.allocator, "(int64_t)({s})", .{lr});
+                const rhs_t = if (ctx.pool.get(r_ty) == .enum_type or ctx.pool.get(r_ty) == .optional)
+                    try std.fmt.allocPrint(ctx.allocator, "(*(int64_t*)({s}))", .{rr})
+                else
+                    try std.fmt.allocPrint(ctx.allocator, "(int64_t)({s})", .{rr});
+                return try std.fmt.allocPrint(ctx.allocator, "({s} {s} {s})", .{ lhs_t, cmp_op, rhs_t });
+            }
             return switch (b.op) {
                 .add => try std.fmt.allocPrint(ctx.allocator, "jig_m_add_i64((int64_t)({s}), (int64_t)({s}))", .{ lr, rr }),
                 .sub => try std.fmt.allocPrint(ctx.allocator, "jig_m_sub_i64((int64_t)({s}), (int64_t)({s}))", .{ lr, rr }),
@@ -905,12 +1033,14 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
         .opt_is_some => |oi| try std.fmt.allocPrint(ctx.allocator, "((*(int64_t*)({s})) != 0)", .{try emitOperand(ctx, w, f, oi)}),
         .opt_unwrap => |ou| {
             const r = try emitOperand(ctx, w, f, ou.opt);
+            if (ctx.pool.get(ou.inner_ty) == .void_type or ctx.pool.get(ou.inner_ty) == .never_type) return "0";
             if (isAggType(ou.inner_ty, ctx.pool)) return try std.fmt.allocPrint(ctx.allocator, "((uint8_t*)({s}) + 8)", .{r});
             return try std.fmt.allocPrint(ctx.allocator, "(*({s}*)((uint8_t*)({s}) + 8))", .{ cScalarType(ou.inner_ty, ctx.pool), r });
         },
         .err_is_ok => |ei| try std.fmt.allocPrint(ctx.allocator, "((*(int64_t*)({s})) == 0)", .{try emitOperand(ctx, w, f, ei)}),
         .err_unwrap_val => |eu| {
             const r = try emitOperand(ctx, w, f, eu.union_val);
+            if (ctx.pool.get(eu.ok_ty) == .void_type or ctx.pool.get(eu.ok_ty) == .never_type) return "0";
             if (isAggType(eu.ok_ty, ctx.pool)) return try std.fmt.allocPrint(ctx.allocator, "((uint8_t*)({s}) + 8)", .{r});
             return try std.fmt.allocPrint(ctx.allocator, "(*({s}*)((uint8_t*)({s}) + 8))", .{ cScalarType(eu.ok_ty, ctx.pool), r });
         },
@@ -918,6 +1048,7 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
         .enum_tag => |et| try std.fmt.allocPrint(ctx.allocator, "(*(int64_t*)({s}))", .{try emitOperand(ctx, w, f, et)}),
         .enum_payload => |ep| {
             const r = try emitOperand(ctx, w, f, ep.val);
+            if (ctx.pool.get(ep.payload_ty) == .void_type or ctx.pool.get(ep.payload_ty) == .never_type) return "0";
             if (isAggType(ep.payload_ty, ctx.pool)) return try std.fmt.allocPrint(ctx.allocator, "((uint8_t*)({s}) + 8)", .{r});
             return try std.fmt.allocPrint(ctx.allocator, "(*({s}*)((uint8_t*)({s}) + 8))", .{ cScalarType(ep.payload_ty, ctx.pool), r });
         },

@@ -421,6 +421,16 @@ pub const TypePool = struct {
         name: []const u8,
         type_args: []const TypeId,
     ) !TypeId {
+        if (type_args.len == 0) {
+            for (self.items.items, 0..) |item, idx| {
+                if (item == .struct_type) {
+                    const st = item.struct_type;
+                    if (st.type_args.len == 0 and std.mem.eql(u8, st.module_id, module_id) and std.mem.eql(u8, st.name, name)) {
+                        return @intCast(idx);
+                    }
+                }
+            }
+        }
         return try self.appendType(.{
             .struct_type = .{
                 .module_id = module_id,
@@ -434,7 +444,9 @@ pub const TypePool = struct {
     pub fn setStructFields(self: *TypePool, struct_id: TypeId, fields: []const FieldType) void {
         std.debug.assert(struct_id < self.items.items.len);
         switch (self.items.items[struct_id]) {
-            .struct_type => |*st| st.fields = fields,
+            .struct_type => |*st| {
+                if (fields.len > 0 or st.fields.len == 0) st.fields = fields;
+            },
             else => @panic("setStructFields called on non-struct TypeId"),
         }
     }
@@ -446,6 +458,18 @@ pub const TypePool = struct {
         backing_int: ?TypeId,
         variants: []const VariantType,
     ) !TypeId {
+        for (self.items.items, 0..) |*item, idx| {
+            if (item.* == .enum_type) {
+                var en = &item.enum_type;
+                if (std.mem.eql(u8, en.module_id, module_id) and std.mem.eql(u8, en.name, name)) {
+                    if (en.variants.len == 0 and variants.len > 0) {
+                        en.backing_int = backing_int;
+                        en.variants = variants;
+                    }
+                    return @intCast(idx);
+                }
+            }
+        }
         return try self.appendType(.{
             .enum_type = .{
                 .module_id = module_id,

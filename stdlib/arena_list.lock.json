@@ -4,6 +4,9 @@
     "arena_list_init_len": "5c5de070db15c061a6fdac578afc6779f289263465e14287c05fa88c6a23d11e",
     "arena_list_push_len": "e4b49ddb61c73dd518ef8439577b03190427e92e9fa07ffbeff8a6b2a3969dc1",
     "arena_list_remove_len": "cf584577d5a5deb0ccbc04dac6a5228a7d630c2fa4d108c9f25dac0dc37c4048",
-    "arena_list_new": "67dc2f1193e55b5cd26fc47ff107a65d04bcba885d762d802e40635cbf24468b"
+    "arena_list_new": "0fe53b4f8cb959be48217f23de7f86fdba1c50572ac181e762ca88e8d533267a",
+    "arena_list_push_front": "09147a6757fe91ce6f9c7c771505cfae37ab3094223af296d0879955d2108a85",
+    "arena_list_get": "ef1b6471b58e0ddd8cd4dd2eaeddfa93e92d203a80cccbb82937199e5c22c82c",
+    "arena_list_remove": "539416bebccde0e32d81e26f172b36bb2540b9610cb778f1044840653de284e0"
   }
 }

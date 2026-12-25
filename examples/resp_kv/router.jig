@@ -3,43 +3,43 @@
 import proto = "./protocol.jig";
 import st = "./store.jig";
 
-pub spec fn route_cmd_code(in prefix: u8) -> i64 caps(pure)
-    ensures result >= 0;
-    ensures result <= 5;
+pub spec fn route_exec_frame(in frame: []const u8, inout arena: Arena(st.KvEntry), inout idx: st.KvIndex, in slot: usize) -> !i64 caps(alloc)
+    requires frame.len <= 9223372036854775800;
+    requires slot < 16;
+    requires idx.count <= 16;
 ;
 
-pub impl fn route_cmd_code(in prefix: u8) -> i64 caps(pure) {
-    return proto.proto_classify(prefix);
-}
-
-pub spec fn route_incr(in cur_val: i64) -> i64 caps(pure)
-    requires cur_val >= -1000000;
-    requires cur_val <= 1000000;
-    ensures result == cur_val + 1;
-;
-
-pub impl fn route_incr(in cur_val: i64) -> i64 caps(pure) {
-    return st.store_incr_val(cur_val);
-}
-
-pub spec fn route_apply_set(in cur_count: i64) -> i64 caps(pure)
-    requires cur_count >= 0;
-    requires cur_count < 16;
-    ensures result >= cur_count;
-    ensures result <= 16;
-;
-
-pub impl fn route_apply_set(in cur_count: i64) -> i64 caps(pure) {
-    return st.store_set_count(cur_count, true);
-}
-
-pub spec fn route_apply_del(in cur_count: i64) -> i64 caps(pure)
-    requires cur_count >= 0;
-    requires cur_count <= 16;
-    ensures result >= 0;
-    ensures result <= cur_count;
-;
-
-pub impl fn route_apply_del(in cur_count: i64) -> i64 caps(pure) {
-    return st.store_del_count(cur_count, true);
+pub impl fn route_exec_frame(in frame: []const u8, inout arena: Arena(st.KvEntry), inout idx: st.KvIndex, in slot: usize) -> !i64 caps(alloc) {
+    let cmd: proto.CmdKind = proto.proto_parse_cmd(frame) catch {
+        return -1; // malformed frame
+    };
+    if (cmd == .Ping) {
+        return 1;
+    }
+    if (cmd == .Set) {
+        let v: i64 = proto.proto_extract_value(frame) catch {
+            return -1;
+        };
+        try st.store_set(arena, idx, slot, 1, v);
+        return 2;
+    }
+    if (cmd == .Incr) {
+        let nv: i64 = try st.store_incr(arena, idx, slot, 1);
+        return nv;
+    }
+    if (cmd == .Get) {
+        let gv_opt: ?i64 = st.store_get(arena, idx, slot);
+        if (gv_opt == null) {
+            return -2; // null bulk string $-1
+        }
+        return gv_opt.?;
+    }
+    if (cmd == .Del) {
+        let removed: bool = st.store_del(arena, idx, slot);
+        if (removed) {
+            return 1;
+        }
+        return 0;
+    }
+    return -1;
 }

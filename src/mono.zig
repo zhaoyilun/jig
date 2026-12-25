@@ -208,9 +208,9 @@ pub fn computeTypeLayout(
         },
         .optional => |op| blk: {
             const inner = try computeTypeLayout(allocator, op.inner, pool, cache);
-            const max_align = @max(@as(u64, 1), inner.alignment);
-            const payload_off = alignUp(1, inner.alignment);
-            const total = alignUp(payload_off + inner.size, max_align);
+            const max_align = @max(@as(u64, 8), inner.alignment);
+            const payload_off: u64 = 8;
+            const total = alignUp(payload_off + @max(inner.size, 8), max_align);
             break :blk .{
                 .ty = ty,
                 .size = total,
@@ -221,9 +221,9 @@ pub fn computeTypeLayout(
         },
         .error_union => |eu| blk: {
             const inner = try computeTypeLayout(allocator, eu.payload, pool, cache);
-            const max_align = @max(@as(u64, 2), inner.alignment);
-            const payload_off = alignUp(2, inner.alignment);
-            const total = alignUp(payload_off + inner.size, max_align);
+            const max_align = @max(@as(u64, 8), inner.alignment);
+            const payload_off: u64 = 8;
+            const total = alignUp(payload_off + @max(inner.size, 8), max_align);
             break :blk .{
                 .ty = ty,
                 .size = total,
@@ -262,7 +262,7 @@ pub fn computeTypeLayout(
         },
         .enum_type => |en| blk: {
             var max_payload: u64 = 0;
-            var max_align: u64 = 4;
+            var max_align: u64 = 8;
             for (en.variants) |v| {
                 if (v.payload) |pt| {
                     const pl = try computeTypeLayout(allocator, pt, pool, cache);
@@ -270,8 +270,8 @@ pub fn computeTypeLayout(
                     if (pl.alignment > max_align) max_align = pl.alignment;
                 }
             }
-            const payload_off = alignUp(4, max_align);
-            const total = if (max_payload == 0) 4 else alignUp(payload_off + max_payload, max_align);
+            const payload_off: u64 = 8;
+            const total = alignUp(payload_off + @max(max_payload, 8), max_align);
             break :blk .{
                 .ty = ty,
                 .size = total,

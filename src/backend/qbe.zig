@@ -98,6 +98,17 @@ pub const jig_qbe_rt_c: []const u8 =
     \\    if (!a || idx >= a->cap || !a->alive[idx] || a->gens[idx] != gen) jig_panic();
     \\    return a->slots + (size_t)idx * a->elem_size;
     \\}
+    \\void jig_arena_get_opt(void* ap, uint64_t h, void* out_opt) {
+    \\    JigDynArena* a = (JigDynArena*)ap;
+    \\    uint32_t idx = (uint32_t)(h & 0xFFFFFFFFu);
+    \\    uint32_t gen = (uint32_t)(h >> 32);
+    \\    if (!a || idx >= a->cap || !a->alive[idx] || a->gens[idx] != gen) {
+    \\        *(int64_t*)out_opt = 0LL;
+    \\        return;
+    \\    }
+    \\    *(int64_t*)out_opt = 1LL;
+    \\    memcpy((uint8_t*)out_opt + 8, a->slots + (size_t)idx * a->elem_size, a->elem_size);
+    \\}
     \\int64_t jig_arena_set(void* ap, uint64_t h, const void* val_ptr) {
     \\    JigDynArena* a = (JigDynArena*)ap;
     \\    uint32_t idx = (uint32_t)(h & 0xFFFFFFFFu);
@@ -276,7 +287,7 @@ pub fn emitQbeIl(
         for (f.locals) |loc| {
             if (loc.kind != .param) continue;
             if (p_idx > 0) try bw.writeAll(", ");
-            const pt = qbeAbiClass(loc.ty, pool);
+            const pt = if (loc.pass_mode == .inout) "l" else qbeAbiClass(loc.ty, pool);
             try bw.print("{s} %p{d}", .{ pt, loc.id });
             p_idx += 1;
         }
@@ -284,6 +295,10 @@ pub fn emitQbeIl(
 
         // Allocate stack slots for locals using ABI layout size.
         for (f.locals) |loc| {
+            if (loc.kind == .param and loc.pass_mode == .inout) {
+                try bw.print("    %s{d} =l copy %p{d}\n", .{ loc.id, loc.id });
+                continue;
+            }
             const slot_size: u64 = @max(ctx.typeSize(loc.ty), 8);
             try bw.print("    %s{d} =l alloc8 {d}\n", .{ loc.id, slot_size });
             if (loc.kind == .param) {
@@ -329,7 +344,14 @@ pub fn emitQbeIl(
                                     const f_addr = try std.fmt.allocPrint(allocator, "%t{d}", .{f_addr_t});
                                     if (isAggType(f_ty, pool)) {
                                         const fsz = ctx.typeSize(f_ty);
-                                        if (fsz > 0) try bw.print("    blit {s}, {s}, {d}\n", .{ vr.repr, f_addr, fsz });
+                                        if (fv == .null_val) {
+                                            var zoff: u64 = 0;
+                                            while (zoff < fsz) : (zoff += 8) {
+                                                const zt = ctx.freshTmp();
+                                                try bw.print("    %t{d} =l add {s}, {d}\n", .{ zt, f_addr, zoff });
+                                                try bw.print("    storel 0, %t{d}\n", .{zt});
+                                            }
+                                        } else if (fsz > 0) try bw.print("    blit {s}, {s}, {d}\n", .{ vr.repr, f_addr, fsz });
                                     } else {
                                         try emitStoreVal(&ctx, bw, vr, f_addr, f_ty);
                                     }
@@ -400,45 +422,58 @@ pub fn emitQbeIl(
                             .aggregate_array => |ar| {
                                 const elem_sz = @max(ctx.typeSize(ar.elem_ty), 1);
                                 for (ar.elems, 0..) |el, idx| {
-                                    const er = try emitQbeOperand(&ctx, bw, f, el);
                                     const addr_t = ctx.freshTmp();
                                     try bw.print("    %t{d} =l add {s}, {d}\n", .{ addr_t, dst_addr, @as(u64, idx) * elem_sz });
                                     const addr = try std.fmt.allocPrint(allocator, "%t{d}", .{addr_t});
-                                    if (isAggType(ar.elem_ty, pool)) {
-                                        try bw.print("    blit {s}, {s}, {d}\n", .{ er.repr, addr, elem_sz });
+                                    if (isAggType(ar.elem_ty, pool) and el == .null_val) {
+                                        var off: u64 = 0;
+                                        while (off < elem_sz) : (off += 8) {
+                                            const zt = ctx.freshTmp();
+                                            try bw.print("    %t{d} =l add {s}, {d}\n", .{ zt, addr, off });
+                                            try bw.print("    storel 0, %t{d}\n", .{zt});
+                                        }
                                     } else {
-                                        try emitStoreVal(&ctx, bw, er, addr, ar.elem_ty);
+                                        const er = try emitQbeOperand(&ctx, bw, f, el);
+                                        if (isAggType(ar.elem_ty, pool)) {
+                                            try bw.print("    blit {s}, {s}, {d}\n", .{ er.repr, addr, elem_sz });
+                                        } else {
+                                            try emitStoreVal(&ctx, bw, er, addr, ar.elem_ty);
+                                        }
                                     }
                                 }
                             },
                             .opt_some => |os| {
                                 const vr = try emitQbeOperand(&ctx, bw, f, os.val);
-                                const val_addr_t = ctx.freshTmp();
                                 try bw.print("    storel 1, {s}\n", .{dst_addr});
-                                try bw.print("    %t{d} =l add {s}, 8\n", .{ val_addr_t, dst_addr });
-                                const val_addr = try std.fmt.allocPrint(allocator, "%t{d}", .{val_addr_t});
                                 const v_ty = operandType(f, os.val);
-                                if (isAggType(v_ty, pool)) {
-                                    const vsz = ctx.typeSize(v_ty);
-                                    if (vsz > 0) try bw.print("    blit {s}, {s}, {d}\n", .{ vr.repr, val_addr, vsz });
-                                } else {
-                                    const lv = try coerceVal(&ctx, bw, vr, "l");
-                                    try bw.print("    storel {s}, {s}\n", .{ lv.repr, val_addr });
+                                if (pool.get(v_ty) != .void_type and pool.get(v_ty) != .never_type) {
+                                    const val_addr_t = ctx.freshTmp();
+                                    try bw.print("    %t{d} =l add {s}, 8\n", .{ val_addr_t, dst_addr });
+                                    const val_addr = try std.fmt.allocPrint(allocator, "%t{d}", .{val_addr_t});
+                                    if (isAggType(v_ty, pool)) {
+                                        const vsz = ctx.typeSize(v_ty);
+                                        if (vsz > 0) try bw.print("    blit {s}, {s}, {d}\n", .{ vr.repr, val_addr, vsz });
+                                    } else {
+                                        const lv = try coerceVal(&ctx, bw, vr, "l");
+                                        try bw.print("    storel {s}, {s}\n", .{ lv.repr, val_addr });
+                                    }
                                 }
                             },
                             .err_ok => |eo| {
                                 const vr = try emitQbeOperand(&ctx, bw, f, eo.val);
-                                const val_addr_t = ctx.freshTmp();
                                 try bw.print("    storel 0, {s}\n", .{dst_addr});
-                                try bw.print("    %t{d} =l add {s}, 8\n", .{ val_addr_t, dst_addr });
-                                const val_addr = try std.fmt.allocPrint(allocator, "%t{d}", .{val_addr_t});
                                 const v_ty = operandType(f, eo.val);
-                                if (isAggType(v_ty, pool)) {
-                                    const vsz = ctx.typeSize(v_ty);
-                                    if (vsz > 0) try bw.print("    blit {s}, {s}, {d}\n", .{ vr.repr, val_addr, vsz });
-                                } else {
-                                    const lv = try coerceVal(&ctx, bw, vr, "l");
-                                    try bw.print("    storel {s}, {s}\n", .{ lv.repr, val_addr });
+                                if (pool.get(v_ty) != .void_type and pool.get(v_ty) != .never_type) {
+                                    const val_addr_t = ctx.freshTmp();
+                                    try bw.print("    %t{d} =l add {s}, 8\n", .{ val_addr_t, dst_addr });
+                                    const val_addr = try std.fmt.allocPrint(allocator, "%t{d}", .{val_addr_t});
+                                    if (isAggType(v_ty, pool)) {
+                                        const vsz = ctx.typeSize(v_ty);
+                                        if (vsz > 0) try bw.print("    blit {s}, {s}, {d}\n", .{ vr.repr, val_addr, vsz });
+                                    } else {
+                                        const lv = try coerceVal(&ctx, bw, vr, "l");
+                                        try bw.print("    storel {s}, {s}\n", .{ lv.repr, val_addr });
+                                    }
                                 }
                             },
                             .err_wrap_tag => |ew| {
@@ -446,12 +481,32 @@ pub fn emitQbeIl(
                                 try bw.print("    storel {s}, {s}\n", .{ tv.repr, dst_addr });
                             },
                             else => {
-                                const rv = try emitQbeRvalue(&ctx, bw, f, a.src);
-                                if (isAggType(dst_ty, pool)) {
+                                if (pool.get(dst_ty) == .slice and a.src == .use and a.src.use == .const_str) {
+                                    const raw_s = a.src.use.const_str;
+                                    const sym_s = try ctx.internStr(raw_s);
+                                    const dec_len: usize = if (@import("../lexer.zig").decodeStringLiteral(allocator, raw_s)) |dec| dec.len else |_| (if (raw_s.len >= 2 and raw_s[0] == '"' and raw_s[raw_s.len - 1] == '"') raw_s.len - 2 else raw_s.len);
+                                    try bw.print("    storel {s}, {s}\n", .{ sym_s, dst_addr });
+                                    const lp = ctx.freshTmp();
+                                    try bw.print("    %t{d} =l add {s}, 8\n", .{ lp, dst_addr });
+                                    try bw.print("    storel {d}, %t{d}\n", .{ dec_len, lp });
+                                } else if (isAggType(dst_ty, pool) and a.src == .use and a.src.use == .null_val) {
                                     const sz = ctx.typeSize(dst_ty);
-                                    if (sz > 0) try bw.print("    blit {s}, {s}, {d}\n", .{ rv.repr, dst_addr, sz });
+                                    var off: u64 = 0;
+                                    while (off < sz) : (off += 8) {
+                                        const zt = ctx.freshTmp();
+                                        try bw.print("    %t{d} =l add {s}, {d}\n", .{ zt, dst_addr, off });
+                                        try bw.print("    storel 0, %t{d}\n", .{zt});
+                                    }
+                                } else if (pool.get(dst_ty) == .void_type or pool.get(dst_ty) == .never_type) {
+                                    _ = try emitQbeRvalue(&ctx, bw, f, a.src);
                                 } else {
-                                    try emitStoreVal(&ctx, bw, rv, dst_addr, dst_ty);
+                                    const rv = try emitQbeRvalue(&ctx, bw, f, a.src);
+                                    if (isAggType(dst_ty, pool)) {
+                                        const sz = ctx.typeSize(dst_ty);
+                                        if (sz > 0) try bw.print("    blit {s}, {s}, {d}\n", .{ rv.repr, dst_addr, sz });
+                                    } else {
+                                        try emitStoreVal(&ctx, bw, rv, dst_addr, dst_ty);
+                                    }
                                 }
                             },
                         }
@@ -503,9 +558,19 @@ pub fn emitQbeIl(
                         const method = if (dot_idx) |di| c.callee_name[di + 1 ..] else c.callee_name;
                         if (std.mem.eql(u8, method, "alloc") and c.args.len >= 2) {
                             const ap = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const v_ty = operandType(f, c.args[1]);
                             const vp = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            const v_ptr: []const u8 = if (isAggType(v_ty, pool))
+                                vp.repr
+                            else blk: {
+                                const stmp = ctx.freshTmp();
+                                try bw.print("    %t{d} =l alloc8 8\n", .{stmp});
+                                const sa = try std.fmt.allocPrint(allocator, "%t{d}", .{stmp});
+                                try emitStoreVal(&ctx, bw, vp, sa, v_ty);
+                                break :blk sa;
+                            };
                             const r = ctx.freshTmp();
-                            try bw.print("    %t{d} =l call $jig_arena_alloc(l {s}, l {s})\n", .{ r, ap.repr, vp.repr });
+                            try bw.print("    %t{d} =l call $jig_arena_alloc(l {s}, l {s})\n", .{ r, ap.repr, v_ptr });
                             if (c.dst) |dst| {
                                 const dty = placeResolvedType(f, dst);
                                 const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
@@ -520,7 +585,16 @@ pub fn emitQbeIl(
                             }
                             try bw.print("    jmp @bb{d}\n", .{c.next_bb});
                             continue;
-                        } else if (std.mem.eql(u8, method, "isAlive") and c.args.len >= 2) {
+                        } else if (std.mem.eql(u8, method, "get") and c.args.len >= 2) {
+                            const ap = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const hp = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                try bw.print("    call $jig_arena_get_opt(l {s}, l {s}, l {s})\n", .{ ap.repr, hp.repr, dst_addr });
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if ((std.mem.eql(u8, method, "isAlive") or std.mem.eql(u8, method, "is_alive")) and c.args.len >= 2) {
                             const ap = try emitQbeOperand(&ctx, bw, f, c.args[0]);
                             const hp = try emitQbeOperand(&ctx, bw, f, c.args[1]);
                             const r = ctx.freshTmp();
@@ -529,6 +603,16 @@ pub fn emitQbeIl(
                                 const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
                                 try emitStoreVal(&ctx, bw, .{ .repr = try std.fmt.allocPrint(allocator, "%t{d}", .{r}), .cls = "l" }, dst_addr, placeResolvedType(f, dst));
                             }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if ((std.mem.eql(u8, method, "assertAlive") or std.mem.eql(u8, method, "assert_alive")) and c.args.len >= 2) {
+                            const ap = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const hp = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            const r = ctx.freshTmp();
+                            const ok_l = ctx.freshTmp();
+                            const fail_l = ctx.freshTmp();
+                            try bw.print("    %t{d} =l call $jig_arena_is_alive(l {s}, l {s})\n", .{ r, ap.repr, hp.repr });
+                            try bw.print("    jnz %t{d}, @ok_{d}, @fail_{d}\n@fail_{d}\n    call $jig_panic()\n    hlt\n@ok_{d}\n", .{ r, ok_l, fail_l, fail_l, ok_l });
                             try bw.print("    jmp @bb{d}\n", .{c.next_bb});
                             continue;
                         } else if (std.mem.eql(u8, method, "remove") and c.args.len >= 2) {
@@ -542,13 +626,27 @@ pub fn emitQbeIl(
                             }
                             try bw.print("    jmp @bb{d}\n", .{c.next_bb});
                             continue;
-                        } else if (std.mem.eql(u8, method, "set") and c.args.len >= 3) {
+                        } else if ((std.mem.eql(u8, method, "set") or std.mem.eql(u8, method, "setChecked")) and c.args.len >= 3) {
                             const ap = try emitQbeOperand(&ctx, bw, f, c.args[0]);
                             const hp = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            const v_ty = operandType(f, c.args[2]);
                             const vp = try emitQbeOperand(&ctx, bw, f, c.args[2]);
+                            const v_ptr: []const u8 = if (isAggType(v_ty, pool))
+                                vp.repr
+                            else blk: {
+                                const stmp = ctx.freshTmp();
+                                try bw.print("    %t{d} =l alloc8 8\n", .{stmp});
+                                const sa = try std.fmt.allocPrint(allocator, "%t{d}", .{stmp});
+                                try emitStoreVal(&ctx, bw, vp, sa, v_ty);
+                                break :blk sa;
+                            };
                             const r = ctx.freshTmp();
-                            try bw.print("    %t{d} =l call $jig_arena_set(l {s}, l {s}, l {s})\n", .{ r, ap.repr, hp.repr, vp.repr });
-                            if (c.dst) |dst| {
+                            try bw.print("    %t{d} =l call $jig_arena_set(l {s}, l {s}, l {s})\n", .{ r, ap.repr, hp.repr, v_ptr });
+                            if (std.mem.eql(u8, method, "setChecked")) {
+                                const ok_l = ctx.freshTmp();
+                                const fail_l = ctx.freshTmp();
+                                try bw.print("    jnz %t{d}, @ok_{d}, @fail_{d}\n@fail_{d}\n    call $jig_panic()\n    hlt\n@ok_{d}\n", .{ r, ok_l, fail_l, fail_l, ok_l });
+                            } else if (c.dst) |dst| {
                                 const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
                                 try emitStoreVal(&ctx, bw, .{ .repr = try std.fmt.allocPrint(allocator, "%t{d}", .{r}), .cls = "l" }, dst_addr, placeResolvedType(f, dst));
                             }
@@ -578,17 +676,34 @@ pub fn emitQbeIl(
                     var arg_vals = std.ArrayList(QbeVal).init(allocator);
                     defer arg_vals.deinit();
                     for (c.args, 0..) |arg, ai| {
-                        const av = try emitQbeOperand(&ctx, bw, f, arg);
-                        const target_cls: []const u8 = if (callee_opt) |cf| blk: {
+                        if (callee_opt) |cf| {
                             var pcount: usize = 0;
+                            var matched_loc: ?tir.LocalDecl = null;
                             for (cf.locals) |loc| {
                                 if (loc.kind != .param) continue;
-                                if (pcount == ai) break :blk qbeAbiClass(loc.ty, pool);
+                                if (pcount == ai) {
+                                    matched_loc = loc;
+                                    break;
+                                }
                                 pcount += 1;
                             }
-                            break :blk if (av.is_const) "l" else av.cls;
-                        } else if (av.is_const) "l" else av.cls;
-                        try arg_vals.append(try coerceVal(&ctx, bw, av, target_cls));
+                            if (matched_loc) |ml| {
+                                if (ml.pass_mode == .inout) {
+                                    switch (arg) {
+                                        .copy, .move_sink => |p| {
+                                            try arg_vals.append(.{ .repr = try emitPlaceAddr(&ctx, bw, f, p), .cls = "l" });
+                                            continue;
+                                        },
+                                        else => {},
+                                    }
+                                }
+                                const av = try emitQbeOperand(&ctx, bw, f, arg);
+                                try arg_vals.append(try coerceVal(&ctx, bw, av, qbeAbiClass(ml.ty, pool)));
+                                continue;
+                            }
+                        }
+                        const av = try emitQbeOperand(&ctx, bw, f, arg);
+                        try arg_vals.append(try coerceVal(&ctx, bw, av, if (av.is_const) "l" else av.cls));
                     }
 
                     if (callee_sret) {
@@ -646,6 +761,8 @@ pub fn emitQbeIl(
                                     if (sz > 0) try bw.print("    blit {s}, %sret, {d}\n", .{ vr.repr, sz });
                                 },
                             }
+                        } else if (pool.get(f.ret_ty) == .error_union) {
+                            try bw.writeAll("    storel 0, %sret\n");
                         }
                         try bw.writeAll("    ret\n");
                     } else if (r.value) |rv| {
@@ -684,19 +801,13 @@ pub fn emitQbeIl(
     if (mono_mod.layouts.len > 0) try w.writeByte('\n');
 
     for (ctx.str_list.items, 0..) |lit, idx| {
-        try w.print("data $jig_str_{d} = {{ b \"", .{idx});
+        try w.print("data $jig_str_{d} = {{ ", .{idx});
         const inner = if (lit.len >= 2 and lit[0] == '"' and lit[lit.len - 1] == '"') lit[1 .. lit.len - 1] else lit;
-        for (inner) |ch| {
-            switch (ch) {
-                '"' => try w.writeAll("\\\""),
-                '\\' => try w.writeAll("\\\\"),
-                '\n' => try w.writeAll("\\n"),
-                '\r' => try w.writeAll("\\r"),
-                '\t' => try w.writeAll("\\t"),
-                else => try w.writeByte(ch),
-            }
+        const dec = @import("../lexer.zig").decodeStringLiteral(allocator, lit) catch inner;
+        for (dec) |ch| {
+            try w.print("b {d}, ", .{ch});
         }
-        try w.writeAll("\", b 0 }\n");
+        try w.writeAll("b 0 }\n");
     }
     if (ctx.str_list.items.len > 0) try w.writeByte('\n');
 
@@ -1020,7 +1131,9 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
             const lv = try coerceVal(ctx, w, try emitQbeOperand(ctx, w, f, b.left), "l");
             const rv_op = try coerceVal(ctx, w, try emitQbeOperand(ctx, w, f, b.right), "l");
             const r = ctx.freshTmp();
-            const is_unsigned = isUnsignedType(b.ty, ctx.pool) or isUnsignedType(operandType(f, b.left), ctx.pool);
+            const is_cmp_op = switch (b.op) { .lt, .le, .gt, .ge, .eq, .ne => true, else => false };
+            const cmp_op_ty = if (b.left == .const_int) operandType(f, b.right) else operandType(f, b.left);
+            const is_unsigned = if (is_cmp_op) isUnsignedType(cmp_op_ty, ctx.pool) else (isUnsignedType(b.ty, ctx.pool) or isUnsignedType(operandType(f, b.left), ctx.pool));
             switch (b.op) {
                 .add => {
                     try w.print("    %t{d} =l call $jig_add_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
@@ -1071,6 +1184,22 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .eq, .ne, .lt, .le, .gt, .ge => {
+                    var cmp_l = lv;
+                    var cmp_r = rv_op;
+                    if (b.op == .eq or b.op == .ne) {
+                        const l_ty = operandType(f, b.left);
+                        const r_ty = operandType(f, b.right);
+                        if (ctx.pool.get(l_ty) == .enum_type or ctx.pool.get(l_ty) == .optional) {
+                            const lt = ctx.freshTmp();
+                            try w.print("    %t{d} =l loadl {s}\n", .{ lt, lv.repr });
+                            cmp_l = .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{lt}), .cls = "l" };
+                        }
+                        if (ctx.pool.get(r_ty) == .enum_type or ctx.pool.get(r_ty) == .optional) {
+                            const rt = ctx.freshTmp();
+                            try w.print("    %t{d} =l loadl {s}\n", .{ rt, rv_op.repr });
+                            cmp_r = .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{rt}), .cls = "l" };
+                        }
+                    }
                     const op_str: []const u8 = switch (b.op) {
                         .eq => "ceql",
                         .ne => "cnel",
@@ -1080,7 +1209,7 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
                         .ge => if (is_unsigned) "cugel" else "csgel",
                         else => unreachable,
                     };
-                    try w.print("    %t{d} =w {s} {s}, {s}\n", .{ r, op_str, lv.repr, rv_op.repr });
+                    try w.print("    %t{d} =w {s} {s}, {s}\n", .{ r, op_str, cmp_l.repr, cmp_r.repr });
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "w", .is_unsigned = true };
                 },
             }
@@ -1115,6 +1244,9 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
         },
         .opt_unwrap => |ou| {
             const r = try emitQbeOperand(ctx, w, f, ou.opt);
+            if (ctx.pool.get(ou.inner_ty) == .void_type or ctx.pool.get(ou.inner_ty) == .never_type) {
+                return .{ .repr = "0", .cls = "l", .is_const = true };
+            }
             const val_addr = ctx.freshTmp();
             try w.print("    %t{d} =l add {s}, 8\n", .{ val_addr, r.repr });
             if (isAggType(ou.inner_ty, ctx.pool)) {
@@ -1136,6 +1268,9 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
         },
         .err_unwrap_val => |eu| {
             const r = try emitQbeOperand(ctx, w, f, eu.union_val);
+            if (ctx.pool.get(eu.ok_ty) == .void_type or ctx.pool.get(eu.ok_ty) == .never_type) {
+                return .{ .repr = "0", .cls = "l", .is_const = true };
+            }
             const val_addr = ctx.freshTmp();
             try w.print("    %t{d} =l add {s}, 8\n", .{ val_addr, r.repr });
             if (isAggType(eu.ok_ty, ctx.pool)) {
@@ -1161,6 +1296,9 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
         },
         .enum_payload => |ep| {
             const r = try emitQbeOperand(ctx, w, f, ep.val);
+            if (ctx.pool.get(ep.payload_ty) == .void_type or ctx.pool.get(ep.payload_ty) == .never_type) {
+                return .{ .repr = "0", .cls = "l", .is_const = true };
+            }
             const p_addr = ctx.freshTmp();
             try w.print("    %t{d} =l add {s}, 8\n", .{ p_addr, r.repr });
             if (isAggType(ep.payload_ty, ctx.pool)) {
@@ -1232,8 +1370,8 @@ test "M20 T20.1: QBE SSA IL emitter produces valid export function, deduplicated
     const il = try emitQbeIl(alloc, &mono_mod, &pool);
     try std.testing.expect(std.mem.indexOf(u8, il, "export function w $main()") != null);
     try std.testing.expect(std.mem.indexOf(u8, il, "call $jig_add_i64(l 20, l 22)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, il, "data $jig_str_0 = { b \"hello\", b 0 }") != null);
-    try std.testing.expect(std.mem.indexOf(u8, il, "data $jig_str_1 = { b \"world\", b 0 }") != null);
+    try std.testing.expect(std.mem.indexOf(u8, il, "data $jig_str_0 = { b 104, b 101, b 108, b 108, b 111, b 0 }") != null);
+    try std.testing.expect(std.mem.indexOf(u8, il, "data $jig_str_1 = { b 119, b 111, b 114, b 108, b 100, b 0 }") != null);
     try std.testing.expect(std.mem.indexOf(u8, il, "storel $jig_str_0, %s1") != null);
     try std.testing.expect(std.mem.indexOf(u8, il, "storel $jig_str_1, %s2") != null);
 }

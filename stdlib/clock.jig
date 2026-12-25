@@ -3,8 +3,8 @@
 
 extern fn jig_os_clock_monotonic_ns() -> u64 caps(clock, unsafe_ffi);
 
-pub spec fn clock_available() -> bool caps(clock);
+pub spec fn clock_monotonic_ns() -> u64 caps(clock, unsafe_ffi);
 
-pub impl fn clock_available() -> bool caps(clock) {
-    return true;
+pub impl fn clock_monotonic_ns() -> u64 caps(clock, unsafe_ffi) {
+    return jig_os_clock_monotonic_ns();
 }

@@ -2,7 +2,6 @@
 """End-to-end verification suite for the 4-module examples/resp_kv flagship."""
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,10 +39,10 @@ def main():
         assert data["stats"]["smt_refuted"] == 0, f"{m} refuted > 0: {data}"
         print(f"  [PASS] verify {m}.jig ({data['stats']['smt_proved']}/{data['stats']['smt_obligations']} Z3 proved)")
 
-    # 2. Backend stdout parity (c11 & zig)
+    # 2. Backend stdout parity (c11 & qbe required; zig verified too)
     with tempfile.TemporaryDirectory(prefix="jig_resp_kv_") as tmp:
         outputs = {}
-        for backend in ["c11", "zig"]:
+        for backend in ["c11", "qbe", "zig"]:
             out_bin = os.path.join(tmp, f"resp_kv_{backend}")
             res_b = run([JIG, "build", f"--backend={backend}", os.path.join(RESP_DIR, "main.jig"), "-o", out_bin])
             assert res_b.returncode == 0, f"build {backend} failed: {res_b.stdout}\n{res_b.stderr}"
@@ -53,7 +52,7 @@ def main():
             assert lines == EXPECTED_STDOUT, f"{backend} stdout mismatch: {lines} != {EXPECTED_STDOUT}"
             outputs[backend] = lines
             print(f"  [PASS] backend={backend} stdout matches golden ({len(lines)} lines)")
-        assert outputs["c11"] == outputs["zig"]
+        assert outputs["c11"] == outputs["qbe"] == outputs["zig"]
 
         # 3. Editing impl fn body preserves interface_hash
         store_src = os.path.join(RESP_DIR, "store.jig")
@@ -64,7 +63,7 @@ def main():
         store_tmp = os.path.join(tmp, "store.jig")
         with open(store_src, "r", encoding="utf-8") as f:
             src_text = f.read()
-        edited = src_text.replace("return v + 1;", "let next = v + 1;\n    return next;")
+        edited = src_text.replace("let next: i64 = cur + 1;", "let step: i64 = 1;\n    let next: i64 = cur + step;")
         assert edited != src_text
         with open(store_tmp, "w", encoding="utf-8") as f:
             f.write(edited)
@@ -76,7 +75,7 @@ def main():
 
         # 4. Tampering spec fn triggers E_SPEC_LOCK_MISMATCH
         store_tampered = os.path.join(tmp, "store_tampered.jig")
-        tampered = src_text.replace("ensures result == v + 1;", "ensures result >= v;")
+        tampered = src_text.replace("requires idx.count <= 16;", "requires idx.count <= 32;", 1)
         assert tampered != src_text
         with open(store_tampered, "w", encoding="utf-8") as f:
             f.write(tampered)

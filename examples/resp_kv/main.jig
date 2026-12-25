@@ -1,36 +1,54 @@
-// Flagship RESP2 deterministic transcript driver (Spec 10 §3.1, T26.3).
+// Flagship RESP2 multi-module driver (Spec 10 §3, T26.3).
 // Transcript: PING -> SET a 10 -> INCR a -> GET a -> DEL a -> GET a ($-1) -> malformed (-ERR).
 
 import router = "./router.jig";
+import st = "./store.jig";
 
-impl fn main() -> void caps(io.stdout) {
+impl fn main() -> !void caps(alloc, io.stdout) {
+    var arena: Arena(st.KvEntry) = st.store_arena_new();
+    var idx: st.KvIndex = st.store_index_init();
+
     // 1. PING
-    let ping_cls: i64 = router.route_cmd_code(42); // '*' array frame
-    if (ping_cls == 5) {
+    let f_ping: []const u8 = "*1\r\n$4\r\nPING\r\n";
+    let r1: i64 = try router.route_exec_frame(f_ping, arena, idx, 0);
+    if (r1 == 1) {
         println_str("+PONG");
     }
+
     // 2. SET a 10
-    var count: i64 = 0;
-    var val_a: i64 = 10;
-    count = router.route_apply_set(count);
-    println_str("+OK");
-    // 3. INCR a
-    val_a = router.route_incr(val_a);
-    println_i64(val_a);
-    // 4. GET a
-    if (count > 0) {
-        println_i64(val_a);
+    let f_set: []const u8 = "*3\r\n$3\r\nSET\r\n$1\r\na\r\n$2\r\n10\r\n";
+    let r2: i64 = try router.route_exec_frame(f_set, arena, idx, 0);
+    if (r2 == 2) {
+        println_str("+OK");
     }
+
+    // 3. INCR a
+    let f_incr: []const u8 = "*2\r\n$4\r\nINCR\r\n$1\r\na\r\n";
+    let r3: i64 = try router.route_exec_frame(f_incr, arena, idx, 0);
+    println_i64(r3);
+
+    // 4. GET a
+    let f_get: []const u8 = "*2\r\n$3\r\nGET\r\n$1\r\na\r\n";
+    let r4: i64 = try router.route_exec_frame(f_get, arena, idx, 0);
+    println_i64(r4);
+
     // 5. DEL a
-    count = router.route_apply_del(count);
-    println_i64(1);
+    let f_del: []const u8 = "*2\r\n$3\r\nDEL\r\n$1\r\na\r\n";
+    let r5: i64 = try router.route_exec_frame(f_del, arena, idx, 0);
+    println_i64(r5);
+
     // 6. GET a (deleted -> null bulk string)
-    if (count == 0) {
+    let r6: i64 = try router.route_exec_frame(f_get, arena, idx, 0);
+    if (r6 == -2) {
         println_str("$-1");
     }
+
     // 7. Malformed prefix
-    let bad_cls: i64 = router.route_cmd_code(33); // '!' invalid prefix
-    if (bad_cls == 0) {
+    let f_bad: []const u8 = "!bad\r\n";
+    let r7: i64 = try router.route_exec_frame(f_bad, arena, idx, 0);
+    if (r7 == -1) {
         println_str("-ERR unknown frame");
     }
+
+    st.store_arena_deinit(arena);
 }

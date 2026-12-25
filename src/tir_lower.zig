@@ -252,6 +252,9 @@ pub const FnLowerer = struct {
                 if (self.typed.pool.get(obj_ty) == .slice and std.mem.eql(u8, f.name, "len")) {
                     return null;
                 }
+                if (self.typed.pool.get(obj_ty) == .optional and std.mem.eql(u8, f.name, "?")) {
+                    return null;
+                }
                 const info = self.lookupFieldIndexAndType(obj_ty, f.name);
                 var projs = try self.allocator.alloc(tir.Projection, base.projections.len + 1);
                 @memcpy(projs[0..base.projections.len], base.projections);
@@ -402,7 +405,22 @@ pub const FnLowerer = struct {
             .struct_init => |si| {
                 var field_ops = try self.allocator.alloc(tir.Operand, si.fields.len);
                 for (si.fields, 0..) |fi, i| {
-                    field_ops[i] = try self.lowerExprToOperand(fi.value);
+                    const raw = try self.lowerExprToOperand(fi.value);
+                    const decl_fty = self.lookupFieldIndexAndType(ty, fi.name).ty;
+                    const vty = self.exprType(fi.value);
+                    if (self.typed.pool.get(decl_fty) == .optional and vty != types.invalid and
+                        self.typed.pool.get(vty) != .optional and fi.value.* != .null_lit)
+                    {
+                        const wtmp = try self.newTemp(decl_fty, si.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = wtmp },
+                            .src = .{ .opt_some = .{ .val = raw, .opt_ty = decl_fty } },
+                            .span = si.span,
+                        } });
+                        field_ops[i] = .{ .copy = .{ .local = wtmp } };
+                    } else {
+                        field_ops[i] = raw;
+                    }
                 }
                 const tmp = try self.newTemp(ty, si.span);
                 try self.emitStmt(.{ .assign = .{
@@ -1152,11 +1170,34 @@ pub fn lowerModule(allocator: std.mem.Allocator, typed: *const sema.TypedModule)
     var fn_alias_origins = std.StringHashMap([]const ?tir.Place).init(allocator);
     var fns = std.ArrayList(tir.TirFn).init(allocator);
 
+    var test_idx: usize = 0;
     for (typed.module.decls) |decl| {
         if (decl == .impl_fn) {
             const fn_d = &decl.impl_fn;
             var lowerer = try FnLowerer.init(allocator, typed, &contracts, fn_d);
             try lowerer.lowerBlock(fn_d.body);
+            const tf = try lowerer.finish();
+            try fn_alias_origins.put(tf.name, try lowerer.alias_origins.toOwnedSlice());
+            try fns.append(tf);
+        } else if (decl == .test_decl) {
+            const td = decl.test_decl;
+            const tname = try std.fmt.allocPrint(allocator, "__jig_test_{d}", .{test_idx});
+            test_idx += 1;
+            const void_te = try allocator.create(ast.TypeExpr);
+            void_te.* = .{ .kind = .primitive, .name = "void", .span = td.span };
+            const tf_decl = ast.FnDecl{
+                .is_spec = false,
+                .is_pub = false,
+                .name = tname,
+                .params = &.{},
+                .ret_type = void_te,
+                .caps = td.caps,
+                .contracts = &.{},
+                .body = td.body,
+                .span = td.span,
+            };
+            var lowerer = try FnLowerer.init(allocator, typed, &contracts, &tf_decl);
+            try lowerer.lowerBlock(tf_decl.body);
             const tf = try lowerer.finish();
             try fn_alias_origins.put(tf.name, try lowerer.alias_origins.toOwnedSlice());
             try fns.append(tf);

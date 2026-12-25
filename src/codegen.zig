@@ -38,7 +38,7 @@ pub fn lowerFromAst(allocator: std.mem.Allocator, module: *const ast.Module) !Ji
             .impl_fn => |f| try impls.append(f),
             .spec_fn => |f| try specs.append(f),
             .extern_fn => |f| try externs.append(f),
-            .interface_decl => {},
+            .interface_decl, .test_decl => {},
             .enum_decl => |ed| try enums.append(ed),
             .error_set_decl => |esd| try error_sets.append(esd),
         }
@@ -58,6 +58,94 @@ pub fn lowerFromAst(allocator: std.mem.Allocator, module: *const ast.Module) !Ji
 }
 
 
+pub const ImportedJir = struct {
+    alias: []const u8,
+    jm: *const JirModule,
+};
+
+pub const shared_runtime_zig: []const u8 =
+    \\// Generated shared runtime for jig Zig backend — DO NOT EDIT
+    \\const std = @import("std");
+    \\
+    \\pub fn JigHandle(comptime T: type) type {
+    \\    _ = T;
+    \\    return struct { index: u32, generation: u32 };
+    \\}
+    \\
+    \\pub fn JigArena(comptime T: type) type {
+    \\    const H = JigHandle(T);
+    \\    const Slot = struct { value: T = undefined, generation: u32 = 1, alive: bool = false };
+    \\    return struct {
+    \\        const Self = @This();
+    \\        allocator: std.mem.Allocator,
+    \\        slots: std.ArrayList(Slot),
+    \\        free_list: std.ArrayList(u32),
+    \\        live_count: usize = 0,
+    \\        pub fn init() Self {
+    \\            const allocator = std.heap.page_allocator;
+    \\            return .{ .allocator = allocator, .slots = std.ArrayList(Slot).init(allocator), .free_list = std.ArrayList(u32).init(allocator), .live_count = 0 };
+    \\        }
+    \\        pub fn withCapacity(cap: usize) !Self {
+    \\            const allocator = std.heap.page_allocator;
+    \\            var slots = std.ArrayList(Slot).init(allocator);
+    \\            try slots.ensureTotalCapacity(cap);
+    \\            return .{ .allocator = allocator, .slots = slots, .free_list = std.ArrayList(u32).init(allocator), .live_count = 0 };
+    \\        }
+    \\        pub fn deinit(self: *Self) void {
+    \\            self.slots.deinit();
+    \\            self.free_list.deinit();
+    \\            self.live_count = 0;
+    \\        }
+    \\        pub fn alloc(self: *Self, value: T) !H {
+    \\            if (self.free_list.items.len > 0) {
+    \\                const idx = self.free_list.pop();
+    \\                self.slots.items[idx].value = value;
+    \\                self.slots.items[idx].alive = true;
+    \\                self.live_count += 1;
+    \\                return H{ .index = idx, .generation = self.slots.items[idx].generation };
+    \\            }
+    \\            const idx: u32 = @intCast(self.slots.items.len);
+    \\            try self.slots.append(.{ .value = value, .generation = 1, .alive = true });
+    \\            self.live_count += 1;
+    \\            return H{ .index = idx, .generation = 1 };
+    \\        }
+    \\        pub fn get(self: *const Self, h: H) ?T {
+    \\            if (h.index >= self.slots.items.len) return null;
+    \\            const slot = self.slots.items[h.index];
+    \\            if (!slot.alive or slot.generation != h.generation) return null;
+    \\            return slot.value;
+    \\        }
+    \\        pub fn set(self: *Self, h: H, value: T) bool {
+    \\            if (h.index >= self.slots.items.len) return false;
+    \\            var slot = &self.slots.items[h.index];
+    \\            if (!slot.alive or slot.generation != h.generation) return false;
+    \\            slot.value = value;
+    \\            return true;
+    \\        }
+    \\        pub fn remove(self: *Self, h: H) bool {
+    \\            if (h.index >= self.slots.items.len) return false;
+    \\            var slot = &self.slots.items[h.index];
+    \\            if (!slot.alive or slot.generation != h.generation) return false;
+    \\            slot.alive = false;
+    \\            slot.generation +%= 1;
+    \\            if (slot.generation == 0) slot.generation = 1;
+    \\            self.live_count -= 1;
+    \\            self.free_list.append(h.index) catch {};
+    \\            return true;
+    \\        }
+    \\        pub fn isAlive(self: *const Self, h: H) bool {
+    \\            if (h.index >= self.slots.items.len) return false;
+    \\            const slot = self.slots.items[h.index];
+    \\            return slot.alive and slot.generation == h.generation;
+    \\        }
+    \\        pub fn len(self: *const Self) usize {
+    \\            return self.live_count;
+    \\        }
+    \\    };
+    \\}
+    \\
+;
+
 pub fn emitZig(allocator: std.mem.Allocator, jm: *const JirModule) ![]const u8 {
     return emitZigWithOptions(allocator, jm, &.{}, false);
 }
@@ -67,6 +155,17 @@ pub fn emitZigWithOptions(
     jm: *const JirModule,
     imports: []const ast.ImportDecl,
     export_pubs: bool,
+) ![]const u8 {
+    return emitZigModuleGraph(allocator, jm, imports, &.{}, export_pubs, false);
+}
+
+pub fn emitZigModuleGraph(
+    allocator: std.mem.Allocator,
+    jm: *const JirModule,
+    imports: []const ast.ImportDecl,
+    imported_jms: []const ImportedJir,
+    export_pubs: bool,
+    shared_rt: bool,
 ) ![]const u8 {
     var buf = std.ArrayList(u8).init(allocator);
     const w = buf.writer();
@@ -98,84 +197,98 @@ pub fn emitZigWithOptions(
         \\fn jig_alloc_bytes(n: usize) []u8 {
         \\    return std.heap.page_allocator.alloc(u8, n) catch @panic("oom");
         \\}
-        \\fn JigHandle(comptime T: type) type {
-        \\    _ = T;
-        \\    return struct { index: u32, generation: u32 };
-        \\}
-        \\fn JigArena(comptime T: type) type {
-        \\    const H = JigHandle(T);
-        \\    const Slot = struct { value: T = undefined, generation: u32 = 1, alive: bool = false };
-        \\    return struct {
-        \\        const Self = @This();
-        \\        allocator: std.mem.Allocator,
-        \\        slots: std.ArrayList(Slot),
-        \\        free_list: std.ArrayList(u32),
-        \\        live_count: usize = 0,
-        \\        pub fn init() Self {
-        \\            const allocator = std.heap.page_allocator;
-        \\            return .{ .allocator = allocator, .slots = std.ArrayList(Slot).init(allocator), .free_list = std.ArrayList(u32).init(allocator), .live_count = 0 };
-        \\        }
-        \\        pub fn withCapacity(cap: usize) !Self {
-        \\            const allocator = std.heap.page_allocator;
-        \\            var slots = std.ArrayList(Slot).init(allocator);
-        \\            try slots.ensureTotalCapacity(cap);
-        \\            return .{ .allocator = allocator, .slots = slots, .free_list = std.ArrayList(u32).init(allocator), .live_count = 0 };
-        \\        }
-        \\        pub fn deinit(self: *Self) void {
-        \\            self.slots.deinit();
-        \\            self.free_list.deinit();
-        \\            self.live_count = 0;
-        \\        }
-        \\        pub fn alloc(self: *Self, value: T) !H {
-        \\            if (self.free_list.items.len > 0) {
-        \\                const idx = self.free_list.pop();
-        \\                self.slots.items[idx].value = value;
-        \\                self.slots.items[idx].alive = true;
-        \\                self.live_count += 1;
-        \\                return H{ .index = idx, .generation = self.slots.items[idx].generation };
-        \\            }
-        \\            const idx: u32 = @intCast(self.slots.items.len);
-        \\            try self.slots.append(.{ .value = value, .generation = 1, .alive = true });
-        \\            self.live_count += 1;
-        \\            return H{ .index = idx, .generation = 1 };
-        \\        }
-        \\        pub fn get(self: *const Self, h: H) ?T {
-        \\            if (h.index >= self.slots.items.len) return null;
-        \\            const slot = self.slots.items[h.index];
-        \\            if (!slot.alive or slot.generation != h.generation) return null;
-        \\            return slot.value;
-        \\        }
-        \\        pub fn set(self: *Self, h: H, value: T) bool {
-        \\            if (h.index >= self.slots.items.len) return false;
-        \\            var slot = &self.slots.items[h.index];
-        \\            if (!slot.alive or slot.generation != h.generation) return false;
-        \\            slot.value = value;
-        \\            return true;
-        \\        }
-        \\        pub fn remove(self: *Self, h: H) bool {
-        \\            if (h.index >= self.slots.items.len) return false;
-        \\            var slot = &self.slots.items[h.index];
-        \\            if (!slot.alive or slot.generation != h.generation) return false;
-        \\            slot.alive = false;
-        \\            slot.generation +%= 1;
-        \\            if (slot.generation == 0) slot.generation = 1;
-        \\            self.live_count -= 1;
-        \\            self.free_list.append(h.index) catch {};
-        \\            return true;
-        \\        }
-        \\        pub fn isAlive(self: *const Self, h: H) bool {
-        \\            if (h.index >= self.slots.items.len) return false;
-        \\            const slot = self.slots.items[h.index];
-        \\            return slot.alive and slot.generation == h.generation;
-        \\        }
-        \\        pub fn len(self: *const Self) usize {
-        \\            return self.live_count;
-        \\        }
-        \\    };
-        \\}
-        \\
         \\
     );
+
+    if (shared_rt) {
+        try w.writeAll(
+            \\const __jig_rt = @import("__jig_rt.zig");
+            \\const JigHandle = __jig_rt.JigHandle;
+            \\const JigArena = __jig_rt.JigArena;
+            \\
+            \\
+        );
+    } else {
+        try w.writeAll(
+            \\fn JigHandle(comptime T: type) type {
+            \\    _ = T;
+            \\    return struct { index: u32, generation: u32 };
+            \\}
+            \\fn JigArena(comptime T: type) type {
+            \\    const H = JigHandle(T);
+            \\    const Slot = struct { value: T = undefined, generation: u32 = 1, alive: bool = false };
+            \\    return struct {
+            \\        const Self = @This();
+            \\        allocator: std.mem.Allocator,
+            \\        slots: std.ArrayList(Slot),
+            \\        free_list: std.ArrayList(u32),
+            \\        live_count: usize = 0,
+            \\        pub fn init() Self {
+            \\            const allocator = std.heap.page_allocator;
+            \\            return .{ .allocator = allocator, .slots = std.ArrayList(Slot).init(allocator), .free_list = std.ArrayList(u32).init(allocator), .live_count = 0 };
+            \\        }
+            \\        pub fn withCapacity(cap: usize) !Self {
+            \\            const allocator = std.heap.page_allocator;
+            \\            var slots = std.ArrayList(Slot).init(allocator);
+            \\            try slots.ensureTotalCapacity(cap);
+            \\            return .{ .allocator = allocator, .slots = slots, .free_list = std.ArrayList(u32).init(allocator), .live_count = 0 };
+            \\        }
+            \\        pub fn deinit(self: *Self) void {
+            \\            self.slots.deinit();
+            \\            self.free_list.deinit();
+            \\            self.live_count = 0;
+            \\        }
+            \\        pub fn alloc(self: *Self, value: T) !H {
+            \\            if (self.free_list.items.len > 0) {
+            \\                const idx = self.free_list.pop();
+            \\                self.slots.items[idx].value = value;
+            \\                self.slots.items[idx].alive = true;
+            \\                self.live_count += 1;
+            \\                return H{ .index = idx, .generation = self.slots.items[idx].generation };
+            \\            }
+            \\            const idx: u32 = @intCast(self.slots.items.len);
+            \\            try self.slots.append(.{ .value = value, .generation = 1, .alive = true });
+            \\            self.live_count += 1;
+            \\            return H{ .index = idx, .generation = 1 };
+            \\        }
+            \\        pub fn get(self: *const Self, h: H) ?T {
+            \\            if (h.index >= self.slots.items.len) return null;
+            \\            const slot = self.slots.items[h.index];
+            \\            if (!slot.alive or slot.generation != h.generation) return null;
+            \\            return slot.value;
+            \\        }
+            \\        pub fn set(self: *Self, h: H, value: T) bool {
+            \\            if (h.index >= self.slots.items.len) return false;
+            \\            var slot = &self.slots.items[h.index];
+            \\            if (!slot.alive or slot.generation != h.generation) return false;
+            \\            slot.value = value;
+            \\            return true;
+            \\        }
+            \\        pub fn remove(self: *Self, h: H) bool {
+            \\            if (h.index >= self.slots.items.len) return false;
+            \\            var slot = &self.slots.items[h.index];
+            \\            if (!slot.alive or slot.generation != h.generation) return false;
+            \\            slot.alive = false;
+            \\            slot.generation +%= 1;
+            \\            if (slot.generation == 0) slot.generation = 1;
+            \\            self.live_count -= 1;
+            \\            self.free_list.append(h.index) catch {};
+            \\            return true;
+            \\        }
+            \\        pub fn isAlive(self: *const Self, h: H) bool {
+            \\            if (h.index >= self.slots.items.len) return false;
+            \\            const slot = self.slots.items[h.index];
+            \\            return slot.alive and slot.generation == h.generation;
+            \\        }
+            \\        pub fn len(self: *const Self) usize {
+            \\            return self.live_count;
+            \\        }
+            \\    };
+            \\}
+            \\
+            \\
+        );
+    }
 
     for (imports) |imp| {
         const stem = std.fs.path.stem(imp.path);
@@ -225,6 +338,7 @@ pub fn emitZigWithOptions(
 
     for (jm.structs) |s| {
         if (s.generic_param) |gp| {
+            if (s.is_pub or export_pubs) try w.writeAll("pub ");
             try w.print("fn {s}(comptime {s}: type) type {{\n    return struct {{\n", .{ s.name, gp.name });
             for (s.fields) |f| {
                 try w.print("        {s}: ", .{f.name});
@@ -233,6 +347,7 @@ pub fn emitZigWithOptions(
             }
             try w.writeAll("    };\n}\n\n");
         } else {
+            if (s.is_pub or export_pubs) try w.writeAll("pub ");
             try w.print("const {s} = struct {{\n", .{s.name});
             for (s.fields) |f| {
                 try w.print("    {s}: ", .{f.name});
@@ -245,6 +360,7 @@ pub fn emitZigWithOptions(
 
     // Emit consts
     for (jm.consts) |c| {
+        if (c.is_pub or export_pubs) try w.writeAll("pub ");
         try w.print("const {s}", .{c.name});
         if (c.type_expr) |te| {
             try w.writeAll(": ");
@@ -317,7 +433,7 @@ pub fn emitZigWithOptions(
             }
         }
         for (f.body) |s| {
-            try emitStmt(w, s, 1, .{ .imports = imports, .jm = jm, .params = f.params });
+            try emitStmt(w, s, 1, .{ .imports = imports, .imported_jms = imported_jms, .jm = jm, .params = f.params });
         }
         try w.writeAll("}\n\n");
     }
@@ -396,6 +512,7 @@ fn emitIndent(w: anytype, depth: usize) !void {
 
 const EmitCtx = struct {
     imports: []const ast.ImportDecl,
+    imported_jms: []const ImportedJir = &.{},
     jm: ?*const JirModule = null,
     params: []const ast.Param = &.{},
 
@@ -407,8 +524,34 @@ const EmitCtx = struct {
     }
 
     fn calleeParamIsInout(self: EmitCtx, callee: []const u8, idx: usize) bool {
+        if (std.mem.indexOfScalar(u8, callee, '.')) |dot| {
+            const alias = callee[0..dot];
+            const fn_name = callee[dot + 1 ..];
+            for (self.imported_jms) |ij| {
+                if (std.mem.eql(u8, ij.alias, alias)) {
+                    for (ij.jm.impls) |f| {
+                        if (std.mem.eql(u8, f.name, fn_name)) {
+                            return idx < f.params.len and f.params[idx].mode == .inout;
+                        }
+                    }
+                    for (ij.jm.specs) |f| {
+                        if (std.mem.eql(u8, f.name, fn_name)) {
+                            return idx < f.params.len and f.params[idx].mode == .inout;
+                        }
+                    }
+                    return false;
+                }
+            }
+            return false;
+        }
         const jm = self.jm orelse return false;
         for (jm.impls) |f| {
+            if (std.mem.eql(u8, f.name, callee)) {
+                if (idx < f.params.len) return f.params[idx].mode == .inout;
+                return false;
+            }
+        }
+        for (jm.specs) |f| {
             if (std.mem.eql(u8, f.name, callee)) {
                 if (idx < f.params.len) return f.params[idx].mode == .inout;
                 return false;
@@ -820,6 +963,7 @@ fn exprUsesIdent(e: *const ast.Expr, name: []const u8) bool {
         .binary => |b| exprUsesIdent(b.left, name) or exprUsesIdent(b.right, name),
         .unary => |u| exprUsesIdent(u.operand, name),
         .call => |c| blk: {
+            if (std.mem.startsWith(u8, c.callee, name) and c.callee.len > name.len and c.callee[name.len] == '.') break :blk true;
             for (c.args) |a| {
                 if (exprUsesIdent(a, name)) break :blk true;
             }

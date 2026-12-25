@@ -162,7 +162,7 @@ pub const Parser = struct {
             const k = self.peek().kind;
             if (k == .kw_spec or k == .kw_impl or k == .kw_extern or k == .kw_struct or k == .kw_enum or
                 k == .kw_interface or k == .kw_error or k == .kw_const or
-                k == .kw_var or k == .kw_pub or k == .kw_unsafe or k == .kw_import or k == .doc_comment)
+                k == .kw_var or k == .kw_pub or k == .kw_unsafe or k == .kw_import or k == .kw_test or k == .doc_comment)
             {
                 return;
             }
@@ -198,6 +198,9 @@ pub const Parser = struct {
         if (self.match(.kw_const)) {
             return .{ .const_decl = try self.parseConstDecl(is_pub) };
         }
+        if (self.match(.kw_test)) {
+            return .{ .test_decl = try self.parseTestDecl(start_tok) };
+        }
         if (self.check(.kw_unsafe) and self.peekAt(1).kind == .kw_var) {
             _ = self.advance(); // unsafe
             _ = self.advance(); // var
@@ -208,8 +211,44 @@ pub const Parser = struct {
         }
 
         const tok = self.peek();
-        try self.report("<module>", "E_SYNTAX", tok, "expected top-level declaration (`spec fn`, `impl fn`, `struct`, `interface`, `const`, or `unsafe var`)");
+        try self.report("<module>", "E_SYNTAX", tok, "expected top-level declaration (`spec fn`, `impl fn`, `struct`, `interface`, `const`, `test`, or `unsafe var`)");
         return error.ParseError;
+    }
+
+    fn parseTestDecl(self: *Parser, start_tok: lexer.Token) !ast.TestDecl {
+        const name_tok = try self.expect("<test>", .string_lit, "expected string name after `test`");
+        const clean_name = if (name_tok.lexeme.len >= 2 and name_tok.lexeme[0] == '"' and name_tok.lexeme[name_tok.lexeme.len - 1] == '"')
+            name_tok.lexeme[1 .. name_tok.lexeme.len - 1]
+        else
+            name_tok.lexeme;
+        var caps = std.ArrayList([]const u8).init(self.allocator);
+        if (self.match(.kw_caps)) {
+            _ = try self.expect(clean_name, .lparen, "expected '(' after `caps`");
+            if (!self.check(.rparen)) {
+                while (true) {
+                    const ctok = try self.expect(clean_name, .ident, "expected capability name");
+                    var cname = ctok.lexeme;
+                    if (self.match(.dot)) {
+                        const sub = try self.expect(clean_name, .ident, "expected sub-capability name after '.'");
+                        cname = try std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ ctok.lexeme, sub.lexeme });
+                    }
+                    try caps.append(cname);
+                    if (!self.match(.comma)) break;
+                    if (self.check(.rparen)) break;
+                }
+            }
+            _ = try self.expect(clean_name, .rparen, "expected ')' after capability list");
+        } else {
+            try caps.append("pure");
+        }
+        const body = try self.parseBlock(clean_name);
+        return .{
+            .name = clean_name,
+            .caps = try caps.toOwnedSlice(),
+            .body = body,
+            .span = name_tok.span,
+            .decl_span = self.makeDeclSpan(start_tok, self.prev()),
+        };
     }
 
     fn parseConstDecl(self: *Parser, is_pub: bool) !ast.ConstDecl {
@@ -678,11 +717,16 @@ pub const Parser = struct {
             t.* = .{ .kind = .error_union, .name = "!", .error_set_name = ident_tok.lexeme, .inner = inner, .span = ident_tok.span };
             return t;
         }
-        const is_prim = isPrimitiveTypeName(ident_tok.lexeme);
+        var type_name = ident_tok.lexeme;
+        if (self.match(.dot)) {
+            const member_tok = try self.expect(decl_id, .ident, "expected type name after '.'");
+            type_name = try std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ ident_tok.lexeme, member_tok.lexeme });
+        }
+        const is_prim = isPrimitiveTypeName(type_name);
         const t = try self.allocator.create(ast.TypeExpr);
         t.* = .{
             .kind = if (is_prim) .primitive else .named,
-            .name = ident_tok.lexeme,
+            .name = type_name,
             .span = ident_tok.span,
         };
         return t;
@@ -1250,13 +1294,19 @@ pub const Parser = struct {
                 e.* = .{ .call = .{ .callee = qname, .args = try args.toOwnedSlice(), .span = tok.span } };
                 return e;
             }
-            // Arena(T).init() / Arena(T).withCapacity(cap)
+            // Arena(T).init() / Arena(alias.T).init() / Arena(T).withCapacity(cap)
             if (std.mem.eql(u8, tok.lexeme, "Arena") and self.check(.lparen) and
-                self.peekAt(1).kind == .ident and self.peekAt(2).kind == .rparen and
-                self.peekAt(3).kind == .dot and self.peekAt(4).kind == .ident and self.peekAt(5).kind == .lparen)
+                self.peekAt(1).kind == .ident and
+                ((self.peekAt(2).kind == .rparen and self.peekAt(3).kind == .dot and self.peekAt(4).kind == .ident and self.peekAt(5).kind == .lparen) or
+                    (self.peekAt(2).kind == .dot and self.peekAt(3).kind == .ident and self.peekAt(4).kind == .rparen and self.peekAt(5).kind == .dot and self.peekAt(6).kind == .ident and self.peekAt(7).kind == .lparen)))
             {
                 _ = self.advance(); // (
-                const targ = self.advance(); // T
+                const targ0 = self.advance(); // T or alias
+                var targ_name = targ0.lexeme;
+                if (self.match(.dot)) {
+                    const targ1 = self.advance();
+                    targ_name = try std.fmt.allocPrint(self.allocator, "{s}.{s}", .{ targ0.lexeme, targ1.lexeme });
+                }
                 _ = self.advance(); // )
                 _ = self.advance(); // .
                 const mname = self.advance(); // init / withCapacity
@@ -1272,8 +1322,8 @@ pub const Parser = struct {
                 _ = try self.expect(decl_id, .rparen, "expected ')' after Arena method arguments");
                 const qname = try std.fmt.allocPrint(self.allocator, "Arena.{s}", .{mname.lexeme});
                 const targs = try self.allocator.alloc([]const u8, 1);
-                targs[0] = targ.lexeme;
-                e.* = .{ .call = .{ .callee = qname, .type_arg = targ.lexeme, .type_args = targs, .args = try args.toOwnedSlice(), .span = tok.span } };
+                targs[0] = targ_name;
+                e.* = .{ .call = .{ .callee = qname, .type_arg = targ_name, .type_args = targs, .args = try args.toOwnedSlice(), .span = tok.span } };
                 return e;
             }
             // Generic instantiation call: foo(ConcreteType1, ...)(args...)

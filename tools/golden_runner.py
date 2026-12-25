@@ -304,6 +304,124 @@ def run_soundness_tests() -> tuple[int, int]:
     return passed, failed
 
 
+def run_m27_m28_e2e_tests() -> tuple[int, int]:
+    passed = 0
+    failed = 0
+    with tempfile.TemporaryDirectory() as td:
+        d = pathlib.Path(td)
+
+        # 1. Native `test` block execution + interface_hash invariance
+        base_src = (
+            "pub spec fn dbl(in x: i64) -> i64 caps(pure)\n"
+            "    requires x >= -1000 && x <= 1000;\n"
+            "    ensures result == x + x;\n;\n"
+            "pub impl fn dbl(in x: i64) -> i64 caps(pure) { return x * 2; }\n"
+        )
+        f_base = d / "mod_t.jig"
+        f_base.write_text(base_src, encoding="utf-8")
+        h1 = json.loads(subprocess.run([str(JIG_BIN), "interface-summary", str(f_base)], capture_output=True, text=True).stdout)["interface_hash"]
+
+        f_base.write_text(
+            base_src
+            + '\ntest "dbl ok" caps(pure) { assert(dbl(21) == 42); }\n',
+            encoding="utf-8",
+        )
+        h2 = json.loads(subprocess.run([str(JIG_BIN), "interface-summary", str(f_base)], capture_output=True, text=True).stdout)["interface_hash"]
+        rt_ok = subprocess.run([str(JIG_BIN), "test", "--json", str(f_base)], capture_output=True, text=True)
+
+        f_fail = d / "mod_fail.jig"
+        f_fail.write_text(base_src + '\ntest "dbl bad assert" caps(pure) { assert(dbl(2) == 5); }\n', encoding="utf-8")
+        rt_fail = subprocess.run([str(JIG_BIN), "test", "--json", str(f_fail)], capture_output=True, text=True)
+        if h1 == h2 and rt_ok.returncode == 0 and json.loads(rt_ok.stdout)["passed"] == 1 and rt_fail.returncode != 0 and json.loads(rt_fail.stdout)["failed"] == 1:
+            print("[PASS] m27-native-test-e2e (pass=1, failing assert caught, interface_hash invariant)")
+            passed += 1
+        else:
+            print(f"[FAIL] m27-native-test-e2e (h1==h2:{h1==h2}, ok={rt_ok.returncode}:{rt_ok.stdout}, fail={rt_fail.returncode}:{rt_fail.stdout})")
+            failed += 1
+
+        # 2. S28: Target-driven SplitMix64 contract fuzzing (clamp_ok PASS, S28 FAIL)
+        clamp_ok = GOLDEN_DIR / "verify-pass" / "clamp_ok.jig"
+        s28 = GOLDEN_DIR / "fuzz" / "S28_fuzz_catches_nonlinear_bug.jig"
+        fz_ok = subprocess.run([str(JIG_BIN), "test", str(clamp_ok), "--fuzz=100", "--json"], capture_output=True, text=True)
+        fz_bad = subprocess.run([str(JIG_BIN), "test", str(s28), "--fuzz=200", "--json"], capture_output=True, text=True)
+        if fz_ok.returncode == 0 and json.loads(fz_ok.stdout)["failed"] == 0 and fz_bad.returncode != 0 and json.loads(fz_bad.stdout)["failed"] >= 1:
+            print("[PASS] S28-fuzz-e2e (clamp_ok=pass, S28_fuzz_catches_nonlinear_bug=caught)")
+            passed += 1
+        else:
+            print(f"[FAIL] S28-fuzz-e2e (clamp_ok={fz_ok.returncode}:{fz_ok.stdout}, s28={fz_bad.returncode}:{fz_bad.stdout})")
+            failed += 1
+
+        # 3. S29: Native Z3 counterexample replay (REPRODUCED vs SPURIOUS_MODEL)
+        clamp_bug = GOLDEN_DIR / "verify-fail" / "clamp_bug.jig"
+        rv = subprocess.run([str(JIG_BIN), "verify", "--format=json", str(clamp_bug)], capture_output=True, text=True)
+        ce_path = d / "clamp_ce.json"
+        ce_path.write_text(rv.stdout, encoding="utf-8")
+        rp_ok = subprocess.run([str(JIG_BIN), "test", str(clamp_bug), f"--replay-ce={ce_path}", "--json"], capture_output=True, text=True)
+
+        spurious = json.loads(rv.stdout)
+        spurious["diagnostics"][0]["counterexample"]["model"] = {"x": 5, "lo": 0, "hi": 10}
+        sp_path = d / "spurious.json"
+        sp_path.write_text(json.dumps(spurious), encoding="utf-8")
+        rp_sp = subprocess.run([str(JIG_BIN), "test", str(clamp_bug), f"--replay-ce={sp_path}", "--json"], capture_output=True, text=True)
+        if rp_ok.returncode == 0 and json.loads(rp_ok.stdout)["replay"] == "REPRODUCED" and rp_sp.returncode != 0 and json.loads(rp_sp.stdout)["replay"] == "SPURIOUS_MODEL":
+            print("[PASS] S29-replay-ce-e2e (real Z3 model=REPRODUCED, forged valid model=SPURIOUS_MODEL)")
+            passed += 1
+        else:
+            print(f"[FAIL] S29-replay-ce-e2e (ok={rp_ok.returncode}:{rp_ok.stdout}, sp={rp_sp.returncode}:{rp_sp.stdout})")
+            failed += 1
+
+        # 4. S30: 2-package jig.toml + jig.lock Merkle enforcement & <dep>/<mod> import
+        ws_app = d / "app"
+        ws_dep = d / "codec"
+        ws_app.mkdir()
+        ws_dep.mkdir()
+        dep_mod = ws_dep / "frame.jig"
+        dep_mod.write_text(
+            "pub spec fn magic() -> i64 caps(pure) ensures result == 7;;\n"
+            "pub impl fn magic() -> i64 caps(pure) { return 7; }\n",
+            encoding="utf-8",
+        )
+        toml_p = ws_app / "jig.toml"
+        lock_p = ws_app / "jig.lock"
+        toml_p.write_text(
+            '[package]\nname = "app"\nversion = "0.1.0"\nentry = "main.jig"\n\n'
+            '[dependencies]\ncodec = { path = "../codec" }\n\n'
+            '[policy]\nforbid_unsafe = true\nrequire_spec_lock = true\n',
+            encoding="utf-8",
+        )
+        app_main = ws_app / "main.jig"
+        app_main.write_text(
+            'import c = "codec/frame";\n'
+            'impl fn main() -> void caps(io.stdout) { println_i64(c.magic()); }\n',
+            encoding="utf-8",
+        )
+        pl = subprocess.run([str(JIG_BIN), "pkg", "lock", str(toml_p), str(lock_p)], capture_output=True, text=True)
+        chk1 = subprocess.run([str(JIG_BIN), "check", "--format=json", str(app_main)], capture_output=True, text=True)
+        run1 = subprocess.run([str(JIG_BIN), "run", str(app_main)], capture_output=True, text=True)
+        # Impl-only edit keeps lock valid
+        dep_mod.write_text(
+            "pub spec fn magic() -> i64 caps(pure) ensures result == 7;;\n"
+            "pub impl fn magic() -> i64 caps(pure) { let k: i64 = 3; return k + 4; }\n",
+            encoding="utf-8",
+        )
+        chk2 = subprocess.run([str(JIG_BIN), "check", "--format=json", str(app_main)], capture_output=True, text=True)
+        # Spec edit triggers E_PKG_LOCK_MISMATCH
+        dep_mod.write_text(
+            "pub spec fn magic() -> i64 caps(pure) ensures result == 9;;\n"
+            "pub impl fn magic() -> i64 caps(pure) { return 9; }\n",
+            encoding="utf-8",
+        )
+        chk3 = subprocess.run([str(JIG_BIN), "check", "--format=json", str(app_main)], capture_output=True, text=True)
+        chk3_codes = [dg.get("error_code") for dg in json.loads(chk3.stdout).get("diagnostics", [])]
+        if pl.returncode == 0 and chk1.returncode == 0 and run1.returncode == 0 and run1.stdout == "7\n" and chk2.returncode == 0 and chk3.returncode != 0 and "E_PKG_LOCK_MISMATCH" in chk3_codes:
+            print("[PASS] S30-pkg-lock-e2e (<dep>/<mod> run=7, impl edit ok, spec edit -> E_PKG_LOCK_MISMATCH)")
+            passed += 1
+        else:
+            print(f"[FAIL] S30-pkg-lock-e2e (pl={pl.returncode}, c1={chk1.returncode}, r1={run1.returncode}:{run1.stdout!r}, c2={chk2.returncode}, c3={chk3.returncode}:{chk3_codes})")
+            failed += 1
+    return passed, failed
+
+
 def main() -> int:
     if not JIG_BIN.exists():
         print(f"error: jig binary not found at {JIG_BIN}", file=sys.stderr)
@@ -315,8 +433,9 @@ def main() -> int:
     p5, f5 = run_m8_cross_module_test()
     p6, f6 = run_m9_transitive_dag_test()
     p7, f7 = run_soundness_tests()
-    total_p = p1 + p2 + p3 + p4 + p5 + p6 + p7
-    total_f = f1 + f2 + f3 + f4 + f5 + f6 + f7
+    p8, f8 = run_m27_m28_e2e_tests()
+    total_p = p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8
+    total_f = f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8
     print(f"\nGolden Test Summary: {total_p}/{total_p + total_f} passed, {total_f} failed")
     return 0 if total_f == 0 else 1
 

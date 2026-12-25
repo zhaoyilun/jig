@@ -651,7 +651,7 @@ fn loadImportedSummaries(
     var map = std.StringHashMap(iface_sum.ModuleInterfaceSummary).init(ralloc);
     const mod_dir = std.fs.path.dirname(file_path) orelse ".";
     for (module.imports) |imp| {
-        const imp_path = std.fs.path.resolve(ralloc, &[_][]const u8{ mod_dir, imp.path }) catch continue;
+        const imp_path = @import("../loader.zig").resolveImportPath(ralloc, mod_dir, imp.path) catch continue;
         const imp_src = sess.getOrLoadSource(imp_path) catch continue;
         var dummy = diag.DiagList.init(ralloc);
         var ip = parser.Parser.init(ralloc, imp_path, imp_src, &dummy) catch continue;

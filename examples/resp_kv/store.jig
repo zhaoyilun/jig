@@ -1,54 +1,113 @@
 // Flagship RESP2 generational KV store (Spec 10 §3, T26.2)
-// Opaque spec/impl separation: editing impl internals preserves interface_hash.
+// Real Arena(KvEntry) storage indexed by [16]?Handle(KvEntry) slots.
 
 pub struct KvEntry {
-    key_hash: u64,
+    key_tag: u64,
     value: i64,
     active: bool,
 }
 
-pub spec fn store_init_count() -> i64 caps(pure)
-    ensures result == 0;
-;
-
-pub impl fn store_init_count() -> i64 caps(pure) {
-    return 0;
+pub struct KvIndex {
+    slots: [16]?Handle(KvEntry),
+    count: usize,
 }
 
-pub spec fn store_set_count(in cur: i64, in is_new: bool) -> i64 caps(pure)
-    requires cur >= 0;
-    requires cur < 16;
-    ensures result >= cur;
-    ensures result <= 16;
+pub spec fn store_arena_new() -> Arena(KvEntry) caps(alloc);
+
+pub impl fn store_arena_new() -> Arena(KvEntry) caps(alloc) {
+    return Arena(KvEntry).init();
+}
+
+pub spec fn store_arena_deinit(inout arena: Arena(KvEntry)) -> void caps(alloc);
+
+pub impl fn store_arena_deinit(inout arena: Arena(KvEntry)) -> void caps(alloc) {
+    arena.deinit();
+}
+
+pub spec fn store_index_init() -> KvIndex caps(pure)
+    ensures result.count == 0;
 ;
 
-pub impl fn store_set_count(in cur: i64, in is_new: bool) -> i64 caps(pure) {
-    if (is_new) {
-        return cur + 1;
+pub impl fn store_index_init() -> KvIndex caps(pure) {
+    return KvIndex {
+        .slots = [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null],
+        .count = 0,
+    };
+}
+
+pub spec fn store_set(inout arena: Arena(KvEntry), inout idx: KvIndex, in slot: usize, in key_tag: u64, in val: i64) -> !void caps(alloc)
+    requires slot < 16;
+    requires idx.count <= 16;
+;
+
+pub impl fn store_set(inout arena: Arena(KvEntry), inout idx: KvIndex, in slot: usize, in key_tag: u64, in val: i64) -> !void caps(alloc) {
+    let existing: ?Handle(KvEntry) = idx.slots[slot];
+    if (existing != null) {
+        let eh: Handle(KvEntry) = existing.?;
+        let _ok: bool = arena.set(eh, KvEntry { .key_tag = key_tag, .value = val, .active = true });
+        return;
     }
-    return cur;
-}
-
-pub spec fn store_del_count(in cur: i64, in existed: bool) -> i64 caps(pure)
-    requires cur >= 0;
-    requires cur <= 16;
-    ensures result >= 0;
-    ensures result <= cur;
-;
-
-pub impl fn store_del_count(in cur: i64, in existed: bool) -> i64 caps(pure) {
-    if (existed && cur > 0) {
-        return cur - 1;
+    let h: Handle(KvEntry) = try arena.alloc(KvEntry { .key_tag = key_tag, .value = val, .active = true });
+    var slots_copy: [16]?Handle(KvEntry) = idx.slots;
+    slots_copy[slot] = h;
+    idx.slots = slots_copy;
+    if (idx.count < 16) {
+        idx.count = idx.count + 1;
     }
-    return cur;
 }
 
-pub spec fn store_incr_val(in v: i64) -> i64 caps(pure)
-    requires v >= -1000000;
-    requires v <= 1000000;
-    ensures result == v + 1;
+pub spec fn store_get(in arena: Arena(KvEntry), in idx: KvIndex, in slot: usize) -> ?i64 caps(pure)
+    requires slot < 16;
 ;
 
-pub impl fn store_incr_val(in v: i64) -> i64 caps(pure) {
-    return v + 1;
+pub impl fn store_get(in arena: Arena(KvEntry), in idx: KvIndex, in slot: usize) -> ?i64 caps(pure) {
+    let h_opt: ?Handle(KvEntry) = idx.slots[slot];
+    if (h_opt == null) {
+        return null;
+    }
+    let e_opt: ?KvEntry = arena.get(h_opt.?);
+    if (e_opt == null) {
+        return null;
+    }
+    return e_opt.?.value;
+}
+
+pub spec fn store_del(inout arena: Arena(KvEntry), inout idx: KvIndex, in slot: usize) -> bool caps(pure)
+    requires slot < 16;
+    requires idx.count <= 16;
+;
+
+pub impl fn store_del(inout arena: Arena(KvEntry), inout idx: KvIndex, in slot: usize) -> bool caps(pure) {
+    let h_opt: ?Handle(KvEntry) = idx.slots[slot];
+    if (h_opt == null) {
+        return false;
+    }
+    let removed: bool = arena.remove(h_opt.?);
+    var slots_copy: [16]?Handle(KvEntry) = idx.slots;
+    slots_copy[slot] = null;
+    idx.slots = slots_copy;
+    if (removed && idx.count > 0) {
+        idx.count = idx.count - 1;
+    }
+    return removed;
+}
+
+pub spec fn store_incr(inout arena: Arena(KvEntry), inout idx: KvIndex, in slot: usize, in key_tag: u64) -> !i64 caps(alloc)
+    requires slot < 16;
+    requires idx.count <= 16;
+;
+
+pub impl fn store_incr(inout arena: Arena(KvEntry), inout idx: KvIndex, in slot: usize, in key_tag: u64) -> !i64 caps(alloc) {
+    let cur_opt: ?i64 = store_get(arena, idx, slot);
+    if (cur_opt == null) {
+        try store_set(arena, idx, slot, key_tag, 1);
+        return 1;
+    }
+    let cur: i64 = cur_opt.?;
+    if (cur >= 9223372036854775807) {
+        return error.Overflow;
+    }
+    let next: i64 = cur + 1;
+    try store_set(arena, idx, slot, key_tag, next);
+    return next;
 }

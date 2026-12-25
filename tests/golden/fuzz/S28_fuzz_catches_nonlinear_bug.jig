@@ -1,0 +1,11 @@
+// S28: Nonlinear postcondition bug caught deterministically by `jig test --fuzz=200`.
+pub spec fn bad_square(in x: i64) -> i64 caps(pure)
+    requires x >= -1000000;
+    requires x <= 1000000;
+    ensures result >= 0;
+    ensures result < 1000000;
+;
+
+pub impl fn bad_square(in x: i64) -> i64 caps(pure) {
+    return x * x;
+}

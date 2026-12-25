@@ -1,0 +1,44 @@
+//@ expect-stdout: 142
+import fv = "std/fixed_vec";
+import rb = "std/ring_buf";
+import al = "std/arena_list";
+
+impl fn main() -> !void caps(alloc, io.stdout) {
+    // 1. FixedVec16: push 10, 20; pop -> 20; get(0) -> 10 => 30
+    var v: fv.FixedVec16 = fv.fixed_vec_init();
+    let _p1: bool = fv.fixed_vec_push(v, 10);
+    let _p2: bool = fv.fixed_vec_push(v, 20);
+    let v_pop: ?i64 = fv.fixed_vec_pop(v);
+    let v_get: ?i64 = fv.fixed_vec_get(v, 0);
+    var sum: i64 = 0;
+    if (v_pop != null) { sum = sum + v_pop.?; }
+    if (v_get != null) { sum = sum + v_get.?; }
+
+    // 2. RingBuf16: push 12, 30; pop -> 12; pop -> 30 => 42
+    var r: rb.RingBuf16 = rb.ring_init();
+    let _r1: bool = rb.ring_push(r, 12);
+    let _r2: bool = rb.ring_push(r, 30);
+    let r_a: ?i64 = rb.ring_pop(r);
+    let r_b: ?i64 = rb.ring_pop(r);
+    if (r_a != null) { sum = sum + r_a.?; }
+    if (r_b != null) { sum = sum + r_b.?; }
+
+    // 3. Generational Arena(ListNode) + ArenaList: push 50, 20; verify get & stale null after remove => 70
+    var arena: Arena(al.ListNode) = Arena(al.ListNode).init();
+    var list: al.ArenaList = al.arena_list_new();
+    let h1: Handle(al.ListNode) = try al.arena_list_push_front(list, arena, 50);
+    let h2: Handle(al.ListNode) = try al.arena_list_push_front(list, arena, 20);
+    let g1: ?i64 = al.arena_list_get(arena, h1);
+    let g2: ?i64 = al.arena_list_get(arena, h2);
+    if (g1 != null) { sum = sum + g1.?; }
+    if (g2 != null) { sum = sum + g2.?; }
+    let _rm: bool = al.arena_list_remove(list, arena, h1);
+    let stale: ?i64 = al.arena_list_get(arena, h1);
+    if (stale != null) {
+        sum = 0; // stale handle must never return a value
+    }
+    arena.deinit();
+
+    // 30 + 42 + 70 = 142
+    println_i64(sum);
+}
