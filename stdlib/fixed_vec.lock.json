@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "specs": {
     "fvec_available": "749cb1d416cd8cb86469126a67df2797bc0ab5829f674dfd84244fa3c7c37edc",
     "fvec_push_len": "10cf70c1b64746f6e8e2a27d4863e0af48a6a45adaca9549d706a2f9256d1a27",
@@ -9,5 +9,11 @@
     "fixed_vec_pop": "cc204d19dbb250454c093c8f49a14e898dd8f0c4f21feac60f9306f4a117843c",
     "fixed_vec_get": "4626ed26795fd73a6ae00a2b4f8e80c14c2ffe444cf48311c3a80aeac85c789e",
     "fixed_vec_clear": "e2a02cc39114aa5b17c4391d28165b2bbea661b45c9903001972e1bf2924e299"
+  },
+  "layouts": {
+    "struct:FixedVecHeader": "3e0471b269b7ccc6f6124ca3928689507c986291d554e00a022bb27b328521e0",
+    "struct:FixedVec16": "c71a0087770d25ff13e74b77c55c77c50366e301be8b3da76b35df2386bce6db",
+    "interface:AnyVal": "d8e80d51a2b8d7c87ee77b2e68ac7f08359048d0757907df6cf454fd36b94677",
+    "struct:FixedVec": "97cf035af63238c5b6147dfb8015fe69c6cdcf1fb14f6aa0c295a2bdb3da0f98"
   }
 }

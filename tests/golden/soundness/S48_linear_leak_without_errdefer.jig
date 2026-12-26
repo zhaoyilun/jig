@@ -1,3 +1,4 @@
+//@ expect-verify: fail
 //@ expect-error: E_UNCONSUMED_LINEAR_VALUE
 pub linear struct Token {
     id: i64,

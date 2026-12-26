@@ -1436,6 +1436,148 @@ fn detectZ3Version(allocator: std.mem.Allocator) ?[]const u8 {
     return std.mem.trim(u8, out, " \r\n\t");
 }
 
+
+/// T33.2: Real Z3 Liskov behavioral subtyping verification for interface contracts.
+/// Checks contravariant preconditions (`I.req => C.req`) and covariant
+/// postconditions (`(I.req && C.ens) => I.ens`) via `vcgen.verifyFnWithZ3`.
+fn verifyInterfaceLiskov(
+    allocator: std.mem.Allocator,
+    typed: *const sema.TypedModule,
+    defs: anytype,
+    err_tags: *ErrTagTable,
+    callee_ret_types: *const std.StringHashMap(vcgen.VcType),
+    failed_callees: *const std.StringHashMap([]const u8),
+    diags: *diag.DiagList,
+    timeout_ms: u32,
+    stats: *VerifyStats,
+) !void {
+    const empty_callees = std.StringHashMap(vcgen.VcContract).init(allocator);
+    for (typed.module.decls) |id| {
+        if (id != .interface_decl) continue;
+        const ifc = id.interface_decl;
+        for (ifc.methods) |req_m| {
+            if (req_m.contracts.len == 0) continue;
+            // Find every concrete `Type.method` matching `req_m.name`
+            for (typed.module.decls) |cd| {
+                const impl_f: ast.FnDecl = switch (cd) {
+                    .impl_fn => |f| f,
+                    .spec_fn => |f| f,
+                    else => continue,
+                };
+                const dot = std.mem.indexOfScalar(u8, impl_f.name, '.') orelse continue;
+                const mname = impl_f.name[dot + 1 ..];
+                if (!std.mem.eql(u8, mname, req_m.name)) continue;
+                if (impl_f.params.len != req_m.params.len) continue;
+                if (impl_f.contracts.len == 0) continue;
+
+                // Build VcContract for interface method and concrete impl using impl's concrete param/ret types.
+                var dummy_diags = diag.DiagList.init(allocator);
+                const ic = buildContract(
+                    allocator,
+                    typed,
+                    &defs.structs,
+                    &defs.enums,
+                    err_tags,
+                    callee_ret_types,
+                    failed_callees,
+                    &dummy_diags,
+                    req_m.name,
+                    impl_f.params,
+                    impl_f.ret_type,
+                    req_m.contracts,
+                    false,
+                ) catch continue;
+                const cc = buildContract(
+                    allocator,
+                    typed,
+                    &defs.structs,
+                    &defs.enums,
+                    err_tags,
+                    callee_ret_types,
+                    failed_callees,
+                    &dummy_diags,
+                    impl_f.name,
+                    impl_f.params,
+                    impl_f.ret_type,
+                    impl_f.contracts,
+                    false,
+                ) catch continue;
+
+                // 1. Contravariant preconditions: I.req => C.req
+                if (cc.requires.len > 0) {
+                    var body = std.ArrayList(vcgen.VcStmt).init(allocator);
+                    for (cc.requires) |creq| {
+                        try body.append(.{ .assert_stmt = creq });
+                    }
+                    const liskov_fn = vcgen.VcFn{
+                        .contract = .{
+                            .name = impl_f.name,
+                            .params = cc.params,
+                            .ret_ty = cc.ret_ty,
+                            .requires = ic.requires,
+                            .ensures = &.{},
+                        },
+                        .body = try body.toOwnedSlice(),
+                        .use_bitvec = false,
+                    };
+                    const vr = try vcgen.verifyFnWithZ3(allocator, &liskov_fn, &empty_callees, timeout_ms);
+                    stats.obligations += vr.obligations;
+                    stats.proved += vr.proved;
+                    stats.refuted += vr.refuted;
+                    if (vr.refuted > 0) {
+                        const msg = try std.fmt.allocPrint(
+                            allocator,
+                            "Liskov violation: `{s}` strengthens precondition beyond interface `{s}.{s}`",
+                            .{ impl_f.name, ifc.name, req_m.name },
+                        );
+                        try diags.add(impl_f.name, "E_IFACE_CONTRACT_WEAKENED", impl_f.span, msg, &.{}, "weaken the implementation `requires` clause so all callers satisfying the interface contract remain valid");
+                    }
+                }
+
+                // 2. Covariant postconditions: (I.req && C.ens) => I.ens
+                if (ic.ensures.len > 0) {
+                    // Build assumptions = I.req ++ C.ens (with a symbolic `result` param)
+                    var params_with_res = std.ArrayList(vcgen.VcParam).init(allocator);
+                    try params_with_res.appendSlice(cc.params);
+                    try params_with_res.append(.{ .name = "result", .ty = cc.ret_ty });
+
+                    var reqs = std.ArrayList(vcgen.VcClause).init(allocator);
+                    try reqs.appendSlice(ic.requires);
+                    try reqs.appendSlice(cc.ensures);
+
+                    var body = std.ArrayList(vcgen.VcStmt).init(allocator);
+                    for (ic.ensures) |iens| {
+                        try body.append(.{ .assert_stmt = iens });
+                    }
+                    const liskov_fn = vcgen.VcFn{
+                        .contract = .{
+                            .name = impl_f.name,
+                            .params = try params_with_res.toOwnedSlice(),
+                            .ret_ty = cc.ret_ty,
+                            .requires = try reqs.toOwnedSlice(),
+                            .ensures = &.{},
+                        },
+                        .body = try body.toOwnedSlice(),
+                        .use_bitvec = false,
+                    };
+                    const vr = try vcgen.verifyFnWithZ3(allocator, &liskov_fn, &empty_callees, timeout_ms);
+                    stats.obligations += vr.obligations;
+                    stats.proved += vr.proved;
+                    stats.refuted += vr.refuted;
+                    if (vr.refuted > 0) {
+                        const msg = try std.fmt.allocPrint(
+                            allocator,
+                            "Liskov violation: `{s}` weakens postcondition relative to interface `{s}.{s}`",
+                            .{ impl_f.name, ifc.name, req_m.name },
+                        );
+                        try diags.add(impl_f.name, "E_IFACE_CONTRACT_WEAKENED", impl_f.span, msg, &.{}, "strengthen the implementation `ensures` clause to imply the interface postcondition");
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn verifyModule(
     allocator: std.mem.Allocator,
     typed: *const sema.TypedModule,
@@ -1691,6 +1833,7 @@ pub fn verifyModule(
         }
     }
 
+    try verifyInterfaceLiskov(allocator, typed, &defs, &err_tags, &callee_ret_types, &failed_callees, diags, timeout_ms, &stats);
     return stats;
 }
 

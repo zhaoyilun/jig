@@ -1,0 +1,24 @@
+//@ expect-stdout: 4
+// T33.4: Hylo-style project/yield/with and @borrows(buf)
+pub project fn read_first(in a: i64) -> i64 caps(pure) {
+    yield a;
+}
+
+pub spec fn identity_val(in buf: []const u8) -> usize @borrows(buf) caps(pure)
+    ensures result == buf.len;
+;
+
+pub impl fn identity_val(in buf: []const u8) -> usize @borrows(buf) caps(pure) {
+    return buf.len;
+}
+
+impl fn main() -> i64 caps(io.stdout) {
+    let data: [4]u8 = [1, 2, 3, 4];
+    let n: usize = identity_val(data[0..4]);
+    if (n == 4) {
+        println_i64(4);
+    } else {
+        println_i64(0);
+    }
+    return 0;
+}

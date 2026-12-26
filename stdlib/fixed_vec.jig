@@ -108,3 +108,11 @@ pub spec fn fixed_vec_clear(inout v: FixedVec16) -> void caps(pure)
 pub impl fn fixed_vec_clear(inout v: FixedVec16) -> void caps(pure) {
     v.len = 0;
 }
+
+// Spec 14 §1.2: Parameterized generic FixedVec(T, const N: usize)
+pub interface AnyVal {}
+
+pub struct FixedVec(T: AnyVal, const N: usize) {
+    data: [N]T,
+    len: usize,
+}

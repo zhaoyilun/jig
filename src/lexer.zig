@@ -61,6 +61,7 @@ pub const TokenKind = enum {
     kw_import_builtin, // @import
     kw_sizeof_builtin, // @sizeOf
     kw_alignof_builtin, // @alignOf
+    kw_borrows_builtin, // @borrows
 
     // Punctuation / Operators
     lparen,
@@ -238,6 +239,8 @@ pub const Lexer = struct {
                 .kw_sizeof_builtin
             else if (std.mem.eql(u8, lex, "@alignOf"))
                 .kw_alignof_builtin
+            else if (std.mem.eql(u8, lex, "@borrows"))
+                .kw_borrows_builtin
             else
                 .invalid;
             return .{

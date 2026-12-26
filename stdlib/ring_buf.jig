@@ -119,3 +119,12 @@ pub spec fn ring_len(in r: RingBuf16) -> usize caps(pure)
 pub impl fn ring_len(in r: RingBuf16) -> usize caps(pure) {
     return r.len;
 }
+
+// Spec 14 §1.2: Parameterized generic RingBuf(T, const N: usize)
+pub interface AnyVal {}
+
+pub struct RingBuf(T: AnyVal, const N: usize) {
+    data: [N]T,
+    head: usize,
+    len: usize,
+}

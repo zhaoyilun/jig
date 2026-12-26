@@ -160,3 +160,10 @@ Proves `src/driver/session.zig`'s two-tier allocator stays leak-free and fast un
 - **Zero crashes / zero hung Z3 child processes** (`pgrep -P <daemon_pid>` empty after shutdown).
 - **Memory stability**: `(RSS_end - RSS_start) < 5.0 MB` over 5,000 cycles.
 - **Latency**: incremental `check + verify` `p50 < 20 ms`, `p99 < 50 ms` on single-function edit.
+
+## Wave 11 (M33–M34) Soundness & Parity Matrix (`S46`–`S48`)
+- **`S46_interface_liskov_weakened.jig`**: Z3 Liskov behavioral subtyping check rejects strengthened precondition / weakened postcondition with `E_IFACE_CONTRACT_WEAKENED`.
+- **`S47_project_alias_and_escape.jig`**: Rejects touching projected container inside `with (inout slot = ...)` with `E_MUT_ALIAS`.
+- **`S48_linear_leak_without_errdefer.jig`**: Rejects unconsumed `linear struct` values on exit paths with `E_UNCONSUMED_LINEAR_VALUE`.
+- **Parity Fixtures**: `25_generic_self_iface_dispatch.jig`, `26_hylo_project_and_borrows.jig`, and `27_defer_errdefer_order.jig` verified across `zig`, `c11`, and `qbe`.
+- **Stdlib Generics & Workspaces**: `FixedVec(T, const N: usize)` and `RingBuf(T, const N: usize)` added with `*16` backward-compatible aliases (`--forbid-unsafe --lock-specs`, `0` refuted); `<pkg>::<rel_path>` namespaced `module_id`, recursive `src/**/*.jig` locking, real dep versions, zero-arg workspace CLI, and `[policy] forbid_unsafe = true` verified on `app -> {pkg_a, pkg_b}`.

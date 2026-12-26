@@ -1,0 +1,18 @@
+//@ expect-verify: fail
+//@ expect-error: E_MUT_ALIAS
+// S47: Touching container directly inside `with (inout slot = proj(v))` violates exclusivity
+pub struct BoxVal {
+    v: i64,
+}
+
+pub project fn box_slot(inout b: BoxVal) -> i64 caps(pure) {
+    yield b.v;
+}
+
+impl fn alias_in_with(inout b: BoxVal) -> i64 caps(pure) {
+    with (inout slot = box_slot(b)) {
+        b.v = 99;
+        slot = slot + 1;
+    }
+    return b.v;
+}

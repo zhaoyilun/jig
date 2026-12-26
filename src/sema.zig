@@ -1082,6 +1082,54 @@ pub const Sema = struct {
             return res_ty;
         }
 
+        fn exprMentionsIdent(e: *const ast.Expr, name: []const u8) bool {
+            return switch (e.*) {
+                .ident => |id| std.mem.eql(u8, id.name, name),
+                .binary => |b| exprMentionsIdent(b.left, name) or exprMentionsIdent(b.right, name),
+                .unary => |u| exprMentionsIdent(u.operand, name),
+                .field => |f| exprMentionsIdent(f.object, name),
+                .index => |ix| exprMentionsIdent(ix.object, name) or exprMentionsIdent(ix.idx, name),
+                .slice_expr => |se| exprMentionsIdent(se.object, name) or exprMentionsIdent(se.start, name) or exprMentionsIdent(se.end, name),
+                .call => |c| blk: {
+                    for (c.args) |a| {
+                        if (exprMentionsIdent(a, name)) break :blk true;
+                    }
+                    break :blk false;
+                },
+                else => false,
+            };
+        }
+
+        fn stmtsMentionIdent(stmts: []const *ast.Stmt, name: []const u8) ?diag.Span {
+            for (stmts) |st| {
+                switch (st.*) {
+                    .expr_stmt => |es| if (exprMentionsIdent(es.expr, name)) return es.span,
+                    .assign_stmt => |a| if (exprMentionsIdent(a.target, name) or exprMentionsIdent(a.value, name)) return a.span,
+                    .let_stmt => |ls| if (exprMentionsIdent(ls.value, name)) return ls.span,
+                    .var_stmt => |vs| if (exprMentionsIdent(vs.value, name)) return vs.span,
+                    .return_stmt => |rs| if (rs.value) |rv| {
+                        if (exprMentionsIdent(rv, name)) return rs.span;
+                    },
+                    .if_stmt => |ifs| {
+                        if (exprMentionsIdent(ifs.cond, name)) return ifs.span;
+                        if (stmtsMentionIdent(ifs.then_block, name)) |sp| return sp;
+                        if (stmtsMentionIdent(ifs.else_block, name)) |sp| return sp;
+                    },
+                    .while_stmt => |ws| {
+                        if (exprMentionsIdent(ws.cond, name)) return ws.span;
+                        if (stmtsMentionIdent(ws.body, name)) |sp| return sp;
+                    },
+                    .block_stmt => |bs| if (stmtsMentionIdent(bs.stmts, name)) |sp| return sp,
+                    .with_stmt => |ws| {
+                        if (exprMentionsIdent(ws.call, name)) return ws.span;
+                        if (stmtsMentionIdent(ws.body, name)) |sp| return sp;
+                    },
+                    else => {},
+                }
+            }
+            return null;
+        }
+
         fn checkStmt(self: *BodyCtx, s: *const ast.Stmt) anyerror!void {
             switch (s.*) {
                 .let_stmt => |ls| {
@@ -1235,6 +1283,18 @@ pub const Sema = struct {
                 },
                 .with_stmt => |ws| {
                     const call_ty = try self.checkExpr(ws.call, null);
+                    if (ws.is_inout and ws.call.* == .call and ws.call.call.args.len > 0) {
+                        if (rootIdentName(ws.call.call.args[0])) |src_name| {
+                            if (stmtsMentionIdent(ws.body, src_name)) |use_span| {
+                                const msg = try std.fmt.allocPrint(
+                                    self.sema.allocator,
+                                    "cannot access `{s}` while exclusively borrowed by `with (inout {s} = ...)`",
+                                    .{ src_name, ws.binding },
+                                );
+                                try self.sema.addDiag(self.fn_decl.name, "E_MUT_ALIAS", use_span, msg, &.{});
+                            }
+                        }
+                    }
                     var child_locals = try self.locals.clone();
                     try child_locals.put(ws.binding, .{ .name = ws.binding, .ty = call_ty, .is_mutable = ws.is_inout, .pass_mode = if (ws.is_inout) .inout else .in, .is_second_class = true, .span = ws.span });
                     var child = self.*;

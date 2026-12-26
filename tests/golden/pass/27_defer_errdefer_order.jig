@@ -1,3 +1,7 @@
+//@ expect-stdout: 11
+//@ expect-stdout: 11
+//@ expect-stdout: 99
+//@ expect-stdout: 7
 // T34.2: Lexical LIFO defer and error-path errdefer
 error Fail {
     Boom,

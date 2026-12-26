@@ -1,0 +1,21 @@
+//@ expect-verify: fail
+//@ expect-error: E_IFACE_CONTRACT_WEAKENED
+// S46: Concrete implementation weakens interface contract (Liskov violation)
+pub interface PositiveOp {
+    fn apply(in x: i64) -> i64 caps(pure)
+        requires x >= 0;
+        ensures result >= 0;
+    ;
+}
+
+pub struct BadOp {
+    dummy: i64,
+}
+
+// Demands stronger precondition (x >= 10 instead of x >= 0)
+pub impl fn BadOp.apply(in x: i64) -> i64 caps(pure)
+    requires x >= 10;
+    ensures result >= 0;
+{
+    return x;
+}

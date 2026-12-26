@@ -1,0 +1,24 @@
+//@ expect-stdout: 42
+// T33.2: Self + behavioral contracts on interface
+pub interface Counter {
+    fn value(in self: Self) -> i64 caps(pure)
+        ensures result >= 0;
+    ;
+}
+
+pub struct SimpleCounter {
+    n: i64,
+}
+
+pub impl fn SimpleCounter.value(in self: SimpleCounter) -> i64 caps(pure)
+    requires self.n >= 0;
+    ensures result >= 0;
+{
+    return self.n;
+}
+
+impl fn main() -> i64 caps(io.stdout) {
+    let c: SimpleCounter = SimpleCounter { .n = 42 };
+    println_i64(c.n);
+    return 0;
+}

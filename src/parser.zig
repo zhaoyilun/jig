@@ -661,6 +661,14 @@ pub const Parser = struct {
         _ = try self.expect(decl_id, .arrow, "expected '->' before return type");
         const ret_type = try self.parseTypeExpr(decl_id);
 
+        var borrows_param: ?[]const u8 = null;
+        if (self.match(.kw_borrows_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@borrows'");
+            const bp = try self.expect(decl_id, .ident, "expected parameter name in '@borrows(...)'");
+            borrows_param = bp.lexeme;
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@borrows' parameter");
+        }
+
         // Mandatory caps(...) clause
         var caps = std.ArrayList([]const u8).init(self.allocator);
         if (!self.match(.kw_caps)) {
@@ -704,6 +712,7 @@ pub const Parser = struct {
             .generic_params = gparams,
             .params = try params.toOwnedSlice(),
             .ret_type = ret_type,
+            .borrows_param = borrows_param,
             .caps = try caps.toOwnedSlice(),
             .contracts = contracts,
             .body = body,
