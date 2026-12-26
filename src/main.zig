@@ -19,6 +19,8 @@ const qbe_backend = @import("backend/qbe.zig");
 const llvm_backend = @import("backend/llvm.zig");
 const test_runner = @import("test_runner.zig");
 const pkg_mod = @import("pkg.zig");
+const mcp_server = @import("mcp/server.zig");
+const contract_instr = @import("contract_instr.zig");
 
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -33,7 +35,25 @@ pub fn main() !void {
 
     const command = args[1];
     if (std.mem.eql(u8, command, "serve")) {
-        try agent_server.runStdioServer(allocator);
+        var use_mcp = false;
+        var ws_root: []const u8 = ".";
+        var srv_forbid_unsafe = false;
+        var si: usize = 2;
+        while (si < args.len) : (si += 1) {
+            const a = args[si];
+            if (std.mem.eql(u8, a, "--mcp")) {
+                use_mcp = true;
+            } else if (std.mem.startsWith(u8, a, "--workspace=")) {
+                ws_root = a["--workspace=".len..];
+            } else if (std.mem.eql(u8, a, "--forbid-unsafe")) {
+                srv_forbid_unsafe = true;
+            }
+        }
+        if (use_mcp) {
+            try mcp_server.run(allocator, .{ .workspace_root = ws_root, .forbid_unsafe = srv_forbid_unsafe });
+        } else {
+            try agent_server.runStdioServer(allocator);
+        }
         return;
     }
     if (std.mem.eql(u8, command, "lsp")) {
@@ -46,6 +66,7 @@ pub fn main() !void {
         var seed: u64 = test_runner.SplitMix64.default_seed;
         var replay_ce_path: ?[]const u8 = null;
         var filter: ?[]const u8 = null;
+        var check_contracts: bool = true;
         var target_file: ?[]const u8 = null;
         var ti: usize = 2;
         while (ti < args.len) : (ti += 1) {
@@ -63,6 +84,8 @@ pub fn main() !void {
                 replay_ce_path = args[ti];
             } else if (std.mem.startsWith(u8, a, "--filter=")) {
                 filter = a["--filter=".len..];
+            } else if (std.mem.eql(u8, a, "--no-check-contracts")) {
+                check_contracts = false;
             } else if (!std.mem.startsWith(u8, a, "-")) {
                 target_file = a;
             }
@@ -99,7 +122,7 @@ pub fn main() !void {
             try printUsage();
             std.process.exit(1);
         };
-        const summary = try test_runner.runTestsInFile(allocator, tf, filter);
+        const summary = try test_runner.runTestsInFileWithOpts(allocator, tf, filter, check_contracts);
         if (json_out) {
             try summary.writeJson(out_w);
         } else {
@@ -146,6 +169,8 @@ pub fn main() !void {
     var dump_qbe = false;
     var backend_name: []const u8 = "auto";
     var forbid_unsafe = false;
+    var check_contracts_build = false;
+    var repair_sketch = false;
     var lock_specs_path: ?[]const u8 = null;
     var out_path: ?[]const u8 = null;
     var smt_timeout_ms: u32 = 500;
@@ -164,6 +189,10 @@ pub fn main() !void {
             backend_name = a["--backend=".len..];
         } else if (std.mem.eql(u8, a, "--forbid-unsafe")) {
             forbid_unsafe = true;
+        } else if (std.mem.eql(u8, a, "--check-contracts")) {
+            check_contracts_build = true;
+        } else if (std.mem.eql(u8, a, "--repair-sketch")) {
+            repair_sketch = true;
         } else if (std.mem.startsWith(u8, a, "--lock-specs=")) {
             lock_specs_path = a["--lock-specs=".len..];
         } else if (std.mem.eql(u8, a, "--lock-specs") and i + 1 < args.len) {
@@ -190,10 +219,14 @@ pub fn main() !void {
 
     const file_path = input_file.?;
     const timer = std.time.milliTimestamp();
-    const source = std.fs.cwd().readFileAlloc(allocator, file_path, 8 * 1024 * 1024) catch |err| {
+    const raw_source = std.fs.cwd().readFileAlloc(allocator, file_path, 8 * 1024 * 1024) catch |err| {
         std.debug.print("jig: failed to read '{s}': {s}\n", .{ file_path, @errorName(err) });
         std.process.exit(1);
     };
+    const source = if (check_contracts_build and (std.mem.eql(u8, command, "build") or std.mem.eql(u8, command, "run")))
+        (try contract_instr.instrumentSource(allocator, file_path, raw_source)).source
+    else
+        raw_source;
 
     var diags = diag.DiagList.init(allocator);
     var p = try parser.Parser.init(allocator, file_path, source, &diags);
@@ -276,6 +309,13 @@ pub fn main() !void {
     if (std.mem.eql(u8, command, "verify")) {
         const typed = sem.asTypedModule();
         const vs = try smt.verifyModule(allocator, &typed, &imported_summaries, &diags, smt_timeout_ms);
+        if (repair_sketch and diags.hasErrors()) {
+            const first_decl = if (diags.items.items.len > 0) diags.items.items[0].decl_id else "";
+            const sketch = try mcp_server.buildRepairSketch(allocator, file_path, raw_source, first_decl);
+            try std.io.getStdOut().writeAll(sketch);
+            try std.io.getStdOut().writer().writeByte('\n');
+            std.process.exit(1);
+        }
         try emitDiagsWithStats(&diags, format_json, command, sem.decls_analyzed, timer, vs);
         if (diags.hasErrors()) std.process.exit(1);
         return;

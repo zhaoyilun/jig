@@ -292,7 +292,7 @@ def run_soundness_tests() -> tuple[int, int]:
                 continue
             expected_code = dirs["expect-error"][0]
             diags = vp.get("diagnostics", [])
-            exempt_ce = (expected_code == "E_SMT_UNSUPPORTED_CONSTRUCT" or not expected_code.startswith("E_SMT_"))
+            exempt_ce = (expected_code in ("E_SMT_UNSUPPORTED_CONSTRUCT", "E_SMT_VACUOUS_SPEC") or not expected_code.startswith("E_SMT_"))
             matching = [
                 d for d in diags
                 if d.get("error_code") == expected_code

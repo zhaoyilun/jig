@@ -11,6 +11,9 @@ const borrow_check = @import("../borrow_check.zig");
 const smt = @import("../smt/tir_bridge.zig");
 const iface_sum = @import("../interface_summary.zig");
 const session_mod = @import("../driver/session.zig");
+const mcp_server = @import("../mcp/server.zig");
+const mono = @import("../mono.zig");
+const loader = @import("../loader.zig");
 
 pub fn runStdioServer(_: std.mem.Allocator) !void {
     // Two-tier allocator invariant (Spec 06 §1.1):
@@ -472,7 +475,69 @@ pub fn runStdioServer(_: std.mem.Allocator) !void {
             if (ok) {
                 const typed = sem.asTypedModule();
                 const lowered = try tir_lower.lowerModule(ralloc, &typed);
-                const mono_mod = try @import("../mono.zig").monomorphize(ralloc, &lowered.tir_mod, typed.pool, &diags);
+                const mono_mod = if (module.imports.len == 0)
+                    try mono.monomorphize(ralloc, &lowered.tir_mod, typed.pool, &diags)
+                else blk: {
+                    var visited = std.StringHashMap(void).init(ralloc);
+                    var units = std.ArrayList(mono.ModuleUnit).init(ralloc);
+                    const extern_fns = std.ArrayList(mono.ExternFnSpec).init(ralloc);
+                    const norm_root = try std.fs.path.resolve(ralloc, &.{file});
+                    try visited.put(norm_root, {});
+                    const root_dir = std.fs.path.dirname(norm_root) orelse ".";
+                    var root_aliases = std.ArrayList(mono.ImportAlias).init(ralloc);
+                    var queue = std.ArrayList([]const u8).init(ralloc);
+                    for (module.imports) |imp| {
+                        const cp = try loader.resolveImportPath(ralloc, root_dir, imp.path);
+                        try root_aliases.append(.{ .alias = imp.alias, .target_module_id = std.fs.path.stem(cp) });
+                        try queue.append(cp);
+                    }
+                    var qi: usize = 0;
+                    while (qi < queue.items.len) : (qi += 1) {
+                        const cur = queue.items[qi];
+                        const cnorm = try std.fs.path.resolve(ralloc, &.{cur});
+                        if (visited.contains(cnorm)) continue;
+                        try visited.put(cnorm, {});
+                        const csrc = sess.getOrLoadSource(cur) catch continue;
+                        var cd = diag.DiagList.init(ralloc);
+                        var cp_parser = try parser.Parser.init(ralloc, cur, csrc, &cd);
+                        const cmod = try cp_parser.parseModule();
+                        const cdir = std.fs.path.dirname(cnorm) orelse ".";
+                        var caliases = std.ArrayList(mono.ImportAlias).init(ralloc);
+                        for (cmod.imports) |ci| {
+                            const gcp = try loader.resolveImportPath(ralloc, cdir, ci.path);
+                            try caliases.append(.{ .alias = ci.alias, .target_module_id = std.fs.path.stem(gcp) });
+                            try queue.append(gcp);
+                        }
+                        const csums = try loadImportedSummaries(&sess, cur, &cmod);
+                        const cmod_ptr = try ralloc.create(ast.Module);
+                        cmod_ptr.* = cmod;
+                        const csem_ptr = try ralloc.create(sema.Sema);
+                        csem_ptr.* = sema.Sema.init(ralloc, cmod_ptr, &cd, .{
+                            .imported_summaries = &csums,
+                            .shared_pool = typed.pool,
+                        });
+                        csem_ptr.analyze() catch {};
+                        const ctyped = csem_ptr.asTypedModule();
+                        const clow = try tir_lower.lowerModule(ralloc, &ctyped);
+                        const ctir_ptr = try ralloc.create(@import("../tir.zig").TirModule);
+                        ctir_ptr.* = clow.tir_mod;
+                        try units.append(.{
+                            .module_id = ctir_ptr.module_id,
+                            .source_file = cur,
+                            .tir_mod = ctir_ptr,
+                            .import_aliases = try caliases.toOwnedSlice(),
+                        });
+                    }
+                    const rtir_ptr = try ralloc.create(@import("../tir.zig").TirModule);
+                    rtir_ptr.* = lowered.tir_mod;
+                    try units.append(.{
+                        .module_id = rtir_ptr.module_id,
+                        .source_file = file,
+                        .tir_mod = rtir_ptr,
+                        .import_aliases = try root_aliases.toOwnedSlice(),
+                    });
+                    break :blk try mono.monomorphizeModules(ralloc, rtir_ptr.module_id, units.items, extern_fns.items, typed.pool, &diags);
+                };
                 const c_code = try c11_backend.emitC11FromMono(ralloc, &mono_mod, typed.pool);
                 const tmp_c = try std.fmt.allocPrint(ralloc, "/tmp/jig_agent_{d}.c", .{std.time.milliTimestamp()});
                 try std.fs.cwd().writeFile(.{ .sub_path = tmp_c, .data = c_code });
@@ -486,6 +551,34 @@ pub fn runStdioServer(_: std.mem.Allocator) !void {
             try stdout.print(",\"result\":{{\"ok\":{s},\"output\":", .{if (ok) "true" else "false"});
             try diag.writeJsonString(stdout, out_exe);
             try stdout.print(",\"elapsed_ms\":{d:.2}}}}}\n", .{elapsed});
+        } else if (eqlMethod(method, "get_repair_sketch")) {
+            const file = getFileParam(params_obj) orelse "";
+            const decl_id = getStr(params_obj, "decl_id") orelse "";
+            const src = sess.getOrLoadSource(file) catch "";
+            const sketch = try mcp_server.buildRepairSketch(ralloc, file, src, decl_id);
+            try writeRpcHeader(stdout, id_val);
+            try stdout.writeAll(",\"result\":{\"sketch\":");
+            try diag.writeJsonString(stdout, sketch);
+            try stdout.writeAll("}}\n");
+        } else if (eqlMethod(method, "try_candidates")) {
+            const file = getFileParam(params_obj) orelse "";
+            const decl_id = getStr(params_obj, "decl_id") orelse "";
+            const exp_hash = getStr(params_obj, "expected_spec_hash");
+            const apply_best = if (params_obj.get("apply_best")) |v| (v == .bool and v.bool) else false;
+            var cands = std.ArrayList([]const u8).init(ralloc);
+            if (params_obj.get("candidates")) |cv| {
+                if (cv == .array) {
+                    for (cv.array.items) |it| {
+                        if (it == .string) try cands.append(it.string);
+                    }
+                }
+            }
+            const src = sess.getOrLoadSource(file) catch "";
+            const res_json = try mcp_server.evalCandidatesInMemory(ralloc, file, src, decl_id, exp_hash, cands.items, apply_best, false);
+            try writeRpcHeader(stdout, id_val);
+            try stdout.writeAll(",\"result\":");
+            try stdout.writeAll(res_json);
+            try stdout.writeAll("}\n");
         } else if (std.mem.eql(u8, method, "jig/test")) {
             const file = getStr(params_obj, "file") orelse "";
             const summary = try @import("../test_runner.zig").runTestsInFile(ralloc, file, getStr(params_obj, "filter"));

@@ -1,0 +1,21 @@
+//@ expect-verify: pass
+// S45: MCP server & `jig/try_candidates` MUST reject any candidate or patch
+// that modifies a `spec fn` or violates `expected_spec_hash` (T32.4).
+
+pub spec fn clamp_nonneg(in x: i64) -> i64 caps(pure)
+    ensures result >= 0;
+    ensures (x < 0) || (result == x);
+    ensures (x >= 0) || (result == 0);
+;
+
+pub impl fn clamp_nonneg(in x: i64) -> i64 caps(pure) {
+    if (x < 0) {
+        return 0;
+    }
+    return x;
+}
+
+test "clamp_nonneg basic" caps(pure) {
+    assert(clamp_nonneg(-5) == 0);
+    assert(clamp_nonneg(7) == 7);
+}

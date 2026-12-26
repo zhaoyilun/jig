@@ -1,0 +1,22 @@
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+// S43: CN/Fulminate-style full-stack runtime contract instrumentation (T31.4).
+// `helper_double` violates its `ensures` contract at runtime; even though `main`
+// does not assert `helper_double`'s return value directly, `--check-contracts`
+// and default `jig test` MUST catch and trap the violation.
+
+pub spec fn helper_double(in x: i64) -> i64 caps(pure)
+    requires x >= 0;
+    ensures result == x * 2;
+;
+
+pub impl fn helper_double(in x: i64) -> i64 caps(pure) {
+    return x + 1;
+}
+
+pub impl fn main() -> void caps(pure) {
+    let _y: i64 = helper_double(5);
+}
+
+test "helper postcond violation trapped" caps(pure) {
+    let _y: i64 = helper_double(5);
+}

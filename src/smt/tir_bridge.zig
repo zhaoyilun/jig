@@ -1597,10 +1597,77 @@ pub fn verifyModule(
         stats.unknown += vr.unknown;
         stats.proven_bounds += vr.proven_bounds;
 
+        // T31.3: Collect referenced dependency summaries for context_slice.dependencies
+        var dep_list = std.ArrayList(diag.DependencyInfo).init(allocator);
+        for (module.decls) |md| {
+            switch (md) {
+                .spec_fn => |sf| {
+                    if (!std.mem.eql(u8, sf.name, f.name)) {
+                        var sig_buf = std.ArrayList(u8).init(allocator);
+                        try sig_buf.appendSlice("spec fn ");
+                        try sig_buf.appendSlice(sf.name);
+                        try sig_buf.append('(');
+                        for (sf.params, 0..) |sp, spi| {
+                            if (spi > 0) try sig_buf.appendSlice(", ");
+                            try sig_buf.appendSlice(sp.mode.asStr());
+                            try sig_buf.append(' ');
+                            try sig_buf.appendSlice(sp.name);
+                            try sig_buf.appendSlice(": ");
+                            try sp.type_expr.formatCanonical(&sig_buf);
+                        }
+                        try sig_buf.appendSlice(") -> ");
+                        try sf.ret_type.formatCanonical(&sig_buf);
+                        try dep_list.append(.{
+                            .decl_id = sf.name,
+                            .kind = "spec_fn",
+                            .caps = sf.caps,
+                            .signature = try sig_buf.toOwnedSlice(),
+                        });
+                    }
+                },
+                .struct_decl => |sd| {
+                    var sbuf = std.ArrayList(u8).init(allocator);
+                    try sbuf.appendSlice("struct ");
+                    try sbuf.appendSlice(sd.name);
+                    if (sd.invariant) |sinv| {
+                        try sbuf.appendSlice(" invariant ");
+                        try sbuf.appendSlice(sinv.raw_text);
+                    }
+                    try dep_list.append(.{
+                        .decl_id = sd.name,
+                        .kind = "struct",
+                        .caps = &.{},
+                        .signature = try sbuf.toOwnedSlice(),
+                    });
+                },
+                else => {},
+            }
+        }
+        const deps_slice = try dep_list.toOwnedSlice();
+
         if (vr.refuted_items.len > 0) {
             for (vr.refuted_items) |ri| {
-                const msg = try std.fmt.allocPrint(allocator, "Z3 refuted obligation '{s}' in '{s}'", .{ ri.clause_text, f.name });
-                try diags.addWithCounterexample(f.name, ri.error_code, ri.span, msg, &.{}, "", ri.counterexample_json);
+                const msg = if (std.mem.eql(u8, ri.error_code, "E_SMT_VACUOUS_SPEC"))
+                    try std.fmt.allocPrint(allocator, "Vacuous specification: contradictory preconditions in '{s}'", .{f.name})
+                else
+                    try std.fmt.allocPrint(allocator, "Z3 refuted obligation '{s}' in '{s}'", .{ ri.clause_text, f.name });
+                const ce_opt: ?[]const u8 = if (std.mem.eql(u8, ri.counterexample_json, "null")) null else ri.counterexample_json;
+                try diags.items.append(.{
+                    .decl_id = f.name,
+                    .error_code = ri.error_code,
+                    .severity = .@"error",
+                    .span = ri.span,
+                    .message = msg,
+                    .conflict_chain = ri.conflict_chain,
+                    .counterexample = ce_opt,
+                    .triage = ri.triage,
+                    .context_slice = .{
+                        .target_decl_id = f.name,
+                        .spec_hash = null,
+                        .dependencies = deps_slice,
+                        .source_excerpt = "",
+                    },
+                });
             }
         } else if (vr.first_failed_code) |code| {
             const clause = vr.first_failed_clause orelse "verification condition";

@@ -3,6 +3,7 @@ const ast = @import("../ast.zig");
 const diag = @import("../diag.zig");
 const model_parser = @import("model_parser.zig");
 pub const z3_pipe = @import("z3_pipe.zig");
+pub const triage = @import("triage.zig");
 
 pub var global_rlimit: u64 = 5_000_000;
 pub var global_use_vc_cache: bool = true;
@@ -585,6 +586,7 @@ pub const ObligationKind = enum {
     struct_invariant,
     assert_check,
     postcondition,
+    vacuous_spec,
 
     pub fn errorCode(self: ObligationKind) []const u8 {
         return switch (self) {
@@ -599,6 +601,7 @@ pub const ObligationKind = enum {
             .struct_invariant => "E_SMT_STRUCT_INVARIANT_FAILED",
             .assert_check => "E_SMT_ASSERT_FAILED",
             .postcondition => "E_SMT_POSTCONDITION_FAILED",
+            .vacuous_spec => "E_SMT_VACUOUS_SPEC",
         };
     }
 };
@@ -618,6 +621,8 @@ pub const RefutedItem = struct {
     span: diag.Span,
     counterexample_raw: []const u8,
     counterexample_json: []const u8,
+    triage: ?diag.TriageInfo = null,
+    conflict_chain: []const diag.ConflictNode = &.{},
 };
 
 pub const VcRunResult = struct {
@@ -1031,6 +1036,14 @@ fn collectModifiedInExpr(
         },
         .int_lit, .bool_lit, .null_lit, .err_lit, .var_ref, .result_ref, .arena_init => {},
     }
+}
+
+pub fn collectAssignedVarsPub(
+    allocator: std.mem.Allocator,
+    stmts: []const VcStmt,
+    out_set: *std.StringHashMap(void),
+) !void {
+    return collectAssignedVars(allocator, stmts, out_set);
 }
 
 fn collectAssignedVars(
@@ -3098,6 +3111,93 @@ fn runZ3Query(allocator: std.mem.Allocator, smt2: []const u8) ![]const u8 {
     return out;
 }
 
+fn exprMentionsResultOrInout(expr: *const VcExpr, inout_names: *const std.StringHashMap(void)) bool {
+    return switch (expr.*) {
+        .result_ref => true,
+        .var_ref => |vr| inout_names.contains(vr.name),
+        .binary => |b| exprMentionsResultOrInout(b.left, inout_names) or exprMentionsResultOrInout(b.right, inout_names),
+        .unary => |u| exprMentionsResultOrInout(u.operand, inout_names),
+        .field_access => |fa| exprMentionsResultOrInout(fa.object, inout_names),
+        .index_access => |ia| exprMentionsResultOrInout(ia.slice, inout_names) or exprMentionsResultOrInout(ia.idx, inout_names),
+        .subslice => |ss| exprMentionsResultOrInout(ss.slice, inout_names) or exprMentionsResultOrInout(ss.start, inout_names) or exprMentionsResultOrInout(ss.end, inout_names),
+        .call => |c| blk: {
+            for (c.args) |a| {
+                if (exprMentionsResultOrInout(a, inout_names)) break :blk true;
+            }
+            break :blk false;
+        },
+        .old_ref => |o| exprMentionsResultOrInout(o, inout_names),
+        .bv_cast => |bc| exprMentionsResultOrInout(bc.operand, inout_names),
+        else => false,
+    };
+}
+
+/// Checks satisfiability of `requires ∧ struct_invariants ∧ entry_assumptions` using
+/// `:produce-unsat-cores true` and `:named req_i` labels (Spec 13 §2.1, T31.2).
+/// Returns non-empty conflict chain if the preconditions are contradictory (vacuous spec).
+fn checkPreconditionVacuity(
+    allocator: std.mem.Allocator,
+    func: *const VcFn,
+    callees: *const std.StringHashMap(VcContract),
+    z3_sess: *z3_pipe.Z3Session,
+) ![]const diag.ConflictNode {
+    if (func.contract.requires.len == 0) return &.{};
+    var gen = VcGenerator.init(allocator, func, callees, 500);
+    var old_env = EnvMap.init(allocator);
+    for (func.contract.params) |p| {
+        const sym = try gen.declareSymVal(p.name, p.ty);
+        try old_env.put(p.name, sym);
+        try gen.var_types.put(p.name, p.ty);
+        try gen.assumeStructInvariant(sym, p.ty, "true");
+    }
+    var buf = std.ArrayList(u8).init(allocator);
+    const w = buf.writer();
+    try w.writeAll("(set-option :produce-unsat-cores true)\n(set-option :rlimit 500000)\n(set-option :smt.random_seed 0)\n(set-logic ALL)\n");
+    for (gen.decls.items) |dl| {
+        try w.print("{s}\n", .{dl});
+    }
+    for (gen.assumptions.items) |ea| {
+        try w.print("(assert {s})\n", .{ea});
+    }
+    for (func.entry_assumptions) |ea| {
+        try w.print("(assert {s})\n", .{ea});
+    }
+    var dummy_pc: []const u8 = "true";
+    for (func.contract.requires, 0..) |req, i| {
+        const req_smt = (gen.evalExpr(req.expr, &old_env, null, &old_env, null, &dummy_pc, false) catch continue).scalar;
+        try w.print("(assert (! {s} :named req_{d}))\n", .{ req_smt, i });
+    }
+    try w.writeAll("(check-sat)\n(get-unsat-core)\n");
+    const q = try buf.toOwnedSlice();
+    const out = z3_sess.runQuery(q) catch return &.{};
+    const nl = std.mem.indexOfScalar(u8, out, '\n') orelse out.len;
+    const status = std.mem.trim(u8, out[0..nl], " \r\t");
+    if (!std.mem.eql(u8, status, "unsat")) return &.{};
+
+    const core_slice = if (nl < out.len) out[nl + 1 ..] else "";
+    var chain = std.ArrayList(diag.ConflictNode).init(allocator);
+    for (func.contract.requires, 0..) |req, i| {
+        const label = try std.fmt.allocPrint(allocator, "req_{d}", .{i});
+        if (std.mem.indexOf(u8, core_slice, label) != null) {
+            try chain.append(.{
+                .decl_id = func.contract.name,
+                .reason = req.raw_text,
+                .span = req.span,
+            });
+        }
+    }
+    if (chain.items.len == 0) {
+        for (func.contract.requires) |req| {
+            try chain.append(.{
+                .decl_id = func.contract.name,
+                .reason = req.raw_text,
+                .span = req.span,
+            });
+        }
+    }
+    return try chain.toOwnedSlice();
+}
+
 pub fn verifyFnWithZ3(
     allocator: std.mem.Allocator,
     func: *const VcFn,
@@ -3112,6 +3212,39 @@ pub fn verifyFnWithZ3(
     var z3_sess = z3_pipe.Z3Session.init(allocator);
     defer z3_sess.deinit();
     var vc_cache = z3_pipe.VcCache.init(allocator, global_use_vc_cache);
+
+    // T31.2: Named-assertion unsat-core vacuity gate on entry preconditions
+    if (func.contract.requires.len >= 2) {
+        const empty_chain: []const diag.ConflictNode = &.{};
+        const vchain = checkPreconditionVacuity(allocator, func, callees, &z3_sess) catch empty_chain;
+        if (vchain.len > 0) {
+            res.obligations += 1;
+            res.refuted += 1;
+            const first_sp = vchain[0].span;
+            try refuted_list.append(.{
+                .error_code = "E_SMT_VACUOUS_SPEC",
+                .clause_text = "contradictory preconditions (unsat core)",
+                .span = first_sp,
+                .counterexample_raw = "",
+                .counterexample_json = "null",
+                .triage = .{
+                    .verdict = "true_bug",
+                    .action_hint = "inspect_callee_spec",
+                    .bmc_depth = 0,
+                    .bmc_status = "unsat",
+                    .unconstrained_modifies = &.{},
+                    .blamed_clause_span = first_sp,
+                },
+                .conflict_chain = vchain,
+            });
+            res.first_failed_code = "E_SMT_VACUOUS_SPEC";
+            res.first_failed_clause = "contradictory preconditions";
+            res.first_failed_span = first_sp;
+            res.refuted_items = try refuted_list.toOwnedSlice();
+            return res;
+        }
+    }
+
     for (obligations) |ob| {
         const vc_hash = z3_pipe.VcCache.computeHash(allocator, "z3-4.8.12", global_rlimit, ob.smt2_query) catch "";
         const z3_out = if (vc_hash.len > 0) (vc_cache.get(vc_hash) orelse blk: {
@@ -3150,12 +3283,21 @@ pub fn verifyFnWithZ3(
             try jbuf.appendSlice(model_json);
             try jbuf.append('}');
             const ce_json = try jbuf.toOwnedSlice();
+            const tr_opt: ?diag.TriageInfo = if (triage.triageRefutedObligation(allocator, func, callees, ob, model_slice, &z3_sess)) |tr| .{
+                .verdict = tr.verdict,
+                .action_hint = tr.action_hint,
+                .bmc_depth = tr.bmc_depth,
+                .bmc_status = tr.bmc_status,
+                .unconstrained_modifies = tr.unconstrained_modifies,
+                .blamed_clause_span = tr.blamed_clause_span,
+            } else |_| null;
             try refuted_list.append(.{
                 .error_code = ob.error_code,
                 .clause_text = ob.clause_text,
                 .span = ob.span,
                 .counterexample_raw = z3_out,
                 .counterexample_json = ce_json,
+                .triage = tr_opt,
             });
             if (res.first_failed_code == null) {
                 res.first_failed_code = ob.error_code;

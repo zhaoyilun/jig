@@ -2,6 +2,7 @@ const std = @import("std");
 const ast = @import("ast.zig");
 const borrow_check = @import("borrow_check.zig");
 const c11_backend = @import("backend/c11.zig");
+const contract_instr = @import("contract_instr.zig");
 const diag = @import("diag.zig");
 const iface_sum = @import("interface_summary.zig");
 const loader = @import("loader.zig");
@@ -61,12 +62,14 @@ pub const TestCaseResult = struct {
 pub const TestRunSummary = struct {
     passed: usize,
     failed: usize,
+    skipped: usize = 0,
     cases: []const TestCaseResult,
 
     pub fn writeJson(self: *const TestRunSummary, w: anytype) !void {
-        try w.print("{{\"schema_version\":\"1.0\",\"command\":\"test\",\"passed\":{d},\"failed\":{d},\"cases\":[", .{
+        try w.print("{{\"schema_version\":\"1.0\",\"command\":\"test\",\"passed\":{d},\"failed\":{d},\"skipped\":{d},\"cases\":[", .{
             self.passed,
             self.failed,
+            self.skipped,
         });
         for (self.cases, 0..) |c, i| {
             if (i > 0) try w.writeByte(',');
@@ -270,8 +273,21 @@ pub fn runTestsInFile(
     file_path: []const u8,
     filter: ?[]const u8,
 ) !TestRunSummary {
+    return runTestsInFileWithOpts(allocator, file_path, filter, true);
+}
+
+pub fn runTestsInFileWithOpts(
+    allocator: std.mem.Allocator,
+    file_path: []const u8,
+    filter: ?[]const u8,
+    check_contracts: bool,
+) !TestRunSummary {
     const start_ns = std.time.nanoTimestamp();
-    const source = try std.fs.cwd().readFileAlloc(allocator, file_path, 8 * 1024 * 1024);
+    const raw_source = try std.fs.cwd().readFileAlloc(allocator, file_path, 8 * 1024 * 1024);
+    const source = if (check_contracts)
+        (try contract_instr.instrumentSource(allocator, file_path, raw_source)).source
+    else
+        raw_source;
 
     var diags = diag.DiagList.init(allocator);
     var p = try parser.Parser.init(allocator, file_path, source, &diags);
@@ -521,10 +537,137 @@ fn stripMainAndTests(allocator: std.mem.Allocator, src: []const u8, mod: *const 
 
 fn isFuzzableType(ty: types.TypeId, pool: *const types.TypePool) bool {
     return switch (pool.get(ty)) {
+        .bool_type, .void_type => true,
+        .int_type => |im| im.effectiveBits() <= 64,
+        .slice => |sl| isFuzzableType(sl.elem, pool),
+        .array => |ar| ar.len <= 64 and isFuzzableType(ar.elem, pool),
+        .optional => |op| isFuzzableType(op.inner, pool),
+        .error_union => |eu| isFuzzableType(eu.payload, pool),
+        .struct_type, .enum_type => true,
+        else => false,
+    };
+}
+
+fn isPureScalarFuzzType(ty: types.TypeId, pool: *const types.TypePool) bool {
+    return switch (pool.get(ty)) {
         .bool_type => true,
         .int_type => |im| im.effectiveBits() <= 64,
         else => false,
     };
+}
+
+fn findZeroArgConstructor(mod: *const ast.Module, struct_name: []const u8) ?[]const u8 {
+    for (mod.decls) |d| {
+        if (d == .impl_fn) {
+            const f = d.impl_fn;
+            if (f.params.len == 0 and f.ret_type.kind == .named and std.mem.eql(u8, f.ret_type.name, struct_name)) {
+                return f.name;
+            }
+        }
+    }
+    return null;
+}
+
+fn drawBennetInt(rng: *SplitMix64, pty: types.TypeId, pool: *const types.TypePool, iter: usize, param_idx: usize, narrow_for_arith: bool) i128 {
+    if (!narrow_for_arith) return drawFuzzVal(rng, pty, pool, iter, param_idx);
+    const im = pool.get(pty).int_type;
+    const bits = im.effectiveBits();
+    const min_v: i128 = if (im.is_signed) -1024 else 0;
+    const max_v: i128 = if (bits <= 8) (if (im.is_signed) 127 else 255) else 1024;
+    const small_bounds = [_]i128{ 0, 1, 2, 4, 8, 15, 16, 31, 32, 64, 127, 255, 256, -1, -2, -16 };
+    if (iter < small_bounds.len) {
+        const cand = small_bounds[(iter + param_idx) % small_bounds.len];
+        if (cand >= min_v and cand <= max_v) return cand;
+    }
+    const span: u64 = @intCast(max_v - min_v + 1);
+    return min_v + @as(i128, @intCast(rng.next() % span));
+}
+
+fn emitBennetArgInit(
+    allocator: std.mem.Allocator,
+    mod: *const ast.Module,
+    hw: anytype,
+    rng: *SplitMix64,
+    param: ast.Param,
+    pty: types.TypeId,
+    pool: *const types.TypePool,
+    iter: usize,
+    param_idx: usize,
+    narrow_for_arith: bool,
+    tup_desc: *std.ArrayList(u8),
+) !bool {
+    var tbuf = std.ArrayList(u8).init(allocator);
+    try param.type_expr.formatCanonical(&tbuf);
+    if (param_idx > 0) try tup_desc.appendSlice(", ");
+
+    switch (pool.get(pty)) {
+        .bool_type => {
+            const val = drawFuzzVal(rng, pty, pool, iter, param_idx);
+            const bs = if (val != 0) "true" else "false";
+            try hw.print("        let {s}: bool = {s};\n", .{ param.name, bs });
+            try tup_desc.writer().print("{s}={s}", .{ param.name, bs });
+            return true;
+        },
+        .int_type => {
+            const val = drawBennetInt(rng, pty, pool, iter, param_idx, narrow_for_arith);
+            const lit_str = try formatI128JigLit(allocator, val);
+            try hw.print("        let {s}: {s} = {s};\n", .{ param.name, tbuf.items, lit_str });
+            try tup_desc.writer().print("{s}={d}", .{ param.name, val });
+            try hw.print("        let __jig_old_{s}: {s} = {s};\n", .{ param.name, tbuf.items, param.name });
+            return true;
+        },
+        .slice => |sl| {
+            const n = (rng.next() % 8) + 1;
+            const elem_name = switch (pool.get(sl.elem)) {
+                .int_type => |im| try std.fmt.allocPrint(allocator, "{s}{d}", .{ if (im.is_signed) "i" else "u", im.effectiveBits() }),
+                .bool_type => "bool",
+                else => return false,
+            };
+            try hw.print("        let __jig_arr_{s}_{d}: [{d}]{s} = [", .{ param.name, iter, n, elem_name });
+            var ei: usize = 0;
+            while (ei < n) : (ei += 1) {
+                if (ei > 0) try hw.writeAll(", ");
+                const v = if (pool.get(sl.elem) == .bool_type)
+                    (if ((rng.next() & 1) == 0) "false" else "true")
+                else
+                    try formatI128JigLit(allocator, @as(i128, @intCast(rng.next() % 127)));
+                try hw.writeAll(v);
+            }
+            try hw.print("];\n        let {s}: {s} = __jig_arr_{s}_{d}[0..{d}];\n", .{ param.name, tbuf.items, param.name, iter, n });
+            try tup_desc.writer().print("{s}=slice(len={d})", .{ param.name, n });
+            return true;
+        },
+        .struct_type => |st| {
+            if (findZeroArgConstructor(mod, st.name)) |ctor| {
+                try hw.print("        let {s}: {s} = {s}();\n", .{ param.name, st.name, ctor });
+                try tup_desc.writer().print("{s}={s}()", .{ param.name, ctor });
+                return true;
+            }
+            return false;
+        },
+        .enum_type => |en| {
+            if (en.variants.len == 0) return false;
+            const vi = rng.next() % en.variants.len;
+            const vname = en.variants[vi].name;
+            try hw.print("        let {s}: {s} = {s}.{s};\n", .{ param.name, en.name, en.name, vname });
+            try tup_desc.writer().print("{s}={s}.{s}", .{ param.name, en.name, vname });
+            return true;
+        },
+        else => return false,
+    }
+}
+
+fn isSafeRuntimeFuzzClause(raw: []const u8, is_ensures: bool) bool {
+    if (std.mem.indexOf(u8, raw, "forall") != null) return false;
+    if (std.mem.indexOf(u8, raw, "exists") != null) return false;
+    if (std.mem.indexOf(u8, raw, "==>") != null) return false;
+    if (std.mem.indexOf(u8, raw, "is_some") != null) return false;
+    if (std.mem.indexOf(u8, raw, "is_ok") != null) return false;
+    if (std.mem.indexOf(u8, raw, "is_alive") != null) return false;
+    if (std.mem.indexOf(u8, raw, "old(") != null) return false;
+    if (!is_ensures and std.mem.indexOf(u8, raw, "result") != null) return false;
+    if (std.mem.indexOf(u8, raw, ".len()") != null) return false;
+    return true;
 }
 
 /// Deterministic target-driven SplitMix64 contract fuzzer (Spec 11 §2.1, T27.3).
@@ -573,19 +716,43 @@ pub fn runFuzzOnFile(
         if (!isFuzzableType(fsig.ret, sem.pool) and sem.pool.get(fsig.ret) != .void_type) continue;
         var all_ok = true;
         for (fsig.params) |pm| {
-            if (pm.mode == .inout or pm.mode == .sink or !isFuzzableType(pm.ty, sem.pool)) {
+            if (pm.mode == .sink) {
                 all_ok = false;
                 break;
+            }
+            if (!isFuzzableType(pm.ty, sem.pool)) {
+                all_ok = false;
+                break;
+            }
+            if (pm.mode == .inout) {
+                const is_ctor_struct = switch (sem.pool.get(pm.ty)) {
+                    .struct_type => |st| findZeroArgConstructor(&mod, st.name) != null,
+                    else => false,
+                };
+                if (!is_ctor_struct) {
+                    all_ok = false;
+                    break;
+                }
             }
         }
         if (!all_ok or fsig.params.len == 0) continue;
 
-        // Collect requires/ensures texts from spec_fn.
+        // Collect requires/ensures texts from spec_fn (skipping SMT-only quantifiers/methods).
         var reqs = std.ArrayList([]const u8).init(allocator);
         var enss = std.ArrayList([]const u8).init(allocator);
+        var narrow_for_arith = false;
         for (sf.contracts) |c| {
-            if (c.kind == .requires) try reqs.append(c.raw_text);
-            if (c.kind == .ensures) try enss.append(try rewriteContractText(allocator, c.raw_text));
+            if (c.kind == .requires) {
+                if (std.mem.indexOf(u8, c.raw_text, "+") != null or std.mem.indexOf(u8, c.raw_text, "-") != null or std.mem.indexOf(u8, c.raw_text, "*") != null) {
+                    narrow_for_arith = true;
+                }
+                if (isSafeRuntimeFuzzClause(c.raw_text, false)) try reqs.append(c.raw_text);
+            }
+            if (c.kind == .ensures) {
+                if (sem.pool.get(fsig.ret) != .optional and sem.pool.get(fsig.ret) != .error_union and isSafeRuntimeFuzzClause(c.raw_text, true)) {
+                    try enss.append(try rewriteContractText(allocator, c.raw_text));
+                }
+            }
         }
 
         const t0 = std.time.nanoTimestamp();
@@ -605,22 +772,15 @@ pub fn runFuzzOnFile(
         while (it < iterations) : (it += 1) {
             var tup_desc = std.ArrayList(u8).init(allocator);
             try hw.print("    if (true) {{\n        println_i64({d});\n", .{it});
+            var arg_init_ok = true;
             for (sf.params, fsig.params, 0..) |pm, pty, pi| {
-                const val = drawFuzzVal(&rng, pty.ty, sem.pool, it, pi);
-                var tbuf = std.ArrayList(u8).init(allocator);
-                try pm.type_expr.formatCanonical(&tbuf);
-                if (pi > 0) try tup_desc.appendSlice(", ");
-                if (sem.pool.get(pty.ty) == .bool_type) {
-                    const bs = if (val != 0) "true" else "false";
-                    try hw.print("        let {s}: bool = {s};\n", .{ pm.name, bs });
-                    try tup_desc.writer().print("{s}={s}", .{ pm.name, bs });
-                } else {
-                    const lit_str = try formatI128JigLit(allocator, val);
-                    try hw.print("        let {s}: {s} = {s};\n", .{ pm.name, tbuf.items, lit_str });
-                    try tup_desc.writer().print("{s}={d}", .{ pm.name, val });
-                    try hw.print("        let __jig_old_{s}: {s} = {s};\n", .{ pm.name, tbuf.items, pm.name });
+                const emitted = try emitBennetArgInit(allocator, &mod, hw, &rng, pm, pty.ty, sem.pool, it, pi, narrow_for_arith, &tup_desc);
+                if (!emitted) {
+                    arg_init_ok = false;
+                    break;
                 }
             }
+            if (!arg_init_ok) break;
             try tuples.append(try tup_desc.toOwnedSlice());
             // Guard with `requires`.
             if (reqs.items.len > 0) {

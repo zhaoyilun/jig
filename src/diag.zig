@@ -44,6 +44,15 @@ pub const Severity = enum {
     }
 };
 
+pub const TriageInfo = struct {
+    verdict: []const u8,
+    action_hint: []const u8,
+    bmc_depth: usize = 3,
+    bmc_status: []const u8 = "unknown",
+    unconstrained_modifies: []const []const u8 = &.{},
+    blamed_clause_span: Span = .{},
+};
+
 pub const Diagnostic = struct {
     decl_id: []const u8,
     error_code: []const u8,
@@ -52,6 +61,7 @@ pub const Diagnostic = struct {
     message: []const u8,
     conflict_chain: []const ConflictNode = &.{},
     counterexample: ?[]const u8 = null, // placeholder null for M1 (real Z3 in M2)
+    triage: ?TriageInfo = null,
     context_slice: ContextSlice,
 };
 
@@ -185,9 +195,42 @@ pub const DiagList = struct {
             } else {
                 try writer.writeAll("null");
             }
-            try writer.writeAll(",\"dependencies\":[],\"source_excerpt\":");
+            try writer.writeAll(",\"dependencies\":[");
+            for (d.context_slice.dependencies, 0..) |dep, di| {
+                if (di > 0) try writer.writeByte(',');
+                try writer.writeAll("{\"decl_id\":");
+                try writeJsonString(writer, dep.decl_id);
+                try writer.writeAll(",\"kind\":");
+                try writeJsonString(writer, dep.kind);
+                try writer.writeAll(",\"caps\":[");
+                for (dep.caps, 0..) |cp, cpi| {
+                    if (cpi > 0) try writer.writeByte(',');
+                    try writeJsonString(writer, cp);
+                }
+                try writer.writeAll("],\"signature\":");
+                try writeJsonString(writer, dep.signature);
+                try writer.writeByte('}');
+            }
+            try writer.writeAll("],\"source_excerpt\":");
             try writeJsonString(writer, d.context_slice.source_excerpt);
-            try writer.writeAll("}}");
+            try writer.writeByte('}');
+            if (d.triage) |tr| {
+                try writer.writeAll(",\"triage\":{\"verdict\":");
+                try writeJsonString(writer, tr.verdict);
+                try writer.writeAll(",\"action_hint\":");
+                try writeJsonString(writer, tr.action_hint);
+                try writer.print(",\"bmc_depth\":{d},\"bmc_status\":", .{tr.bmc_depth});
+                try writeJsonString(writer, tr.bmc_status);
+                try writer.writeAll(",\"unconstrained_modifies\":[");
+                for (tr.unconstrained_modifies, 0..) |um, ui| {
+                    if (ui > 0) try writer.writeByte(',');
+                    try writeJsonString(writer, um);
+                }
+                try writer.writeAll("],\"blamed_clause_span\":");
+                try writeSpanJson(writer, tr.blamed_clause_span);
+                try writer.writeByte('}');
+            }
+            try writer.writeByte('}');
         }
         try writer.print(
             "],\"stats\":{{\"files_checked\":{d},\"decls_analyzed\":{d},\"smt_obligations\":{d},\"smt_proved\":{d},\"smt_refuted\":{d},\"proven_bounds\":{d},\"elapsed_ms\":{d:.2}}}}}\n",

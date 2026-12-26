@@ -1,0 +1,10 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_VACUOUS_SPEC
+pub spec fn vacuous_fn(in x: i64) -> i64 caps(pure)
+    requires x > 10;
+    requires x < 5;
+    ensures result == 999;
+;
+pub impl fn vacuous_fn(in x: i64) -> i64 caps(pure) {
+    return 0;
+}

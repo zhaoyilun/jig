@@ -1,0 +1,12 @@
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+// S44: Bennet structured fuzzer generates real `[]const u8` slices and catches
+// an out-of-bounds/wrong-result slice bug without manual scalar wrappers (T32.1).
+
+pub spec fn bad_slice_first(in buf: []const u8) -> u8 caps(pure)
+    requires buf.len > 0;
+    ensures result == 0;
+;
+
+pub impl fn bad_slice_first(in buf: []const u8) -> u8 caps(pure) {
+    return buf[0];
+}

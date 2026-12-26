@@ -1,0 +1,36 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+pub spec fn non_inductive_loop(in n: i64) -> i64 caps(pure)
+    requires n >= 0;
+    requires n <= 10;
+    ensures result >= 0;
+;
+pub impl fn non_inductive_loop(in n: i64) -> i64 caps(pure) {
+    var i: i64 = 0;
+    var acc: i64 = 0;
+    while (i < n)
+        invariant i <= n;
+    {
+        acc = acc + 1;
+        i = i + 1;
+    }
+    return acc;
+}
+
+pub spec fn true_bug_loop(in n: i64) -> i64 caps(pure)
+    requires n >= 1;
+    requires n <= 10;
+    ensures result > 0;
+;
+pub impl fn true_bug_loop(in n: i64) -> i64 caps(pure) {
+    var i: i64 = 0;
+    var acc: i64 = 0;
+    while (i < n)
+        invariant i <= n;
+        invariant acc <= 0;
+    {
+        acc = acc - 1;
+        i = i + 1;
+    }
+    return acc;
+}

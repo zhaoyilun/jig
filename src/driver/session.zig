@@ -255,10 +255,25 @@ pub const Session = struct {
 
     /// Transitive downstream cache eviction when `imported_path`'s `interface_hash` changes.
     pub fn invalidateDownstream(self: *Session, imported_path: []const u8) void {
-        const deps = self.reverse_deps.get(imported_path) orelse return;
-        for (deps.items) |dep| {
-            if (self.files.getPtr(dep)) |cm| {
-                cm.clearVerifyCache(self.cache_alloc);
+        var visited = std.StringHashMap(void).init(self.cache_alloc);
+        defer visited.deinit();
+        var queue = std.ArrayList([]const u8).init(self.cache_alloc);
+        defer queue.deinit();
+
+        visited.put(imported_path, {}) catch return;
+        queue.append(imported_path) catch return;
+
+        var head: usize = 0;
+        while (head < queue.items.len) : (head += 1) {
+            const cur = queue.items[head];
+            const deps = self.reverse_deps.get(cur) orelse continue;
+            for (deps.items) |dep| {
+                if (visited.contains(dep)) continue;
+                visited.put(dep, {}) catch continue;
+                if (self.files.getPtr(dep)) |cm| {
+                    cm.clearVerifyCache(self.cache_alloc);
+                }
+                queue.append(dep) catch continue;
             }
         }
     }
