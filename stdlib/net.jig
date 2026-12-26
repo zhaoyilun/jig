@@ -1,0 +1,23 @@
+// Jig Linear POSIX TCP/Poll Networking — stdlib/net.jig (Spec 15 §2.4, T36.1)
+// Two-tier capability (caps(io.net, unsafe_ffi)) + non-droppable linear resource tokens.
+
+pub linear struct TcpListener {
+    fd: i32,
+}
+
+pub linear struct TcpStream {
+    fd: i32,
+}
+
+extern fn jig_os_tcp_listen(in host_ptr: usize, in host_len: usize, in port: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_tcp_accept(in listener_fd: i32, in timeout_ms: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_tcp_port(in listener_fd: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_tcp_close(in fd: i32) -> void caps(io.net, unsafe_ffi);
+
+pub impl fn tcp_listener_close(sink l: TcpListener) -> void caps(io.net, unsafe_ffi) {
+    jig_os_tcp_close(l.fd);
+}
+
+pub impl fn tcp_close(sink s: TcpStream) -> void caps(io.net, unsafe_ffi) {
+    jig_os_tcp_close(s.fd);
+}

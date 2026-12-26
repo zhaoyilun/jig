@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "wire_consume": "123c54b2a16db91c0690c14939e07605791232c42f0b3125753122692af82578",
+    "wire_read_u8": "4e0d7ac3b3b5536622862abb0c3b137b141e073521ddda53afc1d35ec96734a0",
+    "wire_read_u16_be": "2ede1bc78dcf05529e876237b5e576ee0302d2e4f39de787269de4859565703d",
+    "wire_read_u32_be": "5296cef1456e4cfa915de2c721a6b60f2b6ae5d00f08fa2df26b4a851c298220"
+  },
+  "layouts": {
+    "error_set:WireErr": "5af45d1b650b2fef3e4806ea9f98a425baaf71085dc51d70e566e0e9750bd4a1",
+    "struct:WireState": "a2157c85b6e0885b75a5ac2227a36ad3758d8d2bd656e016fbf9abd8b982ca1d",
+    "struct:SliceSpan": "85c492690677ddba5ba1683efaa99829f47b39066267c2f9f7c652ce020f4151"
+  }
+}

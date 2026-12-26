@@ -1138,13 +1138,16 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
 
 /// Compiles generated C11 source to a native executable using system `cc` (zero Zig dependency).
 pub fn compileCToExe(allocator: std.mem.Allocator, c_path: []const u8, out_exe: []const u8) !void {
-    const has_os_c = blk: {
-        std.fs.cwd().access("runtime/jig_os.c", .{}) catch break :blk false;
-        break :blk true;
-    };
+    const os_c_src = @import("build_options").jig_os_c;
+    const os_c_path = try std.fmt.allocPrint(allocator, "{s}.jig_os.c", .{c_path});
+    defer allocator.free(os_c_path);
+    const has_os_c = os_c_src.len > 0;
+    if (has_os_c) {
+        try std.fs.cwd().writeFile(.{ .sub_path = os_c_path, .data = os_c_src });
+    }
     const argv_with_os = [_][]const u8{
         "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
-        "-fwrapv", "-fno-strict-aliasing", c_path, "runtime/jig_os.c", "-o", out_exe,
+        "-fwrapv", "-fno-strict-aliasing", c_path, os_c_path, "-o", out_exe,
     };
     const argv_no_os = [_][]const u8{
         "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",

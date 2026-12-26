@@ -168,6 +168,8 @@ pub fn main() !void {
     var dump_mono = false;
     var dump_qbe = false;
     var backend_name: []const u8 = "auto";
+    var target_name: []const u8 = "native";
+    var debug_info = false;
     var forbid_unsafe = false;
     var check_contracts_build = false;
     var repair_sketch = false;
@@ -187,6 +189,13 @@ pub fn main() !void {
             dump_qbe = true;
         } else if (std.mem.startsWith(u8, a, "--backend=")) {
             backend_name = a["--backend=".len..];
+        } else if (std.mem.startsWith(u8, a, "--target=")) {
+            target_name = a["--target=".len..];
+            if (std.mem.eql(u8, target_name, "freestanding-c11") or std.mem.eql(u8, target_name, "wasm32-wasi")) {
+                backend_name = "c11";
+            }
+        } else if (std.mem.eql(u8, a, "--debug")) {
+            debug_info = true;
         } else if (std.mem.eql(u8, a, "--forbid-unsafe")) {
             forbid_unsafe = true;
         } else if (std.mem.eql(u8, a, "--check-contracts")) {

@@ -1,0 +1,25 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+// S49: Reading beyond WireState.budget must never succeed.
+error WireErr {
+    Truncated,
+    BudgetExceeded,
+}
+
+struct WireState {
+    pos: usize,
+    budget: usize,
+}
+
+// Buggy consumer that ignores budget limit!
+spec fn bad_wire_consume(in buf_len: usize, in budget: usize, in n: usize) -> usize caps(pure)
+    requires budget <= 1048576;
+    ensures result <= budget;
+;
+
+impl fn bad_wire_consume(in buf_len: usize, in budget: usize, in n: usize) -> usize caps(pure) {
+    if (n <= buf_len) {
+        return n;
+    }
+    return 0;
+}

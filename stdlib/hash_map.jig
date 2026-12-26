@@ -1,0 +1,43 @@
+// Jig Verified Zero-GC Standard Library — stdlib/hash_map.jig (Spec 15 §2.3)
+// Open-addressed FNV-1a HashMap64 with linear probing and tombstones.
+
+pub error MapErr {
+    Full,
+    OutOfMemory,
+}
+
+pub struct MapEntry {
+    key_hash: u64,
+    key_len: usize,
+    val: i64,
+}
+
+pub struct HashMap64 {
+    slots: [64]?Handle(MapEntry),
+    tombstones: [64]bool,
+    len: usize,
+}
+
+pub spec fn fnv1a_32_step(in h: u64, in byte: u8) -> u64 caps(pure);
+
+pub impl fn fnv1a_32_step(in h: u64, in byte: u8) -> u64 caps(pure) {
+    let x: u64 = h ^ @as(u64, byte);
+    return x *% 16777619;
+}
+
+pub spec fn map_slot_index(in hash: u64, in probe: usize) -> usize caps(pure)
+    requires probe < 64;
+    ensures result < 64;
+;
+
+pub impl fn map_slot_index(in hash: u64, in probe: usize) -> usize caps(pure) {
+    return (@as(usize, hash % 64) + probe) % 64;
+}
+
+pub spec fn map_len(in m: HashMap64) -> usize caps(pure)
+    ensures result == m.len;
+;
+
+pub impl fn map_len(in m: HashMap64) -> usize caps(pure) {
+    return m.len;
+}

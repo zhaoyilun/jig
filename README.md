@@ -54,3 +54,12 @@ jig lsp
 - **Live toolchains in build environment**: Zig `0.13.0`, QBE `1.2` (`~/.local/bin/qbe`), Z3 `4.8.12`, GCC, Python `3.12`.
 - **Honest boundary (`T24.3`)**: `llvm-18-dev`, `llvm-config`, `clang`, and `llc` are not installed in this environment. The optional `-Denable-llvm=true` gate in `src/backend/llvm.zig` remains cleanly gated with zero fake/mocked LLVM output, and default `zig build` has zero LLVM dependency.
 - **Authorized lockfile updates (Spec 10)**: `stdlib/byte_cursor.lock.json` (7 specs), `stdlib/fixed_vec.lock.json` (8 specs), `stdlib/ring_buf.lock.json` (7 specs), `stdlib/arena_list.lock.json` (7 specs), and `examples/resp_kv/{protocol,store,router}.lock.json` match their verified `spec fn` contracts. No existing negative tests (`S01`–`S25`, `expect-error`, `verify-fail`) or `examples/frame_decoder.lock.json` were modified.
+
+## v3.0 Verified Status (Waves 9–12, `b22774f..HEAD`)
+- **Unit tests**: `48/48` passed (0 leaks) via `zig build test --summary all`
+- **Golden & soundness suite**: `148/148` passed (`S01`–`S50`, including `S46` Liskov Z3, `S47` `with` exclusivity, `S48` linear leak, `S49` `traversal_budget`, and `S50` FNV-1a collision isolation)
+- **3-backend differential parity (`zig`, `c11`, `qbe`)**: `45/45` passed (`0` failed), `c11` compiles `11.12x` faster than `zig` (`119.45 ms` vs `1328.41 ms`)
+- **Verified stdlib (`--forbid-unsafe --lock-specs`, `0` refuted)**: `fixed_vec` (`26/26`), `ring_buf` (`35/35`), `wire` (`46/46`), `utf8` (`22/22`), `hash_map` (`5/5`), plus `clock`, `fs`, `env`, and linear `net` (all 4 rejected under `--forbid-unsafe`)
+- **Runtime bundling & POSIX TCP**: `runtime/jig_os.c` embedded via `build_options` (runs `stdlib/clock.jig` from `/tmp`), `runtime/jig_ffi.h` slice ABI, live `AF_INET` TCP/poll `PING -> +PONG` verified with `0` stray PIDs
+- **Daemon / LSP / MCP / Stress**: `test_agent_daemon.py` (`22.05 ms`), `test_lsp.py`, `test_mcp.py`, and `stress_daemon.py` (RSS drift `+0.04 MB`, `p99=0.62 ms`, `0` stray PIDs) all pass
+- **LLVM-18 boundary**: `llvm-18-dev` / `llvm-config-18` is not installed in this environment; `-Denable-llvm=true` remains strictly gated with zero fake/mocked output.

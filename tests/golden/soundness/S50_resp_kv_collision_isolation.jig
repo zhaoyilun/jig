@@ -1,0 +1,11 @@
+//@ expect-verify: fail
+//@ expect-error: E_SMT_POSTCONDITION_FAILED
+// S50: Hash collision isolation — comparing only bucket hash instead of full key id fails Z3!
+spec fn bad_key_match(in k1_hash: u64, in k2_hash: u64, in k1_id: u64, in k2_id: u64) -> bool caps(pure)
+    requires k1_hash % 64 == k2_hash % 64;
+    ensures !result || (k1_id == k2_id);
+;
+
+impl fn bad_key_match(in k1_hash: u64, in k2_hash: u64, in k1_id: u64, in k2_id: u64) -> bool caps(pure) {
+    return (k1_hash % 64) == (k2_hash % 64);
+}

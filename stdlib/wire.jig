@@ -1,0 +1,106 @@
+// Jig Verified Zero-GC Standard Library — stdlib/wire.jig (Spec 15 §2.1)
+// Zero-copy wire combinators with traversal_budget DoS protection.
+
+pub error WireErr {
+    Truncated,
+    InvalidLength,
+    BudgetExceeded,
+    Overflow,
+}
+
+pub struct WireState {
+    pos: usize,
+    budget: usize,
+}
+
+pub struct SliceSpan {
+    start: usize,
+    len: usize,
+}
+
+pub spec fn wire_consume(in buf: []const u8, inout st: WireState, in n: usize) -> WireErr!SliceSpan caps(pure)
+    requires st.pos <= buf.len;
+    requires st.budget <= 1048576;
+    ensures st.pos <= buf.len;
+    ensures st.budget <= 1048576;
+;
+
+pub impl fn wire_consume(in buf: []const u8, inout st: WireState, in n: usize) -> WireErr!SliceSpan caps(pure) {
+    if (n > st.budget) {
+        return error.BudgetExceeded;
+    }
+    let rem: usize = buf.len - st.pos;
+    if (n > rem) {
+        return error.Truncated;
+    }
+    let start: usize = st.pos;
+    st.pos = st.pos + n;
+    st.budget = st.budget - n;
+    return SliceSpan { .start = start, .len = n };
+}
+
+pub spec fn wire_read_u8(in buf: []const u8, inout st: WireState) -> WireErr!u8 caps(pure)
+    requires st.pos <= buf.len;
+    requires st.budget <= 1048576;
+    ensures st.pos <= buf.len;
+    ensures st.budget <= 1048576;
+;
+
+pub impl fn wire_read_u8(in buf: []const u8, inout st: WireState) -> WireErr!u8 caps(pure) {
+    if (1 > st.budget) {
+        return error.BudgetExceeded;
+    }
+    if (st.pos >= buf.len) {
+        return error.Truncated;
+    }
+    let v: u8 = buf[st.pos];
+    st.pos = st.pos + 1;
+    st.budget = st.budget - 1;
+    return v;
+}
+
+pub spec fn wire_read_u16_be(in buf: []const u8, inout st: WireState) -> WireErr!u64 caps(pure)
+    requires st.pos <= buf.len;
+    requires st.budget <= 1048576;
+    ensures st.pos <= buf.len;
+    ensures st.budget <= 1048576;
+;
+
+pub impl fn wire_read_u16_be(in buf: []const u8, inout st: WireState) -> WireErr!u64 caps(pure) {
+    if (2 > st.budget) {
+        return error.BudgetExceeded;
+    }
+    let rem: usize = buf.len - st.pos;
+    if (rem < 2) {
+        return error.Truncated;
+    }
+    let b0: u64 = @as(u64, buf[st.pos]);
+    let b1: u64 = @as(u64, buf[st.pos + 1]);
+    st.pos = st.pos + 2;
+    st.budget = st.budget - 2;
+    return b0 * 256 + b1;
+}
+
+pub spec fn wire_read_u32_be(in buf: []const u8, inout st: WireState) -> WireErr!u64 caps(pure)
+    requires st.pos <= buf.len;
+    requires st.budget <= 1048576;
+    ensures st.pos <= buf.len;
+    ensures st.budget <= 1048576;
+;
+
+pub impl fn wire_read_u32_be(in buf: []const u8, inout st: WireState) -> WireErr!u64 caps(pure) {
+    if (4 > st.budget) {
+        return error.BudgetExceeded;
+    }
+    let rem: usize = buf.len - st.pos;
+    if (rem < 4) {
+        return error.Truncated;
+    }
+    let b0: u64 = @as(u64, buf[st.pos]);
+    let b1: u64 = @as(u64, buf[st.pos + 1]);
+    let b2: u64 = @as(u64, buf[st.pos + 2]);
+    let b3: u64 = @as(u64, buf[st.pos + 3]);
+    st.pos = st.pos + 4;
+    st.budget = st.budget - 4;
+    return b0 * 16777216 + b1 * 65536 + b2 * 256 + b3;
+}

@@ -1,0 +1,81 @@
+// Jig Verified Zero-GC Standard Library — stdlib/utf8.jig (Spec 15 §2.2)
+// RFC 3629 UTF-8 sequence length & validation rules (zero `forall`).
+
+pub spec fn utf8_seq_len(in lead: u8) -> u8 caps(pure)
+    ensures result <= 4;
+;
+
+pub impl fn utf8_seq_len(in lead: u8) -> u8 caps(pure) {
+    if (lead <= 127) {
+        return 1;
+    }
+    if (lead >= 194 && lead <= 223) {
+        return 2;
+    }
+    if (lead >= 224 && lead <= 239) {
+        return 3;
+    }
+    if (lead >= 240 && lead <= 244) {
+        return 4;
+    }
+    return 0;
+}
+
+pub spec fn utf8_is_cont(in b: u8) -> bool caps(pure);
+
+pub impl fn utf8_is_cont(in b: u8) -> bool caps(pure) {
+    return b >= 128 && b <= 191;
+}
+
+pub spec fn utf8_is_valid(in bytes: []const u8) -> bool caps(pure);
+
+pub impl fn utf8_is_valid(in bytes: []const u8) -> bool caps(pure) {
+    var i: usize = 0;
+    while (i < bytes.len)
+        invariant i <= bytes.len;
+    {
+        let b0: u8 = bytes[i];
+        let slen: u8 = utf8_seq_len(b0);
+        if (slen == 0) {
+            return false;
+        }
+        let rem: usize = bytes.len - i;
+        if (@as(usize, slen) > rem) {
+            return false;
+        }
+        if (slen == 2) {
+            if (!utf8_is_cont(bytes[i + 1])) {
+                return false;
+            }
+        }
+        if (slen == 3) {
+            let b1: u8 = bytes[i + 1];
+            let b2: u8 = bytes[i + 2];
+            if (!utf8_is_cont(b1) || !utf8_is_cont(b2)) {
+                return false;
+            }
+            if (b0 == 224 && b1 < 160) {
+                return false;
+            }
+            if (b0 == 237 && b1 > 159) {
+                return false;
+            }
+        }
+        if (slen == 4) {
+            let b1: u8 = bytes[i + 1];
+            let b2: u8 = bytes[i + 2];
+            let b3: u8 = bytes[i + 3];
+            if (!utf8_is_cont(b1) || !utf8_is_cont(b2) || !utf8_is_cont(b3)) {
+                return false;
+            }
+            if (b0 == 240 && b1 < 144) {
+                return false;
+            }
+            if (b0 == 244 && b1 > 143) {
+                return false;
+            }
+        }
+        i = i + @as(usize, slen);
+    }
+    return true;
+}

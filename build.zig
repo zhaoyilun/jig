@@ -7,6 +7,8 @@ pub fn build(b: *std.Build) void {
 
     const opts = b.addOptions();
     opts.addOption(bool, "enable_llvm", enable_llvm);
+    const jig_os_c = b.build_root.handle.readFileAlloc(b.allocator, "runtime/jig_os.c", 1024 * 1024) catch "";
+    opts.addOption([]const u8, "jig_os_c", jig_os_c);
 
     const exe = b.addExecutable(.{
         .name = "jig",

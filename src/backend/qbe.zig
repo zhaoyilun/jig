@@ -916,12 +916,15 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
     const qbe_term = try qbe_child.wait();
     if (qbe_term != .Exited or qbe_term.Exited != 0) return error.QbeCompileFailed;
 
-    const has_os_c = blk: {
-        std.fs.cwd().access("runtime/jig_os.c", .{}) catch break :blk false;
-        break :blk true;
-    };
+    const os_c_src = @import("build_options").jig_os_c;
+    const os_c_path = try std.fmt.allocPrint(allocator, "{s}.jig_os.c", .{asm_path});
+    defer allocator.free(os_c_path);
+    const has_os_c = os_c_src.len > 0;
+    if (has_os_c) {
+        try std.fs.cwd().writeFile(.{ .sub_path = os_c_path, .data = os_c_src });
+    }
     const cc_argv: []const []const u8 = if (has_os_c)
-        &[_][]const u8{ "cc", asm_path, rt_c_path, "runtime/jig_os.c", "-o", out_exe }
+        &[_][]const u8{ "cc", asm_path, rt_c_path, os_c_path, "-o", out_exe }
     else
         &[_][]const u8{ "cc", asm_path, rt_c_path, "-o", out_exe };
     var cc_child = std.process.Child.init(cc_argv, allocator);

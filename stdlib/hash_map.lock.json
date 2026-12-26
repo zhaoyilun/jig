@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "fnv1a_32_step": "c9b9b378affa4eceb17350385091d3665e935301b23c06e9af49383df27f986e",
+    "map_slot_index": "79f81636d9fa5c42cfd61cd6ae2f5db5a3a24cc81808d443037493442d9629d7",
+    "map_len": "c4665add95337dd7f0ba9871a6018af57255e20ab8dd1172876309d8716cc38f"
+  },
+  "layouts": {
+    "error_set:MapErr": "b69a23af576e335306e4ead8ed2e7e2e452e0a7e98c53517b6c84c9a5702546d",
+    "struct:MapEntry": "fda0786603e7588aed070d165eff5c316e10ec330c8a83761c7a34beddcb990b",
+    "struct:HashMap64": "9c0b4743761c3bb60858fdb3cddc5fbb3fd607eee64a08e96dc05c3f807388f1"
+  }
+}

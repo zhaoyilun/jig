@@ -1,0 +1,11 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "utf8_seq_len": "9c149a1eba22880911d5c58b429d55c7aee76f87ee10e39905263f281ce50375",
+    "utf8_is_cont": "c1ad61055b7702e34f1939c5bb1dc87439cae9b27611449f9e5bff5b87885e6e",
+    "utf8_is_valid": "395aae2b7542f253ad696e1af163bea58e6c9dd4b8975aba386bc0fe380bd09a"
+  },
+  "layouts": {
+
+  }
+}
