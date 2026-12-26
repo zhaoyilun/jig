@@ -1,0 +1,34 @@
+// T34.2: Lexical LIFO defer and error-path errdefer
+error Fail {
+    Boom,
+}
+
+impl fn run_ok() -> i64 caps(io.stdout) {
+    var acc: i64 = 1;
+    defer {
+        println_i64(acc);
+    }
+    defer {
+        acc = acc + 10;
+        println_i64(acc);
+    }
+    return acc;
+}
+
+impl fn run_err(in fail: bool) -> Fail!i64 caps(io.stdout) {
+    errdefer {
+        println_i64(99);
+    }
+    if (fail) {
+        return error.Boom;
+    }
+    return 7;
+}
+
+impl fn main() -> i64 caps(io.stdout) {
+    let a: i64 = run_ok();
+    let b: i64 = run_err(true) catch 0;
+    let c: i64 = run_err(false) catch 0;
+    println_i64(a - a + b + c);
+    return 0;
+}

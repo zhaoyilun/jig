@@ -17,6 +17,7 @@ pub const SpecSummary = struct {
     spec_hash: []const u8,
     contracts: []const ast.ContractClause = &.{},
     generic_param: ?ast.GenericParam = null,
+    generic_params: []const ast.GenericParam = &.{},
     doc_comment: ?[]const u8 = null,
 };
 
@@ -27,8 +28,10 @@ pub const FieldSummary = struct {
 
 pub const StructSummary = struct {
     name: []const u8,
+    generic_params: []const ast.GenericParam = &.{},
     fields: []const FieldSummary = &.{},
     invariant_raw: ?[]const u8 = null,
+    is_linear: bool = false,
 };
 
 pub const VariantSummary = struct {
@@ -39,6 +42,7 @@ pub const VariantSummary = struct {
 
 pub const EnumSummary = struct {
     name: []const u8,
+    generic_params: []const ast.GenericParam = &.{},
     variants: []const VariantSummary = &.{},
 };
 
@@ -160,6 +164,7 @@ pub fn buildSummary(allocator: std.mem.Allocator, module: *const ast.Module) !Mo
                     .spec_hash = h,
                     .contracts = sf.contracts,
                     .generic_param = sf.generic_param,
+                    .generic_params = sf.generic_params,
                     .doc_comment = sf.doc_comment,
                 });
                 try canon.appendSlice("spec:");
@@ -191,7 +196,7 @@ pub fn buildSummary(allocator: std.mem.Allocator, module: *const ast.Module) !Mo
                     try canon.appendSlice(ir);
                     try canon.append('\n');
                 }
-                try structs.append(.{ .name = sd.name, .fields = try fsums.toOwnedSlice(), .invariant_raw = inv_raw });
+                try structs.append(.{ .name = sd.name, .generic_params = sd.generic_params, .fields = try fsums.toOwnedSlice(), .invariant_raw = inv_raw, .is_linear = sd.is_linear });
             },
             .interface_decl => |ifc| {
                 try interface_names.append(ifc.name);
@@ -223,7 +228,7 @@ pub fn buildSummary(allocator: std.mem.Allocator, module: *const ast.Module) !Mo
                     try canon.appendSlice(v.name);
                     try canon.append('\n');
                 }
-                try enums.append(.{ .name = ed.name, .variants = try vsums.toOwnedSlice() });
+                try enums.append(.{ .name = ed.name, .generic_params = ed.generic_params, .variants = try vsums.toOwnedSlice() });
             },
             .error_set_decl => |esd| {
                 try error_sets.append(.{ .name = esd.name, .tags = esd.tags });

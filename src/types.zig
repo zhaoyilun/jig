@@ -239,11 +239,15 @@ pub const TypeInfo = union(enum) {
         module_id: []const u8,
         name: []const u8,
         type_args: []const TypeId,
+        const_args: []const u64 = &.{},
+        is_linear: bool = false,
         fields: []const FieldType,
     },
     enum_type: struct {
         module_id: []const u8,
         name: []const u8,
+        type_args: []const TypeId = &.{},
+        const_args: []const u64 = &.{},
         backing_int: ?TypeId,
         variants: []const VariantType,
     },
@@ -341,6 +345,22 @@ pub const TypePool = struct {
         return self.items.items[id];
     }
 
+    pub fn isLinear(self: *const TypePool, id: TypeId) bool {
+        return switch (self.get(id)) {
+            .struct_type => |st| blk: {
+                if (st.is_linear) break :blk true;
+                for (st.fields) |f| {
+                    if (self.isLinear(f.ty)) break :blk true;
+                }
+                break :blk false;
+            },
+            .array => |ar| self.isLinear(ar.elem),
+            .optional => |op| self.isLinear(op.inner),
+            .error_union => |eu| self.isLinear(eu.payload),
+            else => false,
+        };
+    }
+
     pub fn lookupPrimitive(name: []const u8) ?TypeId {
         if (std.mem.eql(u8, name, "void")) return void_ty;
         if (std.mem.eql(u8, name, "never")) return never_ty;
@@ -421,22 +441,40 @@ pub const TypePool = struct {
         name: []const u8,
         type_args: []const TypeId,
     ) !TypeId {
-        if (type_args.len == 0) {
-            for (self.items.items, 0..) |item, idx| {
-                if (item == .struct_type) {
-                    const st = item.struct_type;
-                    if (st.type_args.len == 0 and std.mem.eql(u8, st.module_id, module_id) and std.mem.eql(u8, st.name, name)) {
-                        return @intCast(idx);
-                    }
+        return self.registerStructInstance(module_id, name, type_args, &.{}, false);
+    }
+
+    pub fn registerStructInstance(
+        self: *TypePool,
+        module_id: []const u8,
+        name: []const u8,
+        type_args: []const TypeId,
+        const_args: []const u64,
+        is_linear: bool,
+    ) !TypeId {
+        for (self.items.items, 0..) |*item, idx| {
+            if (item.* == .struct_type) {
+                var st = &item.struct_type;
+                if (std.mem.eql(u8, st.module_id, module_id) and
+                    std.mem.eql(u8, st.name, name) and
+                    std.mem.eql(TypeId, st.type_args, type_args) and
+                    std.mem.eql(u64, st.const_args, const_args))
+                {
+                    if (is_linear) st.is_linear = true;
+                    return @intCast(idx);
                 }
             }
         }
+        const owned_ta: []const TypeId = if (type_args.len > 0) try self.allocator.dupe(TypeId, type_args) else &.{};
+        const owned_ca: []const u64 = if (const_args.len > 0) try self.allocator.dupe(u64, const_args) else &.{};
         return try self.appendType(.{
             .struct_type = .{
                 .module_id = module_id,
                 .name = name,
-                .type_args = type_args,
+                .type_args = owned_ta,
+                .const_args = owned_ca,
                 .fields = &.{},
+                .is_linear = is_linear,
             },
         });
     }
@@ -458,10 +496,26 @@ pub const TypePool = struct {
         backing_int: ?TypeId,
         variants: []const VariantType,
     ) !TypeId {
+        return self.registerEnumInstance(module_id, name, &.{}, &.{}, backing_int, variants);
+    }
+
+    pub fn registerEnumInstance(
+        self: *TypePool,
+        module_id: []const u8,
+        name: []const u8,
+        type_args: []const TypeId,
+        const_args: []const u64,
+        backing_int: ?TypeId,
+        variants: []const VariantType,
+    ) !TypeId {
         for (self.items.items, 0..) |*item, idx| {
             if (item.* == .enum_type) {
                 var en = &item.enum_type;
-                if (std.mem.eql(u8, en.module_id, module_id) and std.mem.eql(u8, en.name, name)) {
+                if (std.mem.eql(u8, en.module_id, module_id) and
+                    std.mem.eql(u8, en.name, name) and
+                    std.mem.eql(TypeId, en.type_args, type_args) and
+                    std.mem.eql(u64, en.const_args, const_args))
+                {
                     if (en.variants.len == 0 and variants.len > 0) {
                         en.backing_int = backing_int;
                         en.variants = variants;
@@ -470,10 +524,14 @@ pub const TypePool = struct {
                 }
             }
         }
+        const owned_ta: []const TypeId = if (type_args.len > 0) try self.allocator.dupe(TypeId, type_args) else &.{};
+        const owned_ca: []const u64 = if (const_args.len > 0) try self.allocator.dupe(u64, const_args) else &.{};
         return try self.appendType(.{
             .enum_type = .{
                 .module_id = module_id,
                 .name = name,
+                .type_args = owned_ta,
+                .const_args = owned_ca,
                 .backing_int = backing_int,
                 .variants = variants,
             },

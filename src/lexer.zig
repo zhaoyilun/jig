@@ -51,6 +51,12 @@ pub const TokenKind = enum {
     kw_try,
     kw_interface,
     kw_test,
+    kw_project,
+    kw_yield,
+    kw_with,
+    kw_linear,
+    kw_defer,
+    kw_errdefer,
     kw_as_builtin, // @as
     kw_import_builtin, // @import
     kw_sizeof_builtin, // @sizeOf
@@ -660,6 +666,12 @@ fn keywordKind(s: []const u8) TokenKind {
     if (std.mem.eql(u8, s, "try")) return .kw_try;
     if (std.mem.eql(u8, s, "interface")) return .kw_interface;
     if (std.mem.eql(u8, s, "test")) return .kw_test;
+    if (std.mem.eql(u8, s, "project")) return .kw_project;
+    if (std.mem.eql(u8, s, "yield")) return .kw_yield;
+    if (std.mem.eql(u8, s, "with")) return .kw_with;
+    if (std.mem.eql(u8, s, "linear")) return .kw_linear;
+    if (std.mem.eql(u8, s, "defer")) return .kw_defer;
+    if (std.mem.eql(u8, s, "errdefer")) return .kw_errdefer;
     return .ident;
 }
 

@@ -183,6 +183,17 @@ pub const Parser = struct {
         if (self.match(.kw_extern)) {
             return .{ .extern_fn = try self.parseFnDecl(true, is_pub, start_tok, doc) };
         }
+        if (self.match(.kw_linear)) {
+            _ = try self.expect("<struct>", .kw_struct, "expected 'struct' after 'linear'");
+            var sd = try self.parseStructDecl(is_pub, start_tok, doc);
+            sd.is_linear = true;
+            return .{ .struct_decl = sd };
+        }
+        if (self.match(.kw_project)) {
+            var fd = try self.parseFnDecl(false, is_pub, start_tok, doc);
+            fd.is_project = true;
+            return .{ .impl_fn = fd };
+        }
         if (self.match(.kw_struct)) {
             return .{ .struct_decl = try self.parseStructDecl(is_pub, start_tok, doc) };
         }
@@ -341,6 +352,30 @@ pub const Parser = struct {
         };
     }
 
+    fn parseContracts(self: *Parser, decl_id: []const u8) ![]const ast.ContractClause {
+        var contracts = std.ArrayList(ast.ContractClause).init(self.allocator);
+        while (self.check(.kw_requires) or self.check(.kw_ensures) or self.check(.kw_invariant)) {
+            const ctok = self.advance();
+            const ckind: ast.ContractKind = switch (ctok.kind) {
+                .kw_requires => .requires,
+                .kw_ensures => .ensures,
+                .kw_invariant => .invariant,
+                else => unreachable,
+            };
+            const expr_start = self.peek().span.byte_start;
+            const cexpr = try self.parseExpr(decl_id);
+            const semi = try self.expect(decl_id, .semicolon, "expected ';' after contract clause");
+            const raw = std.mem.trim(u8, self.source[expr_start..semi.span.byte_start], " \t\r\n");
+            try contracts.append(.{
+                .kind = ckind,
+                .expr = cexpr,
+                .raw_text = raw,
+                .span = ctok.span,
+            });
+        }
+        return try contracts.toOwnedSlice();
+    }
+
     fn parseInterfaceDecl(self: *Parser, start_tok: lexer.Token, doc: ?[]const u8) !ast.InterfaceDecl {
         const name_tok = try self.expect("<interface>", .ident, "expected interface name");
         _ = try self.expect(name_tok.lexeme, .lbrace, "expected '{' in interface declaration");
@@ -383,12 +418,14 @@ pub const Parser = struct {
                 }
                 _ = try self.expect(mname.lexeme, .rparen, "expected ')'");
             }
+            const contracts = try self.parseContracts(mname.lexeme);
             _ = try self.expect(mname.lexeme, .semicolon, "expected ';'");
             try methods.append(.{
                 .name = mname.lexeme,
                 .params = try params.toOwnedSlice(),
                 .ret_type = rt,
                 .caps = try caps.toOwnedSlice(),
+                .contracts = contracts,
                 .span = mname.span,
             });
         }
@@ -405,9 +442,17 @@ pub const Parser = struct {
     fn parseEnumDecl(self: *Parser, is_pub: bool, start_tok: lexer.Token, doc: ?[]const u8) !ast.EnumDecl {
         const name_tok = try self.expect("<enum>", .ident, "expected enum name");
         var backing_int: ?*ast.TypeExpr = null;
-        if (self.match(.lparen)) {
-            backing_int = try self.parseTypeExpr(name_tok.lexeme);
-            _ = try self.expect(name_tok.lexeme, .rparen, "expected ')' after enum backing integer type");
+        var enum_gparams: []const ast.GenericParam = &.{};
+        if (self.check(.lparen)) {
+            const p1 = self.peekAt(1).kind;
+            const p2 = self.peekAt(2).kind;
+            if (p1 == .kw_const or (p1 == .ident and p2 == .colon)) {
+                enum_gparams = try self.parseGenericParamList(name_tok.lexeme);
+            } else {
+                _ = self.advance();
+                backing_int = try self.parseTypeExpr(name_tok.lexeme);
+                _ = try self.expect(name_tok.lexeme, .rparen, "expected ')' after enum backing integer type");
+            }
         }
         _ = try self.expect(name_tok.lexeme, .lbrace, "expected '{' in enum declaration");
         var variants = std.ArrayList(ast.EnumVariant).init(self.allocator);
@@ -441,6 +486,7 @@ pub const Parser = struct {
         return .{
             .is_pub = is_pub,
             .name = name_tok.lexeme,
+            .generic_params = enum_gparams,
             .backing_int = backing_int,
             .variants = try variants.toOwnedSlice(),
             .span = name_tok.span,
@@ -474,10 +520,17 @@ pub const Parser = struct {
         var gps = std.ArrayList(ast.GenericParam).init(self.allocator);
         if (!self.check(.rparen)) {
             while (true) {
-                const gp_name = try self.expect(decl_id, .ident, "expected generic type parameter name");
-                _ = try self.expect(decl_id, .colon, "expected ':' before interface constraint");
-                const gp_iface = try self.expect(decl_id, .ident, "expected interface constraint name");
-                try gps.append(.{ .name = gp_name.lexeme, .iface_name = gp_iface.lexeme });
+                if (self.match(.kw_const)) {
+                    const gp_name = try self.expect(decl_id, .ident, "expected const generic parameter name");
+                    _ = try self.expect(decl_id, .colon, "expected ':' before const generic type");
+                    const ctype = try self.expect(decl_id, .ident, "expected const generic type (e.g. usize)");
+                    try gps.append(.{ .name = gp_name.lexeme, .iface_name = "", .is_const = true, .const_type = ctype.lexeme });
+                } else {
+                    const gp_name = try self.expect(decl_id, .ident, "expected generic type parameter name");
+                    _ = try self.expect(decl_id, .colon, "expected ':' before interface constraint");
+                    const gp_iface = try self.expect(decl_id, .ident, "expected interface constraint name");
+                    try gps.append(.{ .name = gp_name.lexeme, .iface_name = gp_iface.lexeme });
+                }
                 if (!self.match(.comma)) break;
                 if (self.check(.rparen)) break;
             }
@@ -490,6 +543,7 @@ pub const Parser = struct {
         if (!self.check(.lparen)) return false;
         var k: usize = 1;
         while (true) {
+            if (self.peekAt(k).kind == .kw_const) k += 1;
             if (self.peekAt(k).kind != .ident) return false;
             if (self.peekAt(k + 1).kind != .colon) return false;
             if (self.peekAt(k + 2).kind != .ident) return false;
@@ -631,26 +685,7 @@ pub const Parser = struct {
         _ = try self.expect(decl_id, .rparen, "expected ')' after capability list");
 
         // Optional contract clauses: requires / ensures / invariant
-        var contracts = std.ArrayList(ast.ContractClause).init(self.allocator);
-        while (self.check(.kw_requires) or self.check(.kw_ensures) or self.check(.kw_invariant)) {
-            const ctok = self.advance();
-            const ckind: ast.ContractKind = switch (ctok.kind) {
-                .kw_requires => .requires,
-                .kw_ensures => .ensures,
-                .kw_invariant => .invariant,
-                else => unreachable,
-            };
-            const expr_start = self.peek().span.byte_start;
-            const cexpr = try self.parseExpr(decl_id);
-            const semi = try self.expect(decl_id, .semicolon, "expected ';' after contract clause");
-            const raw = std.mem.trim(u8, self.source[expr_start..semi.span.byte_start], " \t\r\n");
-            try contracts.append(.{
-                .kind = ckind,
-                .expr = cexpr,
-                .raw_text = raw,
-                .span = ctok.span,
-            });
-        }
+        const contracts = try self.parseContracts(decl_id);
 
         var body: []const *ast.Stmt = &.{};
         var end_tok: lexer.Token = undefined;
@@ -670,7 +705,7 @@ pub const Parser = struct {
             .params = try params.toOwnedSlice(),
             .ret_type = ret_type,
             .caps = try caps.toOwnedSlice(),
-            .contracts = try contracts.toOwnedSlice(),
+            .contracts = contracts,
             .body = body,
             .span = name_tok.span,
             .decl_span = self.makeDeclSpan(start_tok, end_tok),
@@ -707,6 +742,14 @@ pub const Parser = struct {
                 t.* = .{ .kind = .array, .name = "[]", .array_len = @intCast(nval), .inner = inner, .span = tok.span };
                 return t;
             }
+            if (self.check(.ident) and self.peekAt(1).kind == .rbracket) {
+                const ntok = self.advance();
+                _ = try self.expect(decl_id, .rbracket, "expected ']' after array length parameter");
+                const inner = try self.parseTypeExpr(decl_id);
+                const t = try self.allocator.create(ast.TypeExpr);
+                t.* = .{ .kind = .array, .name = "[]", .array_len_param = ntok.lexeme, .inner = inner, .span = tok.span };
+                return t;
+            }
             _ = try self.expect(decl_id, .rbracket, "expected ']' in slice type");
             const is_const = self.match(.kw_const);
             const inner = try self.parseTypeExpr(decl_id);
@@ -727,6 +770,32 @@ pub const Parser = struct {
             _ = try self.expect(decl_id, .rparen, "expected ')' after Handle inner type");
             const t = try self.allocator.create(ast.TypeExpr);
             t.* = .{ .kind = .handle, .name = "Handle", .inner = inner, .span = ident_tok.span };
+            return t;
+        }
+        if (self.match(.lparen)) {
+            var targs = std.ArrayList(*ast.TypeExpr).init(self.allocator);
+            var cargs = std.ArrayList(u64).init(self.allocator);
+            if (!self.check(.rparen)) {
+                while (true) {
+                    if (self.check(.int_lit)) {
+                        const ntok = self.advance();
+                        const nv = lexer.parseIntLiteralU128(ntok.lexeme) catch 0;
+                        try cargs.append(@intCast(nv));
+                    } else {
+                        try targs.append(try self.parseTypeExpr(decl_id));
+                    }
+                    if (!self.match(.comma)) break;
+                }
+            }
+            _ = try self.expect(decl_id, .rparen, "expected ')' after generic type arguments");
+            const t = try self.allocator.create(ast.TypeExpr);
+            t.* = .{
+                .kind = .named,
+                .name = ident_tok.lexeme,
+                .type_args = try targs.toOwnedSlice(),
+                .const_args = try cargs.toOwnedSlice(),
+                .span = ident_tok.span,
+            };
             return t;
         }
         if (self.match(.bang)) {
@@ -805,6 +874,52 @@ pub const Parser = struct {
         if (self.match(.kw_unsafe)) {
             const body = try self.parseBlock(decl_id);
             s.* = .{ .unsafe_block = .{ .body = body, .span = tok.span } };
+            return s;
+        }
+        if (self.match(.kw_yield)) {
+            const val = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .semicolon, "expected ';' after yield");
+            s.* = .{ .yield_stmt = .{ .value = val, .span = tok.span } };
+            return s;
+        }
+        if (self.match(.kw_with)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after 'with'");
+            var is_inout = false;
+            if (self.match(.kw_inout)) {
+                is_inout = true;
+            } else if (self.match(.kw_in)) {
+                is_inout = false;
+            }
+            const bname = try self.expect(decl_id, .ident, "expected binding name in 'with'");
+            _ = try self.expect(decl_id, .eq, "expected '=' in 'with'");
+            const call_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after 'with' binding");
+            const body = try self.parseBlock(decl_id);
+            s.* = .{ .with_stmt = .{ .is_inout = is_inout, .binding = bname.lexeme, .call = call_e, .body = body, .span = tok.span } };
+            return s;
+        }
+        if (self.match(.kw_defer)) {
+            if (self.check(.lbrace)) {
+                const body = try self.parseBlock(decl_id);
+                s.* = .{ .defer_stmt = .{ .body = body, .span = tok.span } };
+            } else {
+                const inner = try self.parseStmt(decl_id);
+                const arr = try self.allocator.alloc(*ast.Stmt, 1);
+                arr[0] = inner;
+                s.* = .{ .defer_stmt = .{ .body = arr, .span = tok.span } };
+            }
+            return s;
+        }
+        if (self.match(.kw_errdefer)) {
+            if (self.check(.lbrace)) {
+                const body = try self.parseBlock(decl_id);
+                s.* = .{ .errdefer_stmt = .{ .body = body, .span = tok.span } };
+            } else {
+                const inner = try self.parseStmt(decl_id);
+                const arr = try self.allocator.alloc(*ast.Stmt, 1);
+                arr[0] = inner;
+                s.* = .{ .errdefer_stmt = .{ .body = arr, .span = tok.span } };
+            }
             return s;
         }
         if (self.match(.kw_assert)) {

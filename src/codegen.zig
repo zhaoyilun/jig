@@ -660,6 +660,37 @@ fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize, ctx: EmitCtx) anyerror
             try emitIndent(w, depth);
             try w.writeAll("}\n");
         },
+        .yield_stmt => |ys| {
+            try emitIndent(w, depth);
+            try w.writeAll("_ = ");
+            try emitExpr(w, ys.value, ctx);
+            try w.writeAll(";\n");
+        },
+        .with_stmt => |ws| {
+            try emitIndent(w, depth);
+            try w.writeAll("{\n");
+            try emitIndent(w, depth + 1);
+            try w.print("{s} {s} = ", .{ if (ws.is_inout) "var" else "const", ws.binding });
+            try emitExpr(w, ws.call, ctx);
+            try w.writeAll(";\n");
+            for (ws.body) |sub| try emitStmt(w, sub, depth + 1, ctx);
+            try emitIndent(w, depth);
+            try w.writeAll("}\n");
+        },
+        .defer_stmt => |ds| {
+            try emitIndent(w, depth);
+            try w.writeAll("defer {\n");
+            for (ds.body) |sub| try emitStmt(w, sub, depth + 1, ctx);
+            try emitIndent(w, depth);
+            try w.writeAll("}\n");
+        },
+        .errdefer_stmt => |es| {
+            try emitIndent(w, depth);
+            try w.writeAll("errdefer {\n");
+            for (es.body) |sub| try emitStmt(w, sub, depth + 1, ctx);
+            try emitIndent(w, depth);
+            try w.writeAll("}\n");
+        },
         .match_stmt => |ms| {
             try emitIndent(w, depth);
             try w.writeAll("switch (");
@@ -1013,6 +1044,10 @@ fn stmtsUseIdent(stmts: []const *ast.Stmt, name: []const u8) bool {
             .if_stmt => |ifs| exprUsesIdent(ifs.cond, name) or stmtsUseIdent(ifs.then_block, name) or stmtsUseIdent(ifs.else_block, name),
             .while_stmt => |ws| exprUsesIdent(ws.cond, name) or stmtsUseIdent(ws.body, name),
             .block_stmt => |bs| stmtsUseIdent(bs.stmts, name),
+            .yield_stmt => |ys| exprUsesIdent(ys.value, name),
+            .with_stmt => |ws| exprUsesIdent(ws.call, name) or stmtsUseIdent(ws.body, name),
+            .defer_stmt => |ds| stmtsUseIdent(ds.body, name),
+            .errdefer_stmt => |es| stmtsUseIdent(es.body, name),
             .match_stmt => |ms| blk: {
                 if (exprUsesIdent(ms.subject, name)) break :blk true;
                 for (ms.arms) |arm| {

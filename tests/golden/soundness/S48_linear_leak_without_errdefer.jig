@@ -1,0 +1,9 @@
+//@ expect-error: E_UNCONSUMED_LINEAR_VALUE
+pub linear struct Token {
+    id: i64,
+}
+
+impl fn leak_token() -> i64 caps(pure) {
+    let t: Token = Token { .id = 42 };
+    return 0;
+}

@@ -306,7 +306,7 @@ fn substituteTypeWithPool(
     ty: types.TypeId,
     pool: *types.TypePool,
     param_map: *const std.StringHashMap(types.TypeId),
-) !types.TypeId {
+) error{OutOfMemory}!types.TypeId {
     const info = pool.get(ty);
     return switch (info) {
         .type_param => |tp| param_map.get(tp.name) orelse ty,
@@ -322,6 +322,10 @@ fn substituteTypeWithPool(
             const inner = try substituteTypeWithPool(op.inner, pool, param_map);
             break :blk if (inner == op.inner) ty else try pool.internOptional(inner);
         },
+        .error_union => |eu| blk: {
+            const inner = try substituteTypeWithPool(eu.payload, pool, param_map);
+            break :blk if (inner == eu.payload) ty else try pool.internErrorUnion(eu.err_set, inner);
+        },
         .arena => |ar| blk: {
             const inner = try substituteTypeWithPool(ar.elem, pool, param_map);
             break :blk if (inner == ar.elem) ty else try pool.internArena(inner);
@@ -329,6 +333,53 @@ fn substituteTypeWithPool(
         .handle => |hd| blk: {
             const inner = try substituteTypeWithPool(hd.elem, pool, param_map);
             break :blk if (inner == hd.elem) ty else try pool.internHandle(inner);
+        },
+        .struct_type => |st| blk: {
+            if (st.type_args.len == 0) break :blk ty;
+            var changed = false;
+            var new_args = try pool.allocator.alloc(types.TypeId, st.type_args.len);
+            for (st.type_args, 0..) |ta, idx| {
+                const sub_ta = try substituteTypeWithPool(ta, pool, param_map);
+                new_args[idx] = sub_ta;
+                if (sub_ta != ta) changed = true;
+            }
+            if (!changed) break :blk ty;
+            const inst = try pool.registerStructInstance(st.module_id, st.name, new_args, st.const_args, st.is_linear);
+            if (pool.get(inst).struct_type.fields.len == 0 and st.fields.len > 0) {
+                var new_fields = try pool.allocator.alloc(types.FieldType, st.fields.len);
+                for (st.fields, 0..) |fl, idx| {
+                    new_fields[idx] = .{
+                        .name = fl.name,
+                        .ty = try substituteTypeWithPool(fl.ty, pool, param_map),
+                    };
+                }
+                pool.setStructFields(inst, new_fields);
+            }
+            break :blk inst;
+        },
+        .enum_type => |en| blk: {
+            if (en.type_args.len == 0) break :blk ty;
+            var changed = false;
+            var new_args = try pool.allocator.alloc(types.TypeId, en.type_args.len);
+            for (en.type_args, 0..) |ta, idx| {
+                const sub_ta = try substituteTypeWithPool(ta, pool, param_map);
+                new_args[idx] = sub_ta;
+                if (sub_ta != ta) changed = true;
+            }
+            if (!changed) break :blk ty;
+            const inst = try pool.registerEnumInstance(en.module_id, en.name, new_args, en.const_args, en.backing_int, &.{});
+            if (pool.get(inst).enum_type.variants.len == 0 and en.variants.len > 0) {
+                var new_vars = try pool.allocator.alloc(types.VariantType, en.variants.len);
+                for (en.variants, 0..) |vr, idx| {
+                    new_vars[idx] = .{
+                        .name = vr.name,
+                        .discr = vr.discr,
+                        .payload = if (vr.payload) |p| try substituteTypeWithPool(p, pool, param_map) else null,
+                    };
+                }
+                pool.setEnumVariants(inst, en.backing_int, new_vars);
+            }
+            break :blk inst;
         },
         else => ty,
     };
@@ -347,6 +398,12 @@ pub fn containsGenericOrInterface(ty: types.TypeId, pool: *const types.TypePool)
         .handle => |hd| containsGenericOrInterface(hd.elem, pool),
         .struct_type => |st| blk: {
             for (st.type_args) |ta| {
+                if (containsGenericOrInterface(ta, pool)) break :blk true;
+            }
+            break :blk false;
+        },
+        .enum_type => |en| blk: {
+            for (en.type_args) |ta| {
                 if (containsGenericOrInterface(ta, pool)) break :blk true;
             }
             break :blk false;

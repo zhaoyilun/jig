@@ -848,6 +848,21 @@ const BridgeCtx = struct {
                     const inner = try self.lowerStmts(bs.stmts);
                     try out.appendSlice(inner);
                 },
+                .yield_stmt => |ys| {
+                    _ = ys;
+                },
+                .with_stmt => |ws| {
+                    const inner = try self.lowerStmts(ws.body);
+                    try out.appendSlice(inner);
+                },
+                .defer_stmt => |ds| {
+                    const inner = try self.lowerStmts(ds.body);
+                    try out.appendSlice(inner);
+                },
+                .errdefer_stmt => |es| {
+                    const inner = try self.lowerStmts(es.body);
+                    try out.appendSlice(inner);
+                },
             }
         }
         return out.toOwnedSlice();

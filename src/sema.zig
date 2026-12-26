@@ -139,7 +139,7 @@ pub const Sema = struct {
             .iface_ids = std.StringHashMap(types.TypeId).init(allocator),
             .error_set_ids = std.StringHashMap(types.TypeId).init(allocator),
             .iface_method_sigs = std.StringHashMap(std.StringHashMap(types.TypeId)).init(allocator),
-            .mod_id = std.fs.path.stem(module.file),
+            .mod_id = @import("pkg.zig").canonicalModuleId(allocator, null, module.file) catch std.fs.path.stem(module.file),
         };
     }
 
@@ -197,8 +197,29 @@ pub const Sema = struct {
                 if (type_param_env) |env| {
                     if (env.get(te.name)) |tpid| return tpid;
                 }
-                if (self.struct_ids.get(te.name)) |sid| return sid;
-                if (self.enum_ids.get(te.name)) |eid| return eid;
+                if (self.struct_ids.get(te.name)) |sid| {
+                    if (te.type_args.len == 0 and te.const_args.len == 0) return sid;
+                    var targs = try self.allocator.alloc(types.TypeId, te.type_args.len);
+                    for (te.type_args, 0..) |ta, idx| {
+                        targs[idx] = try self.resolveTypeExpr(ta, decl_id, type_param_env);
+                    }
+                    const base = self.pool.get(sid).struct_type;
+                    const inst = try self.pool.registerStructInstance(base.module_id, base.name, targs, te.const_args, base.is_linear);
+                    if (self.pool.get(inst).struct_type.fields.len == 0 and base.fields.len > 0) {
+                        self.pool.setStructFields(inst, base.fields);
+                    }
+                    return inst;
+                }
+                if (self.enum_ids.get(te.name)) |eid| {
+                    if (te.type_args.len == 0 and te.const_args.len == 0) return eid;
+                    var targs = try self.allocator.alloc(types.TypeId, te.type_args.len);
+                    for (te.type_args, 0..) |ta, idx| {
+                        targs[idx] = try self.resolveTypeExpr(ta, decl_id, type_param_env);
+                    }
+                    const base = self.pool.get(eid).enum_type;
+                    const inst = try self.pool.registerEnumInstance(base.module_id, base.name, targs, te.const_args, base.backing_int, base.variants);
+                    return inst;
+                }
                 if (self.iface_ids.get(te.name)) |iid| return iid;
                 if (self.error_set_ids.get(te.name)) |esid| return esid;
                 // Check imported structs and enums
@@ -409,6 +430,7 @@ pub const Sema = struct {
     fn buildTypeParamEnv(self: *Sema, decl_name: []const u8, gparams: []const ast.GenericParam) !std.StringHashMap(types.TypeId) {
         var tp_env = std.StringHashMap(types.TypeId).init(self.allocator);
         for (gparams) |gp| {
+            if (gp.is_const) continue;
             const iface_id = self.iface_ids.get(gp.iface_name) orelse types.invalid;
             if (iface_id == types.invalid) {
                 const msg = try std.fmt.allocPrint(self.allocator, "unknown interface constraint `{s}` for generic parameter `{s}`", .{ gp.iface_name, gp.name });
@@ -489,7 +511,7 @@ pub const Sema = struct {
                     }
                     try seen_type_or_val.put(s.name, {});
                     try self.struct_map.put(s.name, s);
-                    const sid = try self.pool.registerStruct(self.mod_id, s.name, &.{});
+                    const sid = try self.pool.registerStructInstance(self.mod_id, s.name, &.{}, &.{}, s.is_linear);
                     try self.struct_ids.put(s.name, sid);
                 },
                 .enum_decl => |ed| {
@@ -579,6 +601,9 @@ pub const Sema = struct {
                     for (s.fields, 0..) |fld, i| {
                         const fty = try self.resolveTypeExpr(fld.type_expr, s.name, &tp_env);
                         fields[i] = .{ .name = fld.name, .ty = fty };
+                        if (!s.is_linear and self.pool.isLinear(fty)) {
+                            try self.addDiag(s.name, "E_UNCONSUMED_LINEAR_VALUE", fld.span, "non-linear struct cannot contain a `linear` field; mark the enclosing struct `linear`", &.{});
+                        }
                         if (self.pool.get(fty) == .arena) {
                             const elem = self.pool.get(fty).arena.elem;
                             if (self.pool.containsSecondClassRef(elem)) {
@@ -590,8 +615,9 @@ pub const Sema = struct {
                 },
                 .enum_decl => |ed| {
                     const eid = self.enum_ids.get(ed.name) orelse continue;
+                    var ed_env = try self.buildTypeParamEnv(ed.name, ed.generic_params);
                     const backing: ?types.TypeId = if (ed.backing_int) |bi| blk: {
-                        const r = try self.resolveTypeExpr(bi, ed.name, null);
+                        const r = try self.resolveTypeExpr(bi, ed.name, &ed_env);
                         break :blk if (r != types.invalid) r else null;
                     } else null;
                     var variants = try self.allocator.alloc(types.VariantType, ed.variants.len);
@@ -600,7 +626,7 @@ pub const Sema = struct {
                         const dv: i128 = if (v.discr_expr) |de| (if (de.* == .int_lit) de.int_lit.value else next_d) else next_d;
                         next_d = dv + 1;
                         const pty: ?types.TypeId = if (v.payload_type) |pt| blk: {
-                            const r = try self.resolveTypeExpr(pt, ed.name, null);
+                            const r = try self.resolveTypeExpr(pt, ed.name, &ed_env);
                             break :blk if (r != types.invalid) r else null;
                         } else null;
                         variants[vi] = .{ .name = v.name, .payload = pty, .discr = dv };
@@ -609,13 +635,17 @@ pub const Sema = struct {
                 },
                 .interface_decl => |ifc| {
                     var methods_map = std.StringHashMap(types.TypeId).init(self.allocator);
+                    var self_env = std.StringHashMap(types.TypeId).init(self.allocator);
+                    const self_id = self.iface_ids.get(ifc.name) orelse types.invalid;
+                    const self_tp = try self.pool.registerTypeParam(ifc.name, "Self", self_id);
+                    try self_env.put("Self", self_tp);
                     for (ifc.methods) |m| {
                         var params = try self.allocator.alloc(types.FnParamType, m.params.len);
                         for (m.params, 0..) |p, i| {
-                            const pt = try self.resolveTypeExpr(p.type_expr, ifc.name, null);
+                            const pt = try self.resolveTypeExpr(p.type_expr, ifc.name, &self_env);
                             params[i] = .{ .mode = p.mode, .ty = pt };
                         }
-                        const rt = try self.resolveTypeExpr(m.ret_type, ifc.name, null);
+                        const rt = try self.resolveTypeExpr(m.ret_type, ifc.name, &self_env);
                         const rcap = try self.resolveCapSet(ifc.name, m.caps, m.span);
                         const msig = try self.pool.internFnSig(params, rt, rcap.caps);
                         try methods_map.put(m.name, msig);
@@ -1199,6 +1229,29 @@ pub const Sema = struct {
                     var child = self.*;
                     child.locals = &child_locals;
                     try child.checkBlock(bs.stmts);
+                },
+                .yield_stmt => |ys| {
+                    _ = try self.checkExpr(ys.value, null);
+                },
+                .with_stmt => |ws| {
+                    const call_ty = try self.checkExpr(ws.call, null);
+                    var child_locals = try self.locals.clone();
+                    try child_locals.put(ws.binding, .{ .name = ws.binding, .ty = call_ty, .is_mutable = ws.is_inout, .pass_mode = if (ws.is_inout) .inout else .in, .is_second_class = true, .span = ws.span });
+                    var child = self.*;
+                    child.locals = &child_locals;
+                    try child.checkBlock(ws.body);
+                },
+                .defer_stmt => |ds| {
+                    var child_locals = try self.locals.clone();
+                    var child = self.*;
+                    child.locals = &child_locals;
+                    try child.checkBlock(ds.body);
+                },
+                .errdefer_stmt => |es| {
+                    var child_locals = try self.locals.clone();
+                    var child = self.*;
+                    child.locals = &child_locals;
+                    try child.checkBlock(es.body);
                 },
                 .match_stmt => |ms| {
                     const subj_ty = try self.checkExpr(ms.subject, null);
@@ -2132,7 +2185,27 @@ pub const Sema = struct {
                     try self.sema.addDiag(self.fn_decl.name, "E_INTERFACE_VIOLATION", span, msg, chain);
                     continue;
                 };
-                if (impl_m.params.len != req_m.params.len or !ast.TypeExpr.eql(impl_m.ret_type, req_m.ret_type)) {
+                var sig_ok = (impl_m.params.len == req_m.params.len);
+                if (sig_ok) {
+                    const ret_ok = (std.mem.eql(u8, req_m.ret_type.name, "Self") and std.mem.eql(u8, impl_m.ret_type.name, type_arg)) or
+                        ast.TypeExpr.eql(impl_m.ret_type, req_m.ret_type);
+                    if (!ret_ok) sig_ok = false;
+                }
+                if (sig_ok) {
+                    for (impl_m.params, req_m.params) |ip, rp| {
+                        if (ip.mode != rp.mode) {
+                            sig_ok = false;
+                            break;
+                        }
+                        const ty_ok = (std.mem.eql(u8, rp.type_expr.name, "Self") and std.mem.eql(u8, ip.type_expr.name, type_arg)) or
+                            ast.TypeExpr.eql(ip.type_expr, rp.type_expr);
+                        if (!ty_ok) {
+                            sig_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if (!sig_ok) {
                     const chain = try self.sema.allocator.alloc(diag.ConflictNode, 1);
                     chain[0] = .{
                         .decl_id = m_qual,

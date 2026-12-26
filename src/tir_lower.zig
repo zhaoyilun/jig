@@ -77,6 +77,8 @@ pub const FnLowerer = struct {
     blocks: std.ArrayList(BlockBuilder),
     loops: std.ArrayList(tir.LoopInfo),
     loop_stack: std.ArrayList(LoopCtx),
+    defer_stack: std.ArrayList([]const *ast.Stmt),
+    errdefer_stack: std.ArrayList([]const *ast.Stmt),
     cur_bb: tir.BlockId = 0,
     ret_ty: types.TypeId,
     fn_caps: types.CapSet,
@@ -105,6 +107,8 @@ pub const FnLowerer = struct {
             .blocks = std.ArrayList(BlockBuilder).init(allocator),
             .loops = std.ArrayList(tir.LoopInfo).init(allocator),
             .loop_stack = std.ArrayList(LoopCtx).init(allocator),
+            .defer_stack = std.ArrayList([]const *ast.Stmt).init(allocator),
+            .errdefer_stack = std.ArrayList([]const *ast.Stmt).init(allocator),
             .ret_ty = ret_ty,
             .fn_caps = fn_caps,
             .is_err_ret = is_err_ret,
@@ -1013,6 +1017,21 @@ pub const FnLowerer = struct {
                     }
                     break :blk raw_op;
                 } else null;
+                const is_err_val_ret = (rs.value != null and rs.value.?.* == .error_val);
+                if (is_err_val_ret and self.errdefer_stack.items.len > 0) {
+                    var ei = self.errdefer_stack.items.len;
+                    while (ei > 0) {
+                        ei -= 1;
+                        try self.lowerBlock(self.errdefer_stack.items[ei]);
+                    }
+                }
+                if (self.defer_stack.items.len > 0) {
+                    var di = self.defer_stack.items.len;
+                    while (di > 0) {
+                        di -= 1;
+                        try self.lowerBlock(self.defer_stack.items[di]);
+                    }
+                }
                 self.setTerminator(.{ .ret = .{ .value = val, .span = rs.span } });
             },
             .break_stmt => {
@@ -1032,6 +1051,18 @@ pub const FnLowerer = struct {
             },
             .block_stmt => |bs| {
                 try self.lowerBlock(bs.stmts);
+            },
+            .yield_stmt => |ys| {
+                _ = try self.lowerExprToOperand(ys.value);
+            },
+            .with_stmt => |ws| {
+                try self.lowerBlock(ws.body);
+            },
+            .defer_stmt => |ds| {
+                try self.defer_stack.append(ds.body);
+            },
+            .errdefer_stmt => |es| {
+                try self.errdefer_stack.append(es.body);
             },
             .match_stmt => |ms| {
                 const subj_ty = self.exprType(ms.subject);

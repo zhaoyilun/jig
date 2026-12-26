@@ -37,6 +37,9 @@ pub const TypeExpr = struct {
     inner: ?*TypeExpr = null,
     error_set_name: ?[]const u8 = null,
     array_len: ?usize = null,
+    array_len_param: ?[]const u8 = null,
+    type_args: []const *TypeExpr = &.{},
+    const_args: []const u64 = &.{},
     span: diag.Span,
 
     pub fn isSlice(self: *const TypeExpr) bool {
@@ -267,16 +270,25 @@ pub const Stmt = union(enum) {
     expr_stmt: struct { expr: *Expr, span: diag.Span },
     match_stmt: struct { subject: *Expr, arms: []const MatchArm, span: diag.Span },
     block_stmt: struct { stmts: []const *Stmt, span: diag.Span },
+    yield_stmt: struct { value: *Expr, span: diag.Span },
+    with_stmt: struct { is_inout: bool, binding: []const u8, call: *Expr, body: []const *Stmt, span: diag.Span },
+    defer_stmt: struct { body: []const *Stmt, span: diag.Span },
+    errdefer_stmt: struct { body: []const *Stmt, span: diag.Span },
 };
 
 pub const GenericParam = struct {
     name: []const u8,
     iface_name: []const u8,
+    is_const: bool = false,
+    const_type: []const u8 = "",
 };
 
 pub const FnDecl = struct {
     is_spec: bool,
     is_pub: bool,
+    is_project: bool = false,
+    yields_inout: bool = false,
+    borrows_param: ?[]const u8 = null,
     name: []const u8,
     generic_param: ?GenericParam = null,
     generic_params: []const GenericParam = &.{},
@@ -298,6 +310,7 @@ pub const StructInvariant = struct {
 
 pub const StructDecl = struct {
     is_pub: bool,
+    is_linear: bool = false,
     name: []const u8,
     generic_param: ?GenericParam = null,
     generic_params: []const GenericParam = &.{},
@@ -335,6 +348,7 @@ pub const EnumVariant = struct {
 pub const EnumDecl = struct {
     is_pub: bool,
     name: []const u8,
+    generic_params: []const GenericParam = &.{},
     backing_int: ?*TypeExpr = null,
     variants: []const EnumVariant,
     span: diag.Span,
@@ -383,6 +397,7 @@ pub const InterfaceMethod = struct {
     params: []const Param,
     ret_type: *TypeExpr,
     caps: []const []const u8,
+    contracts: []const ContractClause = &.{},
     span: diag.Span,
 };
 

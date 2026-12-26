@@ -217,41 +217,102 @@ pub fn formatLockfileJson(
 }
 
 /// Computes canonical `jig.lock` JSON for a parsed manifest rooted at `manifest_dir`.
+
+/// Computes a canonical package-namespaced module ID `<pkg>::<normalized_rel_path>`
+/// with no file extension, eliminating cross-package stem collisions (Spec 14 §3.3).
+pub fn canonicalModuleId(allocator: std.mem.Allocator, pkg_name: ?[]const u8, rel_path: []const u8) ![]const u8 {
+    var trimmed = rel_path;
+    if (std.mem.endsWith(u8, trimmed, ".jig")) {
+        trimmed = trimmed[0 .. trimmed.len - 4];
+    }
+    var buf = std.ArrayList(u8).init(allocator);
+    if (pkg_name) |pn| {
+        if (pn.len > 0) {
+            try buf.appendSlice(pn);
+            try buf.appendSlice("::");
+        }
+    }
+    var i: usize = 0;
+    while (i < trimmed.len) : (i += 1) {
+        const ch = trimmed[i];
+        if (ch == '/' or ch == '\\') {
+            if (buf.items.len > 0 and !std.mem.endsWith(u8, buf.items, "::")) {
+                try buf.appendSlice("::");
+            }
+        } else {
+            try buf.append(ch);
+        }
+    }
+    return try buf.toOwnedSlice();
+}
+
+fn scanDepJigFiles(
+    allocator: std.mem.Allocator,
+    dep_dir: []const u8,
+    sub_rel: []const u8,
+    mod_entries: *std.ArrayList(ModuleHashEntry),
+) !void {
+    const diag_mod = @import("diag.zig");
+    const parser_mod = @import("parser.zig");
+    const iface_sum = @import("interface_summary.zig");
+    const open_path = if (sub_rel.len == 0) dep_dir else try std.fs.path.join(allocator, &[_][]const u8{ dep_dir, sub_rel });
+    var dir_h = std.fs.cwd().openDir(open_path, .{ .iterate = true }) catch return;
+    defer dir_h.close();
+    var dit = dir_h.iterate();
+    while (try dit.next()) |ent| {
+        if (ent.kind == .directory and std.mem.eql(u8, ent.name, "src") and sub_rel.len == 0) {
+            try scanDepJigFiles(allocator, dep_dir, "src", mod_entries);
+            continue;
+        }
+        if (ent.kind == .directory and sub_rel.len > 0) {
+            const next_rel = try std.fs.path.join(allocator, &[_][]const u8{ sub_rel, ent.name });
+            try scanDepJigFiles(allocator, dep_dir, next_rel, mod_entries);
+            continue;
+        }
+        if (ent.kind != .file or !std.mem.endsWith(u8, ent.name, ".jig")) continue;
+        const rel = if (sub_rel.len == 0)
+            try allocator.dupe(u8, ent.name)
+        else
+            try std.fs.path.join(allocator, &[_][]const u8{ sub_rel, ent.name });
+        const fp = try std.fs.path.join(allocator, &[_][]const u8{ dep_dir, rel });
+        const fsrc = try std.fs.cwd().readFileAlloc(allocator, fp, 4 * 1024 * 1024);
+        var fd = diag_mod.DiagList.init(allocator);
+        var fp_p = try parser_mod.Parser.init(allocator, fp, fsrc, &fd);
+        const fmod = try fp_p.parseModule();
+        const sum = try iface_sum.buildSummary(allocator, &fmod);
+        try mod_entries.append(.{
+            .rel_path = rel,
+            .interface_hash = try allocator.dupe(u8, sum.interface_hash),
+        });
+    }
+}
+
 pub fn buildLockfileJson(
     allocator: std.mem.Allocator,
     manifest_dir: []const u8,
     manifest: *const PackageManifest,
 ) ![]u8 {
-    const diag_mod = @import("diag.zig");
-    const parser_mod = @import("parser.zig");
-    const iface_sum = @import("interface_summary.zig");
+
 
     var locked_pkgs = std.ArrayList(PackageLockEntry).init(allocator);
     for (manifest.dependencies) |dep| {
         const dep_dir = try std.fs.path.resolve(allocator, &[_][]const u8{ manifest_dir, dep.path });
-        var dir_h = std.fs.cwd().openDir(dep_dir, .{ .iterate = true }) catch continue;
-        defer dir_h.close();
         var mod_entries = std.ArrayList(ModuleHashEntry).init(allocator);
-        var dit = dir_h.iterate();
-        while (try dit.next()) |ent| {
-            if (ent.kind != .file or !std.mem.endsWith(u8, ent.name, ".jig")) continue;
-            const fp = try std.fs.path.join(allocator, &[_][]const u8{ dep_dir, ent.name });
-            const fsrc = try std.fs.cwd().readFileAlloc(allocator, fp, 4 * 1024 * 1024);
-            var fd = diag_mod.DiagList.init(allocator);
-            var fp_p = try parser_mod.Parser.init(allocator, fp, fsrc, &fd);
-            const fmod = try fp_p.parseModule();
-            const sum = try iface_sum.buildSummary(allocator, &fmod);
-            try mod_entries.append(.{
-                .rel_path = try allocator.dupe(u8, ent.name),
-                .interface_hash = try allocator.dupe(u8, sum.interface_hash),
-            });
-        }
+        try scanDepJigFiles(allocator, dep_dir, "", &mod_entries);
+        if (mod_entries.items.len == 0) continue;
+        var dep_version: []const u8 = "0.1.0";
+        const dep_toml = try std.fs.path.join(allocator, &[_][]const u8{ dep_dir, "jig.toml" });
+        if (std.fs.cwd().readFileAlloc(allocator, dep_toml, 1024 * 1024)) |dt_src| {
+            if (parseManifest(allocator, dt_src)) |dm| {
+                dep_version = dm.version;
+            } else |_| {}
+        } else |_| {}
         const entries_slice = try mod_entries.toOwnedSlice();
         const merkle = try computeSpecLockMerkle(allocator, entries_slice);
         const merkle_dup = try allocator.dupe(u8, &merkle);
         try locked_pkgs.append(.{
             .name = dep.name,
-            .version = "0.1.0",
+            .version = dep_version,
             .interface_hash = merkle_dup,
             .spec_lock_merkle = merkle_dup,
             .modules = entries_slice,

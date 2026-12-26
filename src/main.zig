@@ -213,11 +213,30 @@ pub fn main() !void {
     }
 
     if (input_file == null) {
+        if (std.fs.cwd().readFileAlloc(allocator, "jig.toml", 1024 * 1024)) |toml_src| {
+            if (@import("pkg.zig").parseManifest(allocator, toml_src)) |manifest| {
+                input_file = manifest.entry;
+                if (manifest.forbid_unsafe) forbid_unsafe = true;
+            } else |_| {}
+        } else |_| {}
+    }
+
+    if (input_file == null) {
         try printUsage();
         std.process.exit(1);
     }
 
     const file_path = input_file.?;
+    // T34.3: Propagate [policy] forbid_unsafe = true from nearest jig.toml into CLI checks.
+    if (!forbid_unsafe) {
+        const start_dir = std.fs.path.dirname(file_path) orelse ".";
+        const cand_toml = try std.fs.path.join(allocator, &[_][]const u8{ start_dir, "jig.toml" });
+        if (std.fs.cwd().readFileAlloc(allocator, cand_toml, 1024 * 1024)) |toml_src| {
+            if (@import("pkg.zig").parseManifest(allocator, toml_src)) |manifest| {
+                if (manifest.forbid_unsafe) forbid_unsafe = true;
+            } else |_| {}
+        } else |_| {}
+    }
     const timer = std.time.milliTimestamp();
     const raw_source = std.fs.cwd().readFileAlloc(allocator, file_path, 8 * 1024 * 1024) catch |err| {
         std.debug.print("jig: failed to read '{s}': {s}\n", .{ file_path, @errorName(err) });

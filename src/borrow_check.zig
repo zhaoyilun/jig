@@ -204,6 +204,83 @@ pub fn checkFunction(
             "re-initialize the variable before using it again, or pass it with `in`/`inout` instead of `sink`",
         );
     }
+
+    // Rule 5 (T34.1): Non-droppable `linear struct` values must be consumed on every exit path.
+    var has_linear = false;
+    for (func.locals) |ld| {
+        if (pool.isLinear(ld.ty) and ld.kind != .temp and (ld.pass_mode != .in and ld.pass_mode != .inout)) {
+            has_linear = true;
+            break;
+        }
+    }
+    if (has_linear and func.blocks.len > 0) {
+        const num_locals = func.locals.len;
+        const live = try allocator.alloc(bool, num_locals);
+        defer allocator.free(live);
+        @memset(live, false);
+        const consumed = try allocator.alloc(bool, num_locals);
+        defer allocator.free(consumed);
+        @memset(consumed, false);
+        for (func.locals) |ld| {
+            if (ld.kind == .param and ld.pass_mode == .sink and pool.isLinear(ld.ty) and ld.id < num_locals) {
+                live[ld.id] = true;
+            }
+        }
+        for (func.blocks) |bb| {
+            for (bb.stmts) |st| {
+                if (st == .assign) {
+                    const a = st.assign;
+                    if (a.dst.projections.len == 0 and a.dst.local < num_locals and func.locals[a.dst.local].kind != .temp and pool.isLinear(func.locals[a.dst.local].ty)) {
+                        live[a.dst.local] = true;
+                        consumed[a.dst.local] = false;
+                    }
+                    switch (a.src) {
+                        .use => |op| {
+                            if (op == .move_sink and op.move_sink.local < num_locals) {
+                                consumed[op.move_sink.local] = true;
+                            }
+                        },
+                        else => {},
+                    }
+                }
+            }
+            if (bb.terminator == .call) {
+                for (bb.terminator.call.args) |arg| {
+                    if (arg == .move_sink and arg.move_sink.local < num_locals) {
+                        consumed[arg.move_sink.local] = true;
+                    } else if (arg == .copy and arg.copy.local < num_locals and pool.isLinear(func.locals[arg.copy.local].ty)) {
+                        // Passing a linear value to a sink callee counts as consuming when callee accepts it.
+                        consumed[arg.copy.local] = true;
+                    }
+                }
+            } else if (bb.terminator == .ret) {
+                if (bb.terminator.ret.value) |rv| {
+                    switch (rv) {
+                        .move_sink => |p| if (p.local < num_locals) {
+                            consumed[p.local] = true;
+                        },
+                        .copy => |p| if (p.local < num_locals) {
+                            consumed[p.local] = true;
+                        },
+                        else => {},
+                    }
+                }
+                for (func.locals) |ld| {
+                    if (ld.id < num_locals and live[ld.id] and !consumed[ld.id]) {
+                        const msg = try std.fmt.allocPrint(allocator, "linear value '{s}' may exit without being consumed (add `defer`/`errdefer` cleanup or pass to a `sink` consumer)", .{ld.name});
+                        try diags.add(
+                            "borrow_check",
+                            "E_UNCONSUMED_LINEAR_VALUE",
+                            bb.terminator.ret.span,
+                            msg,
+                            &.{},
+                            "consume the linear value on all exit paths using a `sink` call or `defer`/`errdefer`",
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub fn checkModule(
