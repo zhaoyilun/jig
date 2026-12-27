@@ -22,6 +22,7 @@ const test_runner = @import("test_runner.zig");
 const pkg_mod = @import("pkg.zig");
 const mcp_server = @import("mcp/server.zig");
 const contract_instr = @import("contract_instr.zig");
+const c_translate = @import("c_translate.zig");
 
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -35,6 +36,50 @@ pub fn main() !void {
     }
 
     const command = args[1];
+    if (std.mem.eql(u8, command, "translate-c")) {
+        var header_path: ?[]const u8 = null;
+        var out_path: ?[]const u8 = null;
+        var inc_dirs = std.ArrayList([]const u8).init(allocator);
+        var defines = std.ArrayList([]const u8).init(allocator);
+        var ti: usize = 2;
+        while (ti < args.len) : (ti += 1) {
+            const a = args[ti];
+            if (std.mem.eql(u8, a, "-o") and ti + 1 < args.len) {
+                ti += 1;
+                out_path = args[ti];
+            } else if (std.mem.eql(u8, a, "-I") and ti + 1 < args.len) {
+                ti += 1;
+                try inc_dirs.append(args[ti]);
+            } else if (std.mem.startsWith(u8, a, "-I") and a.len > 2) {
+                try inc_dirs.append(a[2..]);
+            } else if (std.mem.eql(u8, a, "-D") and ti + 1 < args.len) {
+                ti += 1;
+                try defines.append(args[ti]);
+            } else if (std.mem.startsWith(u8, a, "-D") and a.len > 2) {
+                try defines.append(a[2..]);
+            } else if (!std.mem.startsWith(u8, a, "-")) {
+                header_path = a;
+            }
+        }
+        const hp = header_path orelse {
+            try std.io.getStdErr().writer().writeAll("usage: jig translate-c <header.h> [-I <dir>] [-D <KEY=VAL>] [-o <out.jig>]\n");
+            std.process.exit(1);
+        };
+        const generated = c_translate.translateHeader(allocator, .{
+            .header_path = hp,
+            .include_dirs = inc_dirs.items,
+            .defines = defines.items,
+        }) catch |err| {
+            try std.io.getStdErr().writer().print("jig translate-c: failed to translate '{s}': {s}\n", .{ hp, @errorName(err) });
+            std.process.exit(1);
+        };
+        if (out_path) |op| {
+            try std.fs.cwd().writeFile(.{ .sub_path = op, .data = generated });
+        } else {
+            try std.io.getStdOut().writeAll(generated);
+        }
+        return;
+    }
     if (std.mem.eql(u8, command, "serve")) {
         var use_mcp = false;
         var ws_root: []const u8 = ".";
@@ -179,6 +224,7 @@ pub fn main() !void {
     var repair_sketch = false;
     var lock_specs_path: ?[]const u8 = null;
     var out_path: ?[]const u8 = null;
+    var emit_str: ?[]const u8 = null;
     var smt_timeout_ms: u32 = 500;
     var input_file: ?[]const u8 = null;
     var extra_links = std.ArrayList([]const u8).init(allocator);
@@ -248,6 +294,11 @@ pub fn main() !void {
         } else if (std.mem.eql(u8, a, "--link-lib") and i + 1 < args.len) {
             i += 1;
             try link_libs.append(args[i]);
+        } else if (std.mem.startsWith(u8, a, "--emit=")) {
+            emit_str = a["--emit=".len..];
+        } else if (std.mem.eql(u8, a, "--emit") and i + 1 < args.len) {
+            i += 1;
+            emit_str = args[i];
         } else if (std.mem.eql(u8, a, "-o") and i + 1 < args.len) {
             i += 1;
             out_path = args[i];
@@ -465,12 +516,81 @@ pub fn main() !void {
         } else {
             qbe_backend.global_target = null;
         }
-        const effective_backend: []const u8 = if (std.mem.eql(u8, backend_name, "auto"))
+        // T42.2: Load nearest jig.toml [build] config and reject path traversal with E_PKG_MANIFEST_INVALID
+        const found_manifest = pkg_mod.findNearestManifest(allocator, file_path) catch |err| {
+            const msg = if (err == error.PathTraversal)
+                "jig.toml [build] contains path traversal or absolute path outside workspace"
+            else
+                "invalid jig.toml manifest";
+            try diags.add("<manifest>", "E_PKG_MANIFEST_INVALID", .{ .file = file_path }, msg, &.{}, "");
+            try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+            std.process.exit(1);
+        };
+        const resolved_emit = emit_str orelse (if (found_manifest) |fm| fm.manifest.build.artifact else "exe");
+
+        // T42.3: --emit=c-header generates <name>.h directly from typed AST
+        if (std.mem.eql(u8, resolved_emit, "c-header")) {
+            const typed = sem.asTypedModule();
+            const stem = std.fs.path.stem(file_path);
+            var guard_buf = std.ArrayList(u8).init(allocator);
+            for (stem) |ch| {
+                if ((ch >= 'a' and ch <= 'z')) {
+                    try guard_buf.append(ch - 32);
+                } else if ((ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9')) {
+                    try guard_buf.append(ch);
+                } else {
+                    try guard_buf.append('_');
+                }
+            }
+            try guard_buf.appendSlice("_H");
+            const hdr = try c11_backend.emitCHeader(allocator, &module, &typed, guard_buf.items);
+            const hdr_out = out_path orelse try std.fmt.allocPrint(allocator, "{s}.h", .{stem});
+            try std.fs.cwd().writeFile(.{ .sub_path = hdr_out, .data = hdr });
+            return;
+        }
+
+        const emit_mode: c11_backend.EmitMode = if (std.mem.eql(u8, resolved_emit, "static-lib"))
+            .static_lib
+        else if (std.mem.eql(u8, resolved_emit, "shared-lib"))
+            .shared_lib
+        else if (std.mem.eql(u8, resolved_emit, "obj"))
+            .obj
+        else
+            .exe;
+
+        const effective_backend: []const u8 = if (emit_mode != .exe and (std.mem.eql(u8, backend_name, "auto") or std.mem.eql(u8, backend_name, "zig")))
+            "c11"
+        else if (std.mem.eql(u8, backend_name, "auto"))
             (if (qbe_backend.isQbeAvailable(allocator)) "qbe" else "c11")
         else
             backend_name;
+
         const build_dir = try std.fmt.allocPrint(allocator, "/tmp/jig_cu_{d}", .{std.time.milliTimestamp()});
         try std.fs.cwd().makePath(build_dir);
+
+        // Compile [build] c_sources and append [build] link_libs
+        if (found_manifest) |fm| {
+            if (fm.manifest.build.c_sources.len > 0) {
+                const c_objs = pkg_mod.compileCSources(allocator, fm.dir, fm.manifest.build, build_dir, emit_mode != .exe) catch {
+                    try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "failed to compile C sources listed in jig.toml [build]", &.{}, "");
+                    try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+                    std.process.exit(1);
+                };
+                for (c_objs) |obj_p| try extra_links.append(obj_p);
+            }
+            for (fm.manifest.build.link_libs) |lib| try link_libs.append(lib);
+        }
+
+        // Collect exported pub non-generic function names for library emit modes
+        var export_fn_names = std.ArrayList([]const u8).init(allocator);
+        for (module.decls) |d| {
+            if (d == .impl_fn and d.impl_fn.is_pub and d.impl_fn.generic_params.len == 0 and !std.mem.eql(u8, d.impl_fn.name, "main")) {
+                try export_fn_names.append(d.impl_fn.name);
+            }
+        }
+        c11_backend.global_emit_mode = emit_mode;
+        c11_backend.global_export_fns = export_fn_names.items;
+        qbe_backend.global_emit_mode = emit_mode;
         if (link_zig_files.items.len > 0) {
             const zig_exe = try codegen.findZigExecutable(allocator);
             for (link_zig_files.items, 0..) |zf, zidx| {
@@ -511,10 +631,17 @@ pub fn main() !void {
         } else if (std.mem.eql(u8, effective_backend, "qbe")) {
             const typed = sem.asTypedModule();
             const mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
-            const il = try qbe_backend.emitQbeIl(allocator, &mono_mod, typed.pool);
+            const il = qbe_backend.emitQbeIl(allocator, &mono_mod, typed.pool) catch |err| {
+                if (err == error.UnsupportedTarget) {
+                    try diags.add("<codegen>", "E_UNSUPPORTED_TARGET", .{ .file = file_path }, "inline assembly (`asm`) is not supported by the qbe backend; use `--backend=c11` or gate with `@cfg`", &.{}, "switch to `--backend=c11`");
+                    try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+                    std.process.exit(1);
+                }
+                return err;
+            };
             const tmp_ssa = try std.fmt.allocPrint(allocator, "{s}/main.ssa", .{build_dir});
             try std.fs.cwd().writeFile(.{ .sub_path = tmp_ssa, .data = il });
-            qbe_backend.compileQbeToExe(allocator, tmp_ssa, exe_path) catch {
+            qbe_backend.compileQbeToArtifact(allocator, tmp_ssa, exe_path, emit_mode) catch {
                 try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "qbe backend failed to compile SSA IL (is `qbe` installed on PATH?)", &.{}, "");
                 try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
                 std.process.exit(1);
@@ -525,7 +652,7 @@ pub fn main() !void {
             const c_code = try c11_backend.emitC11FromMono(allocator, &mono_mod, typed.pool);
             const tmp_c = try std.fmt.allocPrint(allocator, "{s}/main.c", .{build_dir});
             try std.fs.cwd().writeFile(.{ .sub_path = tmp_c, .data = c_code });
-            c11_backend.compileCToExe(allocator, tmp_c, exe_path) catch {
+            c11_backend.compileCToArtifact(allocator, tmp_c, exe_path, emit_mode) catch {
                 try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "c11 backend failed to compile lowered code", &.{}, "");
                 try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
                 std.process.exit(1);
@@ -600,6 +727,7 @@ fn collectExternFnSpecs(
                 .name = ef.name,
                 .params = try params_list.toOwnedSlice(),
                 .ret_ty = ret_ty,
+                .is_varargs = ef.is_varargs,
             });
         }
     }

@@ -442,10 +442,20 @@ pub fn emitZigModuleGraph(
             try w.writeAll("    };\n}\n\n");
         } else {
             if (s.is_pub or export_pubs) try w.writeAll("pub ");
-            try w.print("const {s} = struct {{\n", .{s.name});
+            switch (s.layout_kind) {
+                .normal => try w.print("const {s} = struct {{\n", .{s.name}),
+                .extern_c => try w.print("const {s} = extern struct {{\n", .{s.name}),
+                .extern_union => try w.print("const {s} = extern union {{\n", .{s.name}),
+                .packed_bits => {
+                    try w.print("const {s} = packed struct(", .{s.name});
+                    if (s.packed_backing) |pb| try emitType(w, pb) else try w.writeAll("u64");
+                    try w.writeAll(") {\n");
+                },
+            }
             for (s.fields) |f| {
                 try w.print("    {s}: ", .{f.name});
                 try emitType(w, f.type_expr);
+                if (f.align_val) |av| try w.print(" align({d})", .{av});
                 try w.writeAll(",\n");
             }
             try w.writeAll("};\n\n");
@@ -603,6 +613,16 @@ fn emitType(w: anytype, t: *const ast.TypeExpr) !void {
             if (t.inner) |inn| try emitType(w, inn);
             try w.writeByte(')');
         },
+        .anyopaque => try w.writeAll("anyopaque"),
+        .raw_ptr => {
+            switch (t.ptr_kind) {
+                .single => try w.writeByte('*'),
+                .many => try w.writeAll("[*]"),
+                .sentinel_zero => try w.writeAll("[*:0]"),
+            }
+            if (t.is_const) try w.writeAll("const ");
+            if (t.inner) |inn| try emitType(w, inn);
+        },
     }
 }
 
@@ -704,8 +724,27 @@ fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize, ctx: EmitCtx) anyerror
                 .mul_assign => " *= ",
                 .div_assign => " /= ",
             };
+            var is_packed_field_assign = false;
+            if (as.target.* == .field and ctx.jm != null) {
+                for (ctx.jm.?.structs) |sd| {
+                    if (sd.layout_kind == .packed_bits) {
+                        for (sd.fields) |sf| {
+                            if (std.mem.eql(u8, sf.name, as.target.field.name)) {
+                                is_packed_field_assign = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             try w.writeAll(op_str);
-            try emitExpr(w, as.value, ctx);
+            if (is_packed_field_assign and as.op == .assign) {
+                try w.writeAll("@intCast(");
+                try emitExpr(w, as.value, ctx);
+                try w.writeAll(")");
+            } else {
+                try emitExpr(w, as.value, ctx);
+            }
             try w.writeAll(";\n");
         },
         .if_stmt => |ifs| {
@@ -815,6 +854,21 @@ fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize, ctx: EmitCtx) anyerror
             for (es.body) |sub| try emitStmt(w, sub, depth + 1, ctx);
             try emitIndent(w, depth);
             try w.writeAll("}\n");
+        },
+        .asm_stmt => |as| {
+            try emitIndent(w, depth);
+            if (as.is_volatile) {
+                try w.writeAll("asm volatile (\"");
+            } else {
+                try w.writeAll("asm (\"");
+            }
+            try w.writeAll(as.template);
+            try w.writeAll("\"");
+            if (as.clobbers.len > 0) {
+                try w.writeAll(" : : : ");
+                try w.writeAll(as.clobbers);
+            }
+            try w.writeAll(");\n");
         },
         .match_stmt => |ms| {
             try emitIndent(w, depth);
@@ -1024,6 +1078,92 @@ fn emitExpr(w: anytype, e: *const ast.Expr, ctx: EmitCtx) anyerror!void {
             if (ce.expr) |inner| try emitExpr(w, inner, ctx) else try w.writeAll("0");
         },
         .cfg_expr => try w.writeAll("false"),
+        .addr_of => |ao| {
+            try w.writeAll("(&");
+            try emitExpr(w, ao.operand, ctx);
+            try w.writeAll(")");
+        },
+        .deref => |dr| {
+            try w.writeAll("(");
+            try emitExpr(w, dr.operand, ctx);
+            try w.writeAll(").*");
+        },
+        .ptr_cast => |pc| {
+            try w.writeAll("@as(");
+            try emitType(w, pc.target);
+            try w.writeAll(", @ptrCast(@alignCast(");
+            try emitExpr(w, pc.value, ctx);
+            try w.writeAll(")))");
+        },
+        .int_from_ptr => |ip| {
+            try w.writeAll("@intFromPtr(");
+            try emitExpr(w, ip.value, ctx);
+            try w.writeAll(")");
+        },
+        .ptr_from_int => |pi| {
+            try w.writeAll("@as(");
+            try emitType(w, pi.target);
+            try w.writeAll(", @ptrFromInt(");
+            try emitExpr(w, pi.value, ctx);
+            try w.writeAll("))");
+        },
+        .slice_from_raw_parts => |sf| {
+            try w.writeAll("(");
+            try emitExpr(w, sf.ptr, ctx);
+            try w.writeAll(")[0..(");
+            try emitExpr(w, sf.len, ctx);
+            try w.writeAll(")]");
+        },
+        .size_of_expr => |so| {
+            try w.writeAll("@sizeOf(");
+            try emitType(w, so.target);
+            try w.writeAll(")");
+        },
+        .align_of_expr => |ao| {
+            try w.writeAll("@alignOf(");
+            try emitType(w, ao.target);
+            try w.writeAll(")");
+        },
+        .offset_of_expr => |oo| {
+            var is_union = false;
+            if (ctx.jm) |jm| {
+                for (jm.structs) |sd| {
+                    if (sd.layout_kind == .extern_union and std.mem.eql(u8, sd.name, oo.target.name)) {
+                        is_union = true;
+                        break;
+                    }
+                }
+            }
+            if (is_union) {
+                try w.writeAll("@as(usize, 0)");
+            } else {
+                try w.writeAll("@offsetOf(");
+                try emitType(w, oo.target);
+                try w.print(", \"{s}\")", .{oo.field_name});
+            }
+        },
+        .volatile_load => |vl| {
+            try w.writeAll("(@as(*const volatile @TypeOf((");
+            try emitExpr(w, vl.ptr, ctx);
+            try w.writeAll(").*), @ptrCast(");
+            try emitExpr(w, vl.ptr, ctx);
+            try w.writeAll("))).*");
+        },
+        .volatile_store => |vs| {
+            try w.writeAll("(@as(*volatile @TypeOf((");
+            try emitExpr(w, vs.ptr, ctx);
+            try w.writeAll(").*), @ptrCast(");
+            try emitExpr(w, vs.ptr, ctx);
+            try w.writeAll("))).* = ");
+            try emitExpr(w, vs.value, ctx);
+        },
+        .bit_cast => |bc| {
+            try w.writeAll("@as(");
+            try emitType(w, bc.target);
+            try w.writeAll(", @bitCast(");
+            try emitExpr(w, bc.value, ctx);
+            try w.writeAll("))");
+        },
         .embed_file_expr => |ef| {
             const raw_b = ef.bytes orelse "";
             try w.writeAll("@as([]const u8, &[_]u8{ ");
@@ -1073,11 +1213,26 @@ fn emitExpr(w: anytype, e: *const ast.Expr, ctx: EmitCtx) anyerror!void {
             try w.writeAll(")]");
         },
         .struct_init => |si| {
+            var is_packed = false;
+            if (ctx.jm) |jm| {
+                for (jm.structs) |sd| {
+                    if (sd.layout_kind == .packed_bits and std.mem.eql(u8, sd.name, si.type_name)) {
+                        is_packed = true;
+                        break;
+                    }
+                }
+            }
             try w.print("{s}{{ ", .{si.type_name});
             for (si.fields, 0..) |fi, i| {
                 if (i > 0) try w.writeAll(", ");
                 try w.print(".{s} = ", .{fi.name});
-                try emitExpr(w, fi.value, ctx);
+                if (is_packed) {
+                    try w.writeAll("@intCast(");
+                    try emitExpr(w, fi.value, ctx);
+                    try w.writeAll(")");
+                } else {
+                    try emitExpr(w, fi.value, ctx);
+                }
             }
             try w.writeAll(" }");
         },
@@ -1300,6 +1455,16 @@ fn exprUsesIdent(e: *const ast.Expr, name: []const u8) bool {
         .comptime_expr => |ce| if (ce.expr) |inner| exprUsesIdent(inner, name) else stmtsUseIdent(ce.stmts, name),
         .bit_builtin => |bb| exprUsesIdent(bb.operand, name),
         .cfg_expr, .embed_file_expr => false,
+        .addr_of => |ao| exprUsesIdent(ao.operand, name),
+        .deref => |dr| exprUsesIdent(dr.operand, name),
+        .ptr_cast => |pc| exprUsesIdent(pc.value, name),
+        .int_from_ptr => |ip| exprUsesIdent(ip.value, name),
+        .ptr_from_int => |pi| exprUsesIdent(pi.value, name),
+        .slice_from_raw_parts => |sf| exprUsesIdent(sf.ptr, name) or exprUsesIdent(sf.len, name),
+        .size_of_expr, .align_of_expr, .offset_of_expr => false,
+        .volatile_load => |vl| exprUsesIdent(vl.ptr, name),
+        .volatile_store => |vs| exprUsesIdent(vs.ptr, name) or exprUsesIdent(vs.value, name),
+        .bit_cast => |bc| exprUsesIdent(bc.value, name),
         .variant_lit => |vl| if (vl.payload) |p| exprUsesIdent(p, name) else false,
         else => false,
     };

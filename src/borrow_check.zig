@@ -60,7 +60,9 @@ fn rvalueTypeIsSecondClass(rv: tir.Rvalue, func: *const tir.TirFn, pool: *const 
         .err_ok => |eo| pool.containsSecondClassRef(eo.err_union_ty) or (if (operandPlace(eo.val)) |p| placeTypeIsSecondClass(p, func, pool) else false),
         .err_unwrap_val => |eu| pool.containsSecondClassRef(eu.ok_ty) or (if (operandPlace(eu.union_val)) |p| placeTypeIsSecondClass(p, func, pool) else false),
         .enum_payload => |ep| pool.containsSecondClassRef(ep.payload_ty) or (if (operandPlace(ep.val)) |p| placeTypeIsSecondClass(p, func, pool) else false),
-        .unary, .binary, .cast, .bit_builtin, .slice_len, .opt_is_some, .err_is_ok, .err_unwrap_tag, .err_wrap_tag, .enum_tag => false,
+        .unary, .binary, .cast, .bit_builtin, .slice_len, .opt_is_some, .err_is_ok, .err_unwrap_tag, .err_wrap_tag, .enum_tag,
+        .addr_of, .ptr_deref, .ptr_arith, .ptr_cast, .int_from_ptr, .ptr_from_int, .slice_ptr => false,
+        .slice_from_raw_parts, .bit_cast => true,
     };
 }
 
@@ -123,6 +125,15 @@ fn rvalueReadsLocal(rv: tir.Rvalue, target: tir.LocalId) bool {
         .err_wrap_tag => |ew| operandReadsLocal(ew.tag_op, target),
         .enum_tag => |op| operandReadsLocal(op, target),
         .enum_payload => |ep| operandReadsLocal(ep.val, target),
+        .addr_of => |ao| placeReadsLocal(ao.place, target),
+        .ptr_deref => |pd| operandReadsLocal(pd.ptr, target),
+        .ptr_arith => |pa| operandReadsLocal(pa.ptr, target) or operandReadsLocal(pa.offset, target),
+        .ptr_cast => |pc| operandReadsLocal(pc.val, target),
+        .int_from_ptr => |ip| operandReadsLocal(ip.val, target),
+        .ptr_from_int => |pi| operandReadsLocal(pi.val, target),
+        .slice_from_raw_parts => |sf| operandReadsLocal(sf.ptr, target) or operandReadsLocal(sf.len, target),
+        .bit_cast => |bc| operandReadsLocal(bc.operand, target),
+        .slice_ptr => |sp| operandReadsLocal(sp.slice, target),
     };
 }
 
@@ -137,6 +148,8 @@ fn stmtReadsLocal(st: tir.TirStmt, target: tir.LocalId) bool {
             break :blk false;
         },
         .assert_stmt => |as| operandReadsLocal(as.cond, target),
+        .ptr_store => |ps| operandReadsLocal(ps.ptr, target) or operandReadsLocal(ps.val, target),
+        .asm_stmt => false,
     };
 }
 

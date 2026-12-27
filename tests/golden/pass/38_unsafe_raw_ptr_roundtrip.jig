@@ -1,0 +1,33 @@
+//@ expect-stdout: 199
+
+impl fn main() -> i64 caps(io.stdout) {
+    var x: i64 = 42;
+    var arr: [4]i64 = [10, 20, 30, 40];
+    var total: i64 = 0;
+    unsafe {
+        // 1. &place and p.* read/write
+        let px: *i64 = &x;
+        px.* = 50;
+
+        // 2. @ptrCast through *anyopaque and @intFromPtr / @ptrFromInt round-trip
+        let opq: *anyopaque = @ptrCast(*anyopaque, px);
+        let addr: usize = @intFromPtr(opq);
+        let px2: *i64 = @ptrFromInt(*i64, addr);
+        px2.* = px2.* + 9; // x == 59
+
+        // 3. Slice .ptr -> [*]i64 pointer arithmetic, indexing, and @sliceFromRawParts
+        let s: []i64 = arr[0..4];
+        let base: [*]i64 = s.ptr;
+        let p2: [*]i64 = base + 2;
+        p2[0] = 35; // arr[2] = 35
+        let p1: [*]i64 = p2 - 1;
+        p1[0] = 25; // arr[1] = 25
+
+        let rebuilt: []i64 = @sliceFromRawParts(base, 4);
+        // 10 + 25 + 35 + 40 = 110; 59 + 110 + 30 = 199
+        let sum: i64 = rebuilt[0] + rebuilt[1] + rebuilt[2] + rebuilt[3];
+        total = x + sum + 30;
+    }
+    println_i64(total);
+    return 0;
+}

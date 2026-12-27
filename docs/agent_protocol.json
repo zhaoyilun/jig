@@ -40,7 +40,8 @@
     "E_SMT_TIMEOUT_UNKNOWN": "Alias reserved for v0.1 clients: Real Z3 solver returned `unknown`",
     "E_SMT_UNSUPPORTED_CONSTRUCT": "Unmodeled SMT construct rejected explicitly (Iron Law #1)",
     "E_PKG_MANIFEST_INVALID": "Invalid `jig.toml` manifest key, syntax, or path traversal escape",
-    "E_PKG_LOCK_MISMATCH": "Dependency `interface_hash` or Merkle `spec_lock_merkle` disagrees with `jig.lock`"
+    "E_PKG_LOCK_MISMATCH": "Dependency `interface_hash` or Merkle `spec_lock_merkle` disagrees with `jig.lock`",
+    "E_UNSUPPORTED_TARGET": "Construct (such as inline `asm volatile`) is not supported on the selected backend/target"
   },
   "rpc_methods": {
     "jig/check": {

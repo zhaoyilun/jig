@@ -200,6 +200,7 @@ const BridgeCtx = struct {
             .comptime_expr => |ce| if (ce.expr) |inner| try self.exprVcType(inner, hint_ty) else (hint_ty orelse vcgen.VcType.i64Type()),
             .cfg_expr => vcgen.VcType.boolType(),
             .embed_file_expr => vcgen.VcType.sliceOf(vcgen.VcType.intBounded(0, 255)),
+            .addr_of, .deref, .ptr_cast, .int_from_ptr, .ptr_from_int, .slice_from_raw_parts, .size_of_expr, .align_of_expr, .offset_of_expr, .volatile_load, .volatile_store, .bit_cast => vcgen.VcType.intBounded(0, std.math.maxInt(i64)),
             .bit_builtin => |bb| blk: {
                 if (bb.kind == .byte_swap) {
                     break :blk try self.exprVcType(bb.operand, hint_ty);
@@ -366,6 +367,22 @@ const BridgeCtx = struct {
             },
             .comptime_expr => |ce| if (ce.expr) |inner| try self.lowerExpr(inner, hint_ty) else try self.mkExpr(.{ .int_lit = .{ .value = 0, .ty = vcgen.VcType.i64Type() } }),
             .cfg_expr => try self.mkExpr(.{ .bool_lit = false }),
+            .addr_of, .deref, .ptr_cast, .int_from_ptr, .ptr_from_int, .slice_from_raw_parts, .volatile_load, .volatile_store, .bit_cast => return error.UnsupportedConstruct,
+            .size_of_expr => |so| blk: {
+                const tty = self.typed.pool.resolveByName(so.target.name) orelse types.invalid;
+                const val: i128 = @intCast(self.typed.pool.computeLayout(tty).size);
+                break :blk try self.mkExpr(.{ .int_lit = .{ .value = val, .ty = vcgen.VcType.intBounded(0, std.math.maxInt(i64)) } });
+            },
+            .align_of_expr => |ao| blk: {
+                const tty = self.typed.pool.resolveByName(ao.target.name) orelse types.invalid;
+                const val: i128 = @intCast(self.typed.pool.computeLayout(tty).alignment);
+                break :blk try self.mkExpr(.{ .int_lit = .{ .value = val, .ty = vcgen.VcType.intBounded(0, std.math.maxInt(i64)) } });
+            },
+            .offset_of_expr => |oo| blk: {
+                const tty = self.typed.pool.resolveByName(oo.target.name) orelse types.invalid;
+                const val: i128 = @intCast(self.typed.pool.computeFieldOffset(tty, oo.field_name) orelse 0);
+                break :blk try self.mkExpr(.{ .int_lit = .{ .value = val, .ty = vcgen.VcType.intBounded(0, std.math.maxInt(i64)) } });
+            },
             .embed_file_expr => |ef| blk: {
                 const raw = ef.bytes orelse "";
                 var elems = try self.allocator.alloc(*const vcgen.VcExpr, raw.len);
@@ -513,6 +530,31 @@ const BridgeCtx = struct {
                 } });
             },
             .field => |f| blk: {
+                if (self.typed.expr_types.get(f.object)) |otid| {
+                    if (self.typed.pool.get(otid) == .struct_type and self.typed.pool.get(otid).struct_type.layout_kind == .packed_bits) {
+                        const pst = self.typed.pool.get(otid).struct_type;
+                        const bty = pst.packed_backing orelse types.u64_ty;
+                        const bbits: u16 = if (self.typed.pool.get(bty) == .int_type) self.typed.pool.get(bty).int_type.effectiveBits() else 64;
+                        const bv_ty = vcgen.VcType.bitVec(bbits, false);
+                        var f_bw: u16 = 8;
+                        var f_bo: u16 = 0;
+                        for (pst.fields) |sf| {
+                            if (std.mem.eql(u8, sf.name, f.name)) {
+                                f_bw = sf.bit_width orelse 8;
+                                f_bo = sf.bit_offset;
+                                break;
+                            }
+                        }
+                        const mask: i128 = if (f_bw >= 64) std.math.maxInt(i64) else (@as(i128, 1) << @intCast(f_bw)) - 1;
+                        const obj_e = try self.lowerExpr(f.object, bv_ty);
+                        const sh_e = try self.mkExpr(.{ .int_lit = .{ .value = f_bo, .ty = bv_ty } });
+                        const shifted = try self.mkExpr(.{ .binary = .{ .op = .shr, .left = obj_e, .right = sh_e, .ty = bv_ty, .span = f.span } });
+                        const mk_e = try self.mkExpr(.{ .int_lit = .{ .value = mask, .ty = bv_ty } });
+                        const masked = try self.mkExpr(.{ .binary = .{ .op = .bit_and, .left = shifted, .right = mk_e, .ty = bv_ty, .span = f.span } });
+                        const out_ty = try self.exprVcType(e, hint_ty);
+                        break :blk try self.coerceExpr(masked, bv_ty, out_ty);
+                    }
+                }
                 const obj_ty = try self.exprVcType(f.object, null);
                 const obj = try self.lowerExpr(f.object, obj_ty);
                 if (std.mem.eql(u8, f.name, "?") and obj_ty.sort == .optional_sort) {
@@ -541,6 +583,40 @@ const BridgeCtx = struct {
                 } });
             },
             .struct_init => |si| blk: {
+                if (self.typed.expr_types.get(e)) |stid| {
+                    if (self.typed.pool.get(stid) == .struct_type and self.typed.pool.get(stid).struct_type.layout_kind == .packed_bits) {
+                        const pst = self.typed.pool.get(stid).struct_type;
+                        const bty = pst.packed_backing orelse types.u64_ty;
+                        const bbits: u16 = if (self.typed.pool.get(bty) == .int_type) self.typed.pool.get(bty).int_type.effectiveBits() else 64;
+                        const bv_ty = vcgen.VcType.bitVec(bbits, false);
+                        var acc = try self.mkExpr(.{ .int_lit = .{ .value = 0, .ty = bv_ty } });
+                        for (si.fields) |fi| {
+                            var f_bw: u16 = 8;
+                            var f_bo: u16 = 0;
+                            for (pst.fields) |sf| {
+                                if (std.mem.eql(u8, sf.name, fi.name)) {
+                                    f_bw = sf.bit_width orelse 8;
+                                    f_bo = sf.bit_offset;
+                                    break;
+                                }
+                            }
+                            const mask_u: u128 = if (f_bw >= 64) std.math.maxInt(u64) else (@as(u128, 1) << @intCast(f_bw)) - 1;
+                            const val_ty = try self.exprVcType(fi.value, null);
+                            const val_e = try self.lowerExpr(fi.value, val_ty);
+                            const checked = try self.mkExpr(.{ .bitfield_check = .{
+                                .operand = val_e,
+                                .from_ty = val_ty,
+                                .max_val = mask_u,
+                                .dst_bits = bbits,
+                                .span = fi.value.span(),
+                            } });
+                            const sh_e = try self.mkExpr(.{ .int_lit = .{ .value = f_bo, .ty = bv_ty } });
+                            const shifted = try self.mkExpr(.{ .binary = .{ .op = .shl, .left = checked, .right = sh_e, .ty = bv_ty, .span = si.span } });
+                            acc = try self.mkExpr(.{ .binary = .{ .op = .bit_or, .left = acc, .right = shifted, .ty = bv_ty, .span = si.span } });
+                        }
+                        break :blk acc;
+                    }
+                }
                 const sty = self.struct_defs.get(si.type_name) orelse return self.unsupported(si.span, "struct_init");
                 var fields = try self.allocator.alloc(vcgen.StructFieldInit, si.fields.len);
                 for (si.fields, 0..) |fi, i| {
@@ -762,6 +838,46 @@ const BridgeCtx = struct {
                         } }),
                         .field => |f| {
                             if (f.object.* == .ident) {
+                                if (self.typed.expr_types.get(f.object)) |otid| {
+                                    if (self.typed.pool.get(otid) == .struct_type and self.typed.pool.get(otid).struct_type.layout_kind == .packed_bits) {
+                                        const pst = self.typed.pool.get(otid).struct_type;
+                                        const bty = pst.packed_backing orelse types.u64_ty;
+                                        const bbits: u16 = if (self.typed.pool.get(bty) == .int_type) self.typed.pool.get(bty).int_type.effectiveBits() else 64;
+                                        const bv_ty = vcgen.VcType.bitVec(bbits, false);
+                                        var f_bw: u16 = 8;
+                                        var f_bo: u16 = 0;
+                                        for (pst.fields) |sf| {
+                                            if (std.mem.eql(u8, sf.name, f.name)) {
+                                                f_bw = sf.bit_width orelse 8;
+                                                f_bo = sf.bit_offset;
+                                                break;
+                                            }
+                                        }
+                                        const mask_u: u128 = if (f_bw >= 64) std.math.maxInt(u64) else (@as(u128, 1) << @intCast(f_bw)) - 1;
+                                        const all_ones: u128 = if (bbits >= 64) std.math.maxInt(u64) else (@as(u128, 1) << @intCast(bbits)) - 1;
+                                        const clear_mask: u128 = (~(mask_u << @intCast(f_bo))) & all_ones;
+                                        const pf_val_ty = try self.exprVcType(asg.value, null);
+                                        const checked = try self.mkExpr(.{ .bitfield_check = .{
+                                            .operand = full_rhs,
+                                            .from_ty = pf_val_ty,
+                                            .max_val = mask_u,
+                                            .dst_bits = bbits,
+                                            .span = asg.span,
+                                        } });
+                                        const obj_e = try self.lowerExpr(f.object, bv_ty);
+                                        const cm_e = try self.mkExpr(.{ .int_lit = .{ .value = @intCast(clear_mask), .ty = bv_ty } });
+                                        const cleared = try self.mkExpr(.{ .binary = .{ .op = .bit_and, .left = obj_e, .right = cm_e, .ty = bv_ty, .span = asg.span } });
+                                        const sh_e = try self.mkExpr(.{ .int_lit = .{ .value = f_bo, .ty = bv_ty } });
+                                        const shifted = try self.mkExpr(.{ .binary = .{ .op = .shl, .left = checked, .right = sh_e, .ty = bv_ty, .span = asg.span } });
+                                        const merged = try self.mkExpr(.{ .binary = .{ .op = .bit_or, .left = cleared, .right = shifted, .ty = bv_ty, .span = asg.span } });
+                                        try out.append(.{ .assign = .{
+                                            .name = f.object.ident.name,
+                                            .value = merged,
+                                            .span = asg.span,
+                                        } });
+                                        continue;
+                                    }
+                                }
                                 try out.append(.{ .field_assign = .{
                                     .object = f.object.ident.name,
                                     .field_name = f.name,
@@ -916,6 +1032,7 @@ const BridgeCtx = struct {
                     const inner = try self.lowerStmts(ds.body);
                     try out.appendSlice(inner);
                 },
+                .asm_stmt => |as| return self.unsupported(as.span, "asm"),
                 .errdefer_stmt => |es| {
                     const inner = try self.lowerStmts(es.body);
                     try out.appendSlice(inner);
@@ -964,6 +1081,7 @@ fn lowerTypeExpr(
             const h_name = if (std.mem.indexOfScalar(u8, raw_h, '.')) |dot| raw_h[dot + 1 ..] else raw_h;
             break :blk vcgen.VcType.handleOf(h_name);
         },
+        .raw_ptr, .anyopaque => vcgen.VcType.intBounded(0, std.math.maxInt(i64)),
         .arena => blk: {
             const inner = if (te.inner) |inn| (lowerTypeExpr(allocator, struct_defs, enum_defs, err_tags, inn, use_bv) orelse return null) else return null;
             const boxed = allocator.create(vcgen.VcType) catch return null;
@@ -1067,7 +1185,14 @@ fn typeIdToVcType(
             const elem = typeIdToVcType(allocator, pool, ar.elem, use_bv, err_tags, struct_defs, enum_defs) orelse return null;
             break :blk vcgen.VcType.arrayOf(ar.len, elem);
         },
-        .struct_type => |st| struct_defs.get(st.name),
+        .struct_type => |st| blk: {
+            if (st.layout_kind == .packed_bits) {
+                const bty = st.packed_backing orelse types.u64_ty;
+                const bbits: u16 = if (pool.get(bty) == .int_type) pool.get(bty).int_type.effectiveBits() else 64;
+                break :blk vcgen.VcType.bitVec(bbits, false);
+            }
+            break :blk struct_defs.get(st.name);
+        },
         .enum_type => |en| enum_defs.get(en.name),
         .optional => |op| blk: {
             const inner = typeIdToVcType(allocator, pool, op.inner, use_bv, err_tags, struct_defs, enum_defs) orelse return null;
@@ -1740,6 +1865,12 @@ pub fn verifyModule(
         var use_bv = stmtsNeedBitVec(f.body);
         for (contracts) |cc| {
             if (exprNeedsBitVec(cc.expr)) use_bv = true;
+        }
+        for (module.decls) |td| {
+            if (td == .struct_decl and td.struct_decl.layout_kind == .packed_bits) {
+                use_bv = true;
+                break;
+            }
         }
 
         const contract = buildContract(

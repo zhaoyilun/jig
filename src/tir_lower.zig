@@ -253,7 +253,7 @@ pub const FnLowerer = struct {
             .field => |f| {
                 const base = (try self.lowerPlace(f.object)) orelse return null;
                 const obj_ty = self.exprType(f.object);
-                if (self.typed.pool.get(obj_ty) == .slice and std.mem.eql(u8, f.name, "len")) {
+                if (self.typed.pool.get(obj_ty) == .slice and (std.mem.eql(u8, f.name, "len") or std.mem.eql(u8, f.name, "ptr"))) {
                     return null;
                 }
                 if (self.typed.pool.get(obj_ty) == .optional and std.mem.eql(u8, f.name, "?")) {
@@ -270,6 +270,7 @@ pub const FnLowerer = struct {
                 return tir.Place{ .local = base.local, .projections = projs };
             },
             .index => |ix| {
+                if (self.typed.pool.get(self.exprType(ix.object)) == .raw_ptr) return null;
                 const base = (try self.lowerPlace(ix.object)) orelse return null;
                 const idx_op = try self.lowerExprToOperand(ix.idx);
                 const idx_local = try self.ensureLocal(idx_op, self.exprType(ix.idx), ix.span);
@@ -322,9 +323,66 @@ pub const FnLowerer = struct {
             },
             .result_ref => return .{ .copy = .{ .local = 0 } },
             .old_expr => |oe| return self.lowerExprToOperand(oe.inner),
-            .float_lit => |fl| return .{ .const_str = fl.raw },
+            .float_lit => |fl| {
+                const fty = self.exprType(expr);
+                const bits: u8 = switch (self.typed.pool.get(fty)) {
+                    .float_type => |fm| @intCast(fm.bits),
+                    else => 64,
+                };
+                return .{ .const_float = .{ .raw = fl.raw, .bits = bits } };
+            },
             .field => |f| {
                 const obj_ty = self.exprType(f.object);
+                if (obj_ty != types.invalid and self.typed.pool.get(obj_ty) == .struct_type and self.typed.pool.get(obj_ty).struct_type.layout_kind == .packed_bits) {
+                    const st = self.typed.pool.get(obj_ty).struct_type;
+                    const backing_ty = st.packed_backing orelse types.u64_ty;
+                    var f_bw: u16 = 8;
+                    var f_bo: u16 = 0;
+                    for (st.fields) |sf| {
+                        if (std.mem.eql(u8, sf.name, f.name)) {
+                            f_bw = sf.bit_width orelse 8;
+                            f_bo = sf.bit_offset;
+                            break;
+                        }
+                    }
+                    const mask: i128 = if (f_bw >= 64) std.math.maxInt(i64) else (@as(i128, 1) << @intCast(f_bw)) - 1;
+                    const raw_op = try self.lowerExprToOperand(f.object);
+                    const raw_u = try self.newTemp(backing_ty, f.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = raw_u },
+                        .src = .{ .cast = .{ .operand = raw_op, .target_ty = backing_ty } },
+                        .span = f.span,
+                    } });
+                    const shifted = try self.newTemp(backing_ty, f.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = shifted },
+                        .src = .{ .binary = .{ .op = .shr, .left = .{ .copy = .{ .local = raw_u } }, .right = .{ .const_int = .{ .value = f_bo, .ty = backing_ty } }, .ty = backing_ty } },
+                        .span = f.span,
+                    } });
+                    const masked = try self.newTemp(backing_ty, f.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = masked },
+                        .src = .{ .binary = .{ .op = .bit_and, .left = .{ .copy = .{ .local = shifted } }, .right = .{ .const_int = .{ .value = mask, .ty = backing_ty } }, .ty = backing_ty } },
+                        .span = f.span,
+                    } });
+                    const res = try self.newTemp(ty, f.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = res },
+                        .src = .{ .cast = .{ .operand = .{ .copy = .{ .local = masked } }, .target_ty = ty } },
+                        .span = f.span,
+                    } });
+                    return .{ .copy = .{ .local = res } };
+                }
+                if (std.mem.eql(u8, f.name, "ptr") and self.typed.pool.get(obj_ty) == .slice) {
+                    const sl_op = try self.lowerExprToOperand(f.object);
+                    const tmp = try self.newTemp(ty, f.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = tmp },
+                        .src = .{ .slice_ptr = .{ .slice = sl_op, .ptr_ty = ty } },
+                        .span = f.span,
+                    } });
+                    return .{ .copy = .{ .local = tmp } };
+                }
                 if (std.mem.eql(u8, f.name, "?") and self.typed.pool.get(obj_ty) == .optional) {
                     const opt_op = try self.lowerExprToOperand(f.object);
                     const tmp = try self.newTemp(ty, f.span);
@@ -360,10 +418,27 @@ pub const FnLowerer = struct {
                 return .{ .copy = .{ .local = obj_l, .projections = projs } };
             },
             .index => |ix| {
+                const obj_ty = self.exprType(ix.object);
+                if (self.typed.pool.get(obj_ty) == .raw_ptr) {
+                    const base_op = try self.lowerExprToOperand(ix.object);
+                    const idx_op = try self.lowerExprToOperand(ix.idx);
+                    const ep_tmp = try self.newTemp(obj_ty, ix.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = ep_tmp },
+                        .src = .{ .ptr_arith = .{ .ptr = base_op, .offset = idx_op, .is_sub = false, .elem_ty = ty, .ptr_ty = obj_ty } },
+                        .span = ix.span,
+                    } });
+                    const val_tmp = try self.newTemp(ty, ix.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = val_tmp },
+                        .src = .{ .ptr_deref = .{ .ptr = .{ .copy = .{ .local = ep_tmp } }, .elem_ty = ty } },
+                        .span = ix.span,
+                    } });
+                    return .{ .copy = .{ .local = val_tmp } };
+                }
                 if (try self.lowerPlace(expr)) |p| {
                     return .{ .copy = p };
                 }
-                const obj_ty = self.exprType(ix.object);
                 const obj_op = try self.lowerExprToOperand(ix.object);
                 const obj_l = try self.ensureLocal(obj_op, obj_ty, ix.span);
                 const idx_op = try self.lowerExprToOperand(ix.idx);
@@ -392,11 +467,20 @@ pub const FnLowerer = struct {
                 const l = try self.lowerExprToOperand(b.left);
                 const r = try self.lowerExprToOperand(b.right);
                 const tmp = try self.newTemp(ty, b.span);
-                try self.emitStmt(.{ .assign = .{
-                    .dst = .{ .local = tmp },
-                    .src = .{ .binary = .{ .op = b.op, .left = l, .right = r, .ty = ty } },
-                    .span = b.span,
-                } });
+                if ((b.op == .add or b.op == .sub) and self.typed.pool.get(ty) == .raw_ptr) {
+                    const rp = self.typed.pool.get(ty).raw_ptr;
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = tmp },
+                        .src = .{ .ptr_arith = .{ .ptr = l, .offset = r, .is_sub = (b.op == .sub), .elem_ty = rp.elem, .ptr_ty = ty } },
+                        .span = b.span,
+                    } });
+                } else {
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = tmp },
+                        .src = .{ .binary = .{ .op = b.op, .left = l, .right = r, .ty = ty } },
+                        .span = b.span,
+                    } });
+                }
                 return .{ .copy = .{ .local = tmp } };
             },
             .as_expr => |ae| {
@@ -410,10 +494,100 @@ pub const FnLowerer = struct {
                 return .{ .copy = .{ .local = tmp } };
             },
             .struct_init => |si| {
-                var field_ops = try self.allocator.alloc(tir.Operand, si.fields.len);
+                if (ty != types.invalid and self.typed.pool.get(ty) == .struct_type and self.typed.pool.get(ty).struct_type.layout_kind == .packed_bits) {
+                    const st = self.typed.pool.get(ty).struct_type;
+                    const backing_ty = st.packed_backing orelse types.u64_ty;
+                    var acc = try self.newTemp(backing_ty, si.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = acc },
+                        .src = .{ .use = .{ .const_int = .{ .value = 0, .ty = backing_ty } } },
+                        .span = si.span,
+                    } });
+                    for (si.fields) |fi| {
+                        var f_bw: u16 = 8;
+                        var f_bo: u16 = 0;
+                        for (st.fields) |sf| {
+                            if (std.mem.eql(u8, sf.name, fi.name)) {
+                                f_bw = sf.bit_width orelse 8;
+                                f_bo = sf.bit_offset;
+                                break;
+                            }
+                        }
+                        const mask: i128 = if (f_bw >= 64) std.math.maxInt(i64) else (@as(i128, 1) << @intCast(f_bw)) - 1;
+                        const val_op = try self.lowerExprToOperand(fi.value);
+                        const vw = try self.newTemp(backing_ty, si.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = vw },
+                            .src = .{ .cast = .{ .operand = val_op, .target_ty = backing_ty } },
+                            .span = si.span,
+                        } });
+                        const ok_t = try self.newTemp(types.bool_ty, si.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = ok_t },
+                            .src = .{ .binary = .{ .op = .le, .left = .{ .copy = .{ .local = vw } }, .right = .{ .const_int = .{ .value = mask, .ty = backing_ty } }, .ty = types.bool_ty } },
+                            .span = si.span,
+                        } });
+                        try self.emitStmt(.{ .assert_stmt = .{ .cond = .{ .copy = .{ .local = ok_t } }, .span = si.span } });
+                        const masked = try self.newTemp(backing_ty, si.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = masked },
+                            .src = .{ .binary = .{ .op = .bit_and, .left = .{ .copy = .{ .local = vw } }, .right = .{ .const_int = .{ .value = mask, .ty = backing_ty } }, .ty = backing_ty } },
+                            .span = si.span,
+                        } });
+                        const shifted = try self.newTemp(backing_ty, si.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = shifted },
+                            .src = .{ .binary = .{ .op = .shl, .left = .{ .copy = .{ .local = masked } }, .right = .{ .const_int = .{ .value = f_bo, .ty = backing_ty } }, .ty = backing_ty } },
+                            .span = si.span,
+                        } });
+                        const next_acc = try self.newTemp(backing_ty, si.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = next_acc },
+                            .src = .{ .binary = .{ .op = .bit_or, .left = .{ .copy = .{ .local = acc } }, .right = .{ .copy = .{ .local = shifted } }, .ty = backing_ty } },
+                            .span = si.span,
+                        } });
+                        acc = next_acc;
+                    }
+                    const out_tmp = try self.newTemp(ty, si.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = out_tmp },
+                        .src = .{ .cast = .{ .operand = .{ .copy = .{ .local = acc } }, .target_ty = ty } },
+                        .span = si.span,
+                    } });
+                    return .{ .copy = .{ .local = out_tmp } };
+                }
+                const is_union = (ty != types.invalid and self.typed.pool.get(ty) == .struct_type and self.typed.pool.get(ty).struct_type.layout_kind == .extern_union);
+                if (is_union) {
+                    const tmp = try self.newTemp(ty, si.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = tmp },
+                        .src = .{ .aggregate_struct = .{ .ty = ty, .fields = &.{} } },
+                        .span = si.span,
+                    } });
+                    for (si.fields) |fi| {
+                        const raw = try self.lowerExprToOperand(fi.value);
+                        const finfo = self.lookupFieldIndexAndType(ty, fi.name);
+                        const projs = try self.allocator.alloc(tir.Projection, 1);
+                        projs[0] = .{ .field = .{ .index = finfo.idx, .name = fi.name, .ty = finfo.ty } };
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = tmp, .projections = projs },
+                            .src = .{ .use = raw },
+                            .span = si.span,
+                        } });
+                    }
+                    return .{ .copy = .{ .local = tmp } };
+                }
+                const decl_len: usize = if (ty != types.invalid and self.typed.pool.get(ty) == .struct_type)
+                    self.typed.pool.get(ty).struct_type.fields.len
+                else
+                    si.fields.len;
+                var field_ops = try self.allocator.alloc(tir.Operand, decl_len);
+                for (0..decl_len) |di| field_ops[di] = .{ .const_int = .{ .value = 0, .ty = types.i64_ty } };
                 for (si.fields, 0..) |fi, i| {
                     const raw = try self.lowerExprToOperand(fi.value);
-                    const decl_fty = self.lookupFieldIndexAndType(ty, fi.name).ty;
+                    const finfo = self.lookupFieldIndexAndType(ty, fi.name);
+                    const decl_fty = finfo.ty;
+                    const slot_idx: usize = if (finfo.idx < decl_len) finfo.idx else i;
                     const vty = self.exprType(fi.value);
                     if (self.typed.pool.get(decl_fty) == .optional and vty != types.invalid and
                         self.typed.pool.get(vty) != .optional and fi.value.* != .null_lit)
@@ -424,9 +598,9 @@ pub const FnLowerer = struct {
                             .src = .{ .opt_some = .{ .val = raw, .opt_ty = decl_fty } },
                             .span = si.span,
                         } });
-                        field_ops[i] = .{ .copy = .{ .local = wtmp } };
+                        field_ops[slot_idx] = .{ .copy = .{ .local = wtmp } };
                     } else {
-                        field_ops[i] = raw;
+                        field_ops[slot_idx] = raw;
                     }
                 }
                 const tmp = try self.newTemp(ty, si.span);
@@ -604,6 +778,116 @@ pub const FnLowerer = struct {
             },
             .cfg_expr => return .{ .const_bool = false },
             .embed_file_expr => |ef| return .{ .const_bytes = ef.bytes orelse "" },
+            .addr_of => |ao| {
+                const place = if (try self.lowerPlace(ao.operand)) |p| p else blk_ap: {
+                    const op_ty = self.exprType(ao.operand);
+                    const op_val = try self.lowerExprToOperand(ao.operand);
+                    const op_l = try self.ensureLocal(op_val, op_ty, ao.span);
+                    break :blk_ap tir.Place{ .local = op_l };
+                };
+                const tmp = try self.newTemp(ty, ao.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .addr_of = .{ .place = place, .ptr_ty = ty } },
+                    .span = ao.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .deref => |dr| {
+                const ptr_op = try self.lowerExprToOperand(dr.operand);
+                const tmp = try self.newTemp(ty, dr.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .ptr_deref = .{ .ptr = ptr_op, .elem_ty = ty } },
+                    .span = dr.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .ptr_cast => |pc| {
+                const val_op = try self.lowerExprToOperand(pc.value);
+                const tmp = try self.newTemp(ty, pc.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .ptr_cast = .{ .val = val_op, .target_ty = ty } },
+                    .span = pc.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .int_from_ptr => |ip| {
+                const val_op = try self.lowerExprToOperand(ip.value);
+                const tmp = try self.newTemp(types.usize_ty, ip.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .int_from_ptr = .{ .val = val_op } },
+                    .span = ip.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .ptr_from_int => |pi| {
+                const val_op = try self.lowerExprToOperand(pi.value);
+                const tmp = try self.newTemp(ty, pi.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .ptr_from_int = .{ .val = val_op, .target_ty = ty } },
+                    .span = pi.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .slice_from_raw_parts => |sf| {
+                const ptr_op = try self.lowerExprToOperand(sf.ptr);
+                const len_op = try self.lowerExprToOperand(sf.len);
+                const tmp = try self.newTemp(ty, sf.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .slice_from_raw_parts = .{ .ptr = ptr_op, .len = len_op, .slice_ty = ty } },
+                    .span = sf.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .size_of_expr => |so| {
+                const tty = self.resolveTypeExpr(so.target);
+                const lay = self.typed.pool.computeLayout(tty);
+                return .{ .const_int = .{ .value = @intCast(lay.size), .ty = types.usize_ty } };
+            },
+            .align_of_expr => |ao| {
+                const tty = self.resolveTypeExpr(ao.target);
+                const lay = self.typed.pool.computeLayout(tty);
+                return .{ .const_int = .{ .value = @intCast(lay.alignment), .ty = types.usize_ty } };
+            },
+            .offset_of_expr => |oo| {
+                const tty = self.resolveTypeExpr(oo.target);
+                const off = self.typed.pool.computeFieldOffset(tty, oo.field_name) orelse 0;
+                return .{ .const_int = .{ .value = @intCast(off), .ty = types.usize_ty } };
+            },
+            .volatile_load => |vl| {
+                const ptr_op = try self.lowerExprToOperand(vl.ptr);
+                const tmp = try self.newTemp(ty, vl.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .ptr_deref = .{ .ptr = ptr_op, .elem_ty = ty, .is_volatile = true } },
+                    .span = vl.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .volatile_store => |vs| {
+                const ptr_op = try self.lowerExprToOperand(vs.ptr);
+                const val_op = try self.lowerExprToOperand(vs.value);
+                const pty = self.exprType(vs.ptr);
+                const elem_ty = if (pty != types.invalid and self.typed.pool.get(pty) == .raw_ptr) self.typed.pool.get(pty).raw_ptr.elem else self.exprType(vs.value);
+                try self.emitStmt(.{ .ptr_store = .{ .ptr = ptr_op, .val = val_op, .elem_ty = elem_ty, .is_volatile = true, .span = vs.span } });
+                return .{ .const_int = .{ .value = 0, .ty = types.void_ty } };
+            },
+            .bit_cast => |bc| {
+                const val_op = try self.lowerExprToOperand(bc.value);
+                const src_ty = self.exprType(bc.value);
+                const tmp = try self.newTemp(ty, bc.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .bit_cast = .{ .operand = val_op, .src_ty = src_ty, .target_ty = ty } },
+                    .span = bc.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
             .bit_builtin => |bb| {
                 const op = try self.lowerExprToOperand(bb.operand);
                 const op_ty = self.exprType(bb.operand);
@@ -919,6 +1203,102 @@ pub const FnLowerer = struct {
                 try self.bindLocal(vs.name, lid);
             },
             .assign_stmt => |as| {
+                if (as.target.* == .deref) {
+                    const ptr_op = try self.lowerExprToOperand(as.target.deref.operand);
+                    const rhs_op = try self.lowerExprToOperand(as.value);
+                    const dst_ty = self.exprType(as.target);
+                    try self.emitStmt(.{ .ptr_store = .{ .ptr = ptr_op, .val = rhs_op, .elem_ty = dst_ty, .span = as.span } });
+                    return;
+                }
+                if (as.target.* == .index and self.typed.pool.get(self.exprType(as.target.index.object)) == .raw_ptr) {
+                    const ix = as.target.index;
+                    const base_ty = self.exprType(ix.object);
+                    const dst_ty = self.exprType(as.target);
+                    const base_op = try self.lowerExprToOperand(ix.object);
+                    const idx_op = try self.lowerExprToOperand(ix.idx);
+                    const rhs_op = try self.lowerExprToOperand(as.value);
+                    const ep_tmp = try self.newTemp(base_ty, ix.span);
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = ep_tmp },
+                        .src = .{ .ptr_arith = .{ .ptr = base_op, .offset = idx_op, .is_sub = false, .elem_ty = dst_ty, .ptr_ty = base_ty } },
+                        .span = ix.span,
+                    } });
+                    try self.emitStmt(.{ .ptr_store = .{ .ptr = .{ .copy = .{ .local = ep_tmp } }, .val = rhs_op, .elem_ty = dst_ty, .span = as.span } });
+                    return;
+                }
+                if (as.target.* == .field) {
+                    const f = as.target.field;
+                    const obj_ty = self.exprType(f.object);
+                    if (obj_ty != types.invalid and self.typed.pool.get(obj_ty) == .struct_type and self.typed.pool.get(obj_ty).struct_type.layout_kind == .packed_bits) {
+                        const st = self.typed.pool.get(obj_ty).struct_type;
+                        const backing_ty = st.packed_backing orelse types.u64_ty;
+                        const backing_bits = self.typed.pool.get(backing_ty).int_type.effectiveBits();
+                        var f_bw: u16 = 8;
+                        var f_bo: u16 = 0;
+                        for (st.fields) |sf| {
+                            if (std.mem.eql(u8, sf.name, f.name)) {
+                                f_bw = sf.bit_width orelse 8;
+                                f_bo = sf.bit_offset;
+                                break;
+                            }
+                        }
+                        const mask_u: u128 = if (f_bw >= 64) std.math.maxInt(u64) else (@as(u128, 1) << @intCast(f_bw)) - 1;
+                        const all_ones: u128 = if (backing_bits >= 64) std.math.maxInt(u64) else (@as(u128, 1) << @intCast(backing_bits)) - 1;
+                        const clear_mask_u: u128 = (~(mask_u << @intCast(f_bo))) & all_ones;
+                        const rhs_op = try self.lowerExprToOperand(as.value);
+                        const obj_op = try self.lowerExprToOperand(f.object);
+                        const obj_place = (try self.lowerPlace(f.object)) orelse return;
+                        const vw = try self.newTemp(backing_ty, as.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = vw },
+                            .src = .{ .cast = .{ .operand = rhs_op, .target_ty = backing_ty } },
+                            .span = as.span,
+                        } });
+                        const ok_t = try self.newTemp(types.bool_ty, as.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = ok_t },
+                            .src = .{ .binary = .{ .op = .le, .left = .{ .copy = .{ .local = vw } }, .right = .{ .const_int = .{ .value = @intCast(mask_u), .ty = backing_ty } }, .ty = types.bool_ty } },
+                            .span = as.span,
+                        } });
+                        try self.emitStmt(.{ .assert_stmt = .{ .cond = .{ .copy = .{ .local = ok_t } }, .span = as.span } });
+                        const raw_u = try self.newTemp(backing_ty, as.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = raw_u },
+                            .src = .{ .cast = .{ .operand = obj_op, .target_ty = backing_ty } },
+                            .span = as.span,
+                        } });
+                        const cleared = try self.newTemp(backing_ty, as.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = cleared },
+                            .src = .{ .binary = .{ .op = .bit_and, .left = .{ .copy = .{ .local = raw_u } }, .right = .{ .const_int = .{ .value = @intCast(clear_mask_u), .ty = backing_ty } }, .ty = backing_ty } },
+                            .span = as.span,
+                        } });
+                        const masked = try self.newTemp(backing_ty, as.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = masked },
+                            .src = .{ .binary = .{ .op = .bit_and, .left = .{ .copy = .{ .local = vw } }, .right = .{ .const_int = .{ .value = @intCast(mask_u), .ty = backing_ty } }, .ty = backing_ty } },
+                            .span = as.span,
+                        } });
+                        const shifted = try self.newTemp(backing_ty, as.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = shifted },
+                            .src = .{ .binary = .{ .op = .shl, .left = .{ .copy = .{ .local = masked } }, .right = .{ .const_int = .{ .value = f_bo, .ty = backing_ty } }, .ty = backing_ty } },
+                            .span = as.span,
+                        } });
+                        const merged = try self.newTemp(backing_ty, as.span);
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = .{ .local = merged },
+                            .src = .{ .binary = .{ .op = .bit_or, .left = .{ .copy = .{ .local = cleared } }, .right = .{ .copy = .{ .local = shifted } }, .ty = backing_ty } },
+                            .span = as.span,
+                        } });
+                        try self.emitStmt(.{ .assign = .{
+                            .dst = obj_place,
+                            .src = .{ .cast = .{ .operand = .{ .copy = .{ .local = merged } }, .target_ty = obj_ty } },
+                            .span = as.span,
+                        } });
+                        return;
+                    }
+                }
                 const dst = (try self.lowerPlace(as.target)) orelse return;
                 const rhs_op = try self.lowerExprToOperand(as.value);
                 const dst_ty = self.exprType(as.target);
@@ -1169,6 +1549,16 @@ pub const FnLowerer = struct {
             },
             .errdefer_stmt => |es| {
                 try self.errdefer_stack.append(es.body);
+            },
+            .asm_stmt => |as| {
+                try self.emitStmt(.{ .asm_stmt = .{
+                    .is_volatile = as.is_volatile,
+                    .template = as.template,
+                    .outputs = as.outputs,
+                    .inputs = as.inputs,
+                    .clobbers = as.clobbers,
+                    .span = as.span,
+                } });
             },
             .match_stmt => |ms| {
                 const subj_ty = self.exprType(ms.subject);

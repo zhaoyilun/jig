@@ -1,0 +1,18 @@
+//@ expect-error: E_UNSAFE_FORBIDDEN
+//@ flags: --forbid-unsafe
+// S58: Raw pointers and unsafe blocks are statically rejected under `--forbid-unsafe`.
+
+impl fn raw_roundtrip() -> i64 caps(pure) {
+    var x: i64 = 42;
+    var out: i64 = 0;
+    unsafe {
+        let p: *i64 = &x;
+        p.* = 99;
+        out = p.*;
+    }
+    return out;
+}
+
+impl fn main() -> i64 caps(pure) {
+    return raw_roundtrip();
+}

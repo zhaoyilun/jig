@@ -278,6 +278,20 @@ pub const Sema = struct {
                 if (elem == types.invalid) return types.invalid;
                 return try self.pool.internHandle(elem);
             },
+            .anyopaque => {
+                if (self.opts.forbid_unsafe) {
+                    try self.addDiag(decl_id, "E_UNSAFE_FORBIDDEN", te.span, "raw pointer type `anyopaque` is rejected under `--forbid-unsafe`", &.{});
+                }
+                return types.anyopaque_ty;
+            },
+            .raw_ptr => {
+                if (self.opts.forbid_unsafe) {
+                    try self.addDiag(decl_id, "E_UNSAFE_FORBIDDEN", te.span, "raw pointer type is rejected under `--forbid-unsafe`", &.{});
+                }
+                const elem = if (te.inner) |i| try self.resolveTypeExpr(i, decl_id, type_param_env) else types.invalid;
+                if (elem == types.invalid) return types.invalid;
+                return try self.pool.internRawPtr(te.ptr_kind, te.is_const, elem);
+            },
         }
     }
 
@@ -601,11 +615,65 @@ pub const Sema = struct {
             switch (d) {
                 .struct_decl => |s| {
                     const sid = self.struct_ids.get(s.name) orelse continue;
+                    if (s.align_val) |av| {
+                        if (av == 0 or (av & (av - 1)) != 0) {
+                            try self.addDiag(s.name, "E_TYPE_MISMATCH", s.span, "`align(N)` must be a power of two", &.{});
+                        }
+                    }
                     var tp_env = try self.buildTypeParamEnv(s.name, s.generic_params);
+                    var packed_backing_ty: ?types.TypeId = null;
+                    var packed_backing_bits: u16 = 0;
+                    if (s.layout_kind == .packed_bits) {
+                        if (s.packed_backing) |pb| {
+                            const r = try self.resolveTypeExpr(pb, s.name, &tp_env);
+                            if (r != types.invalid and self.pool.get(r) == .int_type and !self.pool.get(r).int_type.is_signed) {
+                                packed_backing_ty = r;
+                                packed_backing_bits = self.pool.get(r).int_type.effectiveBits();
+                            } else {
+                                try self.addDiag(s.name, "E_TYPE_MISMATCH", s.span, "`packed struct(T)` backing type must be an unsigned integer (`u8`, `u16`, `u32`, `u64`, or `u128`)", &.{});
+                            }
+                        }
+                    }
+                    self.pool.setStructLayout(sid, s.layout_kind, s.align_val, packed_backing_ty);
                     var fields = try self.allocator.alloc(types.FieldType, s.fields.len);
+                    var cur_bit_off: u16 = 0;
                     for (s.fields, 0..) |fld, i| {
-                        const fty = try self.resolveTypeExpr(fld.type_expr, s.name, &tp_env);
-                        fields[i] = .{ .name = fld.name, .ty = fty };
+                        if (fld.align_val) |fav| {
+                            if (fav == 0 or (fav & (fav - 1)) != 0) {
+                                try self.addDiag(s.name, "E_TYPE_MISMATCH", fld.span, "field `align(N)` must be a power of two", &.{});
+                            }
+                        }
+                        var fty: types.TypeId = types.invalid;
+                        var f_bw: ?u16 = null;
+                        const f_bo: u16 = cur_bit_off;
+                        if (s.layout_kind == .packed_bits) {
+                            const tname = fld.type_expr.name;
+                            if ((fld.type_expr.kind == .named or fld.type_expr.kind == .primitive) and tname.len >= 2 and tname[0] == 'u') {
+                                if (std.fmt.parseInt(u16, tname[1..], 10)) |bw| {
+                                    if (bw >= 1 and bw <= 127) {
+                                        f_bw = bw;
+                                        cur_bit_off += bw;
+                                        fty = if (bw <= 8) types.u8_ty else if (bw <= 16) types.u16_ty else if (bw <= 32) types.u32_ty else if (bw <= 64) types.u64_ty else types.u128_ty;
+                                    }
+                                } else |_| {}
+                            }
+                            if (f_bw == null) {
+                                fty = try self.resolveTypeExpr(fld.type_expr, s.name, &tp_env);
+                                if (fty != types.invalid and self.pool.get(fty) == .int_type and !self.pool.get(fty).int_type.is_signed) {
+                                    const bw = self.pool.get(fty).int_type.effectiveBits();
+                                    f_bw = bw;
+                                    cur_bit_off += bw;
+                                } else if (fty == types.bool_ty) {
+                                    f_bw = 1;
+                                    cur_bit_off += 1;
+                                } else {
+                                    try self.addDiag(s.name, "E_TYPE_MISMATCH", fld.span, "`packed struct` fields must be unsigned integers `u1..u127` or `bool`", &.{});
+                                }
+                            }
+                        } else {
+                            fty = try self.resolveTypeExpr(fld.type_expr, s.name, &tp_env);
+                        }
+                        fields[i] = .{ .name = fld.name, .ty = fty, .align_val = fld.align_val, .bit_width = f_bw, .bit_offset = f_bo };
                         if (!s.is_linear and self.pool.isLinear(fty)) {
                             try self.addDiag(s.name, "E_UNCONSUMED_LINEAR_VALUE", fld.span, "non-linear struct cannot contain a `linear` field; mark the enclosing struct `linear`", &.{});
                         }
@@ -615,6 +683,10 @@ pub const Sema = struct {
                                 try self.addDiag(s.name, "E_REF_ESCAPE_FIELD", fld.span, "`Arena(T)` element type cannot contain second-class references", &.{});
                             }
                         }
+                    }
+                    if (s.layout_kind == .packed_bits and packed_backing_bits > 0 and cur_bit_off != packed_backing_bits) {
+                        const msg = try std.fmt.allocPrint(self.allocator, "`packed struct` `{s}` field widths sum to {d} bits, expected {d} bits for backing type", .{ s.name, cur_bit_off, packed_backing_bits });
+                        try self.addDiag(s.name, "E_TYPE_MISMATCH", s.span, msg, &.{});
                     }
                     self.pool.setStructFields(sid, fields);
                 },
@@ -1323,6 +1395,13 @@ pub const Sema = struct {
                     child.locals = &child_locals;
                     try child.checkBlock(es.body);
                 },
+                .asm_stmt => |as| {
+                    if (self.sema.opts.forbid_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_FORBIDDEN", as.span, "inline `asm` is forbidden under `--forbid-unsafe`", &.{});
+                    } else if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", as.span, "inline `asm` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                },
                 .match_stmt => |ms| {
                     const subj_ty = try self.checkExpr(ms.subject, null);
                     _ = try self.checkMatchArms(subj_ty, ms.arms, ms.span, null);
@@ -1401,8 +1480,46 @@ pub const Sema = struct {
                             try self.sema.expr_types.put(target, ar.elem);
                             return ar.elem;
                         },
+                        .raw_ptr => |rp| {
+                            if (!self.in_unsafe) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", ix.span, "raw pointer indexing requires an explicit `unsafe { ... }` block", &.{});
+                            }
+                            if (rp.kind == .single) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_NOT_INDEXABLE", ix.span, "cannot index single-item raw pointer `*T`; use `[*]T` or `p.*`", &.{});
+                                return types.invalid;
+                            }
+                            if (rp.is_const) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_IMMUTABLE_ASSIGN", stmt_span, "cannot write through const raw pointer", &.{});
+                            }
+                            try self.sema.expr_types.put(target, rp.elem);
+                            return rp.elem;
+                        },
                         else => {
                             try self.sema.addDiag(self.fn_decl.name, "E_NOT_INDEXABLE", ix.span, "cannot index non-slice, non-array expression", &.{});
+                            return types.invalid;
+                        },
+                    }
+                },
+                .deref => |dr| {
+                    if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", dr.span, "raw pointer dereference `p.*` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                    const pty = try self.checkExpr(dr.operand, null);
+                    if (pty == types.invalid) return types.invalid;
+                    switch (self.sema.pool.get(pty)) {
+                        .raw_ptr => |rp| {
+                            if (rp.elem == types.anyopaque_ty) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", dr.span, "cannot dereference `*anyopaque` without `@ptrCast`", &.{});
+                                return types.invalid;
+                            }
+                            if (rp.is_const) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_IMMUTABLE_ASSIGN", stmt_span, "cannot write through `*const` raw pointer", &.{});
+                            }
+                            try self.sema.expr_types.put(target, rp.elem);
+                            return rp.elem;
+                        },
+                        else => {
+                            try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", dr.span, "`.*` dereference requires a raw pointer operand", &.{});
                             return types.invalid;
                         },
                     }
@@ -1418,12 +1535,23 @@ pub const Sema = struct {
             if (obj_ty == types.invalid) return types.invalid;
             const info = self.sema.pool.get(obj_ty);
             switch (info) {
-                .slice => {
+                .slice => |sl| {
                     if (std.mem.eql(u8, field_name, "len")) {
                         try self.sema.expr_types.put(expr, types.usize_ty);
                         return types.usize_ty;
                     }
-                    const msg = try std.fmt.allocPrint(self.sema.allocator, "slice has no field `{s}` (only `.len` is available)", .{field_name});
+                    if (std.mem.eql(u8, field_name, "ptr")) {
+                        if (!self.in_unsafe) {
+                            try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", span, "accessing raw slice `.ptr` requires an explicit `unsafe { ... }` block", &.{});
+                        }
+                        if (self.sema.opts.forbid_unsafe) {
+                            try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_FORBIDDEN", span, "raw slice `.ptr` is rejected under `--forbid-unsafe`", &.{});
+                        }
+                        const pty = try self.sema.pool.internRawPtr(.many, sl.is_const, sl.elem);
+                        try self.sema.expr_types.put(expr, pty);
+                        return pty;
+                    }
+                    const msg = try std.fmt.allocPrint(self.sema.allocator, "slice has no field `{s}` (only `.len` or unsafe `.ptr` is available)", .{field_name});
                     try self.sema.addDiag(self.fn_decl.name, "E_FIELD_NOT_FOUND", span, msg, &.{});
                     return types.invalid;
                 },
@@ -1437,6 +1565,13 @@ pub const Sema = struct {
                     return types.invalid;
                 },
                 .struct_type => |st| {
+                    if (st.layout_kind == .extern_union) {
+                        if (self.sema.opts.forbid_unsafe) {
+                            try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_FORBIDDEN", span, "reading `extern union` field is forbidden under `--forbid-unsafe`", &.{});
+                        } else if (!self.in_unsafe) {
+                            try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", span, "reading a field of an `extern union` requires an `unsafe { ... }` block", &.{});
+                        }
+                    }
                     for (st.fields) |fld| {
                         if (std.mem.eql(u8, fld.name, field_name)) {
                             try self.sema.expr_types.put(expr, fld.ty);
@@ -1689,6 +1824,20 @@ pub const Sema = struct {
                     return switch (self.sema.pool.get(obj_ty)) {
                         .slice => |sl| sl.elem,
                         .array => |ar| ar.elem,
+                        .raw_ptr => |rp| blk_rp: {
+                            if (!self.in_unsafe) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", ix.span, "raw pointer indexing requires an explicit `unsafe { ... }` block", &.{});
+                            }
+                            if (rp.kind == .single) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_NOT_INDEXABLE", ix.span, "cannot index single-item raw pointer `*T`; use `[*]T` or `p.*`", &.{});
+                                break :blk_rp types.invalid;
+                            }
+                            if (rp.elem == types.anyopaque_ty) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", ix.span, "cannot index `*anyopaque`", &.{});
+                                break :blk_rp types.invalid;
+                            }
+                            break :blk_rp rp.elem;
+                        },
                         else => {
                             try self.sema.addDiag(self.fn_decl.name, "E_NOT_INDEXABLE", ix.span, "cannot index non-slice, non-array expression", &.{});
                             return types.invalid;
@@ -1730,6 +1879,194 @@ pub const Sema = struct {
                 },
                 .cfg_expr => return types.bool_ty,
                 .embed_file_expr => return try self.sema.pool.internSlice(types.u8_ty, false),
+                .addr_of => |ao| {
+                    if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", ao.span, "taking raw address `&place` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                    if (self.sema.opts.forbid_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_FORBIDDEN", ao.span, "raw address-of `&place` is rejected under `--forbid-unsafe`", &.{});
+                    }
+                    const op_ty = try self.checkExpr(ao.operand, null);
+                    if (op_ty == types.invalid) return types.invalid;
+                    var is_const = true;
+                    if (rootIdentName(ao.operand)) |rname| {
+                        if (self.locals.get(rname)) |lb| {
+                            if (lb.is_mutable or lb.pass_mode == .inout) is_const = false;
+                        }
+                    }
+                    if (ao.operand.* == .index) {
+                        const base_ty = self.sema.expr_types.get(ao.operand.index.object) orelse types.invalid;
+                        if (base_ty != types.invalid) {
+                            switch (self.sema.pool.get(base_ty)) {
+                                .slice => |sl| is_const = sl.is_const,
+                                .raw_ptr => |rp| is_const = rp.is_const,
+                                else => {},
+                            }
+                        }
+                    }
+                    return try self.sema.pool.internRawPtr(.single, is_const, op_ty);
+                },
+                .deref => |dr| {
+                    if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", dr.span, "raw pointer dereference `p.*` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                    if (self.sema.opts.forbid_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_FORBIDDEN", dr.span, "raw pointer dereference `p.*` is rejected under `--forbid-unsafe`", &.{});
+                    }
+                    const pty = try self.checkExpr(dr.operand, null);
+                    if (pty == types.invalid) return types.invalid;
+                    switch (self.sema.pool.get(pty)) {
+                        .raw_ptr => |rp| {
+                            if (rp.elem == types.anyopaque_ty) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", dr.span, "cannot dereference `*anyopaque` without `@ptrCast`", &.{});
+                                return types.invalid;
+                            }
+                            return rp.elem;
+                        },
+                        else => {
+                            try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", dr.span, "`.*` dereference requires a raw pointer operand", &.{});
+                            return types.invalid;
+                        },
+                    }
+                },
+                .ptr_cast => |pc| {
+                    if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", pc.span, "`@ptrCast` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                    const dst_ty = try self.sema.resolveTypeExpr(pc.target, self.fn_decl.name, &self.tp_env);
+                    const src_ty = try self.checkExpr(pc.value, null);
+                    if (dst_ty == types.invalid or src_ty == types.invalid) return types.invalid;
+                    if (self.sema.pool.get(dst_ty) != .raw_ptr or self.sema.pool.get(src_ty) != .raw_ptr) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", pc.span, "`@ptrCast` requires both target and operand to be raw pointer types", &.{});
+                        return types.invalid;
+                    }
+                    return dst_ty;
+                },
+                .int_from_ptr => |ip| {
+                    if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", ip.span, "`@intFromPtr` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                    const src_ty = try self.checkExpr(ip.value, null);
+                    if (src_ty == types.invalid) return types.invalid;
+                    if (self.sema.pool.get(src_ty) != .raw_ptr) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", ip.span, "`@intFromPtr` requires a raw pointer operand", &.{});
+                        return types.invalid;
+                    }
+                    return types.usize_ty;
+                },
+                .ptr_from_int => |pi| {
+                    if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", pi.span, "`@ptrFromInt` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                    const dst_ty = try self.sema.resolveTypeExpr(pi.target, self.fn_decl.name, &self.tp_env);
+                    const src_ty = try self.checkExpr(pi.value, types.usize_ty);
+                    if (dst_ty == types.invalid or src_ty == types.invalid) return types.invalid;
+                    if (self.sema.pool.get(dst_ty) != .raw_ptr) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", pi.span, "`@ptrFromInt` target must be a raw pointer type", &.{});
+                        return types.invalid;
+                    }
+                    if (src_ty != types.untyped_int_ty and self.sema.pool.get(src_ty) != .int_type) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", pi.span, "`@ptrFromInt` address operand must be an integer", &.{});
+                        return types.invalid;
+                    }
+                    return dst_ty;
+                },
+                .slice_from_raw_parts => |sf| {
+                    if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", sf.span, "`@sliceFromRawParts` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                    const pty = try self.checkExpr(sf.ptr, null);
+                    const lty = try self.checkExpr(sf.len, types.usize_ty);
+                    if (pty == types.invalid or lty == types.invalid) return types.invalid;
+                    if (lty != types.untyped_int_ty and self.sema.pool.get(lty) != .int_type) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", sf.len.span(), "`@sliceFromRawParts` length must be an integer", &.{});
+                        return types.invalid;
+                    }
+                    switch (self.sema.pool.get(pty)) {
+                        .raw_ptr => |rp| {
+                            if (rp.elem == types.anyopaque_ty) {
+                                try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", sf.ptr.span(), "`@sliceFromRawParts` cannot construct slice from `*anyopaque`", &.{});
+                                return types.invalid;
+                            }
+                            return try self.sema.pool.internSlice(rp.elem, rp.is_const);
+                        },
+                        else => {
+                            try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", sf.ptr.span(), "`@sliceFromRawParts` first argument must be a raw pointer", &.{});
+                            return types.invalid;
+                        },
+                    }
+                },
+                .size_of_expr => |so| {
+                    _ = try self.sema.resolveTypeExpr(so.target, self.fn_decl.name, &self.tp_env);
+                    return types.usize_ty;
+                },
+                .align_of_expr => |ao| {
+                    _ = try self.sema.resolveTypeExpr(ao.target, self.fn_decl.name, &self.tp_env);
+                    return types.usize_ty;
+                },
+                .offset_of_expr => |oo| {
+                    const tty = try self.sema.resolveTypeExpr(oo.target, self.fn_decl.name, &self.tp_env);
+                    if (tty != types.invalid) {
+                        if (self.sema.pool.computeFieldOffset(tty, oo.field_name) == null) {
+                            const msg = try std.fmt.allocPrint(self.sema.allocator, "`@offsetOf`: type `{s}` has no field `{s}`", .{ try self.typeName(tty), oo.field_name });
+                            try self.sema.addDiag(self.fn_decl.name, "E_FIELD_NOT_FOUND", oo.span, msg, &.{});
+                        }
+                    }
+                    return types.usize_ty;
+                },
+                .volatile_load => |vl| {
+                    if (self.sema.opts.forbid_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_FORBIDDEN", vl.span, "`@volatileLoad` is forbidden under `--forbid-unsafe`", &.{});
+                    } else if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", vl.span, "`@volatileLoad` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                    const pty = try self.checkExpr(vl.ptr, null);
+                    if (pty == types.invalid) return types.invalid;
+                    if (self.sema.pool.get(pty) != .raw_ptr or self.sema.pool.get(pty).raw_ptr.elem == types.anyopaque_ty) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", vl.ptr.span(), "`@volatileLoad` requires a typed raw pointer (`*T` or `*const T`)", &.{});
+                        return types.invalid;
+                    }
+                    return self.sema.pool.get(pty).raw_ptr.elem;
+                },
+                .volatile_store => |vs| {
+                    if (self.sema.opts.forbid_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_FORBIDDEN", vs.span, "`@volatileStore` is forbidden under `--forbid-unsafe`", &.{});
+                    } else if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", vs.span, "`@volatileStore` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                    const pty = try self.checkExpr(vs.ptr, null);
+                    if (pty == types.invalid) {
+                        _ = try self.checkExpr(vs.value, null);
+                        return types.void_ty;
+                    }
+                    if (self.sema.pool.get(pty) != .raw_ptr or self.sema.pool.get(pty).raw_ptr.elem == types.anyopaque_ty) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", vs.ptr.span(), "`@volatileStore` requires a mutable typed raw pointer (`*T`)", &.{});
+                        _ = try self.checkExpr(vs.value, null);
+                        return types.void_ty;
+                    }
+                    const rp = self.sema.pool.get(pty).raw_ptr;
+                    if (rp.is_const) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_IMMUTABLE_ASSIGN", vs.ptr.span(), "`@volatileStore` cannot write through a `*const` pointer", &.{});
+                    }
+                    const vty = try self.checkExpr(vs.value, rp.elem);
+                    if (vty != types.invalid and !self.sema.pool.canImplicitlyCoerce(vty, rp.elem)) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", vs.value.span(), "`@volatileStore` value type does not match pointee type", &.{});
+                    }
+                    return types.void_ty;
+                },
+                .bit_cast => |bc| {
+                    const dst_ty = try self.sema.resolveTypeExpr(bc.target, self.fn_decl.name, &self.tp_env);
+                    const src_ty = try self.checkExpr(bc.value, null);
+                    if (dst_ty == types.invalid or src_ty == types.invalid) return types.invalid;
+                    const d_sz = self.sema.pool.computeLayout(dst_ty).size;
+                    const s_sz = self.sema.pool.computeLayout(src_ty).size;
+                    if (d_sz == 0 or d_sz != s_sz) {
+                        const msg = try std.fmt.allocPrint(self.sema.allocator, "`@bitCast` size mismatch: source is {d} bytes, target is {d} bytes", .{ s_sz, d_sz });
+                        try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", bc.span, msg, &.{});
+                        return types.invalid;
+                    }
+                    return dst_ty;
+                },
                 .bit_builtin => |bb| {
                     const op_exp: ?types.TypeId = if (bb.kind == .byte_swap) expected else null;
                     var op_ty = try self.checkExpr(bb.operand, op_exp);
@@ -1876,10 +2213,17 @@ pub const Sema = struct {
                             }
                         }
                     }
-                    for (st.fields) |sf| {
-                        if (!provided.contains(sf.name)) {
-                            const msg = try std.fmt.allocPrint(self.sema.allocator, "missing required field `{s}` in initializer for `{s}`", .{ sf.name, si.type_name });
+                    if (st.layout_kind == .extern_union) {
+                        if (si.fields.len != 1) {
+                            const msg = try std.fmt.allocPrint(self.sema.allocator, "`extern union` `{s}` initializer must specify exactly 1 field", .{si.type_name});
                             try self.sema.addDiag(self.fn_decl.name, "E_MISSING_STRUCT_FIELD", si.span, msg, &.{});
+                        }
+                    } else {
+                        for (st.fields) |sf| {
+                            if (!provided.contains(sf.name)) {
+                                const msg = try std.fmt.allocPrint(self.sema.allocator, "missing required field `{s}` in initializer for `{s}`", .{ sf.name, si.type_name });
+                                try self.sema.addDiag(self.fn_decl.name, "E_MISSING_STRUCT_FIELD", si.span, msg, &.{});
+                            }
                         }
                     }
                     return sid;
@@ -1922,6 +2266,26 @@ pub const Sema = struct {
                 }
             }
             if (lt == types.invalid or rt == types.invalid) return types.invalid;
+
+            // Raw pointer arithmetic on [*]T / [*:0]T inside unsafe { ... }
+            if ((b.op == .add or b.op == .sub) and self.sema.pool.get(lt) == .raw_ptr) {
+                const rp = self.sema.pool.get(lt).raw_ptr;
+                if (!self.in_unsafe) {
+                    try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", b.span, "raw pointer arithmetic requires an explicit `unsafe { ... }` block", &.{});
+                }
+                if (rp.kind == .single) {
+                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", b.span, "pointer arithmetic is only permitted on many-item pointers `[*]T` / `[*:0]T`", &.{});
+                    return types.invalid;
+                }
+                if (rt != types.untyped_int_ty and self.sema.pool.get(rt) != .int_type) {
+                    try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", b.right.span(), "pointer arithmetic offset must have integer type", &.{});
+                    return types.invalid;
+                }
+                if (rt == types.untyped_int_ty) {
+                    try self.sema.expr_types.put(b.right, types.usize_ty);
+                }
+                return lt;
+            }
 
             // Shifts: RHS must be integer; constant shift count must satisfy 0 <= n < LHS.effectiveBits().
             if (b.op == .shl or b.op == .shr) {
@@ -2153,12 +2517,18 @@ pub const Sema = struct {
                 }
 
                 // Arity check
-                if (c.args.len != cf.params.len) {
+                const arity_bad = if (cf.is_varargs) (c.args.len < cf.params.len) else (c.args.len != cf.params.len);
+                if (arity_bad) {
                     const msg = try std.fmt.allocPrint(self.sema.allocator, "function `{s}` expects {d} argument(s), got {d}", .{ c.callee, cf.params.len, c.args.len });
                     try self.sema.addDiag(self.fn_decl.name, "E_ARITY_MISMATCH", c.span, msg, &.{});
                     for (c.args) |a| _ = try self.checkExpr(a, null);
                 } else if (fsig) |fs| {
-                    for (c.args, fs.params, 0..) |a, pt, idx| {
+                    for (c.args, 0..) |a, idx| {
+                        if (idx >= fs.params.len) {
+                            _ = try self.checkExpr(a, null);
+                            continue;
+                        }
+                        const pt = fs.params[idx];
                         var expected_p = pt.ty;
                         if (expected_p != types.invalid and self.sema.pool.get(expected_p) == .type_param) {
                             const tp_info = self.sema.pool.get(expected_p).type_param;

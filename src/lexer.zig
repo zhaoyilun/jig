@@ -68,6 +68,19 @@ pub const TokenKind = enum {
     kw_ctz_builtin, // @ctz
     kw_popcount_builtin, // @popCount
     kw_embedfile_builtin, // @embedFile
+    kw_offsetof_builtin, // @offsetOf
+    kw_slice_from_raw_parts_builtin, // @sliceFromRawParts
+    kw_ptr_cast_builtin, // @ptrCast
+    kw_int_from_ptr_builtin, // @intFromPtr
+    kw_ptr_from_int_builtin, // @ptrFromInt
+    kw_volatile_load_builtin, // @volatileLoad
+    kw_volatile_store_builtin, // @volatileStore
+    kw_bit_cast_builtin, // @bitCast
+    kw_union,
+    kw_packed,
+    kw_align,
+    kw_asm,
+    kw_volatile,
 
     // Punctuation / Operators
     lparen,
@@ -81,6 +94,7 @@ pub const TokenKind = enum {
     semicolon,
     dot,
     dot_dot, // ..
+    dot_dot_dot, // ...
     arrow, // ->
     fat_arrow, // =>
     eq,
@@ -259,6 +273,22 @@ pub const Lexer = struct {
                 .kw_popcount_builtin
             else if (std.mem.eql(u8, lex, "@embedFile"))
                 .kw_embedfile_builtin
+            else if (std.mem.eql(u8, lex, "@offsetOf"))
+                .kw_offsetof_builtin
+            else if (std.mem.eql(u8, lex, "@sliceFromRawParts"))
+                .kw_slice_from_raw_parts_builtin
+            else if (std.mem.eql(u8, lex, "@ptrCast"))
+                .kw_ptr_cast_builtin
+            else if (std.mem.eql(u8, lex, "@intFromPtr"))
+                .kw_int_from_ptr_builtin
+            else if (std.mem.eql(u8, lex, "@ptrFromInt"))
+                .kw_ptr_from_int_builtin
+            else if (std.mem.eql(u8, lex, "@volatileLoad"))
+                .kw_volatile_load_builtin
+            else if (std.mem.eql(u8, lex, "@volatileStore"))
+                .kw_volatile_store_builtin
+            else if (std.mem.eql(u8, lex, "@bitCast"))
+                .kw_bit_cast_builtin
             else
                 .invalid;
             return .{
@@ -288,7 +318,7 @@ pub const Lexer = struct {
             ',' => .comma,
             ':' => .colon,
             ';' => .semicolon,
-            '.' => if (self.matchChar('.')) .dot_dot else .dot,
+            '.' => if (self.matchChar('.')) (if (self.matchChar('.')) .dot_dot_dot else .dot_dot) else .dot,
             '?' => .question,
             '%' => .percent,
             '~' => .tilde,
@@ -659,6 +689,11 @@ fn keywordKind(s: []const u8) TokenKind {
     if (std.mem.eql(u8, s, "inout")) return .kw_inout;
     if (std.mem.eql(u8, s, "sink")) return .kw_sink;
     if (std.mem.eql(u8, s, "struct")) return .kw_struct;
+    if (std.mem.eql(u8, s, "union")) return .kw_union;
+    if (std.mem.eql(u8, s, "packed")) return .kw_packed;
+    if (std.mem.eql(u8, s, "align")) return .kw_align;
+    if (std.mem.eql(u8, s, "asm")) return .kw_asm;
+    if (std.mem.eql(u8, s, "volatile")) return .kw_volatile;
     if (std.mem.eql(u8, s, "enum")) return .kw_enum;
     if (std.mem.eql(u8, s, "match")) return .kw_match;
     if (std.mem.eql(u8, s, "for")) return .kw_for;

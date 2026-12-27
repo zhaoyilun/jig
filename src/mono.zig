@@ -49,6 +49,7 @@ pub const ExternFnSpec = struct {
     name: []const u8,
     params: []const types.TypeId,
     ret_ty: types.TypeId,
+    is_varargs: bool = false,
 };
 
 pub const MonoTirModule = struct {
@@ -150,6 +151,11 @@ pub fn mangleType(writer: anytype, ty: types.TypeId, pool: *const types.TypePool
             try writer.writeByte('H');
             try mangleType(writer, hd.elem, pool);
         },
+        .anyopaque_type => try writer.writeAll("O"),
+        .raw_ptr => |rp| {
+            try writer.writeAll(if (rp.is_const) "Pc" else "Pm");
+            try mangleType(writer, rp.elem, pool);
+        },
         .struct_type => |st| {
             try writer.print("N{d}{s}", .{ st.name.len, st.name });
             if (st.type_args.len > 0) {
@@ -201,6 +207,8 @@ pub fn computeTypeLayout(
         .slice => .{ .ty = ty, .size = 16, .alignment = 8 },
         .handle => .{ .ty = ty, .size = 8, .alignment = 4 },
         .arena => .{ .ty = ty, .size = 48, .alignment = 8 },
+        .raw_ptr => .{ .ty = ty, .size = 8, .alignment = 8 },
+        .anyopaque_type => .{ .ty = ty, .size = 0, .alignment = 1 },
         .array => |ar| blk: {
             const elem = try computeTypeLayout(allocator, ar.elem, pool, cache);
             const stride = alignUp(elem.size, elem.alignment);
@@ -236,21 +244,65 @@ pub fn computeTypeLayout(
         .struct_type => |st| blk: {
             // Insert placeholder first to break any recursive cycle safely
             try cache.put(ty, .{ .ty = ty, .size = 0, .alignment = 1 });
+            if (st.layout_kind == .packed_bits) {
+                const backing_ty = st.packed_backing orelse types.u64_ty;
+                const bl = try computeTypeLayout(allocator, backing_ty, pool, cache);
+                var al = bl.alignment;
+                if (st.align_val) |av| {
+                    if (av > al) al = av;
+                }
+                break :blk .{
+                    .ty = ty,
+                    .size = bl.size,
+                    .alignment = al,
+                };
+            }
             var fields = std.ArrayList(FieldLayout).init(allocator);
+            if (st.layout_kind == .extern_union) {
+                var max_size: u64 = 0;
+                var max_align: u64 = 1;
+                for (st.fields) |f| {
+                    const fl = try computeTypeLayout(allocator, f.ty, pool, cache);
+                    const fa = if (f.align_val) |av| @max(fl.alignment, av) else fl.alignment;
+                    if (fa > max_align) max_align = fa;
+                    if (fl.size > max_size) max_size = fl.size;
+                    try fields.append(.{
+                        .name = f.name,
+                        .ty = f.ty,
+                        .offset = 0,
+                        .size = fl.size,
+                        .alignment = fa,
+                    });
+                }
+                if (st.align_val) |av| {
+                    if (av > max_align) max_align = av;
+                }
+                const total = alignUp(max_size, max_align);
+                break :blk .{
+                    .ty = ty,
+                    .size = total,
+                    .alignment = max_align,
+                    .fields = try fields.toOwnedSlice(),
+                };
+            }
             var cur_off: u64 = 0;
             var max_align: u64 = 1;
             for (st.fields) |f| {
                 const fl = try computeTypeLayout(allocator, f.ty, pool, cache);
-                if (fl.alignment > max_align) max_align = fl.alignment;
-                cur_off = alignUp(cur_off, fl.alignment);
+                const fa = if (f.align_val) |av| @max(fl.alignment, av) else fl.alignment;
+                if (fa > max_align) max_align = fa;
+                cur_off = alignUp(cur_off, fa);
                 try fields.append(.{
                     .name = f.name,
                     .ty = f.ty,
                     .offset = cur_off,
                     .size = fl.size,
-                    .alignment = fl.alignment,
+                    .alignment = fa,
                 });
                 cur_off += fl.size;
+            }
+            if (st.align_val) |av| {
+                if (av > max_align) max_align = av;
             }
             const total = alignUp(cur_off, max_align);
             break :blk .{
@@ -334,6 +386,10 @@ fn substituteTypeWithPool(
             const inner = try substituteTypeWithPool(hd.elem, pool, param_map);
             break :blk if (inner == hd.elem) ty else try pool.internHandle(inner);
         },
+        .raw_ptr => |rp| blk: {
+            const inner = try substituteTypeWithPool(rp.elem, pool, param_map);
+            break :blk if (inner == rp.elem) ty else try pool.internRawPtr(rp.kind, rp.is_const, inner);
+        },
         .struct_type => |st| blk: {
             if (st.type_args.len == 0) break :blk ty;
             var changed = false;
@@ -396,6 +452,7 @@ pub fn containsGenericOrInterface(ty: types.TypeId, pool: *const types.TypePool)
         .error_union => |eu| containsGenericOrInterface(eu.payload, pool),
         .arena => |ar| containsGenericOrInterface(ar.elem, pool),
         .handle => |hd| containsGenericOrInterface(hd.elem, pool),
+        .raw_ptr => |rp| containsGenericOrInterface(rp.elem, pool),
         .struct_type => |st| blk: {
             for (st.type_args) |ta| {
                 if (containsGenericOrInterface(ta, pool)) break :blk true;
@@ -551,6 +608,12 @@ pub fn monomorphize(
                         try scanOperand(as.cond, &str_set, &str_lits, &err_set, &err_tags);
                         try new_stmts.append(st);
                     },
+                    .ptr_store => |ps| {
+                        try scanOperand(ps.ptr, &str_set, &str_lits, &err_set, &err_tags);
+                        try scanOperand(ps.val, &str_set, &str_lits, &err_set, &err_tags);
+                        try new_stmts.append(st);
+                    },
+                    .asm_stmt => try new_stmts.append(st),
                 }
             }
 
@@ -670,6 +733,21 @@ fn scanRvalue(
         },
         .cast => |c| try scanOperand(c.operand, str_set, str_lits, err_set, err_tags),
         .bit_builtin => |bb| try scanOperand(bb.operand, str_set, str_lits, err_set, err_tags),
+        .addr_of => {},
+        .ptr_deref => |pd| try scanOperand(pd.ptr, str_set, str_lits, err_set, err_tags),
+        .ptr_arith => |pa| {
+            try scanOperand(pa.ptr, str_set, str_lits, err_set, err_tags);
+            try scanOperand(pa.offset, str_set, str_lits, err_set, err_tags);
+        },
+        .ptr_cast => |pc| try scanOperand(pc.val, str_set, str_lits, err_set, err_tags),
+        .int_from_ptr => |ip| try scanOperand(ip.val, str_set, str_lits, err_set, err_tags),
+        .ptr_from_int => |pi| try scanOperand(pi.val, str_set, str_lits, err_set, err_tags),
+        .slice_from_raw_parts => |sf| {
+            try scanOperand(sf.ptr, str_set, str_lits, err_set, err_tags);
+            try scanOperand(sf.len, str_set, str_lits, err_set, err_tags);
+        },
+        .slice_ptr => |sp| try scanOperand(sp.slice, str_set, str_lits, err_set, err_tags),
+        .bit_cast => |bc| try scanOperand(bc.operand, str_set, str_lits, err_set, err_tags),
         .aggregate_struct => |st| {
             for (st.fields) |f| try scanOperand(f, str_set, str_lits, err_set, err_tags);
         },
@@ -961,10 +1039,18 @@ pub fn monomorphizeModules(
         entry_mangled = m;
         try visited.put(m, {});
         try worklist.append(.{ .module_id = root_mod_id, .decl_name = "main", .type_args = &.{}, .mangled = m, .depth = 0 });
-    } else if (unit_map.get(root_mod_id)) |ru| {
+    }
+    if (unit_map.get(root_mod_id)) |ru| {
         for (ru.tir_mod.functions) |f| {
+            if (!f.is_pub and entry_mangled.len > 0) continue;
+            var has_tp = (pool.get(f.ret_ty) == .type_param);
+            if (!has_tp) {
+                for (f.locals) |loc| {
+                    if (pool.get(loc.ty) == .type_param) { has_tp = true; break; }
+                }
+            }
+            if (has_tp) continue;
             const m = try mangleSymbol(allocator, root_mod_id, f.name, &.{}, pool);
-            if (entry_mangled.len == 0) entry_mangled = m;
             if (!visited.contains(m)) {
                 try visited.put(m, {});
                 try worklist.append(.{ .module_id = root_mod_id, .decl_name = f.name, .type_args = &.{}, .mangled = m, .depth = 0 });
@@ -1040,6 +1126,12 @@ pub fn monomorphizeModules(
                         try scanOperand(as.cond, &str_set, &str_lits, &err_set, &err_tags);
                         try new_stmts.append(st);
                     },
+                    .ptr_store => |ps| {
+                        try scanOperand(ps.ptr, &str_set, &str_lits, &err_set, &err_tags);
+                        try scanOperand(ps.val, &str_set, &str_lits, &err_set, &err_tags);
+                        try new_stmts.append(st);
+                    },
+                    .asm_stmt => try new_stmts.append(st),
                 }
             }
 

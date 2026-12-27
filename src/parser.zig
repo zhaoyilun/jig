@@ -160,7 +160,7 @@ pub const Parser = struct {
     fn syncTopDecl(self: *Parser) void {
         while (!self.check(.eof)) {
             const k = self.peek().kind;
-            if (k == .kw_spec or k == .kw_impl or k == .kw_extern or k == .kw_struct or k == .kw_enum or
+            if (k == .kw_spec or k == .kw_impl or k == .kw_extern or k == .kw_packed or k == .kw_struct or k == .kw_union or k == .kw_enum or
                 k == .kw_interface or k == .kw_error or k == .kw_const or
                 k == .kw_var or k == .kw_pub or k == .kw_unsafe or k == .kw_import or k == .kw_test or k == .doc_comment)
             {
@@ -181,7 +181,30 @@ pub const Parser = struct {
             return .{ .impl_fn = try self.parseFnDecl(false, is_pub, start_tok, doc) };
         }
         if (self.match(.kw_extern)) {
+            if (self.match(.kw_struct)) {
+                var sd = try self.parseStructDecl(is_pub, start_tok, doc);
+                sd.layout_kind = .extern_c;
+                return .{ .struct_decl = sd };
+            }
+            if (self.match(.kw_union)) {
+                var sd = try self.parseStructDecl(is_pub, start_tok, doc);
+                sd.layout_kind = .extern_union;
+                return .{ .struct_decl = sd };
+            }
+            _ = self.match(.string_lit); // optional ABI string e.g. extern "c" fn
             return .{ .extern_fn = try self.parseFnDecl(true, is_pub, start_tok, doc) };
+        }
+        if (self.match(.kw_packed)) {
+            _ = try self.expect("<struct>", .kw_struct, "expected 'struct' after 'packed'");
+            var backing: ?*ast.TypeExpr = null;
+            if (self.match(.lparen)) {
+                backing = try self.parseTypeExpr("<packed>");
+                _ = try self.expect("<packed>", .rparen, "expected ')' after packed struct backing type");
+            }
+            var sd = try self.parseStructDecl(is_pub, start_tok, doc);
+            sd.layout_kind = .packed_bits;
+            sd.packed_backing = backing;
+            return .{ .struct_decl = sd };
         }
         if (self.match(.kw_linear)) {
             _ = try self.expect("<struct>", .kw_struct, "expected 'struct' after 'linear'");
@@ -307,6 +330,13 @@ pub const Parser = struct {
             gparams = try self.parseGenericParamList(name_tok.lexeme);
             if (gparams.len > 0) gparam = gparams[0];
         }
+        var struct_align: ?u64 = null;
+        if (self.match(.kw_align)) {
+            _ = try self.expect(name_tok.lexeme, .lparen, "expected '(' after 'align'");
+            const atok = try self.expect(name_tok.lexeme, .int_lit, "expected alignment integer literal");
+            struct_align = @intCast(lexer.parseIntLiteralU128(atok.lexeme) catch 0);
+            _ = try self.expect(name_tok.lexeme, .rparen, "expected ')' after alignment");
+        }
         var struct_inv: ?ast.StructInvariant = null;
         if (self.match(.kw_invariant)) {
             const inv_tok = self.tokens.items[self.pos - 1];
@@ -331,16 +361,25 @@ pub const Parser = struct {
             const fname = try self.expect(name_tok.lexeme, .ident, "expected field name");
             _ = try self.expect(name_tok.lexeme, .colon, "expected ':' after field name");
             const ftype = try self.parseTypeExpr(name_tok.lexeme);
+            var falign: ?u64 = null;
+            if (self.match(.kw_align)) {
+                _ = try self.expect(name_tok.lexeme, .lparen, "expected '(' after 'align'");
+                const atok = try self.expect(name_tok.lexeme, .int_lit, "expected alignment integer literal");
+                falign = @intCast(lexer.parseIntLiteralU128(atok.lexeme) catch 0);
+                _ = try self.expect(name_tok.lexeme, .rparen, "expected ')' after alignment");
+            }
             _ = self.match(.comma);
             try fields.append(.{
                 .name = fname.lexeme,
                 .type_expr = ftype,
+                .align_val = falign,
                 .span = fname.span,
             });
         }
         const close_tok = try self.expect(name_tok.lexeme, .rbrace, "expected '}' to close struct declaration");
         return .{
             .is_pub = is_pub,
+            .align_val = struct_align,
             .name = name_tok.lexeme,
             .generic_param = gparam,
             .generic_params = gparams,
@@ -639,8 +678,13 @@ pub const Parser = struct {
         }
         _ = try self.expect(decl_id, .lparen, "expected '(' after function name");
         var params = std.ArrayList(ast.Param).init(self.allocator);
+        var is_varargs = false;
         if (!self.check(.rparen)) {
             while (true) {
+                if (self.match(.dot_dot_dot)) {
+                    is_varargs = true;
+                    break;
+                }
                 var mode: ast.PassMode = .value;
                 if (self.match(.kw_in)) {
                     mode = .in;
@@ -712,6 +756,7 @@ pub const Parser = struct {
         return .{
             .is_spec = is_spec,
             .is_pub = is_pub,
+            .is_varargs = is_varargs,
             .name = decl_id,
             .generic_param = gparam,
             .generic_params = gparams,
@@ -746,7 +791,31 @@ pub const Parser = struct {
             t.* = .{ .kind = .error_union, .name = "!", .inner = inner, .span = tok.span };
             return t;
         }
+        if (self.match(.star)) {
+            const is_const = self.match(.kw_const);
+            const inner = try self.parseTypeExpr(decl_id);
+            const t = try self.allocator.create(ast.TypeExpr);
+            t.* = .{ .kind = .raw_ptr, .name = "*", .ptr_kind = .single, .is_const = is_const, .inner = inner, .span = tok.span };
+            return t;
+        }
         if (self.match(.lbracket)) {
+            if (self.match(.star)) {
+                var pk: ast.PtrKind = .many;
+                if (self.match(.colon)) {
+                    const ztok = try self.expect(decl_id, .int_lit, "expected '0' sentinel in '[*:0]' pointer type");
+                    if (!std.mem.eql(u8, ztok.lexeme, "0")) {
+                        try self.report(decl_id, "E_SYNTAX", ztok, "only ':0' sentinel is supported in sentinel-terminated raw pointer types");
+                        return error.ParseError;
+                    }
+                    pk = .sentinel_zero;
+                }
+                _ = try self.expect(decl_id, .rbracket, "expected ']' in raw pointer type");
+                const is_const = self.match(.kw_const);
+                const inner = try self.parseTypeExpr(decl_id);
+                const t = try self.allocator.create(ast.TypeExpr);
+                t.* = .{ .kind = .raw_ptr, .name = if (pk == .sentinel_zero) "[*:0]" else "[*]", .ptr_kind = pk, .is_const = is_const, .inner = inner, .span = tok.span };
+                return t;
+            }
             if (self.check(.int_lit)) {
                 const ntok = self.advance();
                 const nval = lexer.parseIntLiteralU128(ntok.lexeme) catch 0;
@@ -772,6 +841,11 @@ pub const Parser = struct {
             return t;
         }
         const ident_tok = try self.expect(decl_id, .ident, "expected type name");
+        if (std.mem.eql(u8, ident_tok.lexeme, "anyopaque")) {
+            const t = try self.allocator.create(ast.TypeExpr);
+            t.* = .{ .kind = .anyopaque, .name = "anyopaque", .span = ident_tok.span };
+            return t;
+        }
         if (std.mem.eql(u8, ident_tok.lexeme, "Arena") and self.match(.lparen)) {
             const inner = try self.parseTypeExpr(decl_id);
             _ = try self.expect(decl_id, .rparen, "expected ')' after Arena inner type");
@@ -852,20 +926,34 @@ pub const Parser = struct {
             const name_tok = try self.expect(decl_id, .ident, "expected variable name after 'let'");
             var te: ?*ast.TypeExpr = null;
             if (self.match(.colon)) te = try self.parseTypeExpr(decl_id);
+            var align_v: ?u64 = null;
+            if (self.match(.kw_align)) {
+                _ = try self.expect(decl_id, .lparen, "expected '(' after 'align'");
+                const atok = try self.expect(decl_id, .int_lit, "expected alignment integer literal");
+                align_v = @intCast(lexer.parseIntLiteralU128(atok.lexeme) catch 0);
+                _ = try self.expect(decl_id, .rparen, "expected ')' after alignment");
+            }
             _ = try self.expect(decl_id, .eq, "expected '=' in let statement");
             const val = try self.parseExpr(decl_id);
             _ = try self.expect(decl_id, .semicolon, "expected ';' after let statement");
-            s.* = .{ .let_stmt = .{ .name = name_tok.lexeme, .type_expr = te, .value = val, .span = tok.span } };
+            s.* = .{ .let_stmt = .{ .name = name_tok.lexeme, .type_expr = te, .value = val, .align_val = align_v, .span = tok.span } };
             return s;
         }
         if (self.match(.kw_var)) {
             const name_tok = try self.expect(decl_id, .ident, "expected variable name after 'var'");
             var te: ?*ast.TypeExpr = null;
             if (self.match(.colon)) te = try self.parseTypeExpr(decl_id);
+            var align_v: ?u64 = null;
+            if (self.match(.kw_align)) {
+                _ = try self.expect(decl_id, .lparen, "expected '(' after 'align'");
+                const atok = try self.expect(decl_id, .int_lit, "expected alignment integer literal");
+                align_v = @intCast(lexer.parseIntLiteralU128(atok.lexeme) catch 0);
+                _ = try self.expect(decl_id, .rparen, "expected ')' after alignment");
+            }
             _ = try self.expect(decl_id, .eq, "expected '=' in var statement");
             const val = try self.parseExpr(decl_id);
             _ = try self.expect(decl_id, .semicolon, "expected ';' after var statement");
-            s.* = .{ .var_stmt = .{ .name = name_tok.lexeme, .type_expr = te, .value = val, .span = tok.span } };
+            s.* = .{ .var_stmt = .{ .name = name_tok.lexeme, .type_expr = te, .value = val, .align_val = align_v, .span = tok.span } };
             return s;
         }
         if (self.match(.kw_return)) {
@@ -888,6 +976,42 @@ pub const Parser = struct {
         if (self.match(.kw_unsafe)) {
             const body = try self.parseBlock(decl_id);
             s.* = .{ .unsafe_block = .{ .body = body, .span = tok.span } };
+            return s;
+        }
+        if (self.match(.kw_asm)) {
+            const is_vol = self.match(.kw_volatile);
+            _ = try self.expect(decl_id, .lparen, "expected '(' after 'asm'");
+            const tmpl_tok = try self.expect(decl_id, .string_lit, "expected assembly template string literal");
+            const raw_t = tmpl_tok.lexeme;
+            const tmpl = if (raw_t.len >= 2 and raw_t[0] == '"' and raw_t[raw_t.len - 1] == '"') raw_t[1 .. raw_t.len - 1] else raw_t;
+            var sections: [3][]const u8 = .{ "", "", "" };
+            var sec_idx: usize = 0;
+            while (self.match(.colon) and sec_idx < 3) {
+                const start_byte = self.peek().span.byte_start;
+                var end_byte = start_byte;
+                var paren_d: usize = 0;
+                while (!self.check(.eof)) {
+                    if (paren_d == 0 and (self.check(.colon) or self.check(.rparen))) break;
+                    if (self.check(.lparen)) paren_d += 1;
+                    if (self.check(.rparen) and paren_d > 0) paren_d -= 1;
+                    const ct = self.advance();
+                    end_byte = ct.span.byte_end;
+                }
+                if (end_byte > start_byte and end_byte <= self.source.len) {
+                    sections[sec_idx] = std.mem.trim(u8, self.source[start_byte..end_byte], " \t\r\n");
+                }
+                sec_idx += 1;
+            }
+            _ = try self.expect(decl_id, .rparen, "expected ')' after inline asm");
+            _ = try self.expect(decl_id, .semicolon, "expected ';' after inline asm statement");
+            s.* = .{ .asm_stmt = .{
+                .is_volatile = is_vol,
+                .template = tmpl,
+                .outputs = sections[0],
+                .inputs = sections[1],
+                .clobbers = sections[2],
+                .span = tok.span,
+            } };
             return s;
         }
         if (self.match(.kw_yield)) {
@@ -1257,6 +1381,12 @@ pub const Parser = struct {
             e.* = .{ .unary = .{ .op = .bit_not, .operand = op, .span = tok.span } };
             return e;
         }
+        if (self.match(.amp)) {
+            const op = try self.parseUnary(decl_id);
+            const e = try self.allocator.create(ast.Expr);
+            e.* = .{ .addr_of = .{ .operand = op, .span = tok.span } };
+            return e;
+        }
         if (self.match(.kw_try)) {
             const op = try self.parseUnary(decl_id);
             const e = try self.allocator.create(ast.Expr);
@@ -1270,6 +1400,13 @@ pub const Parser = struct {
         var expr = try self.parsePrimary(decl_id);
         while (true) {
             if (self.match(.dot)) {
+                if (self.match(.star)) {
+                    const sspan = self.tokens.items[self.pos - 1].span;
+                    const e = try self.allocator.create(ast.Expr);
+                    e.* = .{ .deref = .{ .operand = expr, .span = sspan } };
+                    expr = e;
+                    continue;
+                }
                 if (self.match(.question)) {
                     const qspan = self.tokens.items[self.pos - 1].span;
                     const e = try self.allocator.create(ast.Expr);
@@ -1429,6 +1566,90 @@ pub const Parser = struct {
             const raw = ptok.lexeme;
             const path_str = if (raw.len >= 2 and raw[0] == '"' and raw[raw.len - 1] == '"') raw[1 .. raw.len - 1] else raw;
             e.* = .{ .embed_file_expr = .{ .path_raw = path_str, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_ptr_cast_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@ptrCast'");
+            const tgt = try self.parseTypeExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' after target type in '@ptrCast'");
+            const val = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@ptrCast' arguments");
+            e.* = .{ .ptr_cast = .{ .target = tgt, .value = val, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_int_from_ptr_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@intFromPtr'");
+            const val = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@intFromPtr' argument");
+            e.* = .{ .int_from_ptr = .{ .value = val, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_ptr_from_int_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@ptrFromInt'");
+            const tgt = try self.parseTypeExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' after target type in '@ptrFromInt'");
+            const val = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@ptrFromInt' arguments");
+            e.* = .{ .ptr_from_int = .{ .target = tgt, .value = val, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_slice_from_raw_parts_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@sliceFromRawParts'");
+            const ptr_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' after pointer in '@sliceFromRawParts'");
+            const len_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@sliceFromRawParts' arguments");
+            e.* = .{ .slice_from_raw_parts = .{ .ptr = ptr_e, .len = len_e, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_sizeof_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@sizeOf'");
+            const tgt = try self.parseTypeExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@sizeOf' argument");
+            e.* = .{ .size_of_expr = .{ .target = tgt, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_alignof_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@alignOf'");
+            const tgt = try self.parseTypeExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@alignOf' argument");
+            e.* = .{ .align_of_expr = .{ .target = tgt, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_offsetof_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@offsetOf'");
+            const tgt = try self.parseTypeExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' after type in '@offsetOf'");
+            const ftok = try self.expect(decl_id, .string_lit, "expected field name string literal in '@offsetOf'");
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@offsetOf' arguments");
+            const raw = ftok.lexeme;
+            const fname = if (raw.len >= 2 and raw[0] == '"' and raw[raw.len - 1] == '"') raw[1 .. raw.len - 1] else raw;
+            e.* = .{ .offset_of_expr = .{ .target = tgt, .field_name = fname, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_volatile_load_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@volatileLoad'");
+            const ptr_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@volatileLoad' argument");
+            e.* = .{ .volatile_load = .{ .ptr = ptr_e, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_volatile_store_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@volatileStore'");
+            const ptr_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' after pointer in '@volatileStore'");
+            const val_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@volatileStore' arguments");
+            e.* = .{ .volatile_store = .{ .ptr = ptr_e, .value = val_e, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_bit_cast_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@bitCast'");
+            const tgt = try self.parseTypeExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' after target type in '@bitCast'");
+            const val_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@bitCast' arguments");
+            e.* = .{ .bit_cast = .{ .target = tgt, .value = val_e, .span = tok.span } };
             return e;
         }
         if (self.match(.kw_as_builtin)) {

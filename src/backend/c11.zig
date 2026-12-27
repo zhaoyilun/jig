@@ -6,6 +6,9 @@ const types = @import("../types.zig");
 pub var global_freestanding: bool = false;
 pub var global_wasm32: bool = false;
 pub var global_debug_info: bool = false;
+pub const EmitMode = enum { exe, static_lib, shared_lib, obj };
+pub var global_emit_mode: EmitMode = .exe;
+pub var global_export_fns: []const []const u8 = &.{};
 pub var global_extra_links: []const []const u8 = &.{};
 pub var global_link_libs: []const []const u8 = &.{};
 
@@ -435,7 +438,8 @@ const Ctx = struct {
 
 fn isAggType(ty: types.TypeId, pool: *const types.TypePool) bool {
     return switch (pool.get(ty)) {
-        .struct_type, .enum_type, .optional, .error_union, .array, .slice => true,
+        .struct_type => |st| st.layout_kind != .packed_bits,
+        .enum_type, .optional, .error_union, .array, .slice => true,
         else => false,
     };
 }
@@ -450,6 +454,7 @@ fn isUnsignedType(ty: types.TypeId, pool: *const types.TypePool) bool {
 
 fn cScalarType(ty: types.TypeId, pool: *const types.TypePool) []const u8 {
     return switch (pool.get(ty)) {
+        .struct_type => |st| if (st.layout_kind == .packed_bits) cScalarType(st.packed_backing orelse types.u64_ty, pool) else "uint64_t",
         .void_type, .never_type => "void",
         .bool_type => "uint8_t",
         .int_type => |im| if (im.is_signed) switch (im.effectiveBits()) {
@@ -466,6 +471,8 @@ fn cScalarType(ty: types.TypeId, pool: *const types.TypePool) []const u8 {
         .float_type => |fm| if (fm.bits == 32) "float" else "double",
         .arena => "void*",
         .handle => "uint64_t",
+        .anyopaque_type => "void",
+        .raw_ptr => "void*",
         else => "uint64_t",
     };
 }
@@ -508,12 +515,35 @@ fn operandType(f: *const tir.TirFn, op: tir.Operand) types.TypeId {
         .null_val => types.i64_ty,
         .error_val => types.u64_ty,
         .const_str, .const_bytes => types.u64_ty,
+        .const_float => |fl| if (fl.bits == 32) types.f32_ty else types.f64_ty,
         .copy, .move_sink => |p| placeResolvedType(f, p),
     };
 }
 
 fn isEntryFn(f: *const tir.TirFn, mono_mod: *const mono.MonoTirModule) bool {
-    return std.mem.eql(u8, f.name, mono_mod.entry_fn);
+    return global_emit_mode == .exe and mono_mod.entry_fn.len > 0 and std.mem.eql(u8, f.name, mono_mod.entry_fn);
+}
+
+fn findExportedTirFn(mono_mod: *const mono.MonoTirModule, exp_name: []const u8) ?*const tir.TirFn {
+    for (mono_mod.functions) |*f| {
+        if (std.mem.eql(u8, f.name, exp_name)) return f;
+        // Mangled form `_J<modlen><mod><fnlen><fn>`
+        if (f.name.len > exp_name.len and std.mem.endsWith(u8, f.name, exp_name)) {
+            const prev = f.name[f.name.len - exp_name.len - 1];
+            if (prev >= '0' and prev <= '9') {
+                var d_end = f.name.len - exp_name.len;
+                var val: usize = 0;
+                var mul: usize = 1;
+                while (d_end > 2 and f.name[d_end - 1] >= '0' and f.name[d_end - 1] <= '9') {
+                    d_end -= 1;
+                    val += (f.name[d_end] - '0') * mul;
+                    mul *= 10;
+                }
+                if (val == exp_name.len) return f;
+            }
+        }
+    }
+    return null;
 }
 
 fn usesHiddenSret(f: *const tir.TirFn, mono_mod: *const mono.MonoTirModule, pool: *const types.TypePool) bool {
@@ -545,8 +575,23 @@ pub fn emitC11FromMono(
     try w.writeAll(jig_mono_rt_c);
     try w.writeByte('\n');
 
+    // Collect actually-called function names so large translate-c headers don't collide with libc
+    var called_externs = std.StringHashMap(void).init(allocator);
+    defer called_externs.deinit();
+    for (mono_mod.functions) |*f| {
+        for (f.blocks) |bb| {
+            if (bb.terminator == .call) {
+                try called_externs.put(bb.terminator.call.callee_name, {});
+            }
+        }
+    }
+    var emitted_externs = std.StringHashMap(void).init(allocator);
+    defer emitted_externs.deinit();
     // Extern C FFI declarations
     for (mono_mod.extern_fns) |ex| {
+        if (!called_externs.contains(ex.name)) continue;
+        if (emitted_externs.contains(ex.name)) continue;
+        try emitted_externs.put(ex.name, {});
         const ret_ct = if (isAggType(ex.ret_ty, pool)) "void" else cScalarType(ex.ret_ty, pool);
         try w.print("extern {s} {s}(", .{ ret_ct, ex.name });
         for (ex.params, 0..) |pt, ei| {
@@ -557,7 +602,12 @@ pub fn emitC11FromMono(
                 try w.writeAll(cScalarType(pt, pool));
             }
         }
-        if (ex.params.len == 0) try w.writeAll("void");
+        if (ex.is_varargs) {
+            if (ex.params.len > 0) try w.writeAll(", ");
+            try w.writeAll("...");
+        } else if (ex.params.len == 0) {
+            try w.writeAll("void");
+        }
         try w.writeAll(");\n");
     }
     try w.writeByte('\n');
@@ -572,6 +622,7 @@ pub fn emitC11FromMono(
 
     // Function definitions
     for (mono_mod.functions) |*f| {
+        if (global_emit_mode != .exe and mono_mod.entry_fn.len > 0 and std.mem.eql(u8, f.name, mono_mod.entry_fn)) continue;
         const is_entry = isEntryFn(f, mono_mod);
         const has_sret = usesHiddenSret(f, mono_mod, pool);
         if (is_entry) {
@@ -613,6 +664,9 @@ pub fn emitC11FromMono(
                         switch (a.src) {
                             .aggregate_struct => |ag| {
                                 const lay = ctx.layoutOf(ag.ty);
+                                if (ctx.typeSize(ag.ty) > 0) {
+                                    try w.print("    memset((uint8_t*)({s}), 0, {d});\n", .{ dst_addr, ctx.typeSize(ag.ty) });
+                                }
                                 for (ag.fields, 0..) |fv, fi| {
                                     const vr = try emitOperand(&ctx, w, f, fv);
                                     const off: u64 = if (lay) |l| (if (fi < l.fields.len) l.fields[fi].offset else @as(u64, fi) * 8) else @as(u64, fi) * 8;
@@ -644,6 +698,12 @@ pub fn emitC11FromMono(
                                         try w.print("    *(int64_t*)((uint8_t*)({s}) + 8) = (int64_t)({s});\n", .{ dst_addr, pr });
                                     }
                                 }
+                            },
+                            .slice_from_raw_parts => |sf| {
+                                const pv = try emitOperand(&ctx, w, f, sf.ptr);
+                                const lv = try emitOperand(&ctx, w, f, sf.len);
+                                try w.print("    *(uint64_t*)({s}) = (uint64_t)(uintptr_t)({s});\n", .{ dst_addr, pv });
+                                try w.print("    *(uint64_t*)((uint8_t*)({s}) + 8) = (uint64_t)({s});\n", .{ dst_addr, lv });
                             },
                             .subslice => |ss| {
                                 const base_ty = operandType(f, ss.base);
@@ -763,6 +823,29 @@ pub fn emitC11FromMono(
                         const cv = try emitOperand(&ctx, w, f, as.cond);
                         try w.print("    if (!({s})) jig_m_panic(\"assert failed\");\n", .{cv});
                     },
+                    .ptr_store => |ps| {
+                        const pv = try emitOperand(&ctx, w, f, ps.ptr);
+                        const vv = try emitOperand(&ctx, w, f, ps.val);
+                        if (isAggType(ps.elem_ty, ctx.pool)) {
+                            try w.print("    memcpy((void*)({s}), (const void*)({s}), {d});\n", .{ pv, vv, ctx.typeSize(ps.elem_ty) });
+                        } else {
+                            const ct = cScalarType(ps.elem_ty, ctx.pool);
+                            if (ps.is_volatile) {
+                                try w.print("    *(volatile {s}*)({s}) = ({s})({s});\n", .{ ct, pv, ct, vv });
+                            } else {
+                                try w.print("    *({s}*)({s}) = ({s})({s});\n", .{ ct, pv, ct, vv });
+                            }
+                        }
+                    },
+                    .asm_stmt => |as| {
+                        try w.writeAll("    __asm__ ");
+                        if (as.is_volatile) try w.writeAll("volatile ");
+                        try w.print("(\"{s}\"", .{as.template});
+                        if (as.outputs.len > 0 or as.inputs.len > 0 or as.clobbers.len > 0) {
+                            try w.print(" : {s} : {s} : {s}", .{ as.outputs, as.inputs, as.clobbers });
+                        }
+                        try w.writeAll(");\n");
+                    },
                 }
             }
             switch (bb.terminator) {
@@ -815,6 +898,49 @@ pub fn emitC11FromMono(
             }
         }
         try w.writeAll("}\n\n");
+    }
+
+    // Export clean C-linkage entry points for library/object emit modes (T42.3)
+    if (global_emit_mode != .exe) {
+        for (global_export_fns) |exp_name| {
+            const tf = findExportedTirFn(mono_mod, exp_name) orelse continue;
+            const internal_sym = try sanitizeSym(allocator, tf.name);
+            const has_sret = usesHiddenSret(tf, mono_mod, pool);
+            if (has_sret) continue; // scalar/pointer ABI exports
+            const ret_ct = cScalarType(tf.ret_ty, pool);
+            try w.print("{s} {s}(", .{ ret_ct, exp_name });
+            var pi: usize = 0;
+            for (tf.locals) |loc| {
+                if (loc.kind != .param) continue;
+                if (pi > 0) try w.writeAll(", ");
+                if (loc.pass_mode == .inout) {
+                    try w.print("void* _e{d}", .{loc.id});
+                } else if (isAggType(loc.ty, pool)) {
+                    try w.print("const void* _e{d}", .{loc.id});
+                } else {
+                    try w.print("{s} _e{d}", .{ cScalarType(loc.ty, pool), loc.id });
+                }
+                pi += 1;
+            }
+            if (pi == 0) try w.writeAll("void");
+            try w.writeAll(") {\n    ");
+            if (pool.get(tf.ret_ty) != .void_type) try w.writeAll("return ");
+            try w.print("{s}(", .{internal_sym});
+            pi = 0;
+            for (tf.locals) |loc| {
+                if (loc.kind != .param) continue;
+                if (pi > 0) try w.writeAll(", ");
+                if (loc.pass_mode == .inout) {
+                    try w.print("(uint8_t*)_e{d}", .{loc.id});
+                } else if (isAggType(loc.ty, pool)) {
+                    try w.print("(const uint8_t*)_e{d}", .{loc.id});
+                } else {
+                    try w.print("_e{d}", .{loc.id});
+                }
+                pi += 1;
+            }
+            try w.writeAll(");\n}\n\n");
+        }
     }
 
     return out.toOwnedSlice();
@@ -1223,6 +1349,7 @@ fn emitOperand(ctx: *Ctx, w: anytype, f: *const tir.TirFn, op: tir.Operand) ![]c
             try w.writeAll(" };\n");
             return try std.fmt.allocPrint(ctx.allocator, "jig_eb_{d}", .{ebid});
         },
+        .const_float => |fl| return try std.fmt.allocPrint(ctx.allocator, "{s}{s}", .{ fl.raw, if (fl.bits == 32) "f" else "" }),
         .const_str => |s| {
             var buf = std.ArrayList(u8).init(ctx.allocator);
             const dec = @import("../lexer.zig").decodeStringLiteral(ctx.allocator, s) catch
@@ -1352,6 +1479,71 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
         .cast => |c| {
             const vr = try emitOperand(ctx, w, f, c.operand);
             return try std.fmt.allocPrint(ctx.allocator, "(({s})({s}))", .{ cScalarType(c.target_ty, ctx.pool), vr });
+        },
+        .bit_cast => |bc| {
+            const vr = try emitOperand(ctx, w, f, bc.operand);
+            const id = ctx.freshTmp();
+            const src_c = cScalarType(bc.src_ty, ctx.pool);
+            const dst_c = cScalarType(bc.target_ty, ctx.pool);
+            if (isAggType(bc.src_ty, ctx.pool) or isAggType(bc.target_ty, ctx.pool)) {
+                const sz = ctx.typeSize(bc.target_ty);
+                const tmp_dst = try std.fmt.allocPrint(ctx.allocator, "_bc_d_{d}", .{id});
+                try w.print("    uint8_t {s}[{d}];\n", .{ tmp_dst, @max(sz, 1) });
+                if (isAggType(bc.src_ty, ctx.pool)) {
+                    try w.print("    memcpy({s}, (const void*)({s}), {d});\n", .{ tmp_dst, vr, sz });
+                } else {
+                    try w.print("    {s} _bc_s_{d} = ({s})({s});\n", .{ src_c, id, src_c, vr });
+                    try w.print("    memcpy({s}, &_bc_s_{d}, {d});\n", .{ tmp_dst, id, sz });
+                }
+                if (isAggType(bc.target_ty, ctx.pool)) {
+                    return try std.fmt.allocPrint(ctx.allocator, "((void*){s})", .{tmp_dst});
+                } else {
+                    try w.print("    {s} _bc_r_{d}; memcpy(&_bc_r_{d}, {s}, sizeof(_bc_r_{d}));\n", .{ dst_c, id, id, tmp_dst, id });
+                    return try std.fmt.allocPrint(ctx.allocator, "_bc_r_{d}", .{id});
+                }
+            }
+            try w.print("    {s} _bc_s_{d} = ({s})({s});\n", .{ src_c, id, src_c, vr });
+            try w.print("    {s} _bc_d_{d}; memcpy(&_bc_d_{d}, &_bc_s_{d}, sizeof(_bc_d_{d}));\n", .{ dst_c, id, id, id, id });
+            return try std.fmt.allocPrint(ctx.allocator, "_bc_d_{d}", .{id});
+        },
+        .addr_of => |ao| {
+            const addr = try emitPlaceAddr(ctx, w, f, ao.place);
+            return try std.fmt.allocPrint(ctx.allocator, "((void*)({s}))", .{addr});
+        },
+        .ptr_deref => |pd| {
+            const pv = try emitOperand(ctx, w, f, pd.ptr);
+            if (isAggType(pd.elem_ty, ctx.pool)) {
+                return try std.fmt.allocPrint(ctx.allocator, "((void*)({s}))", .{pv});
+            }
+            const ct = cScalarType(pd.elem_ty, ctx.pool);
+            if (pd.is_volatile) {
+                return try std.fmt.allocPrint(ctx.allocator, "(*(volatile {s}*)({s}))", .{ ct, pv });
+            }
+            return try std.fmt.allocPrint(ctx.allocator, "(*({s}*)({s}))", .{ ct, pv });
+        },
+        .ptr_arith => |pa| {
+            const pv = try emitOperand(ctx, w, f, pa.ptr);
+            const ov = try emitOperand(ctx, w, f, pa.offset);
+            const esz = @max(ctx.typeSize(pa.elem_ty), 1);
+            const op_ch: []const u8 = if (pa.is_sub) "-" else "+";
+            return try std.fmt.allocPrint(ctx.allocator, "((void*)((uint8_t*)({s}) {s} ((int64_t)({s}) * {d})))", .{ pv, op_ch, ov, esz });
+        },
+        .ptr_cast => |pc| {
+            const vv = try emitOperand(ctx, w, f, pc.val);
+            return try std.fmt.allocPrint(ctx.allocator, "((void*)({s}))", .{vv});
+        },
+        .int_from_ptr => |ip| {
+            const vv = try emitOperand(ctx, w, f, ip.val);
+            return try std.fmt.allocPrint(ctx.allocator, "((uint64_t)(uintptr_t)({s}))", .{vv});
+        },
+        .ptr_from_int => |pi| {
+            const vv = try emitOperand(ctx, w, f, pi.val);
+            return try std.fmt.allocPrint(ctx.allocator, "((void*)(uintptr_t)({s}))", .{vv});
+        },
+        .slice_from_raw_parts => return "NULL",
+        .slice_ptr => |sp| {
+            const sv = try emitOperand(ctx, w, f, sp.slice);
+            return try std.fmt.allocPrint(ctx.allocator, "(*(void**)({s}))", .{sv});
         },
         .bit_builtin => |bb| {
             const vr = try emitOperand(ctx, w, f, bb.operand);
@@ -1507,4 +1699,168 @@ test "M19 T19.1: jig_rt.h compiles cleanly under cc -std=c11 -Wall -Wextra -Werr
     try child.spawn();
     const term = try child.wait();
     try std.testing.expectEqual(@as(u8, 0), term.Exited);
+}
+
+fn runSubprocess(allocator: std.mem.Allocator, argv: []const []const u8) !void {
+    var child = std.process.Child.init(argv, allocator);
+    child.stderr_behavior = .Pipe;
+    child.stdout_behavior = .Pipe;
+    try child.spawn();
+    const stderr_buf = try child.stderr.?.readToEndAlloc(allocator, 256 * 1024);
+    defer allocator.free(stderr_buf);
+    _ = try child.stdout.?.readToEndAlloc(allocator, 256 * 1024);
+    const term = try child.wait();
+    if (term != .Exited or term.Exited != 0) {
+        std.debug.print("command failed (exit {d}):\n{s}\n", .{ if (term == .Exited) term.Exited else 1, stderr_buf });
+        return error.C11CompileFailed;
+    }
+}
+
+pub fn compileCToArtifact(allocator: std.mem.Allocator, c_path: []const u8, out_path: []const u8, mode: EmitMode) !void {
+    if (mode == .exe) return compileCToExe(allocator, c_path, out_path);
+
+    const os_c_src = @import("build_options").jig_os_c;
+    const os_c_path = try std.fmt.allocPrint(allocator, "{s}.jig_os.c", .{c_path});
+    const has_os_c = os_c_src.len > 0;
+    if (has_os_c) {
+        try std.fs.cwd().writeFile(.{ .sub_path = os_c_path, .data = os_c_src });
+    }
+
+    if (mode == .obj) {
+        var argv = std.ArrayList([]const u8).init(allocator);
+        try argv.appendSlice(&.{
+            "cc", "-std=c11", if (global_debug_info) "-g" else "-O2",
+            "-fPIC", "-c", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
+            "-fwrapv", "-fno-strict-aliasing", c_path, "-o", out_path,
+        });
+        return runSubprocess(allocator, argv.items);
+    }
+
+    if (mode == .shared_lib) {
+        var argv = std.ArrayList([]const u8).init(allocator);
+        try argv.appendSlice(&.{
+            "cc", "-std=c11", if (global_debug_info) "-g" else "-O2",
+            "-fPIC", "-shared", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
+            "-fwrapv", "-fno-strict-aliasing", c_path,
+        });
+        if (has_os_c) try argv.append(os_c_path);
+        for (global_extra_links) |extra| try argv.append(extra);
+        try argv.appendSlice(&.{ "-o", out_path });
+        for (global_link_libs) |lib| {
+            try argv.append(try std.fmt.allocPrint(allocator, "-l{s}", .{lib}));
+        }
+        return runSubprocess(allocator, argv.items);
+    }
+
+    // static_lib: cc -c -fPIC -> ar rcs
+    const main_o = try std.fmt.allocPrint(allocator, "{s}.o", .{c_path});
+    try runSubprocess(allocator, &.{
+        "cc", "-std=c11", if (global_debug_info) "-g" else "-O2",
+        "-fPIC", "-c", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
+        "-fwrapv", "-fno-strict-aliasing", c_path, "-o", main_o,
+    });
+    var ar_argv = std.ArrayList([]const u8).init(allocator);
+    try ar_argv.appendSlice(&.{ "ar", "rcs", out_path, main_o });
+    if (has_os_c) {
+        const os_o = try std.fmt.allocPrint(allocator, "{s}.jig_os.o", .{c_path});
+        try runSubprocess(allocator, &.{ "cc", "-std=c11", "-O2", "-fPIC", "-c", os_c_path, "-o", os_o });
+        try ar_argv.append(os_o);
+    }
+    for (global_extra_links) |extra| try ar_argv.append(extra);
+    return runSubprocess(allocator, ar_argv.items);
+}
+
+fn cHeaderType(allocator: std.mem.Allocator, ty: types.TypeId, pool: *const types.TypePool) ![]const u8 {
+    return switch (pool.get(ty)) {
+        .void_type, .never_type => "void",
+        .bool_type => "bool",
+        .int_type => |im| switch (im.bits) {
+            8 => if (im.is_signed) "int8_t" else "uint8_t",
+            16 => if (im.is_signed) "int16_t" else "uint16_t",
+            32 => if (im.is_signed) "int32_t" else "uint32_t",
+            else => if (im.is_signed) "int64_t" else "uint64_t",
+        },
+        .float_type => |fm| if (fm.bits == 32) "float" else "double",
+        .anyopaque_type => "void",
+        .raw_ptr => |rp| blk: {
+            const inn = try cHeaderType(allocator, rp.elem, pool);
+            if (rp.is_const) {
+                break :blk try std.fmt.allocPrint(allocator, "const {s}*", .{inn});
+            }
+            break :blk try std.fmt.allocPrint(allocator, "{s}*", .{inn});
+        },
+        .struct_type => |st| st.name,
+        else => "void*",
+    };
+}
+
+pub fn emitCHeader(
+    allocator: std.mem.Allocator,
+    ast_mod: *const @import("../ast.zig").Module,
+    typed: *const @import("../sema.zig").TypedModule,
+    guard_name: []const u8,
+) ![]u8 {
+    var out = std.ArrayList(u8).init(allocator);
+    const w = out.writer();
+    try w.print("/* Auto-generated by `jig build --emit=c-header` */\n", .{});
+    try w.print("#ifndef {s}\n#define {s}\n\n", .{ guard_name, guard_name });
+    try w.writeAll("#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n\n");
+    try w.writeAll("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
+
+    // Exported extern struct / extern union definitions
+    for (ast_mod.decls) |d| {
+        if (d == .struct_decl) {
+            const sd = d.struct_decl;
+            if (!sd.is_pub or (sd.layout_kind != .extern_c and sd.layout_kind != .extern_union)) continue;
+            const kw = if (sd.layout_kind == .extern_union) "union" else "struct";
+            try w.print("typedef {s} {s} {{\n", .{ kw, sd.name });
+            if (typed.struct_ids.get(sd.name)) |tid| {
+                if (typed.pool.get(tid) == .struct_type) {
+                    const st = typed.pool.get(tid).struct_type;
+                    for (st.fields) |f| {
+                        const ct = try cHeaderType(allocator, f.ty, typed.pool);
+                        try w.print("    {s} {s};\n", .{ ct, f.name });
+                    }
+                }
+            }
+            try w.print("}} {s};\n\n", .{sd.name});
+        }
+    }
+
+    // Exported pub non-generic functions (omitting main)
+    var seen_fns = std.StringHashMap(void).init(allocator);
+    defer seen_fns.deinit();
+    for (ast_mod.decls) |d| {
+        if (d == .impl_fn) {
+            const f = d.impl_fn;
+            if (!f.is_pub or f.generic_params.len > 0 or std.mem.eql(u8, f.name, "main")) continue;
+            if (seen_fns.contains(f.name)) continue;
+            try seen_fns.put(f.name, {});
+            if (typed.fn_sigs.get(f.name)) |sig_id| {
+                const sn = typed.pool.get(sig_id);
+                if (sn == .fn_sig) {
+                    const ret_ct = try cHeaderType(allocator, sn.fn_sig.ret, typed.pool);
+                    try w.print("{s} {s}(", .{ ret_ct, f.name });
+                    for (sn.fn_sig.params, 0..) |pm, pi| {
+                        if (pi > 0) try w.writeAll(", ");
+                        const pt_ct = try cHeaderType(allocator, pm.ty, typed.pool);
+                        const pname = if (pi < f.params.len) f.params[pi].name else "arg";
+                        if (pm.mode == .inout) {
+                            try w.print("{s}* {s}", .{ pt_ct, pname });
+                        } else if (isAggType(pm.ty, typed.pool)) {
+                            try w.print("const {s}* {s}", .{ pt_ct, pname });
+                        } else {
+                            try w.print("{s} {s}", .{ pt_ct, pname });
+                        }
+                    }
+                    if (sn.fn_sig.params.len == 0) try w.writeAll("void");
+                    try w.writeAll(");\n");
+                }
+            }
+        }
+    }
+
+    try w.writeAll("\n#ifdef __cplusplus\n}\n#endif\n\n");
+    try w.print("#endif /* {s} */\n", .{guard_name});
+    return out.toOwnedSlice();
 }

@@ -1,0 +1,66 @@
+//@ expect-verify: pass
+// S60: extern struct, extern union, and align(N) must match System V AMD64 C ABI
+// byte-for-byte against gcc sizeof/_Alignof/offsetof.
+
+pub extern struct CHeader {
+    tag: u8,
+    count: u32,
+    flags: u16,
+    timestamp: i64,
+    tail: u8,
+}
+
+pub extern struct CAligned {
+    a: u8,
+    aligned_x: u32 align(16),
+    b: u8,
+}
+
+pub extern union CUnion {
+    as_u32: u32,
+    as_f32: f32,
+    as_u64: u64,
+}
+
+spec fn check_c_abi_parity() -> usize caps(pure)
+    ensures result == 1;
+;
+
+impl fn check_c_abi_parity() -> usize caps(pure) {
+    let h_sz: usize = @sizeOf(CHeader);
+    let h_al: usize = @alignOf(CHeader);
+    let h_o0: usize = @offsetOf(CHeader, "tag");
+    let h_o1: usize = @offsetOf(CHeader, "count");
+    let h_o2: usize = @offsetOf(CHeader, "flags");
+    let h_o3: usize = @offsetOf(CHeader, "timestamp");
+    let h_o4: usize = @offsetOf(CHeader, "tail");
+
+    let a_sz: usize = @sizeOf(CAligned);
+    let a_al: usize = @alignOf(CAligned);
+    let a_o0: usize = @offsetOf(CAligned, "a");
+    let a_o1: usize = @offsetOf(CAligned, "aligned_x");
+    let a_o2: usize = @offsetOf(CAligned, "b");
+
+    let u_sz: usize = @sizeOf(CUnion);
+    let u_al: usize = @alignOf(CUnion);
+    let u_o0: usize = @offsetOf(CUnion, "as_u32");
+    let u_o1: usize = @offsetOf(CUnion, "as_f32");
+    let u_o2: usize = @offsetOf(CUnion, "as_u64");
+
+    if (h_sz == 32 && h_al == 8 && h_o0 == 0 && h_o1 == 4 && h_o2 == 8 && h_o3 == 16 && h_o4 == 24 &&
+        a_sz == 32 && a_al == 16 && a_o0 == 0 && a_o1 == 16 && a_o2 == 20 &&
+        u_sz == 8 && u_al == 8 && u_o0 == 0 && u_o1 == 0 && u_o2 == 0) {
+        return 1;
+    }
+    return 0;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    let ok: usize = check_c_abi_parity();
+    let u: CUnion = CUnion { .as_u32 = 42 };
+    var read_u: u32 = 0;
+    unsafe {
+        read_u = u.as_u32;
+    }
+    println_i64(@as(i64, ok) * 100 + @as(i64, read_u));
+}

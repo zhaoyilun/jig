@@ -1,0 +1,18 @@
+//@ expect-error: E_SMT_OVERFLOW
+// S59: Assigning an unbounded u8 value into a u3 bitfield of a packed struct(u8)
+// must be caught statically by Z3 QF_BV with E_SMT_OVERFLOW and a counterexample.
+
+pub packed struct(u8) Flags {
+    read: u1,
+    write: u1,
+    mode: u3,
+    reserved: u3,
+}
+
+spec fn set_mode_unchecked(in m: u8) -> u8 caps(pure);
+
+impl fn set_mode_unchecked(in m: u8) -> u8 caps(pure) {
+    var f: Flags = Flags { .read = 1, .write = 0, .mode = 2, .reserved = 0 };
+    f.mode = m;
+    return f.mode;
+}

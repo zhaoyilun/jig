@@ -6,6 +6,14 @@ pub const Dependency = struct {
     path: []const u8,
 };
 
+pub const BuildConfig = struct {
+    artifact: []const u8 = "exe",
+    c_sources: []const []const u8 = &.{},
+    include_dirs: []const []const u8 = &.{},
+    link_libs: []const []const u8 = &.{},
+    c_flags: []const []const u8 = &.{},
+};
+
 pub const PackageManifest = struct {
     name: []const u8 = "",
     version: []const u8 = "0.1.0",
@@ -13,6 +21,7 @@ pub const PackageManifest = struct {
     dependencies: []const Dependency = &.{},
     forbid_unsafe: bool = false,
     require_spec_lock: bool = false,
+    build: BuildConfig = .{},
 };
 
 pub const ModuleHashEntry = struct {
@@ -34,7 +43,23 @@ pub const ManifestError = error{
     OutOfMemory,
 };
 
-const Section = enum { none, package, dependencies, policy };
+const Section = enum { none, package, dependencies, policy, build };
+
+fn parseStringArray(allocator: std.mem.Allocator, val: []const u8) ManifestError![]const []const u8 {
+    const t = std.mem.trim(u8, val, " \t\r");
+    if (t.len < 2 or t[0] != '[' or t[t.len - 1] != ']') return error.ManifestInvalid;
+    const inner = std.mem.trim(u8, t[1 .. t.len - 1], " \t\r");
+    var out = std.ArrayList([]const u8).init(allocator);
+    if (inner.len == 0) return out.toOwnedSlice();
+    var it = std.mem.splitScalar(u8, inner, ',');
+    while (it.next()) |raw_item| {
+        const item = std.mem.trim(u8, raw_item, " \t\r");
+        if (item.len == 0) continue;
+        const unq = try trimQuotes(item);
+        try out.append(try allocator.dupe(u8, unq));
+    }
+    return out.toOwnedSlice();
+}
 
 fn trimQuotes(s: []const u8) ![]const u8 {
     const t = std.mem.trim(u8, s, " \t\r");
@@ -82,6 +107,8 @@ pub fn parseManifest(allocator: std.mem.Allocator, src: []const u8) ManifestErro
                 section = .dependencies;
             } else if (std.mem.eql(u8, sec, "policy")) {
                 section = .policy;
+            } else if (std.mem.eql(u8, sec, "build")) {
+                section = .build;
             } else {
                 return error.ManifestInvalid;
             }
@@ -149,6 +176,33 @@ pub fn parseManifest(allocator: std.mem.Allocator, src: []const u8) ManifestErro
                     } else {
                         return error.ManifestInvalid;
                     }
+                } else {
+                    return error.ManifestInvalid;
+                }
+            },
+            .build => {
+                if (std.mem.eql(u8, key, "artifact")) {
+                    const art = try trimQuotes(val);
+                    if (!std.mem.eql(u8, art, "exe") and !std.mem.eql(u8, art, "static-lib") and !std.mem.eql(u8, art, "shared-lib") and !std.mem.eql(u8, art, "obj")) {
+                        return error.ManifestInvalid;
+                    }
+                    manifest.build.artifact = try allocator.dupe(u8, art);
+                } else if (std.mem.eql(u8, key, "c_sources")) {
+                    const arr = try parseStringArray(allocator, val);
+                    for (arr) |p| {
+                        if (!isSafeRelPath(p)) return error.PathTraversal;
+                    }
+                    manifest.build.c_sources = arr;
+                } else if (std.mem.eql(u8, key, "include_dirs")) {
+                    const arr = try parseStringArray(allocator, val);
+                    for (arr) |p| {
+                        if (!isSafeRelPath(p)) return error.PathTraversal;
+                    }
+                    manifest.build.include_dirs = arr;
+                } else if (std.mem.eql(u8, key, "link_libs")) {
+                    manifest.build.link_libs = try parseStringArray(allocator, val);
+                } else if (std.mem.eql(u8, key, "c_flags")) {
+                    manifest.build.c_flags = try parseStringArray(allocator, val);
                 } else {
                     return error.ManifestInvalid;
                 }
@@ -429,4 +483,73 @@ test "pkg: spec_lock_merkle is order-independent and detects tampering" {
     const hc = try computeSpecLockMerkle(alloc, &c);
     try std.testing.expectEqualSlices(u8, &ha, &hb);
     try std.testing.expect(!std.mem.eql(u8, &ha, &hc));
+}
+
+pub const FoundManifest = struct {
+    dir: []const u8,
+    manifest_path: []const u8,
+    manifest: PackageManifest,
+};
+
+pub fn findNearestManifest(allocator: std.mem.Allocator, start_file: []const u8) !?FoundManifest {
+    var cur_dir: []const u8 = std.fs.path.dirname(start_file) orelse ".";
+    var depth: usize = 0;
+    while (depth < 5) : (depth += 1) {
+        const candidate = try std.fs.path.join(allocator, &.{ cur_dir, "jig.toml" });
+        if (std.fs.cwd().readFileAlloc(allocator, candidate, 1024 * 1024)) |src| {
+            const m = try parseManifest(allocator, src);
+            return FoundManifest{
+                .dir = try allocator.dupe(u8, cur_dir),
+                .manifest_path = candidate,
+                .manifest = m,
+            };
+        } else |err| {
+            if (err != error.FileNotFound and err != error.NotDir) return err;
+        }
+        const parent = std.fs.path.dirname(cur_dir) orelse break;
+        if (std.mem.eql(u8, parent, cur_dir)) break;
+        cur_dir = parent;
+    }
+    return null;
+}
+
+pub fn compileCSources(
+    allocator: std.mem.Allocator,
+    project_dir: []const u8,
+    cfg: BuildConfig,
+    out_dir: []const u8,
+    pic: bool,
+) ![]const []const u8 {
+    var objs = std.ArrayList([]const u8).init(allocator);
+    for (cfg.c_sources, 0..) |rel_src, idx| {
+        const full_src = try std.fs.path.join(allocator, &.{ project_dir, rel_src });
+        const obj_path = try std.fmt.allocPrint(allocator, "{s}/jig_csrc_{d}.o", .{ out_dir, idx });
+        var argv = std.ArrayList([]const u8).init(allocator);
+        try argv.append("cc");
+        try argv.append("-c");
+        if (pic) try argv.append("-fPIC");
+        for (cfg.include_dirs) |inc| {
+            const full_inc = try std.fs.path.join(allocator, &.{ project_dir, inc });
+            try argv.append(try std.fmt.allocPrint(allocator, "-I{s}", .{full_inc}));
+        }
+        for (cfg.c_flags) |fl| try argv.append(fl);
+        try argv.append(full_src);
+        try argv.append("-o");
+        try argv.append(obj_path);
+        const res = try std.process.Child.run(.{
+            .allocator = allocator,
+            .argv = argv.items,
+            .max_output_bytes = 512 * 1024,
+        });
+        const ok = switch (res.term) {
+            .Exited => |code| code == 0,
+            else => false,
+        };
+        if (!ok) {
+            std.debug.print("cc failed for {s}:\n{s}\n", .{ full_src, res.stderr });
+            return error.CSourceCompileFailed;
+        }
+        try objs.append(obj_path);
+    }
+    return objs.toOwnedSlice();
 }

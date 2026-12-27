@@ -140,6 +140,7 @@ pub const Operand = union(enum) {
     const_bool: bool,
     const_str: []const u8,
     const_bytes: []const u8,
+    const_float: struct { raw: []const u8, bits: u8 = 64 },
     error_val: struct { tag: []const u8, ty: types.TypeId },
     null_val: types.TypeId,
 };
@@ -165,11 +166,22 @@ pub const Rvalue = union(enum) {
     enum_tag: Operand,
     enum_payload: struct { val: Operand, variant_idx: u32, payload_ty: types.TypeId },
     bit_builtin: struct { kind: ast.BitBuiltinKind, operand: Operand, op_ty: types.TypeId, ret_ty: types.TypeId },
+    addr_of: struct { place: Place, ptr_ty: types.TypeId },
+    ptr_deref: struct { ptr: Operand, elem_ty: types.TypeId, is_volatile: bool = false },
+    ptr_arith: struct { ptr: Operand, offset: Operand, is_sub: bool, elem_ty: types.TypeId, ptr_ty: types.TypeId },
+    ptr_cast: struct { val: Operand, target_ty: types.TypeId },
+    int_from_ptr: struct { val: Operand },
+    ptr_from_int: struct { val: Operand, target_ty: types.TypeId },
+    slice_from_raw_parts: struct { ptr: Operand, len: Operand, slice_ty: types.TypeId },
+    slice_ptr: struct { slice: Operand, ptr_ty: types.TypeId },
+    bit_cast: struct { operand: Operand, src_ty: types.TypeId, target_ty: types.TypeId },
 };
 
 pub const TirStmt = union(enum) {
     assign: struct { dst: Place, src: Rvalue, span: diag.Span },
     assert_stmt: struct { cond: Operand, span: diag.Span },
+    ptr_store: struct { ptr: Operand, val: Operand, elem_ty: types.TypeId, is_volatile: bool = false, span: diag.Span },
+    asm_stmt: struct { is_volatile: bool, template: []const u8, outputs: []const u8, inputs: []const u8, clobbers: []const u8, span: diag.Span },
 };
 
 pub const SwitchTarget = struct {
@@ -370,6 +382,25 @@ fn checkRvalueUse(
         .err_wrap_tag => |ew| return checkOperandUse(ew.tag_op, moved, block_id, span),
         .enum_tag => |et| return checkOperandUse(et, moved, block_id, span),
         .enum_payload => |ep| return checkOperandUse(ep.val, moved, block_id, span),
+        .addr_of => |ao| {
+            if (ao.place.local < moved.len and moved[ao.place.local]) {
+                return .{ .local = ao.place.local, .block = block_id, .span = span };
+            }
+        },
+        .ptr_deref => |pd| return checkOperandUse(pd.ptr, moved, block_id, span),
+        .ptr_arith => |pa| {
+            if (checkOperandUse(pa.ptr, moved, block_id, span)) |v| return v;
+            return checkOperandUse(pa.offset, moved, block_id, span);
+        },
+        .ptr_cast => |pc| return checkOperandUse(pc.val, moved, block_id, span),
+        .int_from_ptr => |ip| return checkOperandUse(ip.val, moved, block_id, span),
+        .ptr_from_int => |pi| return checkOperandUse(pi.val, moved, block_id, span),
+        .slice_from_raw_parts => |sf| {
+            if (checkOperandUse(sf.ptr, moved, block_id, span)) |v| return v;
+            return checkOperandUse(sf.len, moved, block_id, span);
+        },
+        .slice_ptr => |sp| return checkOperandUse(sp.slice, moved, block_id, span),
+        .bit_cast => |bc| return checkOperandUse(bc.operand, moved, block_id, span),
     }
     return null;
 }
@@ -432,6 +463,11 @@ pub fn checkSinkLinearity(allocator: std.mem.Allocator, func: *const TirFn) !?Si
                 .assert_stmt => |as| {
                     if (checkOperandUse(as.cond, cur_state, bb_id, as.span)) |v| return v;
                 },
+                .ptr_store => |ps| {
+                    if (checkOperandUse(ps.ptr, cur_state, bb_id, ps.span)) |v| return v;
+                    if (checkOperandUse(ps.val, cur_state, bb_id, ps.span)) |v| return v;
+                },
+                .asm_stmt => {},
             }
         }
 

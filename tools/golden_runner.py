@@ -138,7 +138,8 @@ def run_verify_tests() -> tuple[int, int]:
         expected_out = "\n".join(dirs.get("expect-stdout", []))
         if expected_out:
             expected_out += "\n"
-        rv = subprocess.run([str(JIG_BIN), "verify", "--format=json", str(f)], capture_output=True, text=True)
+        extra_flags = dirs.get("flags", [])
+        rv = subprocess.run([str(JIG_BIN), "verify", "--format=json", *extra_flags, str(f)], capture_output=True, text=True)
         try:
             vp = json.loads(rv.stdout)
         except json.JSONDecodeError:
@@ -270,7 +271,8 @@ def run_soundness_tests() -> tuple[int, int]:
     for f in sorted(sdir.glob("*.jig")):
         dirs = parse_directives(f)
         expect_verify = dirs.get("expect-verify", [""])[0]
-        rv = subprocess.run([str(JIG_BIN), "verify", "--format=json", str(f)], capture_output=True, text=True)
+        extra_flags = dirs.get("flags", [])
+        rv = subprocess.run([str(JIG_BIN), "verify", "--format=json", *extra_flags, str(f)], capture_output=True, text=True)
         try:
             vp = json.loads(rv.stdout)
         except json.JSONDecodeError:

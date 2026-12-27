@@ -19,6 +19,12 @@ pub const PassMode = enum {
     }
 };
 
+pub const PtrKind = enum {
+    single,
+    many,
+    sentinel_zero,
+};
+
 pub const TypeKind = enum {
     primitive,
     slice,
@@ -28,12 +34,15 @@ pub const TypeKind = enum {
     arena,
     handle,
     array,
+    raw_ptr,
+    anyopaque,
 };
 
 pub const TypeExpr = struct {
     kind: TypeKind,
     name: []const u8,
     is_const: bool = false,
+    ptr_kind: PtrKind = .single,
     inner: ?*TypeExpr = null,
     error_set_name: ?[]const u8 = null,
     array_len: ?usize = null,
@@ -83,6 +92,16 @@ pub const TypeExpr = struct {
                 if (self.inner) |inn| try inn.formatCanonical(buf);
                 try buf.append(')');
             },
+            .anyopaque => try buf.appendSlice("anyopaque"),
+            .raw_ptr => {
+                switch (self.ptr_kind) {
+                    .single => try buf.append('*'),
+                    .many => try buf.appendSlice("[*]"),
+                    .sentinel_zero => try buf.appendSlice("[*:0]"),
+                }
+                if (self.is_const) try buf.appendSlice("const ");
+                if (self.inner) |inn| try inn.formatCanonical(buf);
+            },
         }
     }
 
@@ -105,6 +124,12 @@ pub const TypeExpr = struct {
             },
             .array => {
                 if (a.array_len != b.array_len) return false;
+                if (a.inner == null or b.inner == null) return a.inner == b.inner;
+                return TypeExpr.eql(a.inner.?, b.inner.?);
+            },
+            .anyopaque => return true,
+            .raw_ptr => {
+                if (a.ptr_kind != b.ptr_kind) return false;
                 if (a.inner == null or b.inner == null) return a.inner == b.inner;
                 return TypeExpr.eql(a.inner.?, b.inner.?);
             },
@@ -132,9 +157,17 @@ pub const ContractClause = struct {
     span: diag.Span,
 };
 
+pub const LayoutKind = enum {
+    normal,
+    extern_c,
+    extern_union,
+    packed_bits,
+};
+
 pub const StructField = struct {
     name: []const u8,
     type_expr: *TypeExpr,
+    align_val: ?u64 = null,
     span: diag.Span,
 };
 
@@ -230,6 +263,18 @@ pub const Expr = union(enum) {
     cfg_expr: struct { key: []const u8, value: ?[]const u8 = null, span: diag.Span },
     bit_builtin: struct { kind: BitBuiltinKind, operand: *Expr, span: diag.Span },
     embed_file_expr: struct { path_raw: []const u8, bytes: ?[]const u8 = null, span: diag.Span },
+    addr_of: struct { operand: *Expr, span: diag.Span },
+    deref: struct { operand: *Expr, span: diag.Span },
+    ptr_cast: struct { target: *TypeExpr, value: *Expr, span: diag.Span },
+    int_from_ptr: struct { value: *Expr, span: diag.Span },
+    ptr_from_int: struct { target: *TypeExpr, value: *Expr, span: diag.Span },
+    slice_from_raw_parts: struct { ptr: *Expr, len: *Expr, span: diag.Span },
+    size_of_expr: struct { target: *TypeExpr, span: diag.Span },
+    align_of_expr: struct { target: *TypeExpr, span: diag.Span },
+    offset_of_expr: struct { target: *TypeExpr, field_name: []const u8, span: diag.Span },
+    volatile_load: struct { ptr: *Expr, span: diag.Span },
+    volatile_store: struct { ptr: *Expr, value: *Expr, span: diag.Span },
+    bit_cast: struct { target: *TypeExpr, value: *Expr, span: diag.Span },
 
     pub fn span(self: *const Expr) diag.Span {
         return switch (self.*) {
@@ -259,6 +304,18 @@ pub const Expr = union(enum) {
             .cfg_expr => |v| v.span,
             .bit_builtin => |v| v.span,
             .embed_file_expr => |v| v.span,
+            .addr_of => |v| v.span,
+            .deref => |v| v.span,
+            .ptr_cast => |v| v.span,
+            .int_from_ptr => |v| v.span,
+            .ptr_from_int => |v| v.span,
+            .slice_from_raw_parts => |v| v.span,
+            .size_of_expr => |v| v.span,
+            .align_of_expr => |v| v.span,
+            .offset_of_expr => |v| v.span,
+            .volatile_load => |v| v.span,
+            .volatile_store => |v| v.span,
+            .bit_cast => |v| v.span,
         };
     }
 };
@@ -272,8 +329,8 @@ pub const AssignOp = enum {
 };
 
 pub const Stmt = union(enum) {
-    let_stmt: struct { name: []const u8, type_expr: ?*TypeExpr, value: *Expr, span: diag.Span },
-    var_stmt: struct { name: []const u8, type_expr: ?*TypeExpr, value: *Expr, span: diag.Span },
+    let_stmt: struct { name: []const u8, type_expr: ?*TypeExpr, value: *Expr, align_val: ?u64 = null, span: diag.Span },
+    var_stmt: struct { name: []const u8, type_expr: ?*TypeExpr, value: *Expr, align_val: ?u64 = null, span: diag.Span },
     assign_stmt: struct { target: *Expr, op: AssignOp, value: *Expr, span: diag.Span },
     if_stmt: struct { cond: *Expr, then_block: []const *Stmt, else_block: []const *Stmt, span: diag.Span },
     while_stmt: struct { cond: *Expr, invariants: []const ContractClause, body: []const *Stmt, span: diag.Span },
@@ -289,6 +346,14 @@ pub const Stmt = union(enum) {
     with_stmt: struct { is_inout: bool, binding: []const u8, call: *Expr, body: []const *Stmt, span: diag.Span },
     defer_stmt: struct { body: []const *Stmt, span: diag.Span },
     errdefer_stmt: struct { body: []const *Stmt, span: diag.Span },
+    asm_stmt: struct {
+        is_volatile: bool,
+        template: []const u8,
+        outputs: []const u8,
+        inputs: []const u8,
+        clobbers: []const u8,
+        span: diag.Span,
+    },
 };
 
 pub const GenericParam = struct {
@@ -302,6 +367,7 @@ pub const FnDecl = struct {
     is_spec: bool,
     is_pub: bool,
     is_project: bool = false,
+    is_varargs: bool = false,
     yields_inout: bool = false,
     borrows_param: ?[]const u8 = null,
     name: []const u8,
@@ -326,6 +392,9 @@ pub const StructInvariant = struct {
 pub const StructDecl = struct {
     is_pub: bool,
     is_linear: bool = false,
+    layout_kind: LayoutKind = .normal,
+    align_val: ?u64 = null,
+    packed_backing: ?*TypeExpr = null,
     name: []const u8,
     generic_param: ?GenericParam = null,
     generic_params: []const GenericParam = &.{},

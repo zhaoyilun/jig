@@ -150,6 +150,7 @@ pub const usize_ty: TypeId = 17;
 pub const f32_ty: TypeId = 18;
 pub const f64_ty: TypeId = 19;
 pub const str_ty: TypeId = 20;
+pub const anyopaque_ty: TypeId = 21;
 
 pub const IntMeta = struct {
     bits: u16,
@@ -210,6 +211,9 @@ pub const IntMeta = struct {
 pub const FieldType = struct {
     name: []const u8,
     ty: TypeId,
+    align_val: ?u64 = null,
+    bit_width: ?u16 = null,
+    bit_offset: u16 = 0,
 };
 
 pub const VariantType = struct {
@@ -239,12 +243,17 @@ pub const TypeInfo = union(enum) {
     error_set: struct { name: []const u8, tags: []const []const u8 },
     arena: struct { elem: TypeId },
     handle: struct { elem: TypeId },
+    anyopaque_type,
+    raw_ptr: struct { kind: ast.PtrKind, is_const: bool, elem: TypeId },
     struct_type: struct {
         module_id: []const u8,
         name: []const u8,
         type_args: []const TypeId,
         const_args: []const u64 = &.{},
         is_linear: bool = false,
+        layout_kind: ast.LayoutKind = .normal,
+        align_val: ?u64 = null,
+        packed_backing: ?TypeId = null,
         fields: []const FieldType,
     },
     enum_type: struct {
@@ -274,6 +283,7 @@ pub const TypeInfo = union(enum) {
 const SliceKey = struct { elem: TypeId, is_const: bool };
 const ArrayKey = struct { elem: TypeId, len: u64 };
 const ErrorUnionKey = struct { err_set: ?TypeId, payload: TypeId };
+const RawPtrKey = struct { kind: ast.PtrKind, is_const: bool, elem: TypeId };
 
 /// Canonical type storage and structural interning pool.
 /// Owns its interning maps and type list using the supplied allocator.
@@ -286,6 +296,7 @@ pub const TypePool = struct {
     err_union_map: std.AutoHashMap(ErrorUnionKey, TypeId),
     arena_map: std.AutoHashMap(TypeId, TypeId),
     handle_map: std.AutoHashMap(TypeId, TypeId),
+    ptr_map: std.AutoHashMap(RawPtrKey, TypeId),
     fn_sig_map: std.StringHashMap(TypeId),
 
     pub fn init(allocator: std.mem.Allocator) !TypePool {
@@ -298,6 +309,7 @@ pub const TypePool = struct {
             .err_union_map = std.AutoHashMap(ErrorUnionKey, TypeId).init(allocator),
             .arena_map = std.AutoHashMap(TypeId, TypeId).init(allocator),
             .handle_map = std.AutoHashMap(TypeId, TypeId).init(allocator),
+            .ptr_map = std.AutoHashMap(RawPtrKey, TypeId).init(allocator),
             .fn_sig_map = std.StringHashMap(TypeId).init(allocator),
         };
 
@@ -326,6 +338,9 @@ pub const TypePool = struct {
         const str_id = try pool.internSlice(u8_ty, true);
         std.debug.assert(str_id == str_ty);
 
+        try pool.items.append(.anyopaque_type); // 21
+        std.debug.assert(pool.items.items.len - 1 == anyopaque_ty);
+
         return pool;
     }
 
@@ -337,6 +352,7 @@ pub const TypePool = struct {
         self.err_union_map.deinit();
         self.arena_map.deinit();
         self.handle_map.deinit();
+        self.ptr_map.deinit();
         var it = self.fn_sig_map.keyIterator();
         while (it.next()) |kp| {
             self.allocator.free(kp.*);
@@ -437,6 +453,14 @@ pub const TypePool = struct {
         return id;
     }
 
+    pub fn internRawPtr(self: *TypePool, kind: ast.PtrKind, is_const: bool, elem: TypeId) !TypeId {
+        const key = RawPtrKey{ .kind = kind, .is_const = is_const, .elem = elem };
+        if (self.ptr_map.get(key)) |existing| return existing;
+        const id = try self.appendType(.{ .raw_ptr = .{ .kind = kind, .is_const = is_const, .elem = elem } });
+        try self.ptr_map.put(key, id);
+        return id;
+    }
+
     /// Registers a struct shell so recursive types (e.g. `Node { next: ?Handle(Node) }`)
     /// can reference their own `TypeId` before `setStructFields` populates fields.
     pub fn registerStruct(
@@ -491,6 +515,167 @@ pub const TypePool = struct {
             },
             else => @panic("setStructFields called on non-struct TypeId"),
         }
+    }
+
+    pub fn setStructLayout(
+        self: *TypePool,
+        struct_id: TypeId,
+        layout_kind: ast.LayoutKind,
+        align_val: ?u64,
+        packed_backing: ?TypeId,
+    ) void {
+        std.debug.assert(struct_id < self.items.items.len);
+        switch (self.items.items[struct_id]) {
+            .struct_type => |*st| {
+                st.layout_kind = layout_kind;
+                st.align_val = align_val;
+                st.packed_backing = packed_backing;
+            },
+            else => @panic("setStructLayout called on non-struct TypeId"),
+        }
+    }
+
+    pub const LayoutMetrics = struct {
+        size: u64,
+        alignment: u64,
+    };
+
+    fn alignUpU64(v: u64, a: u64) u64 {
+        const al = if (a == 0) 1 else a;
+        return (v + al - 1) & ~(al - 1);
+    }
+
+    pub fn computeLayout(self: *const TypePool, ty: TypeId) LayoutMetrics {
+        return self.computeLayoutDepth(ty, 0);
+    }
+
+    fn computeLayoutDepth(self: *const TypePool, ty: TypeId, depth: u32) LayoutMetrics {
+        if (depth > 64 or ty == invalid or ty >= self.items.items.len) return .{ .size = 0, .alignment = 1 };
+        return switch (self.items.items[ty]) {
+            .invalid, .void_type, .never_type, .anyopaque_type, .interface_type, .type_param => .{ .size = 0, .alignment = 1 },
+            .bool_type => .{ .size = 1, .alignment = 1 },
+            .untyped_int, .untyped_float, .raw_ptr, .fn_sig => .{ .size = 8, .alignment = 8 },
+            .int_type => |im| blk: {
+                const bits = im.effectiveBits();
+                const bytes: u64 = @max(@as(u64, 1), @as(u64, (bits + 7) / 8));
+                const al: u64 = if (bytes >= 16) 16 else if (bytes >= 8) 8 else if (bytes >= 4) 4 else if (bytes >= 2) 2 else 1;
+                break :blk .{ .size = bytes, .alignment = al };
+            },
+            .float_type => |fl| if (fl.bits <= 32) .{ .size = 4, .alignment = 4 } else .{ .size = 8, .alignment = 8 },
+            .slice => .{ .size = 16, .alignment = 8 },
+            .array => |ar| blk: {
+                const el = self.computeLayoutDepth(ar.elem, depth + 1);
+                break :blk .{ .size = el.size * ar.len, .alignment = el.alignment };
+            },
+            .arena, .handle => .{ .size = 8, .alignment = 8 },
+            .optional => |op| blk: {
+                const inn = self.computeLayoutDepth(op.inner, depth + 1);
+                const max_a = @max(@as(u64, 1), inn.alignment);
+                const pay_off = alignUpU64(1, inn.alignment);
+                break :blk .{ .size = alignUpU64(pay_off + inn.size, max_a), .alignment = max_a };
+            },
+            .error_union => |eu| blk: {
+                const inn = self.computeLayoutDepth(eu.payload, depth + 1);
+                const max_a = @max(@as(u64, 8), inn.alignment);
+                break :blk .{ .size = alignUpU64(8 + @max(inn.size, 8), max_a), .alignment = max_a };
+            },
+            .error_set => .{ .size = 2, .alignment = 2 },
+            .enum_type => |en| blk: {
+                if (en.backing_int) |bi| break :blk self.computeLayoutDepth(bi, depth + 1);
+                var max_p: u64 = 0;
+                var max_a: u64 = 8;
+                for (en.variants) |v| {
+                    if (v.payload) |pt| {
+                        const pl = self.computeLayoutDepth(pt, depth + 1);
+                        if (pl.size > max_p) max_p = pl.size;
+                        if (pl.alignment > max_a) max_a = pl.alignment;
+                    }
+                }
+                break :blk .{ .size = alignUpU64(8 + @max(max_p, 8), max_a), .alignment = max_a };
+            },
+            .struct_type => |st| blk: {
+                if (st.layout_kind == .packed_bits) {
+                    if (st.packed_backing) |pb| {
+                        var bm = self.computeLayoutDepth(pb, depth + 1);
+                        if (st.align_val) |av| {
+                            if (av > bm.alignment) bm.alignment = av;
+                        }
+                        break :blk bm;
+                    }
+                }
+                if (st.layout_kind == .extern_union) {
+                    var max_sz: u64 = 0;
+                    var max_a: u64 = 1;
+                    for (st.fields) |f| {
+                        const fl = self.computeLayoutDepth(f.ty, depth + 1);
+                        const fa = if (f.align_val) |av| @max(fl.alignment, av) else fl.alignment;
+                        if (fa > max_a) max_a = fa;
+                        if (fl.size > max_sz) max_sz = fl.size;
+                    }
+                    if (st.align_val) |av| {
+                        if (av > max_a) max_a = av;
+                    }
+                    break :blk .{ .size = alignUpU64(max_sz, max_a), .alignment = max_a };
+                }
+                var cur_off: u64 = 0;
+                var max_a: u64 = 1;
+                for (st.fields) |f| {
+                    const fl = self.computeLayoutDepth(f.ty, depth + 1);
+                    const fa = if (f.align_val) |av| @max(fl.alignment, av) else fl.alignment;
+                    if (fa > max_a) max_a = fa;
+                    cur_off = alignUpU64(cur_off, fa);
+                    cur_off += fl.size;
+                }
+                if (st.align_val) |av| {
+                    if (av > max_a) max_a = av;
+                }
+                break :blk .{ .size = alignUpU64(cur_off, max_a), .alignment = max_a };
+            },
+        };
+    }
+
+    pub fn resolveByName(self: *const TypePool, name: []const u8) ?TypeId {
+        if (std.mem.eql(u8, name, "bool")) return bool_ty;
+        if (std.mem.eql(u8, name, "i8")) return i8_ty;
+        if (std.mem.eql(u8, name, "i16")) return i16_ty;
+        if (std.mem.eql(u8, name, "i32")) return i32_ty;
+        if (std.mem.eql(u8, name, "i64")) return i64_ty;
+        if (std.mem.eql(u8, name, "i128")) return i128_ty;
+        if (std.mem.eql(u8, name, "u8")) return u8_ty;
+        if (std.mem.eql(u8, name, "u16")) return u16_ty;
+        if (std.mem.eql(u8, name, "u32")) return u32_ty;
+        if (std.mem.eql(u8, name, "u64")) return u64_ty;
+        if (std.mem.eql(u8, name, "u128")) return u128_ty;
+        if (std.mem.eql(u8, name, "isize")) return isize_ty;
+        if (std.mem.eql(u8, name, "usize")) return usize_ty;
+        if (std.mem.eql(u8, name, "f32")) return f32_ty;
+        if (std.mem.eql(u8, name, "f64")) return f64_ty;
+        for (self.items.items, 0..) |item, idx| {
+            if (item == .struct_type and std.mem.eql(u8, item.struct_type.name, name)) return @intCast(idx);
+            if (item == .enum_type and std.mem.eql(u8, item.enum_type.name, name)) return @intCast(idx);
+        }
+        return null;
+    }
+
+    pub fn computeFieldOffset(self: *const TypePool, ty: TypeId, field_name: []const u8) ?u64 {
+        if (ty == invalid or ty >= self.items.items.len) return null;
+        if (self.items.items[ty] != .struct_type) return null;
+        const st = self.items.items[ty].struct_type;
+        if (st.layout_kind == .extern_union) {
+            for (st.fields) |f| {
+                if (std.mem.eql(u8, f.name, field_name)) return 0;
+            }
+            return null;
+        }
+        var cur_off: u64 = 0;
+        for (st.fields) |f| {
+            const fl = self.computeLayout(f.ty);
+            const fa = if (f.align_val) |av| @max(fl.alignment, av) else fl.alignment;
+            cur_off = alignUpU64(cur_off, fa);
+            if (std.mem.eql(u8, f.name, field_name)) return cur_off;
+            cur_off += fl.size;
+        }
+        return null;
     }
 
     pub fn registerEnum(
@@ -658,6 +843,10 @@ pub const TypePool = struct {
             // Mutable slice coerces to const slice of the exact same element type.
             return fi.slice.elem == ti.slice.elem and !fi.slice.is_const and ti.slice.is_const;
         }
+        if (fi == .raw_ptr and ti == .raw_ptr) {
+            // Mutable raw pointer coerces to const raw pointer of exact same kind & element.
+            return fi.raw_ptr.kind == ti.raw_ptr.kind and fi.raw_ptr.elem == ti.raw_ptr.elem and !fi.raw_ptr.is_const and ti.raw_ptr.is_const;
+        }
 
         if (ti == .optional) {
             return fi == .optional and fi.optional.inner == ti.optional.inner or
@@ -691,7 +880,7 @@ pub const TypePool = struct {
 
         return switch (self.get(id)) {
             .slice => true,
-            .arena, .handle => false,
+            .arena, .handle, .raw_ptr, .anyopaque_type => false,
             .array => |a| self.containsSecondClassRefRec(a.elem, visited),
             .optional => |o| self.containsSecondClassRefRec(o.inner, visited),
             .error_union => |eu| self.containsSecondClassRefRec(eu.payload, visited),
@@ -771,6 +960,16 @@ pub const TypePool = struct {
                 try writer.writeAll("Handle(");
                 try self.formatCanonical(hd.elem, writer);
                 try writer.writeByte(')');
+            },
+            .anyopaque_type => try writer.writeAll("anyopaque"),
+            .raw_ptr => |rp| {
+                switch (rp.kind) {
+                    .single => try writer.writeByte('*'),
+                    .many => try writer.writeAll("[*]"),
+                    .sentinel_zero => try writer.writeAll("[*:0]"),
+                }
+                if (rp.is_const) try writer.writeAll("const ");
+                try self.formatCanonical(rp.elem, writer);
             },
             .struct_type => |st| {
                 try writer.writeAll(st.name);

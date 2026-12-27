@@ -1,0 +1,28 @@
+//@ expect-stdout: 175
+// Positive test for packed struct(u8) bitfield pack/unpack/mutation across zig, c11, qbe.
+
+pub packed struct(u8) Flags {
+    read: u1,
+    write: u1,
+    mode: u3,
+    reserved: u3,
+}
+
+spec fn pack_and_update(in m: u8) -> i64 caps(pure)
+    requires m <= 7;
+    ensures result == 100 + @as(i64, m) * 10 + 5;
+;
+
+impl fn pack_and_update(in m: u8) -> i64 caps(pure) {
+    var f: Flags = Flags { .read = 1, .write = 0, .mode = 2, .reserved = 5 };
+    f.mode = m;
+    let r: u8 = f.read;
+    let w: u8 = f.write;
+    let mo: u8 = f.mode;
+    let res: u8 = f.reserved;
+    return @as(i64, r) * 100 + @as(i64, w) * 1000 + @as(i64, mo) * 10 + @as(i64, res);
+}
+
+impl fn main() -> void caps(io.stdout) {
+    println_i64(pack_and_update(7));
+}

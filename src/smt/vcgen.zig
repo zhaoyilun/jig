@@ -370,6 +370,13 @@ pub const VcExpr = union(enum) {
         ret_ty: VcType,
         span: diag.Span,
     },
+    bitfield_check: struct {
+        operand: *const VcExpr,
+        from_ty: VcType,
+        max_val: u128,
+        dst_bits: u16,
+        span: diag.Span,
+    },
     call: struct {
         callee: []const u8,
         args: []const *const VcExpr,
@@ -1023,6 +1030,7 @@ fn collectBvExprVars(expr: *const VcExpr, out: *std.StringHashMap(u16)) anyerror
         },
         .bv_cast => |bc| try collectBvExprVars(bc.operand, out),
         .bit_builtin => |bb| try collectBvExprVars(bb.operand, out),
+        .bitfield_check => |bc| try collectBvExprVars(bc.operand, out),
         else => {},
     }
 }
@@ -1121,6 +1129,7 @@ fn collectModifiedInExpr(
         },
         .bv_cast => |bc| try collectModifiedInExpr(allocator, bc.operand, out_set),
         .bit_builtin => |bb| try collectModifiedInExpr(allocator, bb.operand, out_set),
+        .bitfield_check => |bc| try collectModifiedInExpr(allocator, bc.operand, out_set),
         .call => |c| {
             for (c.args) |a| try collectModifiedInExpr(allocator, a, out_set);
             for (c.inout_targets) |tgt_opt| {
@@ -2370,6 +2379,37 @@ pub const VcGenerator = struct {
                 }
                 return .{ .scalar = try self.evalBinary(b.op, lv_sym.scalar, rv_sym.scalar, b.ty, b.left, b.span, pc_ptr.*, emit_obs) };
             },
+            .bitfield_check => |bc| {
+                const op_raw = (try self.evalExpr(bc.operand, env, env_mut, old_env, result_val, pc_ptr, emit_obs)).scalar;
+                const dst_w: u16 = if (bc.dst_bits > 0) bc.dst_bits else 64;
+                switch (bc.from_ty.sort) {
+                    .bitvec_sort => |fbv| {
+                        const src_w: u16 = fbv.bits;
+                        const max_smt = try std.fmt.allocPrint(self.allocator, "(_ bv{d} {d})", .{ bc.max_val, src_w });
+                        if (emit_obs) {
+                            const goal = if (fbv.is_signed)
+                                try std.fmt.allocPrint(self.allocator, "(and (bvsge {s} (_ bv0 {d})) (bvsle {s} {s}))", .{ op_raw, src_w, op_raw, max_smt })
+                            else
+                                try std.fmt.allocPrint(self.allocator, "(bvule {s} {s})", .{ op_raw, max_smt });
+                            try self.emitObligation(.arith_overflow, "packed struct bitfield overflow", bc.span, pc_ptr.*, goal);
+                        }
+                        const res_bv = if (src_w == dst_w)
+                            op_raw
+                        else if (src_w < dst_w)
+                            try std.fmt.allocPrint(self.allocator, "((_ zero_extend {d}) {s})", .{ dst_w - src_w, op_raw })
+                        else
+                            try std.fmt.allocPrint(self.allocator, "((_ extract {d} 0) {s})", .{ dst_w - 1, op_raw });
+                        return .{ .scalar = res_bv };
+                    },
+                    else => {
+                        if (emit_obs) {
+                            const goal = try std.fmt.allocPrint(self.allocator, "(and (>= {s} 0) (<= {s} {d}))", .{ op_raw, op_raw, bc.max_val });
+                            try self.emitObligation(.arith_overflow, "packed struct bitfield overflow", bc.span, pc_ptr.*, goal);
+                        }
+                        return .{ .scalar = try std.fmt.allocPrint(self.allocator, "((_ int2bv {d}) {s})", .{ dst_w, op_raw }) };
+                    },
+                }
+            },
             .bit_builtin => |bb| {
                 const op_raw = (try self.evalExpr(bb.operand, env, env_mut, old_env, result_val, pc_ptr, emit_obs)).scalar;
                 const w: u16 = if (bb.op_bits > 0) bb.op_bits else 64;
@@ -3577,6 +3617,7 @@ fn exprMentionsResultOrInout(expr: *const VcExpr, inout_names: *const std.String
         .old_ref => |o| exprMentionsResultOrInout(o, inout_names),
         .bv_cast => |bc| exprMentionsResultOrInout(bc.operand, inout_names),
         .bit_builtin => |bb| exprMentionsResultOrInout(bb.operand, inout_names),
+        .bitfield_check => |bc| exprMentionsResultOrInout(bc.operand, inout_names),
         else => false,
     };
 }

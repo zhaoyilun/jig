@@ -1,0 +1,28 @@
+//@ expect-stdout: 1065353293
+
+impl fn main() -> i64 caps(io.stdout) {
+    let f: f32 = 1.0;
+    let bits: u32 = @bitCast(u32, f);
+    if (bits != 0x3f800000) {
+        return 1;
+    }
+    let back: f32 = @bitCast(f32, bits);
+    let back_bits: u32 = @bitCast(u32, back);
+    if (back_bits != 0x3f800000) {
+        return 2;
+    }
+
+    var mmio: u32 = 10;
+    var read_back: u32 = 0;
+    unsafe {
+        let p: *u32 = &mmio;
+        @volatileStore(p, 77);
+        read_back = @volatileLoad(p);
+    }
+    if (read_back != 77) {
+        return 3;
+    }
+    let sum: i64 = @as(i64, bits) + @as(i64, read_back);
+    println_i64(sum);
+    return 0;
+}
