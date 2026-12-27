@@ -363,6 +363,19 @@ pub fn main() !void {
             try std.io.getStdOut().writeAll(il);
             return;
         }
+        c11_backend.global_debug_info = debug_info;
+        qbe_backend.global_debug_info = debug_info;
+        c11_backend.global_freestanding = std.mem.eql(u8, target_name, "freestanding-c11");
+        c11_backend.global_wasm32 = std.mem.eql(u8, target_name, "wasm32-wasi");
+        if (std.mem.eql(u8, target_name, "x86_64-linux")) {
+            qbe_backend.global_target = "amd64_sysv";
+        } else if (std.mem.eql(u8, target_name, "aarch64-linux")) {
+            qbe_backend.global_target = "arm64";
+        } else if (std.mem.eql(u8, target_name, "riscv64-linux")) {
+            qbe_backend.global_target = "rv64";
+        } else {
+            qbe_backend.global_target = null;
+        }
         const effective_backend: []const u8 = if (std.mem.eql(u8, backend_name, "auto"))
             (if (qbe_backend.isQbeAvailable(allocator)) "qbe" else "c11")
         else

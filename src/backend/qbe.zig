@@ -893,6 +893,9 @@ fn fallbackLocalQbe(allocator: std.mem.Allocator) ?[]const u8 {
     return candidate;
 }
 
+pub var global_target: ?[]const u8 = null;
+pub var global_debug_info: bool = false;
+
 /// Checks whether the `qbe` compiler binary is available on `PATH` or `~/.local/bin/qbe`.
 pub fn isQbeAvailable(allocator: std.mem.Allocator) bool {
     return findQbePath(allocator) != null;
@@ -909,7 +912,15 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
     try std.fs.cwd().writeFile(.{ .sub_path = rt_c_path, .data = jig_qbe_rt_c });
     defer std.fs.cwd().deleteFile(rt_c_path) catch {};
 
-    var qbe_child = std.process.Child.init(&[_][]const u8{ qbe_bin, "-o", asm_path, ssa_path }, allocator);
+    var qbe_argv = std.ArrayList([]const u8).init(allocator);
+    defer qbe_argv.deinit();
+    try qbe_argv.append(qbe_bin);
+    if (global_target) |qt| {
+        try qbe_argv.append("-t");
+        try qbe_argv.append(qt);
+    }
+    try qbe_argv.appendSlice(&[_][]const u8{ "-o", asm_path, ssa_path });
+    var qbe_child = std.process.Child.init(qbe_argv.items, allocator);
     qbe_child.stderr_behavior = .Pipe;
     qbe_child.stdout_behavior = .Pipe;
     try qbe_child.spawn();
@@ -923,10 +934,14 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
     if (has_os_c) {
         try std.fs.cwd().writeFile(.{ .sub_path = os_c_path, .data = os_c_src });
     }
-    const cc_argv: []const []const u8 = if (has_os_c)
-        &[_][]const u8{ "cc", asm_path, rt_c_path, os_c_path, "-o", out_exe }
-    else
-        &[_][]const u8{ "cc", asm_path, rt_c_path, "-o", out_exe };
+    var qcc_argv = std.ArrayList([]const u8).init(allocator);
+    defer qcc_argv.deinit();
+    try qcc_argv.append("cc");
+    if (global_debug_info) try qcc_argv.append("-g");
+    try qcc_argv.appendSlice(&[_][]const u8{ asm_path, rt_c_path });
+    if (has_os_c) try qcc_argv.append(os_c_path);
+    try qcc_argv.appendSlice(&[_][]const u8{ "-o", out_exe });
+    const cc_argv: []const []const u8 = qcc_argv.items;
     var cc_child = std.process.Child.init(cc_argv, allocator);
     cc_child.stderr_behavior = .Pipe;
     cc_child.stdout_behavior = .Pipe;

@@ -413,13 +413,22 @@ pub fn emitZigModuleGraph(
         }
         for (f.params, 0..) |p, i| {
             if (i > 0) try w.writeAll(", ");
-            try w.print("{s}: ", .{p.name});
+            if (p.mode == .sink and p.type_expr.kind == .arena) {
+                try w.print("_sink_in_{s}: ", .{p.name});
+            } else {
+                try w.print("{s}: ", .{p.name});
+            }
             if (p.mode == .inout) try w.writeByte('*');
             try emitType(w, p.type_expr);
         }
         try w.writeAll(") ");
         try emitType(w, f.ret_type);
         try w.writeAll(" {\n");
+        for (f.params) |p| {
+            if (p.mode == .sink and p.type_expr.kind == .arena) {
+                try w.print("    var {s} = _sink_in_{s};\n", .{ p.name, p.name });
+            }
+        }
         if (f.generic_param) |gp| {
             var used = false;
             for (f.params) |p| {

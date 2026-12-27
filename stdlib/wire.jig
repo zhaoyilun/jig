@@ -104,3 +104,86 @@ pub impl fn wire_read_u32_be(in buf: []const u8, inout st: WireState) -> WireErr
     st.budget = st.budget - 4;
     return b0 * 16777216 + b1 * 65536 + b2 * 256 + b3;
 }
+
+pub spec fn wire_read_line_span(in buf: []const u8, inout st: WireState) -> WireErr!SliceSpan caps(pure)
+    requires st.pos <= buf.len;
+    requires st.budget <= 1048576;
+    ensures st.pos <= buf.len;
+    ensures st.budget <= 1048576;
+;
+
+pub impl fn wire_read_line_span(in buf: []const u8, inout st: WireState) -> WireErr!SliceSpan caps(pure) {
+    let start: usize = st.pos;
+    var i: usize = start;
+    var steps: usize = 0;
+    while (i + 1 < buf.len)
+        invariant i >= start;
+        invariant i <= buf.len;
+        invariant steps <= st.budget;
+    {
+        if (steps >= st.budget) {
+            return error.BudgetExceeded;
+        }
+        if (buf[i] == 13 && buf[i + 1] == 10) {
+            let line_len: usize = i - start;
+            let consumed: usize = (i + 2) - start;
+            if (consumed > st.budget) {
+                return error.BudgetExceeded;
+            }
+            st.pos = i + 2;
+            st.budget = st.budget - consumed;
+            return SliceSpan { .start = start, .len = line_len };
+        }
+        i = i + 1;
+        steps = steps + 1;
+    }
+    return error.Truncated;
+}
+
+pub spec fn wire_read_i64_decimal_crlf(in buf: []const u8, inout st: WireState) -> WireErr!i64 caps(pure)
+    requires st.pos <= buf.len;
+    requires st.budget <= 1048576;
+    ensures st.pos <= buf.len;
+    ensures st.budget <= 1048576;
+;
+
+pub impl fn wire_read_i64_decimal_crlf(in buf: []const u8, inout st: WireState) -> WireErr!i64 caps(pure) {
+    let span: SliceSpan = try wire_read_line_span(buf, st);
+    if (span.len == 0) {
+        return error.InvalidLength;
+    }
+    var neg: bool = false;
+    var off: usize = 0;
+    let first: u8 = buf[span.start];
+    if (first == 45) {
+        if (span.len == 1) {
+            return error.InvalidLength;
+        }
+        neg = true;
+        off = 1;
+    }
+    var acc: i64 = 0;
+    while (off < span.len)
+        invariant off <= span.len;
+        invariant acc >= 0;
+    {
+        let ch: u8 = buf[span.start + off];
+        if (ch < 48 || ch > 57) {
+            return error.InvalidLength;
+        }
+        let digit: i64 = @as(i64, ch - 48);
+        if (acc > 922337203685477580) {
+            return error.Overflow;
+        }
+        let scaled: i64 = acc * 10;
+        if (digit > 9223372036854775807 - scaled) {
+            return error.Overflow;
+        }
+        acc = scaled + digit;
+        off = off + 1;
+    }
+    if (neg) {
+        return 0 - acc;
+    }
+    return acc;
+}

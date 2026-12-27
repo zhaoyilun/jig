@@ -14,9 +14,13 @@ extern fn jig_os_tcp_accept(in listener_fd: i32, in timeout_ms: i32) -> i32 caps
 extern fn jig_os_tcp_port(in listener_fd: i32) -> i32 caps(io.net, unsafe_ffi);
 extern fn jig_os_tcp_close(in fd: i32) -> void caps(io.net, unsafe_ffi);
 
+pub spec fn tcp_listener_close(sink l: TcpListener) -> void caps(io.net, unsafe_ffi);
+
 pub impl fn tcp_listener_close(sink l: TcpListener) -> void caps(io.net, unsafe_ffi) {
     jig_os_tcp_close(l.fd);
 }
+
+pub spec fn tcp_close(sink s: TcpStream) -> void caps(io.net, unsafe_ffi);
 
 pub impl fn tcp_close(sink s: TcpStream) -> void caps(io.net, unsafe_ffi) {
     jig_os_tcp_close(s.fd);

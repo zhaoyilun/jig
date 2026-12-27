@@ -1,0 +1,17 @@
+// RESP2 v3.0 TCP Server shell — uses linear TcpListener/TcpStream (Spec 15 §3)
+// Requires caps(io.net, unsafe_ffi); rejected under --forbid-unsafe.
+// Note: protocol.jig, store.jig, and router.jig remain 100% pure/Z3-verified.
+
+import net = "../../stdlib/net.jig";
+
+pub impl fn resp_server_probe_fd(sink l: net.TcpListener) -> i32 caps(io.net, unsafe_ffi) {
+    let fd: i32 = l.fd;
+    net.tcp_listener_close(l);
+    return fd;
+}
+
+pub impl fn resp_stream_guard(sink s: net.TcpStream) -> i32 caps(io.net, unsafe_ffi) {
+    let fd: i32 = s.fd;
+    net.tcp_close(s);
+    return fd;
+}

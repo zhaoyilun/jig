@@ -41,3 +41,148 @@ pub spec fn map_len(in m: HashMap64) -> usize caps(pure)
 pub impl fn map_len(in m: HashMap64) -> usize caps(pure) {
     return m.len;
 }
+
+pub spec fn map_hash_bytes(in key: []const u8) -> u64 caps(pure);
+
+pub impl fn map_hash_bytes(in key: []const u8) -> u64 caps(pure) {
+    var h: u64 = 2166136261;
+    var i: usize = 0;
+    while (i < key.len)
+        invariant i <= key.len;
+    {
+        h = fnv1a_32_step(h, key[i]);
+        i = i + 1;
+    }
+    return h;
+}
+
+pub spec fn map_get(in arena: Arena(MapEntry), in m: HashMap64, in key_hash: u64, in key_len: usize) -> ?i64 caps(pure)
+    requires m.len <= 64;
+;
+
+pub impl fn map_get(in arena: Arena(MapEntry), in m: HashMap64, in key_hash: u64, in key_len: usize) -> ?i64 caps(pure) {
+    var probe: usize = 0;
+    while (probe < 64)
+        invariant probe <= 64;
+    {
+        let idx: usize = map_slot_index(key_hash, probe);
+        let h_opt: ?Handle(MapEntry) = m.slots[idx];
+        if (h_opt == null) {
+            if (!m.tombstones[idx]) {
+                return null;
+            }
+        } else {
+            let e_opt: ?MapEntry = arena.get(h_opt.?);
+            if (e_opt != null) {
+                let e: MapEntry = e_opt.?;
+                if (e.key_hash == key_hash && e.key_len == key_len) {
+                    return e.val;
+                }
+            }
+        }
+        probe = probe + 1;
+    }
+    return null;
+}
+
+pub spec fn map_set(inout arena: Arena(MapEntry), inout m: HashMap64, in key_hash: u64, in key_len: usize, in val: i64) -> !void caps(alloc)
+    requires m.len <= 64;
+    ensures m.len <= 64;
+;
+
+pub impl fn map_set(inout arena: Arena(MapEntry), inout m: HashMap64, in key_hash: u64, in key_len: usize, in val: i64) -> !void caps(alloc) {
+    var probe: usize = 0;
+    var first_tomb: usize = 64;
+    while (probe < 64)
+        invariant probe <= 64;
+        invariant first_tomb <= 64;
+    {
+        let idx: usize = map_slot_index(key_hash, probe);
+        let h_opt: ?Handle(MapEntry) = m.slots[idx];
+        if (h_opt != null) {
+            let e_opt: ?MapEntry = arena.get(h_opt.?);
+            if (e_opt != null) {
+                let e: MapEntry = e_opt.?;
+                if (e.key_hash == key_hash && e.key_len == key_len) {
+                    let _ok: bool = arena.set(h_opt.?, MapEntry { .key_hash = key_hash, .key_len = key_len, .val = val });
+                    return;
+                }
+            }
+        } else if (m.tombstones[idx]) {
+            if (first_tomb == 64) {
+                first_tomb = idx;
+            }
+        } else {
+            var target: usize = idx;
+            if (first_tomb < 64) {
+                target = first_tomb;
+            }
+            let h: Handle(MapEntry) = try arena.alloc(MapEntry { .key_hash = key_hash, .key_len = key_len, .val = val });
+            var slots_copy: [64]?Handle(MapEntry) = m.slots;
+            slots_copy[target] = h;
+            m.slots = slots_copy;
+            var tombs_copy: [64]bool = m.tombstones;
+            tombs_copy[target] = false;
+            m.tombstones = tombs_copy;
+            if (m.len < 64) {
+                m.len = m.len + 1;
+            }
+            return;
+        }
+        probe = probe + 1;
+    }
+    if (first_tomb < 64) {
+        let h: Handle(MapEntry) = try arena.alloc(MapEntry { .key_hash = key_hash, .key_len = key_len, .val = val });
+        var slots_copy: [64]?Handle(MapEntry) = m.slots;
+        slots_copy[first_tomb] = h;
+        m.slots = slots_copy;
+        var tombs_copy: [64]bool = m.tombstones;
+        tombs_copy[first_tomb] = false;
+        m.tombstones = tombs_copy;
+        if (m.len < 64) {
+            m.len = m.len + 1;
+        }
+        return;
+    }
+    return error.Full;
+}
+
+pub spec fn map_del(inout arena: Arena(MapEntry), inout m: HashMap64, in key_hash: u64, in key_len: usize) -> bool caps(pure)
+    requires m.len <= 64;
+    ensures m.len <= 64;
+;
+
+pub impl fn map_del(inout arena: Arena(MapEntry), inout m: HashMap64, in key_hash: u64, in key_len: usize) -> bool caps(pure) {
+    var probe: usize = 0;
+    while (probe < 64)
+        invariant probe <= 64;
+    {
+        let idx: usize = map_slot_index(key_hash, probe);
+        let h_opt: ?Handle(MapEntry) = m.slots[idx];
+        if (h_opt == null) {
+            if (!m.tombstones[idx]) {
+                return false;
+            }
+        } else {
+            let e_opt: ?MapEntry = arena.get(h_opt.?);
+            if (e_opt != null) {
+                let e: MapEntry = e_opt.?;
+                if (e.key_hash == key_hash && e.key_len == key_len) {
+                    let removed: bool = arena.remove(h_opt.?);
+                    var slots_copy: [64]?Handle(MapEntry) = m.slots;
+                    slots_copy[idx] = null;
+                    m.slots = slots_copy;
+                    var tombs_copy: [64]bool = m.tombstones;
+                    tombs_copy[idx] = true;
+                    m.tombstones = tombs_copy;
+                    if (removed && m.len > 0) {
+                        m.len = m.len - 1;
+                    }
+                    return removed;
+                }
+            }
+        }
+        probe = probe + 1;
+    }
+    return false;
+}

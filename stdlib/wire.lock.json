@@ -4,7 +4,9 @@
     "wire_consume": "123c54b2a16db91c0690c14939e07605791232c42f0b3125753122692af82578",
     "wire_read_u8": "4e0d7ac3b3b5536622862abb0c3b137b141e073521ddda53afc1d35ec96734a0",
     "wire_read_u16_be": "2ede1bc78dcf05529e876237b5e576ee0302d2e4f39de787269de4859565703d",
-    "wire_read_u32_be": "5296cef1456e4cfa915de2c721a6b60f2b6ae5d00f08fa2df26b4a851c298220"
+    "wire_read_u32_be": "5296cef1456e4cfa915de2c721a6b60f2b6ae5d00f08fa2df26b4a851c298220",
+    "wire_read_line_span": "3ed47977deb5c64eb9d311f59bbeb9afdebd8ba9f969dd257950accd3bf739e4",
+    "wire_read_i64_decimal_crlf": "5770a5c8ed64d6214f80f5a9329105abfc8fd47242d677ce2f1e9c8959c49228"
   },
   "layouts": {
     "error_set:WireErr": "5af45d1b650b2fef3e4806ea9f98a425baaf71085dc51d70e566e0e9750bd4a1",

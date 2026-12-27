@@ -3,6 +3,10 @@ const mono = @import("../mono.zig");
 const tir = @import("../tir.zig");
 const types = @import("../types.zig");
 
+pub var global_freestanding: bool = false;
+pub var global_wasm32: bool = false;
+pub var global_debug_info: bool = false;
+
 /// Minimal freestanding C11 runtime header (`jig_rt.h`) per Spec 07 §3.3.
 /// Mirrors `stdlib/arena.zig` generational slot/free-list logic identically.
 pub const jig_rt_header: []const u8 =
@@ -11,9 +15,11 @@ pub const jig_rt_header: []const u8 =
     \\#include <stdbool.h>
     \\#include <stddef.h>
     \\#include <stdint.h>
+    \\#ifndef JIG_FREESTANDING
     \\#include <stdio.h>
     \\#include <stdlib.h>
     \\#include <string.h>
+    \\#endif
     \\#include <limits.h>
     \\
     \\typedef struct { const uint8_t* ptr; size_t len; } jig_slice_u8_const;
@@ -42,6 +48,15 @@ pub const jig_rt_header: []const u8 =
     \\typedef struct { bool is_some; uint8_t val; } jig_opt_u8;
     \\typedef struct { bool is_some; bool val; } jig_opt_bool;
     \\
+    \\#ifdef JIG_FREESTANDING
+    \\static inline void jig_panic(const char* msg, const char* file, uint32_t line) {
+    \\    (void)msg; (void)file; (void)line;
+    \\    for (;;) {}
+    \\}
+    \\static inline void jig_m_panic_at(const char* msg, const char* file, uint32_t line) {
+    \\    jig_panic(msg, file, line);
+    \\}
+    \\#else
     \\static inline void jig_panic(const char* msg, const char* file, uint32_t line) {
     \\    fprintf(stderr, "jig panic at %s:%u: %s\n", file, line, msg);
     \\    exit(134);
@@ -53,6 +68,7 @@ pub const jig_rt_header: []const u8 =
     \\static inline jig_slice_u8_const jig_cstr(const char* s) { jig_slice_u8_const r = { (const uint8_t*)s, strlen(s) }; return r; }
     \\static inline void* jig_alloc_bytes(size_t n) { void* p = malloc(n ? n : 1); if (!p) jig_panic("out of memory", "jig_rt.h", 40); return p; }
     \\static inline void jig_free_bytes(void* p) { free(p); }
+    \\#endif /* JIG_FREESTANDING */
     \\
     \\static inline int64_t jig_add_i64(int64_t a, int64_t b, const char* f, uint32_t l) {
     \\    int64_t d; if (__builtin_add_overflow(a, b, &d)) jig_panic("integer overflow", f, l); return d;
@@ -147,10 +163,20 @@ pub const jig_rt_header: []const u8 =
 
 /// Minimal portable C11 runtime helpers shared by MonoTirModule-lowered C11 output.
 const jig_mono_rt_c: []const u8 =
+    \\#ifdef JIG_FREESTANDING
+    \\static inline void jig_m_panic(const char* msg) {
+    \\    (void)msg;
+    \\    for (;;) {}
+    \\}
+    \\#else
+    \\static inline void jig_m_panic_at(const char* msg, const char* file, uint32_t line) {
+    \\    jig_panic(msg, file, line);
+    \\}
     \\static inline void jig_m_panic(const char* msg) {
     \\    fprintf(stderr, "jig panic: %s\n", msg ? msg : "trap");
     \\    exit(134);
     \\}
+    \\#endif
     \\static inline int64_t jig_m_add_i64(int64_t a, int64_t b) {
     \\    int64_t d;
     \\    if (__builtin_add_overflow(a, b, &d)) jig_m_panic("integer overflow");
@@ -193,10 +219,17 @@ const jig_mono_rt_c: []const u8 =
     \\static inline void jig_m_check_subslice(int64_t start, int64_t end, int64_t len) {
     \\    if ((uint64_t)start > (uint64_t)end || (uint64_t)end > (uint64_t)len) jig_m_panic("subslice out of bounds");
     \\}
+    \\#ifdef JIG_FREESTANDING
+    \\static inline void println_i64(int64_t v) { (void)v; }
+    \\static inline void print_i64(int64_t v) { (void)v; }
+    \\static inline void println_str(const char* s) { (void)s; }
+    \\static inline void print_str(const char* s) { (void)s; }
+    \\#else
     \\static inline void println_i64(int64_t v) { printf("%lld\n", (long long)v); }
     \\static inline void print_i64(int64_t v) { printf("%lld", (long long)v); }
     \\static inline void println_str(const char* s) { puts(s ? s : ""); }
     \\static inline void print_str(const char* s) { if (s) fputs(s, stdout); }
+    \\#endif
     \\#define JIG_DEF_I(name, T, minv) \
     \\  static inline T jig_m_add_##name(T a, T b) { T r; if (__builtin_add_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
     \\  static inline T jig_m_sub_##name(T a, T b) { T r; if (__builtin_sub_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
@@ -1138,6 +1171,22 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
 
 /// Compiles generated C11 source to a native executable using system `cc` (zero Zig dependency).
 pub fn compileCToExe(allocator: std.mem.Allocator, c_path: []const u8, out_exe: []const u8) !void {
+    if (global_freestanding) {
+        const fs_argv = [_][]const u8{
+            "cc", "-std=c11", "-DJIG_FREESTANDING=1", "-ffreestanding", "-nostdlib", "-c",
+            "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
+            "-fwrapv", "-fno-strict-aliasing", c_path, "-o", out_exe,
+        };
+        var fs_child = std.process.Child.init(&fs_argv, allocator);
+        fs_child.stderr_behavior = .Pipe;
+        fs_child.stdout_behavior = .Pipe;
+        try fs_child.spawn();
+        _ = try fs_child.stderr.?.readToEndAlloc(allocator, 256 * 1024);
+        _ = try fs_child.stdout.?.readToEndAlloc(allocator, 256 * 1024);
+        const fs_term = try fs_child.wait();
+        if (fs_term != .Exited or fs_term.Exited != 0) return error.C11CompileFailed;
+        return;
+    }
     const os_c_src = @import("build_options").jig_os_c;
     const os_c_path = try std.fmt.allocPrint(allocator, "{s}.jig_os.c", .{c_path});
     defer allocator.free(os_c_path);
@@ -1145,15 +1194,20 @@ pub fn compileCToExe(allocator: std.mem.Allocator, c_path: []const u8, out_exe: 
     if (has_os_c) {
         try std.fs.cwd().writeFile(.{ .sub_path = os_c_path, .data = os_c_src });
     }
-    const argv_with_os = [_][]const u8{
-        "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
-        "-fwrapv", "-fno-strict-aliasing", c_path, os_c_path, "-o", out_exe,
-    };
-    const argv_no_os = [_][]const u8{
-        "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
-        "-fwrapv", "-fno-strict-aliasing", c_path, "-o", out_exe,
-    };
-    const argv: []const []const u8 = if (has_os_c) &argv_with_os else &argv_no_os;
+    var argv_list = std.ArrayList([]const u8).init(allocator);
+    defer argv_list.deinit();
+    try argv_list.appendSlice(&[_][]const u8{
+        "cc", "-std=c11", if (global_debug_info) "-g" else "-O2",
+        "-Wall", "-Wextra", "-Wno-unused-parameter",
+        "-fwrapv", "-fno-strict-aliasing",
+    });
+    if (global_wasm32) try argv_list.append("-DJIG_WASM32=1");
+    try argv_list.append(c_path);
+    if (has_os_c) try argv_list.append(os_c_path);
+    try argv_list.appendSlice(&[_][]const u8{ "-o", out_exe });
+    const argv_with_os = argv_list.items;
+    const argv_no_os = argv_list.items;
+    const argv: []const []const u8 = if (has_os_c) argv_with_os else argv_no_os;
     var child = std.process.Child.init(argv, allocator);
     child.stderr_behavior = .Pipe;
     child.stdout_behavior = .Pipe;
