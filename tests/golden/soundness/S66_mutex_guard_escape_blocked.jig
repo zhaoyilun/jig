@@ -1,0 +1,16 @@
+//@ expect-error: E_MUT_ALIAS
+// S66 (T45.3): Touching a Mutex directly inside `with (inout g = mutex_lock(m))`
+// violates Hylo projection exclusivity and is rejected with E_MUT_ALIAS.
+import sync = "std/sync";
+
+pub project fn local_mutex_lock(inout m: sync.MutexI64) -> i64 caps(thread, unsafe_ffi) {
+    yield sync.mutex_update(m, 0);
+}
+
+impl fn bad_mutex_alias(inout m: sync.MutexI64) -> i64 caps(thread, unsafe_ffi) {
+    with (inout g = local_mutex_lock(m)) {
+        let x: i64 = sync.mutex_update(m, 1);
+        g = g + x;
+    }
+    return 0;
+}

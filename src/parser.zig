@@ -1652,6 +1652,61 @@ pub const Parser = struct {
             e.* = .{ .bit_cast = .{ .target = tgt, .value = val_e, .span = tok.span } };
             return e;
         }
+        if (self.match(.kw_atomic_load_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@atomicLoad'");
+            const ptr_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' in '@atomicLoad'");
+            const ord_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@atomicLoad'");
+            e.* = .{ .atomic_load = .{ .ptr = ptr_e, .order = ord_e, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_atomic_store_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@atomicStore'");
+            const ptr_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' in '@atomicStore'");
+            const val_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' in '@atomicStore'");
+            const ord_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@atomicStore'");
+            e.* = .{ .atomic_store = .{ .ptr = ptr_e, .value = val_e, .order = ord_e, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_atomic_cas_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@atomicCas'");
+            const ptr_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' in '@atomicCas'");
+            const exp_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' in '@atomicCas'");
+            const des_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' in '@atomicCas'");
+            const ok_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' in '@atomicCas'");
+            const fail_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@atomicCas'");
+            e.* = .{ .atomic_cas = .{ .ptr = ptr_e, .expected = exp_e, .desired = des_e, .ok_order = ok_e, .fail_order = fail_e, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_atomic_rmw_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@atomicRmw'");
+            const ptr_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' in '@atomicRmw'");
+            const op_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' in '@atomicRmw'");
+            const val_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .comma, "expected ',' in '@atomicRmw'");
+            const ord_e = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@atomicRmw'");
+            e.* = .{ .atomic_rmw = .{ .ptr = ptr_e, .op = op_e, .value = val_e, .order = ord_e, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_fn_addr_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@fnAddr'");
+            const fn_tok = try self.expect(decl_id, .ident, "expected function identifier in '@fnAddr'");
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@fnAddr'");
+            e.* = .{ .fn_addr = .{ .fn_name = fn_tok.lexeme, .span = tok.span } };
+            return e;
+        }
         if (self.match(.kw_as_builtin)) {
             _ = try self.expect(decl_id, .lparen, "expected '(' after '@as'");
             const target = try self.parseTypeExpr(decl_id);

@@ -1,8 +1,25 @@
-// RESP2 v3.0 TCP Server shell — uses linear TcpListener/TcpStream (Spec 15 §3)
-// Requires caps(io.net, unsafe_ffi); rejected under --forbid-unsafe.
-// Note: protocol.jig, store.jig, and router.jig remain 100% pure/Z3-verified.
+// RESP2 v4.0 Concurrent Event-Driven KV Server (Spec 18 §2.2, M46 T46.3)
+// Imperative shell driven by linear Poller + linear TcpListener + Arena(ClientConn)
+// + resizing open-addressed DynKvMap (arbitrary key counts, exact key-byte collision isolation).
+// Requires caps(alloc, io.net, io.stdout, unsafe_ffi); rejected under --forbid-unsafe.
+// Pure/verified core (protocol.jig, store.jig, router.jig, main.jig) remains 100% Z3-verified.
 
+import aio = "../../stdlib/aio.jig";
 import net = "../../stdlib/net.jig";
+import proto = "./protocol.jig";
+
+extern fn jig_os_stdout_flush() -> void caps(io.stdout, unsafe_ffi);
+extern fn jig_os_raw_alloc(in n: usize) -> usize caps(alloc, unsafe_ffi);
+extern fn jig_os_raw_realloc(in p: usize, in n: usize) -> usize caps(alloc, unsafe_ffi);
+extern fn jig_os_raw_free(in p: usize) -> void caps(alloc, unsafe_ffi);
+extern fn jig_os_raw_load_u8(in p: usize, in idx: usize) -> u8 caps(unsafe_ffi);
+extern fn jig_os_raw_store_u8(in p: usize, in idx: usize, in v: u8) -> void caps(unsafe_ffi);
+extern fn jig_os_raw_load_u64(in p: usize, in idx: usize) -> u64 caps(unsafe_ffi);
+extern fn jig_os_raw_store_u64(in p: usize, in idx: usize, in v: u64) -> void caps(unsafe_ffi);
+extern fn jig_os_raw_memmove(in dst: usize, in dst_off: usize, in src: usize, in src_off: usize, in len: usize) -> void caps(unsafe_ffi);
+extern fn jig_os_raw_copy_from_slice(in dst: usize, in dst_off: usize, in src: []const u8) -> void caps(unsafe_ffi);
+extern fn jig_os_net_tcp_read_nb_raw(in fd: i32, in dst: usize, in off: usize, in max_len: usize) -> i64 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_tcp_write_nb_raw(in fd: i32, in src: usize, in off: usize, in len: usize) -> i64 caps(io.net, unsafe_ffi);
 
 pub impl fn resp_server_probe_fd(sink l: net.TcpListener) -> i32 caps(io.net, unsafe_ffi) {
     let fd: i32 = l.fd;
@@ -14,4 +31,736 @@ pub impl fn resp_stream_guard(sink s: net.TcpStream) -> i32 caps(io.net, unsafe_
     let fd: i32 = s.fd;
     net.tcp_close(s);
     return fd;
+}
+
+// --- Resizing Open-Addressed Byte-Slice KV Map (2x growth at 75% load) ---
+
+pub struct DynKvMap {
+    cap: usize,
+    len: usize,
+    tombstones: usize,
+    states: usize, // u8[cap]: 0=empty, 1=occupied, 2=tombstone
+    hashes: usize, // u64[cap]
+    kptrs: usize,  // u64[cap] -> heap u8*
+    klens: usize,  // u64[cap]
+    vptrs: usize,  // u64[cap] -> heap u8*
+    vlens: usize,  // u64[cap]
+}
+
+impl fn kv_hash_raw(in ptr: usize, in off: usize, in len: usize) -> u64 caps(unsafe_ffi) {
+    var h: u64 = 14695981039346656037;
+    var i: usize = 0;
+    while (i < len) {
+        let b: u8 = jig_os_raw_load_u8(ptr, off + i);
+        h = h ^ @as(u64, b);
+        h = h *% 1099511628211;
+        i += 1;
+    }
+    return h;
+}
+
+impl fn kv_bytes_eq(in p1: usize, in o1: usize, in p2: usize, in o2: usize, in len: usize) -> bool caps(unsafe_ffi) {
+    var i: usize = 0;
+    while (i < len) {
+        if (jig_os_raw_load_u8(p1, o1 + i) != jig_os_raw_load_u8(p2, o2 + i)) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+impl fn kv_init(in init_cap: usize) -> DynKvMap caps(alloc, unsafe_ffi) {
+    return DynKvMap {
+        .cap = init_cap,
+        .len = 0,
+        .tombstones = 0,
+        .states = jig_os_raw_alloc(init_cap),
+        .hashes = jig_os_raw_alloc(init_cap * 8),
+        .kptrs = jig_os_raw_alloc(init_cap * 8),
+        .klens = jig_os_raw_alloc(init_cap * 8),
+        .vptrs = jig_os_raw_alloc(init_cap * 8),
+        .vlens = jig_os_raw_alloc(init_cap * 8),
+    };
+}
+
+impl fn kv_deinit(inout m: DynKvMap) -> void caps(alloc, unsafe_ffi) {
+    var i: usize = 0;
+    while (i < m.cap) {
+        if (jig_os_raw_load_u8(m.states, i) == 1) {
+            jig_os_raw_free(@as(usize, jig_os_raw_load_u64(m.kptrs, i)));
+            jig_os_raw_free(@as(usize, jig_os_raw_load_u64(m.vptrs, i)));
+        }
+        i += 1;
+    }
+    jig_os_raw_free(m.states);
+    jig_os_raw_free(m.hashes);
+    jig_os_raw_free(m.kptrs);
+    jig_os_raw_free(m.klens);
+    jig_os_raw_free(m.vptrs);
+    jig_os_raw_free(m.vlens);
+    m.cap = 0;
+    m.len = 0;
+    m.tombstones = 0;
+}
+
+impl fn kv_rehash(inout m: DynKvMap, in new_cap: usize) -> void caps(alloc, unsafe_ffi) {
+    let n_states: usize = jig_os_raw_alloc(new_cap);
+    let n_hashes: usize = jig_os_raw_alloc(new_cap * 8);
+    let n_kptrs: usize = jig_os_raw_alloc(new_cap * 8);
+    let n_klens: usize = jig_os_raw_alloc(new_cap * 8);
+    let n_vptrs: usize = jig_os_raw_alloc(new_cap * 8);
+    let n_vlens: usize = jig_os_raw_alloc(new_cap * 8);
+    let mask: usize = new_cap - 1;
+
+    var i: usize = 0;
+    while (i < m.cap) {
+        if (jig_os_raw_load_u8(m.states, i) == 1) {
+            let h: u64 = jig_os_raw_load_u64(m.hashes, i);
+            var idx: usize = @as(usize, h) & mask;
+            while (jig_os_raw_load_u8(n_states, idx) == 1) {
+                idx = (idx + 1) & mask;
+            }
+            jig_os_raw_store_u8(n_states, idx, 1);
+            jig_os_raw_store_u64(n_hashes, idx, h);
+            jig_os_raw_store_u64(n_kptrs, idx, jig_os_raw_load_u64(m.kptrs, i));
+            jig_os_raw_store_u64(n_klens, idx, jig_os_raw_load_u64(m.klens, i));
+            jig_os_raw_store_u64(n_vptrs, idx, jig_os_raw_load_u64(m.vptrs, i));
+            jig_os_raw_store_u64(n_vlens, idx, jig_os_raw_load_u64(m.vlens, i));
+        }
+        i += 1;
+    }
+
+    jig_os_raw_free(m.states);
+    jig_os_raw_free(m.hashes);
+    jig_os_raw_free(m.kptrs);
+    jig_os_raw_free(m.klens);
+    jig_os_raw_free(m.vptrs);
+    jig_os_raw_free(m.vlens);
+
+    m.cap = new_cap;
+    m.tombstones = 0;
+    m.states = n_states;
+    m.hashes = n_hashes;
+    m.kptrs = n_kptrs;
+    m.klens = n_klens;
+    m.vptrs = n_vptrs;
+    m.vlens = n_vlens;
+}
+
+impl fn kv_find_slot(in m: DynKvMap, in kbuf: usize, in koff: usize, in klen: usize, in h: u64) -> i64 caps(unsafe_ffi) {
+    let mask: usize = m.cap - 1;
+    var idx: usize = @as(usize, h) & mask;
+    var steps: usize = 0;
+    while (steps < m.cap) {
+        let st: u8 = jig_os_raw_load_u8(m.states, idx);
+        if (st == 0) {
+            return -1;
+        }
+        if (st == 1 && jig_os_raw_load_u64(m.hashes, idx) == h) {
+            let slen: usize = @as(usize, jig_os_raw_load_u64(m.klens, idx));
+            if (slen == klen) {
+                let sptr: usize = @as(usize, jig_os_raw_load_u64(m.kptrs, idx));
+                if (kv_bytes_eq(sptr, 0, kbuf, koff, klen)) {
+                    return @as(i64, idx);
+                }
+            }
+        }
+        idx = (idx + 1) & mask;
+        steps += 1;
+    }
+    return -1;
+}
+
+impl fn kv_put(inout m: DynKvMap, in kbuf: usize, in koff: usize, in klen: usize, in vbuf: usize, in voff: usize, in vlen: usize) -> void caps(alloc, unsafe_ffi) {
+    if ((m.len + m.tombstones + 1) * 4 >= m.cap * 3) {
+        kv_rehash(m, m.cap * 2);
+    }
+    let h: u64 = kv_hash_raw(kbuf, koff, klen);
+    let mask: usize = m.cap - 1;
+    var idx: usize = @as(usize, h) & mask;
+    var first_tomb: i64 = -1;
+    var steps: usize = 0;
+    while (steps < m.cap) {
+        let st: u8 = jig_os_raw_load_u8(m.states, idx);
+        if (st == 0) {
+            var target: usize = idx;
+            if (first_tomb >= 0) {
+                target = @as(usize, first_tomb);
+                m.tombstones = m.tombstones - 1;
+            }
+            let kp: usize = jig_os_raw_alloc(klen);
+            jig_os_raw_memmove(kp, 0, kbuf, koff, klen);
+            let vp: usize = jig_os_raw_alloc(vlen);
+            jig_os_raw_memmove(vp, 0, vbuf, voff, vlen);
+            jig_os_raw_store_u8(m.states, target, 1);
+            jig_os_raw_store_u64(m.hashes, target, h);
+            jig_os_raw_store_u64(m.kptrs, target, @as(u64, kp));
+            jig_os_raw_store_u64(m.klens, target, @as(u64, klen));
+            jig_os_raw_store_u64(m.vptrs, target, @as(u64, vp));
+            jig_os_raw_store_u64(m.vlens, target, @as(u64, vlen));
+            m.len = m.len + 1;
+            return;
+        }
+        if (st == 2 && first_tomb < 0) {
+            first_tomb = @as(i64, idx);
+        }
+        if (st == 1 && jig_os_raw_load_u64(m.hashes, idx) == h) {
+            let slen: usize = @as(usize, jig_os_raw_load_u64(m.klens, idx));
+            if (slen == klen) {
+                let sptr: usize = @as(usize, jig_os_raw_load_u64(m.kptrs, idx));
+                if (kv_bytes_eq(sptr, 0, kbuf, koff, klen)) {
+                    jig_os_raw_free(@as(usize, jig_os_raw_load_u64(m.vptrs, idx)));
+                    let vp: usize = jig_os_raw_alloc(vlen);
+                    jig_os_raw_memmove(vp, 0, vbuf, voff, vlen);
+                    jig_os_raw_store_u64(m.vptrs, idx, @as(u64, vp));
+                    jig_os_raw_store_u64(m.vlens, idx, @as(u64, vlen));
+                    return;
+                }
+            }
+        }
+        idx = (idx + 1) & mask;
+        steps += 1;
+    }
+}
+
+impl fn kv_del(inout m: DynKvMap, in kbuf: usize, in koff: usize, in klen: usize) -> bool caps(alloc, unsafe_ffi) {
+    let h: u64 = kv_hash_raw(kbuf, koff, klen);
+    let slot: i64 = kv_find_slot(m, kbuf, koff, klen, h);
+    if (slot < 0) {
+        return false;
+    }
+    let idx: usize = @as(usize, slot);
+    jig_os_raw_free(@as(usize, jig_os_raw_load_u64(m.kptrs, idx)));
+    jig_os_raw_free(@as(usize, jig_os_raw_load_u64(m.vptrs, idx)));
+    jig_os_raw_store_u8(m.states, idx, 2);
+    m.len = m.len - 1;
+    m.tombstones = m.tombstones + 1;
+    return true;
+}
+
+// --- ClientConn state machine stored in Arena(ClientConn) ---
+
+pub struct ClientConn {
+    fd: i32,
+    want_write: bool,
+    rbuf: usize,
+    rlen: usize,
+    rcap: usize,
+    wbuf: usize,
+    wpos: usize,
+    wlen: usize,
+    wcap: usize,
+}
+
+impl fn conn_ensure_wcap(inout c: ClientConn, in extra: usize) -> void caps(alloc, unsafe_ffi) {
+    if (c.wlen + extra <= c.wcap) {
+        return;
+    }
+    var ncap: usize = c.wcap;
+    if (ncap < 4096) {
+        ncap = 4096;
+    }
+    while (ncap < c.wlen + extra) {
+        ncap = ncap * 2;
+    }
+    c.wbuf = jig_os_raw_realloc(c.wbuf, ncap);
+    c.wcap = ncap;
+}
+
+impl fn conn_write_slice(inout c: ClientConn, in s: []const u8) -> void caps(alloc, unsafe_ffi) {
+    conn_ensure_wcap(c, s.len);
+    jig_os_raw_copy_from_slice(c.wbuf, c.wlen, s);
+    c.wlen = c.wlen + s.len;
+}
+
+impl fn conn_write_raw(inout c: ClientConn, in ptr: usize, in off: usize, in len: usize) -> void caps(alloc, unsafe_ffi) {
+    conn_ensure_wcap(c, len);
+    jig_os_raw_memmove(c.wbuf, c.wlen, ptr, off, len);
+    c.wlen = c.wlen + len;
+}
+
+impl fn conn_write_u8(inout c: ClientConn, in b: u8) -> void caps(alloc, unsafe_ffi) {
+    conn_ensure_wcap(c, 1);
+    jig_os_raw_store_u8(c.wbuf, c.wlen, b);
+    c.wlen = c.wlen + 1;
+}
+
+impl fn conn_write_i64(inout c: ClientConn, in val: i64) -> void caps(alloc, unsafe_ffi) {
+    var v: i64 = val;
+    if (v < 0) {
+        conn_write_u8(c, 45); // '-'
+        v = 0 - v;
+    }
+    if (v == 0) {
+        conn_write_u8(c, 48); // '0'
+        return;
+    }
+    var tmp: [24]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var n: usize = 0;
+    while (v > 0 && n < 24) {
+        let d: i64 = v % 10;
+        tmp[n] = @as(u8, 48 + d);
+        v = v / 10;
+        n += 1;
+    }
+    conn_ensure_wcap(c, n);
+    var i: usize = 0;
+    while (i < n) {
+        jig_os_raw_store_u8(c.wbuf, c.wlen + i, tmp[n - 1 - i]);
+        i += 1;
+    }
+    c.wlen = c.wlen + n;
+}
+
+impl fn parse_raw_i64(in ptr: usize, in off: usize, in len: usize) -> i64 caps(unsafe_ffi) {
+    if (len == 0) {
+        return 0;
+    }
+    var i: usize = 0;
+    var neg: bool = false;
+    if (jig_os_raw_load_u8(ptr, off) == 45) {
+        neg = true;
+        i = 1;
+    }
+    var acc: i64 = 0;
+    while (i < len) {
+        let ch: u8 = jig_os_raw_load_u8(ptr, off + i);
+        if (ch < 48 || ch > 57) {
+            return 0;
+        }
+        acc = (acc * 10) + @as(i64, ch - 48);
+        i += 1;
+    }
+    if (neg) {
+        return 0 - acc;
+    }
+    return acc;
+}
+
+impl fn find_crlf_raw(in ptr: usize, in start: usize, in end: usize) -> i64 caps(unsafe_ffi) {
+    if (end < 2 || start + 1 >= end) {
+        return -1;
+    }
+    var i: usize = start;
+    while (i + 1 < end) {
+        if (jig_os_raw_load_u8(ptr, i) == 13 && jig_os_raw_load_u8(ptr, i + 1) == 10) {
+            return @as(i64, i);
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+impl fn parse_usize_raw(in ptr: usize, in start: usize, in end: usize) -> i64 caps(unsafe_ffi) {
+    if (start >= end) {
+        return -1;
+    }
+    var acc: i64 = 0;
+    var i: usize = start;
+    while (i < end) {
+        let ch: u8 = jig_os_raw_load_u8(ptr, i);
+        if (ch < 48 || ch > 57) {
+            return -1;
+        }
+        acc = (acc * 10) + @as(i64, ch - 48);
+        if (acc > 16777216) {
+            return -1;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+// Returns bytes consumed (> 0), 0 if incomplete frame, or -99 if SHUTDOWN requested (after writing +OK\r\n).
+impl fn process_one_frame(inout c: ClientConn, in pos: usize, inout kv: DynKvMap, inout shutdown_req: bool) -> i64 caps(alloc, unsafe_ffi) {
+    let rem: usize = c.rlen - pos;
+    if (rem == 0) {
+        return 0;
+    }
+    let first: u8 = jig_os_raw_load_u8(c.rbuf, pos);
+    let cls: i64 = proto.proto_classify(first);
+    if (cls != 5) {
+        // Not a RESP2 array '*' -> consume line up to \r\n and emit -ERR
+        let eol: i64 = find_crlf_raw(c.rbuf, pos, c.rlen);
+        if (eol < 0) {
+            return 0;
+        }
+        conn_write_slice(c, "-ERR unknown frame\r\n");
+        return (@as(i64, @as(usize, eol) + 2)) - @as(i64, pos);
+    }
+
+    let hdr_eol: i64 = find_crlf_raw(c.rbuf, pos + 1, c.rlen);
+    if (hdr_eol < 0) {
+        return 0;
+    }
+    let argc: i64 = parse_usize_raw(c.rbuf, pos + 1, @as(usize, hdr_eol));
+    if (argc < 1 || argc > 4) {
+        conn_write_slice(c, "-ERR unknown frame\r\n");
+        return (@as(i64, @as(usize, hdr_eol) + 2)) - @as(i64, pos);
+    }
+
+    var cur: usize = @as(usize, hdr_eol) + 2;
+    var arg_offs: [4]usize = [0, 0, 0, 0];
+    var arg_lens: [4]usize = [0, 0, 0, 0];
+    var ai: usize = 0;
+    let argc_u: usize = @as(usize, argc);
+    while (ai < argc_u) {
+        if (cur >= c.rlen) {
+            return 0;
+        }
+        if (jig_os_raw_load_u8(c.rbuf, cur) != 36) { // '$'
+            let bad_eol: i64 = find_crlf_raw(c.rbuf, cur, c.rlen);
+            if (bad_eol < 0) {
+                return 0;
+            }
+            conn_write_slice(c, "-ERR unknown frame\r\n");
+            return (@as(i64, @as(usize, bad_eol) + 2)) - @as(i64, pos);
+        }
+        let bl_eol: i64 = find_crlf_raw(c.rbuf, cur + 1, c.rlen);
+        if (bl_eol < 0) {
+            return 0;
+        }
+        let blen_i: i64 = parse_usize_raw(c.rbuf, cur + 1, @as(usize, bl_eol));
+        if (blen_i < 0) {
+            conn_write_slice(c, "-ERR unknown frame\r\n");
+            return (@as(i64, @as(usize, bl_eol) + 2)) - @as(i64, pos);
+        }
+        let blen: usize = @as(usize, blen_i);
+        let data_start: usize = @as(usize, bl_eol) + 2;
+        if (data_start + blen + 2 > c.rlen) {
+            return 0; // incomplete bulk string payload
+        }
+        arg_offs[ai] = data_start;
+        arg_lens[ai] = blen;
+        cur = data_start + blen + 2;
+        ai += 1;
+    }
+
+    // Dispatch command
+    let voff: usize = arg_offs[0];
+    let vlen: usize = arg_lens[0];
+    if (vlen == 0) {
+        conn_write_slice(c, "-ERR unknown frame\r\n");
+        return @as(i64, cur - pos);
+    }
+    let v0: u8 = jig_os_raw_load_u8(c.rbuf, voff);
+
+    // PING
+    if (v0 == 80 && vlen == 4) {
+        conn_write_slice(c, "+PONG\r\n");
+        return @as(i64, cur - pos);
+    }
+    // SHUTDOWN
+    if (v0 == 83 && vlen == 8) {
+        conn_write_slice(c, "+OK\r\n");
+        shutdown_req = true;
+        return @as(i64, cur - pos);
+    }
+    // SET key val
+    if (v0 == 83 && vlen == 3 && argc == 3) {
+        kv_put(kv, c.rbuf, arg_offs[1], arg_lens[1], c.rbuf, arg_offs[2], arg_lens[2]);
+        conn_write_slice(c, "+OK\r\n");
+        return @as(i64, cur - pos);
+    }
+    // GET key
+    if (v0 == 71 && vlen == 3 && argc == 2) {
+        let kh: u64 = kv_hash_raw(c.rbuf, arg_offs[1], arg_lens[1]);
+        let slot: i64 = kv_find_slot(kv, c.rbuf, arg_offs[1], arg_lens[1], kh);
+        if (slot < 0) {
+            conn_write_slice(c, "$-1\r\n");
+        } else {
+            let idx: usize = @as(usize, slot);
+            let vp: usize = @as(usize, jig_os_raw_load_u64(kv.vptrs, idx));
+            let vl: usize = @as(usize, jig_os_raw_load_u64(kv.vlens, idx));
+            conn_write_u8(c, 36); // '$'
+            conn_write_i64(c, @as(i64, vl));
+            conn_write_slice(c, "\r\n");
+            conn_write_raw(c, vp, 0, vl);
+            conn_write_slice(c, "\r\n");
+        }
+        return @as(i64, cur - pos);
+    }
+    // INCR key
+    if (v0 == 73 && vlen == 4 && argc == 2) {
+        let kh: u64 = kv_hash_raw(c.rbuf, arg_offs[1], arg_lens[1]);
+        let slot: i64 = kv_find_slot(kv, c.rbuf, arg_offs[1], arg_lens[1], kh);
+        var cur_val: i64 = 0;
+        if (slot >= 0) {
+            let idx: usize = @as(usize, slot);
+            let vp: usize = @as(usize, jig_os_raw_load_u64(kv.vptrs, idx));
+            let vl: usize = @as(usize, jig_os_raw_load_u64(kv.vlens, idx));
+            cur_val = parse_raw_i64(vp, 0, vl);
+        }
+        let next_val: i64 = cur_val + 1;
+        // Format next_val into a small stack/heap scratch and store back
+        let scratch: usize = jig_os_raw_alloc(32);
+        var nv: i64 = next_val;
+        var slen: usize = 0;
+        if (nv < 0) {
+            jig_os_raw_store_u8(scratch, 0, 45);
+            slen = 1;
+            nv = 0 - nv;
+        }
+        if (nv == 0) {
+            jig_os_raw_store_u8(scratch, slen, 48);
+            slen += 1;
+        } else {
+            var rev: [24]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            var dn: usize = 0;
+            while (nv > 0 && dn < 24) {
+                rev[dn] = @as(u8, 48 + (nv % 10));
+                nv = nv / 10;
+                dn += 1;
+            }
+            var di: usize = 0;
+            while (di < dn) {
+                jig_os_raw_store_u8(scratch, slen + di, rev[dn - 1 - di]);
+                di += 1;
+            }
+            slen += dn;
+        }
+        kv_put(kv, c.rbuf, arg_offs[1], arg_lens[1], scratch, 0, slen);
+        jig_os_raw_free(scratch);
+        conn_write_u8(c, 58); // ':'
+        conn_write_i64(c, next_val);
+        conn_write_slice(c, "\r\n");
+        return @as(i64, cur - pos);
+    }
+    // DEL key
+    if (v0 == 68 && vlen == 3 && argc == 2) {
+        let removed: bool = kv_del(kv, c.rbuf, arg_offs[1], arg_lens[1]);
+        if (removed) {
+            conn_write_slice(c, ":1\r\n");
+        } else {
+            conn_write_slice(c, ":0\r\n");
+        }
+        return @as(i64, cur - pos);
+    }
+
+    conn_write_slice(c, "-ERR unknown frame\r\n");
+    return @as(i64, cur - pos);
+}
+
+impl fn make_null_row() -> [16]?Handle(ClientConn) caps(pure) {
+    return [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null];
+}
+
+impl fn close_slot(inout poller: aio.Poller, inout arena: Arena(ClientConn), inout slots: [16][16]?Handle(ClientConn), in sidx: usize) -> void caps(alloc, io.net, unsafe_ffi) {
+    let r: usize = sidx / 16;
+    let col: usize = sidx % 16;
+    let h_opt: ?Handle(ClientConn) = slots[r][col];
+    if (h_opt == null) {
+        return;
+    }
+    let h: Handle(ClientConn) = h_opt.?;
+    let c_opt: ?ClientConn = arena.get(h);
+    if (c_opt != null) {
+        let c: ClientConn = c_opt.?;
+        aio.poller_del(poller, c.fd) catch {};
+        net.tcp_close_fd(c.fd);
+        jig_os_raw_free(c.rbuf);
+        jig_os_raw_free(c.wbuf);
+    }
+    let _rm: bool = arena.remove(h);
+    var row: [16]?Handle(ClientConn) = slots[r];
+    row[col] = null;
+    slots[r] = row;
+}
+
+impl fn main() -> !void caps(alloc, io.net, io.stdout, unsafe_ffi) {
+    var listener: net.TcpListener = try net.tcp_listener_listen_v6(0);
+    try net.tcp_listener_set_nonblocking(listener, true);
+    let port: i32 = net.tcp_listener_local_port(listener);
+
+    var poller: aio.Poller = try aio.poller_create();
+    try aio.poller_add(poller, listener.fd, 0, 0);
+
+    println_i64(@as(i64, port));
+    jig_os_stdout_flush();
+
+    var arena: Arena(ClientConn) = Arena(ClientConn).init();
+    var slots: [16][16]?Handle(ClientConn) = [
+        make_null_row(), make_null_row(), make_null_row(), make_null_row(),
+        make_null_row(), make_null_row(), make_null_row(), make_null_row(),
+        make_null_row(), make_null_row(), make_null_row(), make_null_row(),
+        make_null_row(), make_null_row(), make_null_row(), make_null_row(),
+    ];
+    var kv: DynKvMap = kv_init(128);
+
+    var ev_tokens: [64]u64 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    var ev_flags: [64]i32 = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+
+    var running: bool = true;
+    while (running) {
+        let nev: usize = aio.poller_wait_raw(poller, ev_tokens[0..64], ev_flags[0..64], 5000) catch 0;
+        var ei: usize = 0;
+        while (ei < nev) {
+            let tok: u64 = ev_tokens[ei];
+            let fl: i32 = ev_flags[ei];
+            if (tok == 0) {
+                // Accept all pending connections on listener
+                var accepting: bool = true;
+                while (accepting) {
+                    let cfd: i32 = net.tcp_accept_nb_fd(listener);
+                    if (cfd < 0) {
+                        accepting = false;
+                    } else {
+                        // Find a free slot in 0..255
+                        var free_idx: i64 = -1;
+                        var si: usize = 0;
+                        while (si < 256 && free_idx < 0) {
+                            if (slots[si / 16][si % 16] == null) {
+                                free_idx = @as(i64, si);
+                            }
+                            si += 1;
+                        }
+                        if (free_idx < 0) {
+                            net.tcp_close_fd(cfd);
+                        } else {
+                            let sidx: usize = @as(usize, free_idx);
+                            let rb: usize = jig_os_raw_alloc(65536);
+                            let wb: usize = jig_os_raw_alloc(65536);
+                            let conn: ClientConn = ClientConn {
+                                .fd = cfd,
+                                .want_write = false,
+                                .rbuf = rb,
+                                .rlen = 0,
+                                .rcap = 65536,
+                                .wbuf = wb,
+                                .wpos = 0,
+                                .wlen = 0,
+                                .wcap = 65536,
+                            };
+                            let h: Handle(ClientConn) = try arena.alloc(conn);
+                            var row: [16]?Handle(ClientConn) = slots[sidx / 16];
+                            row[sidx % 16] = h;
+                            slots[sidx / 16] = row;
+                            aio.poller_add(poller, cfd, @as(u64, sidx + 1), 0) catch {
+                                close_slot(poller, arena, slots, sidx);
+                            };
+                        }
+                    }
+                }
+            } else {
+                let sidx: usize = @as(usize, tok - 1);
+                if (sidx < 256) {
+                    let h_opt: ?Handle(ClientConn) = slots[sidx / 16][sidx % 16];
+                    if (h_opt != null) {
+                        let h: Handle(ClientConn) = h_opt.?;
+                        let c_opt: ?ClientConn = arena.get(h);
+                        if (c_opt != null) {
+                            var c: ClientConn = c_opt.?;
+                            var closed: bool = false;
+                            var shutdown_req: bool = false;
+
+                            if ((fl & 8) != 0) {
+                                closed = true;
+                            }
+
+                            // Readable
+                            if (!closed && ((fl & 1) != 0 || (fl & 4) != 0)) {
+                                var reading: bool = true;
+                                while (reading && !closed) {
+                                    if (c.rlen + 16384 > c.rcap) {
+                                        let ncap: usize = c.rcap * 2;
+                                        c.rbuf = jig_os_raw_realloc(c.rbuf, ncap);
+                                        c.rcap = ncap;
+                                    }
+                                    let avail: usize = c.rcap - c.rlen;
+                                    let n: i64 = jig_os_net_tcp_read_nb_raw(c.fd, c.rbuf, c.rlen, avail);
+                                    if (n > 0) {
+                                        c.rlen = c.rlen + @as(usize, n);
+                                    } else if (n == -2) {
+                                        reading = false;
+                                    } else {
+                                        // 0 = EOF, -1 = error
+                                        closed = true;
+                                        reading = false;
+                                    }
+                                }
+
+                                // Parse & execute all complete pipelined frames
+                                var pos: usize = 0;
+                                while (pos < c.rlen) {
+                                    let consumed: i64 = process_one_frame(c, pos, kv, shutdown_req);
+                                    if (consumed <= 0) {
+                                        break;
+                                    }
+                                    pos += @as(usize, consumed);
+                                }
+                                if (pos > 0) {
+                                    let leftover: usize = c.rlen - pos;
+                                    if (leftover > 0) {
+                                        jig_os_raw_memmove(c.rbuf, 0, c.rbuf, pos, leftover);
+                                    }
+                                    c.rlen = leftover;
+                                }
+                            }
+
+                            // Flush write buffer if we have pending bytes
+                            if (c.wpos < c.wlen) {
+                                var writing: bool = true;
+                                while (writing && c.wpos < c.wlen) {
+                                    let wn: i64 = jig_os_net_tcp_write_nb_raw(c.fd, c.wbuf, c.wpos, c.wlen - c.wpos);
+                                    if (wn > 0) {
+                                        c.wpos = c.wpos + @as(usize, wn);
+                                    } else if (wn == -2) {
+                                        writing = false;
+                                    } else {
+                                        closed = true;
+                                        writing = false;
+                                    }
+                                }
+                                if (c.wpos == c.wlen) {
+                                    c.wpos = 0;
+                                    c.wlen = 0;
+                                }
+                            }
+
+                            if (shutdown_req) {
+                                running = false;
+                            }
+
+                            if (closed) {
+                                let _ok: bool = arena.set(h, c);
+                                close_slot(poller, arena, slots, sidx);
+                            } else {
+                                let need_out: bool = c.wpos < c.wlen;
+                                if (need_out != c.want_write) {
+                                    c.want_write = need_out;
+                                    var mask_i: i32 = 0;
+                                    if (need_out) { mask_i = 2; }
+                                    aio.poller_mod(poller, c.fd, tok, mask_i) catch {};
+                                }
+                                let _ok: bool = arena.set(h, c);
+                            }
+                        }
+                    }
+                }
+            }
+            ei += 1;
+        }
+    }
+
+    // Cleanly close all remaining client sockets, listener, poller, arena, and KV map
+    var ci: usize = 0;
+    while (ci < 256) {
+        close_slot(poller, arena, slots, ci);
+        ci += 1;
+    }
+    kv_deinit(kv);
+    arena.deinit();
+    net.tcp_listener_close(listener);
+    aio.poller_close(poller);
 }

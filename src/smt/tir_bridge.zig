@@ -202,7 +202,7 @@ const BridgeCtx = struct {
             .comptime_expr => |ce| if (ce.expr) |inner| try self.exprVcType(inner, hint_ty) else (hint_ty orelse vcgen.VcType.i64Type()),
             .cfg_expr => vcgen.VcType.boolType(),
             .embed_file_expr => vcgen.VcType.sliceOf(vcgen.VcType.intBounded(0, 255)),
-            .addr_of, .deref, .ptr_cast, .int_from_ptr, .ptr_from_int, .slice_from_raw_parts, .size_of_expr, .align_of_expr, .offset_of_expr, .volatile_load, .volatile_store, .bit_cast => vcgen.VcType.intBounded(0, std.math.maxInt(i64)),
+            .addr_of, .deref, .ptr_cast, .int_from_ptr, .ptr_from_int, .slice_from_raw_parts, .size_of_expr, .align_of_expr, .offset_of_expr, .volatile_load, .volatile_store, .bit_cast, .atomic_load, .atomic_store, .atomic_cas, .atomic_rmw, .fn_addr => vcgen.VcType.intBounded(0, std.math.maxInt(i64)),
             .bit_builtin => |bb| blk: {
                 if (bb.kind == .byte_swap) {
                     break :blk try self.exprVcType(bb.operand, hint_ty);
@@ -369,7 +369,7 @@ const BridgeCtx = struct {
             },
             .comptime_expr => |ce| if (ce.expr) |inner| try self.lowerExpr(inner, hint_ty) else try self.mkExpr(.{ .int_lit = .{ .value = 0, .ty = vcgen.VcType.i64Type() } }),
             .cfg_expr => try self.mkExpr(.{ .bool_lit = false }),
-            .addr_of, .deref, .ptr_cast, .int_from_ptr, .ptr_from_int, .slice_from_raw_parts, .volatile_load, .volatile_store, .bit_cast => return error.UnsupportedConstruct,
+            .addr_of, .deref, .ptr_cast, .int_from_ptr, .ptr_from_int, .slice_from_raw_parts, .volatile_load, .volatile_store, .bit_cast, .atomic_load, .atomic_store, .atomic_cas, .atomic_rmw, .fn_addr => return error.UnsupportedConstruct,
             .size_of_expr => |so| blk: {
                 const tty = self.typed.pool.resolveByName(so.target.name) orelse types.invalid;
                 const val: i128 = @intCast(self.typed.pool.computeLayout(tty).size);

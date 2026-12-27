@@ -14,6 +14,7 @@ pub const CapBit = enum(u5) {
     env = 7,
     unsafe_ffi = 8,
     io_proc = 9,
+    thread = 10,
 
     pub fn mask(self: CapBit) u32 {
         return @as(u32, 1) << @intFromEnum(self);
@@ -31,6 +32,7 @@ pub const CapBit = enum(u5) {
             .env => "env",
             .unsafe_ffi => "unsafe_ffi",
             .io_proc => "io.proc",
+            .thread => "thread",
         };
     }
 };
@@ -58,6 +60,7 @@ pub const CapSet = struct {
         if (std.mem.eql(u8, name, "env")) return .env;
         if (std.mem.eql(u8, name, "unsafe_ffi")) return .unsafe_ffi;
         if (std.mem.eql(u8, name, "io.proc")) return .io_proc;
+        if (std.mem.eql(u8, name, "thread")) return .thread;
         return error.UnknownCapability;
     }
 
@@ -113,6 +116,7 @@ pub const CapSet = struct {
             .env,
             .unsafe_ffi,
             .io_proc,
+            .thread,
         };
         var first = true;
         for (all_bits) |bit| {
@@ -1001,6 +1005,54 @@ pub const TypePool = struct {
         };
     }
 
+
+    /// Cycle-safe transitive Sendable check (Spec 18 §1.2).
+    /// Rejects raw pointers, slices, and structs/enums/arrays transitively containing them.
+    pub fn isSendable(self: *const TypePool, id: TypeId) bool {
+        var visited = std.AutoHashMap(TypeId, void).init(self.allocator);
+        defer visited.deinit();
+        return self.isSendableRec(id, &visited);
+    }
+
+    fn isSendableRec(self: *const TypePool, id: TypeId, visited: *std.AutoHashMap(TypeId, void)) bool {
+        if (visited.contains(id)) return true;
+        visited.put(id, {}) catch return false;
+
+        return switch (self.get(id)) {
+            .slice, .raw_ptr, .anyopaque_type, .invalid, .interface_type => false,
+            .arena => |a| self.isSendableRec(a.elem, visited),
+            .handle => true,
+            .array => |a| self.isSendableRec(a.elem, visited),
+            .optional => |o| self.isSendableRec(o.inner, visited),
+            .error_union => |eu| self.isSendableRec(eu.payload, visited),
+            .struct_type => |st| blk: {
+                for (st.fields) |f| {
+                    if (!self.isSendableRec(f.ty, visited)) break :blk false;
+                }
+                break :blk true;
+            },
+            .enum_type => |en| blk: {
+                for (en.variants) |v| {
+                    if (v.payload) |pt| {
+                        if (!self.isSendableRec(pt, visited)) break :blk false;
+                    }
+                }
+                break :blk true;
+            },
+            .void_type,
+            .never_type,
+            .bool_type,
+            .untyped_int,
+            .untyped_float,
+            .int_type,
+            .float_type,
+            .error_set,
+            .type_param,
+            .fn_sig,
+            => true,
+        };
+    }
+
     pub fn formatCanonical(self: *const TypePool, id: TypeId, writer: anytype) anyerror!void {
         switch (self.get(id)) {
             .invalid => try writer.writeAll("<invalid>"),
@@ -1235,4 +1287,34 @@ test "T44.2 TargetSpec 32-bit wasm32-wasi vs 64-bit x86_64-linux slice & usize l
     try std.testing.expectEqual(@as(u64, 8), pool.computeLayout(slice_u8).alignment);
     try std.testing.expectEqual(@as(u64, 8), pool.computeLayout(usize_ty).size);
     try std.testing.expectEqual(@as(u64, 8), pool.computeLayout(raw_u8).size);
+}
+
+test "TypePool isSendable and CapBit.thread (T45.1)" {
+    try std.testing.expectEqual(CapBit.thread, (try CapSet.fromName("thread")).?);
+    try std.testing.expectEqualStrings("thread", CapBit.thread.asStr());
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var pool = try TypePool.init(arena.allocator());
+
+    try std.testing.expect(pool.isSendable(i64_ty));
+    try std.testing.expect(pool.isSendable(bool_ty));
+    try std.testing.expect(pool.isSendable(try pool.internArena(u64_ty)));
+
+    const mut_slice = try pool.internSlice(u8_ty, true);
+    const const_slice = try pool.internSlice(u8_ty, false);
+    const raw_p = try pool.internRawPtr(.single, true, u8_ty);
+    try std.testing.expect(!pool.isSendable(mut_slice));
+    try std.testing.expect(!pool.isSendable(const_slice));
+    try std.testing.expect(!pool.isSendable(raw_p));
+
+    const view_id = try pool.registerStruct("mod", "SliceView", &.{});
+    const view_fields = [_]FieldType{.{ .name = "buf", .ty = mut_slice }};
+    pool.setStructFields(view_id, &view_fields);
+    try std.testing.expect(!pool.isSendable(view_id));
+
+    const ok_id = try pool.registerStruct("mod", "Msg", &.{});
+    const ok_fields = [_]FieldType{ .{ .name = "id", .ty = u64_ty }, .{ .name = "val", .ty = i64_ty } };
+    pool.setStructFields(ok_id, &ok_fields);
+    try std.testing.expect(pool.isSendable(ok_id));
 }

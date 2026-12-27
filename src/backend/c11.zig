@@ -596,6 +596,9 @@ pub fn emitC11UnitFromMono(
     try w.writeAll(jig_rt_header);
     try w.writeAll(jig_mono_rt_c);
     try w.writeByte('\n');
+    if (!global_freestanding) {
+        try w.writeAll("extern int64_t jig_os_atomic_load_i64(const void*, int32_t);\nextern void jig_os_atomic_store_i64(void*, int64_t, int32_t);\nextern int64_t jig_os_atomic_cas_i64(void*, int64_t, int64_t, int32_t, int32_t);\nextern int64_t jig_os_atomic_rmw_i64(void*, int32_t, int64_t, int32_t);\n");
+    }
 
     // Collect actually-called function names so large translate-c headers don't collide with libc
     var called_externs = std.StringHashMap(void).init(allocator);
@@ -1577,6 +1580,17 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
             const vr = try emitOperand(ctx, w, f, c.operand);
             return try std.fmt.allocPrint(ctx.allocator, "(({s})({s}))", .{ cScalarType(c.target_ty, ctx.pool), vr });
         },
+        .fn_addr => |fname| {
+            var resolved = fname;
+            for (ctx.mono_mod.functions) |*mf| {
+                if (std.mem.eql(u8, mf.name, fname) or std.mem.endsWith(u8, mf.name, fname)) {
+                    resolved = mf.name;
+                    break;
+                }
+            }
+            const cn = try sanitizeSym(ctx.allocator, resolved);
+            return try std.fmt.allocPrint(ctx.allocator, "((uint64_t)(uintptr_t)&{s})", .{cn});
+        },
         .bit_cast => |bc| {
             const vr = try emitOperand(ctx, w, f, bc.operand);
             const id = ctx.freshTmp();
@@ -1715,6 +1729,12 @@ fn appendCcPrefix(allocator: std.mem.Allocator, argv_list: *std.ArrayList([]cons
         try argv_list.appendSlice(&[_][]const u8{ zig_exe, "cc", "-target", triple });
     } else {
         try argv_list.append("cc");
+        if (std.posix.getenv("JIG_SANITIZE")) |san| {
+            if (std.mem.eql(u8, san, "thread")) {
+                try argv_list.append("-fsanitize=thread");
+                try argv_list.append("-g");
+            }
+        }
     }
 }
 
@@ -1749,6 +1769,9 @@ pub fn linkObjsToExe(allocator: std.mem.Allocator, obj_paths: []const []const u8
     for (obj_paths) |op| try argv_list.append(op);
     for (global_extra_links) |extra| try argv_list.append(extra);
     try argv_list.appendSlice(&[_][]const u8{ "-o", out_exe });
+    if (!global_wasm32 and !global_freestanding) {
+        try argv_list.append("-lpthread");
+    }
     for (global_link_libs) |lib| {
         const flag = try std.fmt.allocPrint(allocator, "-l{s}", .{lib});
         try argv_list.append(flag);
@@ -1798,6 +1821,9 @@ pub fn compileCToExe(allocator: std.mem.Allocator, c_path: []const u8, out_exe: 
     if (has_os_c) try argv_list.append(os_c_path);
     for (global_extra_links) |extra| try argv_list.append(extra);
     try argv_list.appendSlice(&[_][]const u8{ "-o", out_exe });
+    if (!global_wasm32 and !global_freestanding) {
+        try argv_list.append("-lpthread");
+    }
     for (global_link_libs) |lib| {
         const flag = try std.fmt.allocPrint(allocator, "-l{s}", .{lib});
         try argv_list.append(flag);

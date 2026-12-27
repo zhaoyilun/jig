@@ -63,6 +63,7 @@ fn rvalueTypeIsSecondClass(rv: tir.Rvalue, func: *const tir.TirFn, pool: *const 
         .unary, .binary, .cast, .bit_builtin, .slice_len, .opt_is_some, .err_is_ok, .err_unwrap_tag, .err_wrap_tag, .enum_tag,
         .addr_of, .ptr_deref, .ptr_arith, .ptr_cast, .int_from_ptr, .ptr_from_int, .slice_ptr => false,
         .slice_from_raw_parts, .bit_cast => true,
+        .fn_addr => false,
     };
 }
 
@@ -133,6 +134,7 @@ fn rvalueReadsLocal(rv: tir.Rvalue, target: tir.LocalId) bool {
         .ptr_from_int => |pi| operandReadsLocal(pi.val, target),
         .slice_from_raw_parts => |sf| operandReadsLocal(sf.ptr, target) or operandReadsLocal(sf.len, target),
         .bit_cast => |bc| operandReadsLocal(bc.operand, target),
+        .fn_addr => false,
         .slice_ptr => |sp| operandReadsLocal(sp.slice, target),
     };
 }

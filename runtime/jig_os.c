@@ -15,6 +15,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <dirent.h>
@@ -22,7 +23,15 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <netdb.h>
+#include <pthread.h>
+#include <sys/un.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#include <sys/event.h>
+#endif
 #endif
 
 typedef struct {
@@ -831,4 +840,692 @@ void jig_os_proc_kill_and_wait(int32_t pid, int32_t stdin_fd, int32_t stdout_fd,
         break;
     }
 }
+
+void jig_os_stdout_flush(void) {
+    fflush(stdout);
+}
+
+size_t jig_os_raw_alloc(size_t n) {
+    void* p = calloc(n ? n : 1, 1);
+    return (size_t)(uintptr_t)p;
+}
+
+size_t jig_os_raw_realloc(size_t p, size_t n) {
+    void* np = realloc((void*)(uintptr_t)p, n ? n : 1);
+    return (size_t)(uintptr_t)np;
+}
+
+void jig_os_raw_free(size_t p) {
+    if (p != 0) free((void*)(uintptr_t)p);
+}
+
+uint8_t jig_os_raw_load_u8(size_t p, size_t idx) {
+    return ((const uint8_t*)(uintptr_t)p)[idx];
+}
+
+void jig_os_raw_store_u8(size_t p, size_t idx, uint8_t v) {
+    ((uint8_t*)(uintptr_t)p)[idx] = v;
+}
+
+int64_t jig_os_raw_load_i64(size_t p, size_t idx) {
+    return ((const int64_t*)(uintptr_t)p)[idx];
+}
+
+void jig_os_raw_store_i64(size_t p, size_t idx, int64_t v) {
+    ((int64_t*)(uintptr_t)p)[idx] = v;
+}
+
+uint64_t jig_os_raw_load_u64(size_t p, size_t idx) {
+    return ((const uint64_t*)(uintptr_t)p)[idx];
+}
+
+void jig_os_raw_store_u64(size_t p, size_t idx, uint64_t v) {
+    ((uint64_t*)(uintptr_t)p)[idx] = v;
+}
+
+void jig_os_raw_memmove(size_t dst, size_t dst_off, size_t src, size_t src_off, size_t len) {
+    if (len == 0) return;
+    memmove(((uint8_t*)(uintptr_t)dst) + dst_off, ((const uint8_t*)(uintptr_t)src) + src_off, len);
+}
+
+void jig_os_raw_copy_from_slice(size_t dst, size_t dst_off, const void* src_sl) {
+    if (!src_sl) return;
+    const JigConstSliceU8* s = (const JigConstSliceU8*)src_sl;
+    if (!s->ptr || s->len == 0) return;
+    memcpy(((uint8_t*)(uintptr_t)dst) + dst_off, s->ptr, s->len);
+}
+
+int64_t jig_os_net_tcp_read_nb_raw(int32_t fd, size_t dst, size_t off, size_t max_len) {
+    if (fd < 0 || dst == 0 || max_len == 0) return -1;
+    for (;;) {
+        ssize_t n = recv(fd, ((uint8_t*)(uintptr_t)dst) + off, max_len, 0);
+        if (n >= 0) return (int64_t)n;
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
+        return -1;
+    }
+}
+
+int64_t jig_os_net_tcp_write_nb_raw(int32_t fd, size_t src, size_t off, size_t len) {
+    if (fd < 0 || src == 0 || len == 0) return 0;
+    for (;;) {
+        ssize_t n = send(fd, ((const uint8_t*)(uintptr_t)src) + off, len, MSG_NOSIGNAL);
+        if (n >= 0) return (int64_t)n;
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
+        return -1;
+    }
+}
+
+#endif /* __unix__ && !JIG_FREESTANDING */
+
+/* ==================== M45: Atomics, Threads, Mutex & MPMC Channel ==================== */
+
+static int jig_map_memorder(int32_t order) {
+    switch (order) {
+        case 0: return __ATOMIC_RELAXED;
+        case 1: return __ATOMIC_ACQUIRE;
+        case 2: return __ATOMIC_RELEASE;
+        case 3: return __ATOMIC_ACQ_REL;
+        default: return __ATOMIC_SEQ_CST;
+    }
+}
+
+int64_t jig_os_atomic_load_i64(const void* ptr, int32_t order) {
+    if (!ptr) return 0;
+    return __atomic_load_n((const int64_t*)ptr, jig_map_memorder(order));
+}
+
+void jig_os_atomic_store_i64(void* ptr, int64_t val, int32_t order) {
+    if (!ptr) return;
+    __atomic_store_n((int64_t*)ptr, val, jig_map_memorder(order));
+}
+
+int64_t jig_os_atomic_cas_i64(void* ptr, int64_t expected, int64_t desired, int32_t ok_order, int32_t fail_order) {
+    if (!ptr) return 0;
+    int64_t exp = expected;
+    bool ok = __atomic_compare_exchange_n((int64_t*)ptr, &exp, desired, false,
+                                          jig_map_memorder(ok_order),
+                                          jig_map_memorder(fail_order));
+    return ok ? 1 : 0;
+}
+
+int64_t jig_os_atomic_rmw_i64(void* ptr, int32_t op, int64_t val, int32_t order) {
+    if (!ptr) return 0;
+    int mo = jig_map_memorder(order);
+    switch (op) {
+        case 0: return __atomic_fetch_add((int64_t*)ptr, val, mo);
+        case 1: return __atomic_fetch_sub((int64_t*)ptr, val, mo);
+        case 2: return __atomic_fetch_and((int64_t*)ptr, val, mo);
+        case 3: return __atomic_fetch_or((int64_t*)ptr, val, mo);
+        case 4: return __atomic_fetch_xor((int64_t*)ptr, val, mo);
+        default: return __atomic_exchange_n((int64_t*)ptr, val, mo);
+    }
+}
+
+#if defined(__unix__) && !defined(JIG_FREESTANDING)
+
+typedef struct {
+    pthread_t tid;
+    int32_t arity;
+    void* fn_ptr;
+    int64_t a0;
+    int64_t a1;
+    int64_t a2;
+    int64_t result;
+} JigThreadState;
+
+static void* jig_thread_trampoline(void* raw) {
+    JigThreadState* st = (JigThreadState*)raw;
+    if (st->arity == 1) {
+        int64_t (*fn1)(int64_t) = (int64_t (*)(int64_t))st->fn_ptr;
+        st->result = fn1(st->a0);
+    } else if (st->arity == 2) {
+        int64_t (*fn2)(int64_t, int64_t) = (int64_t (*)(int64_t, int64_t))st->fn_ptr;
+        st->result = fn2(st->a0, st->a1);
+    } else {
+        int64_t (*fn3)(int64_t, int64_t, int64_t) = (int64_t (*)(int64_t, int64_t, int64_t))st->fn_ptr;
+        st->result = fn3(st->a0, st->a1, st->a2);
+    }
+    return NULL;
+}
+
+uint64_t jig_os_thread_spawn1(uint64_t fn_addr, int64_t a0) {
+    if (fn_addr == 0) return 0;
+    JigThreadState* st = (JigThreadState*)calloc(1, sizeof(JigThreadState));
+    if (!st) return 0;
+    st->arity = 1;
+    st->fn_ptr = (void*)(uintptr_t)fn_addr;
+    st->a0 = a0;
+    if (pthread_create(&st->tid, NULL, jig_thread_trampoline, st) != 0) {
+        free(st);
+        return 0;
+    }
+    return (uint64_t)(uintptr_t)st;
+}
+
+uint64_t jig_os_thread_spawn2(uint64_t fn_addr, int64_t a0, int64_t a1) {
+    if (fn_addr == 0) return 0;
+    JigThreadState* st = (JigThreadState*)calloc(1, sizeof(JigThreadState));
+    if (!st) return 0;
+    st->arity = 2;
+    st->fn_ptr = (void*)(uintptr_t)fn_addr;
+    st->a0 = a0;
+    st->a1 = a1;
+    if (pthread_create(&st->tid, NULL, jig_thread_trampoline, st) != 0) {
+        free(st);
+        return 0;
+    }
+    return (uint64_t)(uintptr_t)st;
+}
+
+uint64_t jig_os_thread_spawn3(uint64_t fn_addr, int64_t a0, int64_t a1, int64_t a2) {
+    if (fn_addr == 0) return 0;
+    JigThreadState* st = (JigThreadState*)calloc(1, sizeof(JigThreadState));
+    if (!st) return 0;
+    st->arity = 3;
+    st->fn_ptr = (void*)(uintptr_t)fn_addr;
+    st->a0 = a0;
+    st->a1 = a1;
+    st->a2 = a2;
+    if (pthread_create(&st->tid, NULL, jig_thread_trampoline, st) != 0) {
+        free(st);
+        return 0;
+    }
+    return (uint64_t)(uintptr_t)st;
+}
+
+int64_t jig_os_thread_join(uint64_t state_id) {
+    if (state_id == 0) return 0;
+    JigThreadState* st = (JigThreadState*)(uintptr_t)state_id;
+    pthread_join(st->tid, NULL);
+    int64_t res = st->result;
+    free(st);
+    return res;
+}
+
+/* Safe OS Mutex backing stdlib/sync.jig */
+typedef struct {
+    pthread_mutex_t mu;
+    int64_t value;
+} JigMutex;
+
+uint64_t jig_os_mutex_create(int64_t init_val) {
+    JigMutex* m = (JigMutex*)calloc(1, sizeof(JigMutex));
+    if (!m) return 0;
+    if (pthread_mutex_init(&m->mu, NULL) != 0) {
+        free(m);
+        return 0;
+    }
+    m->value = init_val;
+    return (uint64_t)(uintptr_t)m;
+}
+
+int64_t jig_os_mutex_lock_get(uint64_t id) {
+    if (id == 0) return 0;
+    JigMutex* m = (JigMutex*)(uintptr_t)id;
+    pthread_mutex_lock(&m->mu);
+    return m->value;
+}
+
+void jig_os_mutex_unlock_set(uint64_t id, int64_t val) {
+    if (id == 0) return;
+    JigMutex* m = (JigMutex*)(uintptr_t)id;
+    m->value = val;
+    pthread_mutex_unlock(&m->mu);
+}
+
+void jig_os_mutex_destroy(uint64_t id) {
+    if (id == 0) return;
+    JigMutex* m = (JigMutex*)(uintptr_t)id;
+    pthread_mutex_destroy(&m->mu);
+    free(m);
+}
+
+/* Bounded MPMC Channel backing stdlib/sync.jig (supports 3-word payloads like ByteBuf) */
+typedef struct {
+    int64_t a;
+    int64_t b;
+    int64_t c;
+} JigChanSlot;
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t not_empty;
+    pthread_cond_t not_full;
+    JigChanSlot* ring;
+    size_t cap;
+    size_t head;
+    size_t tail;
+    size_t count;
+    int closed;
+} JigChan;
+
+uint64_t jig_os_chan_create(size_t cap) {
+    if (cap == 0) cap = 1;
+    JigChan* ch = (JigChan*)calloc(1, sizeof(JigChan));
+    if (!ch) return 0;
+    ch->ring = (JigChanSlot*)calloc(cap, sizeof(JigChanSlot));
+    if (!ch->ring) { free(ch); return 0; }
+    ch->cap = cap;
+    pthread_mutex_init(&ch->mu, NULL);
+    pthread_cond_init(&ch->not_empty, NULL);
+    pthread_cond_init(&ch->not_full, NULL);
+    return (uint64_t)(uintptr_t)ch;
+}
+
+int32_t jig_os_chan_send3(uint64_t ch_id, int64_t a, int64_t b, int64_t c) {
+    if (ch_id == 0) return -1;
+    JigChan* ch = (JigChan*)(uintptr_t)ch_id;
+    pthread_mutex_lock(&ch->mu);
+    while (ch->count == ch->cap && !ch->closed) {
+        pthread_cond_wait(&ch->not_full, &ch->mu);
+    }
+    if (ch->closed) {
+        pthread_mutex_unlock(&ch->mu);
+        return -1;
+    }
+    ch->ring[ch->tail].a = a;
+    ch->ring[ch->tail].b = b;
+    ch->ring[ch->tail].c = c;
+    ch->tail = (ch->tail + 1) % ch->cap;
+    ch->count += 1;
+    pthread_cond_signal(&ch->not_empty);
+    pthread_mutex_unlock(&ch->mu);
+    return 0;
+}
+
+int64_t jig_os_buf_init(const void* vp, size_t cap) {
+    JigVecHdr* v = (JigVecHdr*)vp;
+    if (!v) return 1;
+    v->ptr_id = 0; v->len = 0; v->cap = 0;
+    if (cap == 0) return 0;
+    uint8_t* p = (uint8_t*)malloc(cap);
+    if (!p) return 1;
+    v->ptr_id = (size_t)(uintptr_t)p;
+    v->cap = cap;
+    return 0;
+}
+
+int64_t jig_os_buf_push(const void* vp, uint8_t b) {
+    JigVecHdr* v = (JigVecHdr*)vp;
+    if (!v) return 1;
+    if (v->len == v->cap) {
+        size_t ncap = (v->cap == 0) ? 8 : (v->cap * 2);
+        uint8_t* np = (uint8_t*)realloc((void*)(uintptr_t)v->ptr_id, ncap);
+        if (!np) return 1;
+        v->ptr_id = (size_t)(uintptr_t)np;
+        v->cap = ncap;
+    }
+    ((uint8_t*)(uintptr_t)v->ptr_id)[v->len] = b;
+    v->len += 1;
+    return 0;
+}
+
+uint8_t jig_os_buf_get(const void* vp, size_t idx) {
+    const JigVecHdr* v = (const JigVecHdr*)vp;
+    if (!v || v->ptr_id == 0 || idx >= v->len) abort();
+    return ((const uint8_t*)(uintptr_t)v->ptr_id)[idx];
+}
+
+void jig_os_buf_set(const void* vp, size_t idx, uint8_t val) {
+    JigVecHdr* v = (JigVecHdr*)vp;
+    if (!v || v->ptr_id == 0 || idx >= v->len) abort();
+    ((uint8_t*)(uintptr_t)v->ptr_id)[idx] = val;
+}
+
+void jig_os_buf_deinit(const void* vp) {
+    JigVecHdr* v = (JigVecHdr*)vp;
+    if (!v) return;
+    if (v->ptr_id != 0) {
+        free((void*)(uintptr_t)v->ptr_id);
+        v->ptr_id = 0;
+    }
+    v->len = 0;
+    v->cap = 0;
+}
+
+int32_t jig_os_chan_send_buf(uint64_t ch_id, const JigVecHdr* msg) {
+    if (!msg) return -1;
+    int32_t rc = jig_os_chan_send3(ch_id, (int64_t)msg->ptr_id, (int64_t)msg->len, (int64_t)msg->cap);
+    if (rc != 0 && msg->ptr_id != 0) {
+        free((void*)msg->ptr_id);
+    }
+    return rc;
+}
+
+int32_t jig_os_chan_recv3(uint64_t ch_id, const void* out_sl) {
+    if (ch_id == 0 || !out_sl) return -1;
+    struct { int64_t* ptr; size_t len; }* sl = (void*)out_sl;
+    if (!sl->ptr || sl->len < 3) return -1;
+    JigChan* ch = (JigChan*)(uintptr_t)ch_id;
+    pthread_mutex_lock(&ch->mu);
+    while (ch->count == 0 && !ch->closed) {
+        pthread_cond_wait(&ch->not_empty, &ch->mu);
+    }
+    if (ch->count == 0 && ch->closed) {
+        pthread_mutex_unlock(&ch->mu);
+        return -1;
+    }
+    JigChanSlot item = ch->ring[ch->head];
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->count -= 1;
+    pthread_cond_signal(&ch->not_full);
+    pthread_mutex_unlock(&ch->mu);
+    sl->ptr[0] = item.a;
+    sl->ptr[1] = item.b;
+    sl->ptr[2] = item.c;
+    return 0;
+}
+
+int32_t jig_os_chan_try_recv3(uint64_t ch_id, const void* out_sl) {
+    if (ch_id == 0 || !out_sl) return -1;
+    struct { int64_t* ptr; size_t len; }* sl = (void*)out_sl;
+    if (!sl->ptr || sl->len < 3) return -1;
+    JigChan* ch = (JigChan*)(uintptr_t)ch_id;
+    pthread_mutex_lock(&ch->mu);
+    if (ch->count == 0) {
+        int cl = ch->closed;
+        pthread_mutex_unlock(&ch->mu);
+        return cl ? -1 : 0;
+    }
+    JigChanSlot item = ch->ring[ch->head];
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->count -= 1;
+    pthread_cond_signal(&ch->not_full);
+    pthread_mutex_unlock(&ch->mu);
+    sl->ptr[0] = item.a;
+    sl->ptr[1] = item.b;
+    sl->ptr[2] = item.c;
+    return 1;
+}
+
+void jig_os_chan_close(uint64_t ch_id) {
+    if (ch_id == 0) return;
+    JigChan* ch = (JigChan*)(uintptr_t)ch_id;
+    pthread_mutex_lock(&ch->mu);
+    ch->closed = 1;
+    pthread_cond_broadcast(&ch->not_empty);
+    pthread_cond_broadcast(&ch->not_full);
+    pthread_mutex_unlock(&ch->mu);
+}
+
+void jig_os_chan_destroy(uint64_t ch_id) {
+    if (ch_id == 0) return;
+    JigChan* ch = (JigChan*)(uintptr_t)ch_id;
+    pthread_cond_destroy(&ch->not_empty);
+    pthread_cond_destroy(&ch->not_full);
+    pthread_mutex_destroy(&ch->mu);
+    free(ch->ring);
+    free(ch);
+}
+
+/* ==================== M46: epoll/kqueue Poller, Non-blocking, IPv6, UDP, AF_UNIX ==================== */
+
+int32_t jig_os_net_set_nonblocking(int32_t fd, bool nb) {
+    if (fd < 0) return -1;
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return -1;
+    if (nb) flags |= O_NONBLOCK;
+    else flags &= ~O_NONBLOCK;
+    return (fcntl(fd, F_SETFL, flags) == 0) ? 0 : -1;
+}
+
+/* Non-blocking accept: returns fd >= 0, -2 on EAGAIN/EWOULDBLOCK, -1 on error */
+int32_t jig_os_net_tcp_accept_nb(int32_t listen_fd) {
+    if (listen_fd < 0) return -1;
+    for (;;) {
+        int cfd = accept(listen_fd, NULL, NULL);
+        if (cfd >= 0) {
+            int yes = 1;
+            setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
+            jig_os_net_set_nonblocking(cfd, true);
+            return cfd;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
+        return -1;
+    }
+}
+
+/* Non-blocking read: returns bytes >= 0 (0 = EOF), -2 on EAGAIN/EWOULDBLOCK, -1 on error */
+int64_t jig_os_net_tcp_read_nb(int32_t fd, const void* buf_sl) {
+    if (fd < 0 || !buf_sl) return -1;
+    const JigSliceU8* out = (const JigSliceU8*)buf_sl;
+    if (!out->ptr || out->len == 0) return 0;
+    for (;;) {
+        ssize_t n = recv(fd, out->ptr, out->len, 0);
+        if (n >= 0) return (int64_t)n;
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
+        return -1;
+    }
+}
+
+/* Non-blocking write: returns bytes >= 0, -2 on EAGAIN/EWOULDBLOCK, -1 on error */
+int64_t jig_os_net_tcp_write_nb(int32_t fd, const void* data_sl) {
+    if (fd < 0 || !data_sl) return -1;
+    const JigConstSliceU8* d = (const JigConstSliceU8*)data_sl;
+    if (!d->ptr || d->len == 0) return 0;
+    for (;;) {
+        ssize_t n = send(fd, d->ptr, d->len, MSG_NOSIGNAL);
+        if (n >= 0) return (int64_t)n;
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
+        return -1;
+    }
+}
+
+/* Dual-stack IPv6 TCP listener (IPV6_V6ONLY = 0) */
+int32_t jig_os_net_tcp_listen_v6(uint16_t port) {
+    int fd = socket(AF_INET6, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    int yes = 1;
+    int no = 0;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &no, sizeof(no));
+    struct sockaddr_in6 addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin6_family = AF_INET6;
+    addr.sin6_addr = in6addr_any;
+    addr.sin6_port = htons(port);
+    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (listen(fd, 512) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+/* UDP IPv4 loopback/any bind, send_to, recv_from */
+int32_t jig_os_net_udp_bind(uint16_t port) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(port);
+    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int32_t jig_os_net_local_port(int32_t fd) {
+    if (fd < 0) return -1;
+    struct sockaddr_storage ss;
+    socklen_t slen = sizeof(ss);
+    if (getsockname(fd, (struct sockaddr*)&ss, &slen) != 0) return -1;
+    if (ss.ss_family == AF_INET) {
+        return (int32_t)ntohs(((struct sockaddr_in*)&ss)->sin_port);
+    }
+    if (ss.ss_family == AF_INET6) {
+        return (int32_t)ntohs(((struct sockaddr_in6*)&ss)->sin6_port);
+    }
+    return -1;
+}
+
+int64_t jig_os_net_udp_send_to_loopback(int32_t fd, uint16_t port, const void* data_sl) {
+    if (fd < 0 || !data_sl) return -1;
+    const JigConstSliceU8* d = (const JigConstSliceU8*)data_sl;
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons(port);
+    ssize_t n = sendto(fd, d->ptr, d->len, 0, (struct sockaddr*)&dst, sizeof(dst));
+    return (n < 0) ? -1 : (int64_t)n;
+}
+
+int64_t jig_os_net_udp_recv_from(int32_t fd, const void* buf_sl, const void* out_port_sl) {
+    if (fd < 0 || !buf_sl) return -1;
+    const JigSliceU8* out = (const JigSliceU8*)buf_sl;
+    struct sockaddr_in src;
+    socklen_t slen = sizeof(src);
+    ssize_t n = recvfrom(fd, out->ptr, out->len, 0, (struct sockaddr*)&src, &slen);
+    if (n < 0) return -1;
+    if (out_port_sl) {
+        const JigSliceI32* psl = (const JigSliceI32*)out_port_sl;
+        if (psl->ptr && psl->len >= 1) {
+            psl->ptr[0] = (int32_t)ntohs(src.sin_port);
+        }
+    }
+    return (int64_t)n;
+}
+
+/* AF_UNIX domain sockets */
+int32_t jig_os_net_unix_listen(const void* path_sl) {
+    char path[108];
+    if (!jig_os_copy_cstr(path_sl, path, sizeof(path))) return -1;
+    unlink(path);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (listen(fd, 64) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int32_t jig_os_net_unix_connect(const void* path_sl) {
+    char path[108];
+    if (!jig_os_copy_cstr(path_sl, path, sizeof(path))) return -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+/* epoll (Linux) / kqueue (BSD/macOS) / poll fallback Poller */
+int32_t jig_os_poller_create(void) {
+#ifdef __linux__
+    return epoll_create1(EPOLL_CLOEXEC);
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    return kqueue();
+#else
+    return -1;
+#endif
+}
+
+int32_t jig_os_poller_add(int32_t pfd, int32_t fd, uint64_t token, int32_t interest) {
+    if (pfd < 0 || fd < 0) return -1;
+#ifdef __linux__
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.data.u64 = token;
+    ev.events = 0;
+    if (interest == 0 || interest == 2) ev.events |= EPOLLIN;
+    if (interest == 1 || interest == 2) ev.events |= EPOLLOUT;
+    return epoll_ctl(pfd, EPOLL_CTL_ADD, fd, &ev);
+#else
+    (void)token; (void)interest;
+    return -1;
+#endif
+}
+
+int32_t jig_os_poller_mod(int32_t pfd, int32_t fd, uint64_t token, int32_t interest) {
+    if (pfd < 0 || fd < 0) return -1;
+#ifdef __linux__
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.data.u64 = token;
+    ev.events = 0;
+    if (interest == 0 || interest == 2) ev.events |= EPOLLIN;
+    if (interest == 1 || interest == 2) ev.events |= EPOLLOUT;
+    return epoll_ctl(pfd, EPOLL_CTL_MOD, fd, &ev);
+#else
+    (void)token; (void)interest;
+    return -1;
+#endif
+}
+
+int32_t jig_os_poller_del(int32_t pfd, int32_t fd) {
+    if (pfd < 0 || fd < 0) return -1;
+#ifdef __linux__
+    return epoll_ctl(pfd, EPOLL_CTL_DEL, fd, NULL);
+#else
+    return -1;
+#endif
+}
+
+/* Wait and unpack events into parallel slices: tokens[i], flags[i] (bit0=read, bit1=write, bit2=hup, bit3=err) */
+int32_t jig_os_poller_wait(int32_t pfd, const void* tokens_sl, const void* flags_sl, int32_t timeout_ms) {
+    if (pfd < 0 || !tokens_sl || !flags_sl) return -1;
+    struct { uint64_t* ptr; size_t len; }* tsl = (void*)tokens_sl;
+    const JigSliceI32* fsl = (const JigSliceI32*)flags_sl;
+    if (!tsl->ptr || !fsl->ptr) return -1;
+    size_t max_ev = tsl->len < fsl->len ? tsl->len : fsl->len;
+    if (max_ev == 0) return 0;
+    if (max_ev > 256) max_ev = 256;
+#ifdef __linux__
+    struct epoll_event evs[256];
+    int n = -1;
+    for (;;) {
+        n = epoll_wait(pfd, evs, (int)max_ev, timeout_ms);
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    if (n < 0) return -1;
+    for (int i = 0; i < n; i++) {
+        tsl->ptr[i] = evs[i].data.u64;
+        int32_t fl = 0;
+        if (evs[i].events & EPOLLIN) fl |= 1;
+        if (evs[i].events & EPOLLOUT) fl |= 2;
+        if (evs[i].events & (EPOLLHUP | EPOLLRDHUP)) fl |= 4;
+        if (evs[i].events & EPOLLERR) fl |= 8;
+        fsl->ptr[i] = fl;
+    }
+    return n;
+#else
+    (void)timeout_ms;
+    return -1;
+#endif
+}
+
+void jig_os_poller_close(int32_t pfd) {
+    if (pfd >= 0) close(pfd);
+}
+
 #endif /* __unix__ && !JIG_FREESTANDING */

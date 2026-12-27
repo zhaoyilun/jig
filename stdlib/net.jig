@@ -1,5 +1,13 @@
-// Jig Linear POSIX TCP/Poll Networking — stdlib/net.jig (Spec 15 §2.4, T36.1)
+// Jig Linear POSIX TCP/UDP/Unix/IPv6 Networking — stdlib/net.jig (Spec 15 §2.4, Spec 18 §2.1, T46.2)
 // Two-tier capability (caps(io.net, unsafe_ffi)) + non-droppable linear resource tokens.
+
+pub error NetErr {
+    BindFailed,
+    ConnectFailed,
+    AcceptFailed,
+    IoFailed,
+    WouldBlock,
+}
 
 pub linear struct TcpListener {
     fd: i32,
@@ -9,19 +17,145 @@ pub linear struct TcpStream {
     fd: i32,
 }
 
+pub linear struct UdpSocket {
+    fd: i32,
+}
+
+pub linear struct UnixListener {
+    fd: i32,
+}
+
+pub linear struct UnixStream {
+    fd: i32,
+}
+
 extern fn jig_os_tcp_listen(in host_ptr: usize, in host_len: usize, in port: i32) -> i32 caps(io.net, unsafe_ffi);
 extern fn jig_os_tcp_accept(in listener_fd: i32, in timeout_ms: i32) -> i32 caps(io.net, unsafe_ffi);
 extern fn jig_os_tcp_port(in listener_fd: i32) -> i32 caps(io.net, unsafe_ffi);
 extern fn jig_os_tcp_close(in fd: i32) -> void caps(io.net, unsafe_ffi);
+extern fn jig_os_net_set_nonblocking(in fd: i32, in nb: bool) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_tcp_accept_nb(in listen_fd: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_tcp_read_nb(in fd: i32, in buf: []u8) -> i64 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_tcp_write_nb(in fd: i32, in data: []const u8) -> i64 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_tcp_listen_v6(in port: u16) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_udp_bind(in port: u16) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_local_port(in fd: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_udp_send_to_loopback(in fd: i32, in port: u16, in data: []const u8) -> i64 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_udp_recv_from(in fd: i32, in buf: []u8, in out_port: []i32) -> i64 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_unix_listen(in path: []const u8) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_unix_connect(in path: []const u8) -> i32 caps(io.net, unsafe_ffi);
+
+pub spec fn tcp_set_nonblocking(inout s: TcpStream, in nb: bool) -> NetErr!void caps(io.net, unsafe_ffi);
+pub impl fn tcp_set_nonblocking(inout s: TcpStream, in nb: bool) -> NetErr!void caps(io.net, unsafe_ffi) {
+    if (jig_os_net_set_nonblocking(s.fd, nb) != 0) {
+        return error.IoFailed;
+    }
+    return;
+}
+
+pub spec fn tcp_listener_listen_v6(in port: u16) -> NetErr!TcpListener caps(io.net, unsafe_ffi);
+pub impl fn tcp_listener_listen_v6(in port: u16) -> NetErr!TcpListener caps(io.net, unsafe_ffi) {
+    let fd: i32 = jig_os_net_tcp_listen_v6(port);
+    if (fd < 0) {
+        return error.BindFailed;
+    }
+    return TcpListener { .fd = fd };
+}
 
 pub spec fn tcp_listener_close(sink l: TcpListener) -> void caps(io.net, unsafe_ffi);
-
 pub impl fn tcp_listener_close(sink l: TcpListener) -> void caps(io.net, unsafe_ffi) {
     jig_os_tcp_close(l.fd);
 }
 
 pub spec fn tcp_close(sink s: TcpStream) -> void caps(io.net, unsafe_ffi);
-
 pub impl fn tcp_close(sink s: TcpStream) -> void caps(io.net, unsafe_ffi) {
     jig_os_tcp_close(s.fd);
+}
+
+pub spec fn udp_bind(in port: u16) -> NetErr!UdpSocket caps(io.net, unsafe_ffi);
+pub impl fn udp_bind(in port: u16) -> NetErr!UdpSocket caps(io.net, unsafe_ffi) {
+    let fd: i32 = jig_os_net_udp_bind(port);
+    if (fd < 0) {
+        return error.BindFailed;
+    }
+    return UdpSocket { .fd = fd };
+}
+
+pub spec fn udp_local_port(in s: UdpSocket) -> i32 caps(io.net, unsafe_ffi);
+pub impl fn udp_local_port(in s: UdpSocket) -> i32 caps(io.net, unsafe_ffi) {
+    return jig_os_net_local_port(s.fd);
+}
+
+pub spec fn udp_send_to_loopback(inout s: UdpSocket, in port: u16, in data: []const u8) -> NetErr!usize caps(io.net, unsafe_ffi);
+pub impl fn udp_send_to_loopback(inout s: UdpSocket, in port: u16, in data: []const u8) -> NetErr!usize caps(io.net, unsafe_ffi) {
+    let n: i64 = jig_os_net_udp_send_to_loopback(s.fd, port, data);
+    if (n < 0) {
+        return error.IoFailed;
+    }
+    return @as(usize, n);
+}
+
+pub spec fn udp_recv_from(inout s: UdpSocket, in buf: []u8, in out_port: []i32) -> NetErr!usize caps(io.net, unsafe_ffi);
+pub impl fn udp_recv_from(inout s: UdpSocket, in buf: []u8, in out_port: []i32) -> NetErr!usize caps(io.net, unsafe_ffi) {
+    let n: i64 = jig_os_net_udp_recv_from(s.fd, buf, out_port);
+    if (n < 0) {
+        return error.IoFailed;
+    }
+    return @as(usize, n);
+}
+
+pub spec fn udp_close(sink s: UdpSocket) -> void caps(io.net, unsafe_ffi);
+pub impl fn udp_close(sink s: UdpSocket) -> void caps(io.net, unsafe_ffi) {
+    jig_os_tcp_close(s.fd);
+}
+
+pub spec fn unix_listen(in path: []const u8) -> NetErr!UnixListener caps(io.net, unsafe_ffi);
+pub impl fn unix_listen(in path: []const u8) -> NetErr!UnixListener caps(io.net, unsafe_ffi) {
+    let fd: i32 = jig_os_net_unix_listen(path);
+    if (fd < 0) {
+        return error.BindFailed;
+    }
+    return UnixListener { .fd = fd };
+}
+
+pub spec fn unix_connect(in path: []const u8) -> NetErr!UnixStream caps(io.net, unsafe_ffi);
+pub impl fn unix_connect(in path: []const u8) -> NetErr!UnixStream caps(io.net, unsafe_ffi) {
+    let fd: i32 = jig_os_net_unix_connect(path);
+    if (fd < 0) {
+        return error.ConnectFailed;
+    }
+    return UnixStream { .fd = fd };
+}
+
+pub spec fn unix_listener_close(sink l: UnixListener) -> void caps(io.net, unsafe_ffi);
+pub impl fn unix_listener_close(sink l: UnixListener) -> void caps(io.net, unsafe_ffi) {
+    jig_os_tcp_close(l.fd);
+}
+
+pub spec fn unix_stream_close(sink s: UnixStream) -> void caps(io.net, unsafe_ffi);
+pub impl fn unix_stream_close(sink s: UnixStream) -> void caps(io.net, unsafe_ffi) {
+    jig_os_tcp_close(s.fd);
+}
+
+pub spec fn tcp_listener_local_port(in l: TcpListener) -> i32 caps(io.net, unsafe_ffi);
+pub impl fn tcp_listener_local_port(in l: TcpListener) -> i32 caps(io.net, unsafe_ffi) {
+    return jig_os_net_local_port(l.fd);
+}
+
+pub spec fn tcp_listener_set_nonblocking(inout l: TcpListener, in nb: bool) -> NetErr!void caps(io.net, unsafe_ffi);
+pub impl fn tcp_listener_set_nonblocking(inout l: TcpListener, in nb: bool) -> NetErr!void caps(io.net, unsafe_ffi) {
+    if (jig_os_net_set_nonblocking(l.fd, nb) != 0) {
+        return error.IoFailed;
+    }
+    return;
+}
+
+pub spec fn tcp_accept_nb_fd(inout l: TcpListener) -> i32 caps(io.net, unsafe_ffi);
+pub impl fn tcp_accept_nb_fd(inout l: TcpListener) -> i32 caps(io.net, unsafe_ffi) {
+    return jig_os_net_tcp_accept_nb(l.fd);
+}
+
+pub spec fn tcp_close_fd(in fd: i32) -> void caps(io.net, unsafe_ffi);
+pub impl fn tcp_close_fd(in fd: i32) -> void caps(io.net, unsafe_ffi) {
+    jig_os_tcp_close(fd);
 }

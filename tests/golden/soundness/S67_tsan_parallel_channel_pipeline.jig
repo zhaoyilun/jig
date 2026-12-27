@@ -1,0 +1,90 @@
+//@ expect-verify: pass
+// S67 (T45.4): 4 producer threads + 4 consumer threads moving && mutating
+// 100,000 heap-allocated linear OwnedBuf (ByteBuf) messages through a bounded
+// MPMC Channel under ThreadSanitizer (-fsanitize=thread): 0 races, 0 leaks.
+import th = "std/thread";
+import sync = "std/sync";
+
+const MSGS_PER_PRODUCER: i64 = 25000;
+
+impl fn producer(in ch_id_i: i64, in pid: i64) -> i64 caps(alloc, thread, unsafe_ffi) {
+    let ch_id: u64 = @as(u64, ch_id_i);
+    var i: i64 = 0;
+    while (i < MSGS_PER_PRODUCER)
+        invariant i >= 0 && i <= MSGS_PER_PRODUCER;
+    {
+        var b: sync.OwnedBuf = sync.buf_init(4) catch { return -1; };
+        let v: u8 = @as(u8, (i +% pid) & 255);
+        sync.buf_push(b, v) catch {
+            sync.buf_deinit(b);
+            return -2;
+        };
+        sync.buf_push(b, 1) catch {
+            sync.buf_deinit(b);
+            return -3;
+        };
+        sync.chan_send_id(ch_id, b) catch { return -4; };
+        i = i + 1;
+    }
+    return MSGS_PER_PRODUCER;
+}
+
+impl fn consumer(in ch_id_i: i64, in cid: i64) -> i64 caps(alloc, thread, unsafe_ffi) {
+    let ch_id: u64 = @as(u64, ch_id_i);
+    var processed: i64 = 0;
+    var i: i64 = 0;
+    while (i < MSGS_PER_PRODUCER)
+        invariant i >= 0 && i <= MSGS_PER_PRODUCER;
+        invariant processed >= 0 && processed <= i;
+    {
+        var b: sync.OwnedBuf = sync.chan_recv_id(ch_id) catch { return -1; };
+        // Mutate the transferred buffer in the consumer thread (proves unique ownership under TSan)
+        let cur: u8 = sync.buf_get(b, 1);
+        sync.buf_set(b, 1, cur +% 1);
+        if (sync.buf_get(b, 1) == 2) {
+            processed = processed + 1;
+        }
+        sync.buf_deinit(b);
+        i = i + 1;
+    }
+    return processed + (cid - cid);
+}
+
+impl fn run_pipeline() -> !i64 caps(alloc, thread, io.stdout, unsafe_ffi) {
+    var ch: sync.ChannelBuf = try sync.chan_init(256);
+    defer sync.chan_deinit(ch);
+    let cid: i64 = @as(i64, ch.ch_id);
+
+    let p0: th.JoinHandle = try th.thread_spawn2(@fnAddr(producer), cid, 0);
+    errdefer { let d0: i64 = th.thread_join(p0); }
+    let p1: th.JoinHandle = try th.thread_spawn2(@fnAddr(producer), cid, 1);
+    errdefer { let d1: i64 = th.thread_join(p1); }
+    let p2: th.JoinHandle = try th.thread_spawn2(@fnAddr(producer), cid, 2);
+    errdefer { let d2: i64 = th.thread_join(p2); }
+    let p3: th.JoinHandle = try th.thread_spawn2(@fnAddr(producer), cid, 3);
+    errdefer { let d3: i64 = th.thread_join(p3); }
+
+    let c0: th.JoinHandle = try th.thread_spawn2(@fnAddr(consumer), cid, 0);
+    errdefer { let e0: i64 = th.thread_join(c0); }
+    let c1: th.JoinHandle = try th.thread_spawn2(@fnAddr(consumer), cid, 1);
+    errdefer { let e1: i64 = th.thread_join(c1); }
+    let c2: th.JoinHandle = try th.thread_spawn2(@fnAddr(consumer), cid, 2);
+    errdefer { let e2: i64 = th.thread_join(c2); }
+    let c3: th.JoinHandle = try th.thread_spawn2(@fnAddr(consumer), cid, 3);
+
+    let sp: i64 = th.thread_join(p0) + th.thread_join(p1) + th.thread_join(p2) + th.thread_join(p3);
+    let sc: i64 = th.thread_join(c0) + th.thread_join(c1) + th.thread_join(c2) + th.thread_join(c3);
+    sync.chan_close(ch);
+
+    println_i64(sp);
+    println_i64(sc);
+    if (sp == 100000 && sc == 100000) {
+        return 0;
+    }
+    return 9;
+}
+
+impl fn main() -> i64 caps(alloc, thread, io.stdout, unsafe_ffi) {
+    let r: i64 = run_pipeline() catch { return 1; };
+    return r;
+}

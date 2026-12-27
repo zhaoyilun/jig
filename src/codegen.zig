@@ -1157,6 +1157,7 @@ fn emitExpr(w: anytype, e: *const ast.Expr, ctx: EmitCtx) anyerror!void {
             try w.writeAll("))).* = ");
             try emitExpr(w, vs.value, ctx);
         },
+        .atomic_load, .atomic_store, .atomic_cas, .atomic_rmw, .fn_addr => try w.writeAll("0"),
         .bit_cast => |bc| {
             try w.writeAll("@as(");
             try emitType(w, bc.target);
@@ -1465,6 +1466,7 @@ fn exprUsesIdent(e: *const ast.Expr, name: []const u8) bool {
         .volatile_load => |vl| exprUsesIdent(vl.ptr, name),
         .volatile_store => |vs| exprUsesIdent(vs.ptr, name) or exprUsesIdent(vs.value, name),
         .bit_cast => |bc| exprUsesIdent(bc.value, name),
+        .atomic_load, .atomic_store, .atomic_cas, .atomic_rmw, .fn_addr => false,
         .variant_lit => |vl| if (vl.payload) |p| exprUsesIdent(p, name) else false,
         else => false,
     };

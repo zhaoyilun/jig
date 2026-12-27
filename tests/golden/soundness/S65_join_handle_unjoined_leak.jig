@@ -1,0 +1,25 @@
+//@ expect-error: E_UNCONSUMED_LINEAR_VALUE
+// S65 (T45.2): Spawning a thread and omitting `thread_join(h)` before function
+// exit must be statically rejected with E_UNCONSUMED_LINEAR_VALUE.
+
+pub error ThreadErr {
+    SpawnFailed,
+}
+
+pub linear struct JoinHandle {
+    state_id: u64,
+}
+
+impl fn fake_spawn() -> ThreadErr!JoinHandle caps(thread) {
+    return JoinHandle { .state_id = 1 };
+}
+
+impl fn leaky_spawn() -> ThreadErr!i64 caps(thread) {
+    let h: JoinHandle = try fake_spawn();
+    return 0;
+}
+
+impl fn main() -> i64 caps(thread) {
+    let r: i64 = leaky_spawn() catch 0;
+    return r;
+}

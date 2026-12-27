@@ -76,6 +76,11 @@ pub const TokenKind = enum {
     kw_volatile_load_builtin, // @volatileLoad
     kw_volatile_store_builtin, // @volatileStore
     kw_bit_cast_builtin, // @bitCast
+    kw_atomic_load_builtin, // @atomicLoad
+    kw_atomic_store_builtin, // @atomicStore
+    kw_atomic_cas_builtin, // @atomicCas
+    kw_atomic_rmw_builtin, // @atomicRmw
+    kw_fn_addr_builtin, // @fnAddr
     kw_union,
     kw_packed,
     kw_align,
@@ -289,6 +294,16 @@ pub const Lexer = struct {
                 .kw_volatile_store_builtin
             else if (std.mem.eql(u8, lex, "@bitCast"))
                 .kw_bit_cast_builtin
+            else if (std.mem.eql(u8, lex, "@atomicLoad"))
+                .kw_atomic_load_builtin
+            else if (std.mem.eql(u8, lex, "@atomicStore"))
+                .kw_atomic_store_builtin
+            else if (std.mem.eql(u8, lex, "@atomicCas"))
+                .kw_atomic_cas_builtin
+            else if (std.mem.eql(u8, lex, "@atomicRmw"))
+                .kw_atomic_rmw_builtin
+            else if (std.mem.eql(u8, lex, "@fnAddr"))
+                .kw_fn_addr_builtin
             else
                 .invalid;
             return .{

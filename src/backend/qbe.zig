@@ -1224,6 +1224,7 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
     if (has_os_c) try qcc_argv.append(os_c_path);
     for (global_extra_links) |extra| try qcc_argv.append(extra);
     try qcc_argv.appendSlice(&[_][]const u8{ "-o", out_exe });
+    try qcc_argv.append("-lpthread");
     for (global_link_libs) |lib| {
         const flag = try std.fmt.allocPrint(allocator, "-l{s}", .{lib});
         try qcc_argv.append(flag);
@@ -1650,6 +1651,17 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
         .cast => |c| {
             const v = try emitQbeOperand(ctx, w, f, c.operand);
             return try coerceVal(ctx, w, v, qbeAbiClass(c.target_ty, ctx.pool));
+        },
+        .fn_addr => |fname| {
+            var resolved = fname;
+            for (ctx.mono_mod.functions) |*mf| {
+                if (std.mem.eql(u8, mf.name, fname) or std.mem.endsWith(u8, mf.name, fname)) {
+                    resolved = mf.name;
+                    break;
+                }
+            }
+            const qn = try sanitizeQbeSym(ctx.allocator, resolved);
+            return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "${s}", .{qn}), .cls = "l", .is_unsigned = true };
         },
         .bit_cast => |bc| {
             const v = try emitQbeOperand(ctx, w, f, bc.operand);

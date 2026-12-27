@@ -602,7 +602,19 @@ pub fn monomorphize(
                 switch (st) {
                     .assign => |a| {
                         try scanRvalue(a.src, &str_set, &str_lits, &err_set, &err_tags);
-                        try new_stmts.append(st);
+                        var na = a;
+                        if (a.src == .fn_addr) {
+                            const fname = a.src.fn_addr;
+                            if (fn_map.contains(fname)) {
+                                const cm = try mangleSymbol(allocator, tir_mod.module_id, fname, &.{}, pool);
+                                if (!visited.contains(cm)) {
+                                    try visited.put(cm, {});
+                                    try worklist.append(.{ .decl_name = fname, .type_args = &.{}, .mangled = cm, .depth = item.depth + 1 });
+                                }
+                                na.src = .{ .fn_addr = cm };
+                            }
+                        }
+                        try new_stmts.append(.{ .assign = na });
                     },
                     .assert_stmt => |as| {
                         try scanOperand(as.cond, &str_set, &str_lits, &err_set, &err_tags);
@@ -750,6 +762,7 @@ fn scanRvalue(
         },
         .slice_ptr => |sp| try scanOperand(sp.slice, str_set, str_lits, err_set, err_tags),
         .bit_cast => |bc| try scanOperand(bc.operand, str_set, str_lits, err_set, err_tags),
+        .fn_addr => {},
         .aggregate_struct => |st| {
             for (st.fields) |f| try scanOperand(f, str_set, str_lits, err_set, err_tags);
         },
@@ -1122,7 +1135,20 @@ pub fn monomorphizeModules(
                 switch (st) {
                     .assign => |a| {
                         try scanRvalue(a.src, &str_set, &str_lits, &err_set, &err_tags);
-                        try new_stmts.append(st);
+                        var na = a;
+                        if (a.src == .fn_addr) {
+                            const fname = a.src.fn_addr;
+                            const lk = try std.fmt.allocPrint(allocator, "{s}::{s}", .{ item.module_id, fname });
+                            if (fn_map.contains(lk)) {
+                                const cm = try mangleSymbol(allocator, item.module_id, fname, &.{}, pool);
+                                if (!visited.contains(cm)) {
+                                    try visited.put(cm, {});
+                                    try worklist.append(.{ .module_id = item.module_id, .decl_name = fname, .type_args = &.{}, .mangled = cm, .depth = item.depth + 1 });
+                                }
+                                na.src = .{ .fn_addr = cm };
+                            }
+                        }
+                        try new_stmts.append(.{ .assign = na });
                     },
                     .assert_stmt => |as| {
                         try scanOperand(as.cond, &str_set, &str_lits, &err_set, &err_tags);

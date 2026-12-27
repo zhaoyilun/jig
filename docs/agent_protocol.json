@@ -42,7 +42,9 @@
     "E_PKG_MANIFEST_INVALID": "Invalid `jig.toml` manifest key, syntax, or path traversal escape",
     "E_PKG_LOCK_MISMATCH": "Dependency `interface_hash` or Merkle `spec_lock_merkle` disagrees with `jig.lock`",
     "E_UNSUPPORTED_TARGET": "Construct (such as inline `asm volatile`) is not supported on the selected backend/target",
-    "E_BACKEND_UNSUPPORTED": "Requested backend is retired or unsupported (e.g. `--backend=llvm`; use `--backend=qbe` or `--backend=c11 --opt=proven`)"
+    "E_BACKEND_UNSUPPORTED": "Requested backend is retired or unsupported (e.g. `--backend=llvm`; use `--backend=qbe` or `--backend=c11 --opt=proven`)",
+    "E_THREAD_BORROW_ESCAPE": "Borrowed second-class reference (e.g. slice or view struct) cannot cross a thread boundary",
+    "E_NOT_SENDABLE": "Type does not satisfy Sendable and cannot be sent across threads, channels, or mutexes"
   },
   "rpc_methods": {
     "jig/check": {

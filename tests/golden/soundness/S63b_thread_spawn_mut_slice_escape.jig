@@ -1,0 +1,15 @@
+//@ expect-error: E_THREAD_BORROW_ESCAPE
+// S63b (T45.1): Passing a mutable slice ([]u8) across a thread boundary via
+// thread_spawn must be statically rejected with E_THREAD_BORROW_ESCAPE.
+
+spec fn thread_spawn(in worker_id: u64, in payload: []u8) -> i64 caps(thread);
+impl fn thread_spawn(in worker_id: u64, in payload: []u8) -> i64 caps(thread) {
+    return 0;
+}
+
+impl fn main() -> i64 caps(thread) {
+    var buf: [4]u8 = [1, 2, 3, 4];
+    var s: []u8 = buf[0..4];
+    let h: i64 = thread_spawn(1, s);
+    return h;
+}

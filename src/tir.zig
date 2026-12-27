@@ -209,6 +209,7 @@ pub const Rvalue = union(enum) {
     slice_from_raw_parts: struct { ptr: Operand, len: Operand, slice_ty: types.TypeId },
     slice_ptr: struct { slice: Operand, ptr_ty: types.TypeId },
     bit_cast: struct { operand: Operand, src_ty: types.TypeId, target_ty: types.TypeId },
+    fn_addr: []const u8,
 };
 
 pub const TirStmt = union(enum) {
@@ -436,6 +437,7 @@ fn checkRvalueUse(
         },
         .slice_ptr => |sp| return checkOperandUse(sp.slice, moved, block_id, span),
         .bit_cast => |bc| return checkOperandUse(bc.operand, moved, block_id, span),
+        .fn_addr => {},
     }
     return null;
 }

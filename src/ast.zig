@@ -275,6 +275,11 @@ pub const Expr = union(enum) {
     volatile_load: struct { ptr: *Expr, span: diag.Span },
     volatile_store: struct { ptr: *Expr, value: *Expr, span: diag.Span },
     bit_cast: struct { target: *TypeExpr, value: *Expr, span: diag.Span },
+    atomic_load: struct { ptr: *Expr, order: *Expr, span: diag.Span },
+    atomic_store: struct { ptr: *Expr, value: *Expr, order: *Expr, span: diag.Span },
+    atomic_cas: struct { ptr: *Expr, expected: *Expr, desired: *Expr, ok_order: *Expr, fail_order: *Expr, span: diag.Span },
+    atomic_rmw: struct { ptr: *Expr, op: *Expr, value: *Expr, order: *Expr, span: diag.Span },
+    fn_addr: struct { fn_name: []const u8, span: diag.Span },
 
     pub fn span(self: *const Expr) diag.Span {
         return switch (self.*) {
@@ -316,6 +321,11 @@ pub const Expr = union(enum) {
             .volatile_load => |v| v.span,
             .volatile_store => |v| v.span,
             .bit_cast => |v| v.span,
+            .atomic_load => |v| v.span,
+            .atomic_store => |v| v.span,
+            .atomic_cas => |v| v.span,
+            .atomic_rmw => |v| v.span,
+            .fn_addr => |v| v.span,
         };
     }
 };

@@ -180,6 +180,10 @@ pub const Sema = struct {
             try self.addDiag(decl_id, "E_UNSAFE_FORBIDDEN", span, "`caps(io.proc)` is rejected under `--forbid-unsafe`", &.{});
             return .{ .caps = cs, .ok = false };
         }
+        if (self.opts.forbid_unsafe and cs.contains(.thread)) {
+            try self.addDiag(decl_id, "E_UNSAFE_FORBIDDEN", span, "`caps(thread)` is rejected under `--forbid-unsafe`", &.{});
+            return .{ .caps = cs, .ok = false };
+        }
         return .{ .caps = cs, .ok = true };
     }
 
@@ -2067,6 +2071,65 @@ pub const Sema = struct {
                     }
                     return dst_ty;
                 },
+                .atomic_load => |al| {
+                    if (self.sema.opts.forbid_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_FORBIDDEN", al.span, "`@atomicLoad` is forbidden under `--forbid-unsafe`", &.{});
+                    } else if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", al.span, "`@atomicLoad` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                    const pty = try self.checkExpr(al.ptr, null);
+                    _ = try self.checkExpr(al.order, null);
+                    if (pty != types.invalid and self.sema.pool.get(pty) == .raw_ptr) {
+                        return self.sema.pool.get(pty).raw_ptr.elem;
+                    }
+                    return types.i64_ty;
+                },
+                .atomic_store => |as_| {
+                    if (self.sema.opts.forbid_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_FORBIDDEN", as_.span, "`@atomicStore` is forbidden under `--forbid-unsafe`", &.{});
+                    } else if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", as_.span, "`@atomicStore` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                    _ = try self.checkExpr(as_.ptr, null);
+                    _ = try self.checkExpr(as_.value, null);
+                    _ = try self.checkExpr(as_.order, null);
+                    return types.void_ty;
+                },
+                .atomic_cas => |ac| {
+                    if (self.sema.opts.forbid_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_FORBIDDEN", ac.span, "`@atomicCas` is forbidden under `--forbid-unsafe`", &.{});
+                    } else if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", ac.span, "`@atomicCas` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                    _ = try self.checkExpr(ac.ptr, null);
+                    _ = try self.checkExpr(ac.expected, null);
+                    _ = try self.checkExpr(ac.desired, null);
+                    _ = try self.checkExpr(ac.ok_order, null);
+                    _ = try self.checkExpr(ac.fail_order, null);
+                    return types.bool_ty;
+                },
+                .atomic_rmw => |ar| {
+                    if (self.sema.opts.forbid_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_FORBIDDEN", ar.span, "`@atomicRmw` is forbidden under `--forbid-unsafe`", &.{});
+                    } else if (!self.in_unsafe) {
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNSAFE_REQUIRED", ar.span, "`@atomicRmw` requires an explicit `unsafe { ... }` block", &.{});
+                    }
+                    const pty = try self.checkExpr(ar.ptr, null);
+                    _ = try self.checkExpr(ar.op, null);
+                    _ = try self.checkExpr(ar.value, null);
+                    _ = try self.checkExpr(ar.order, null);
+                    if (pty != types.invalid and self.sema.pool.get(pty) == .raw_ptr) {
+                        return self.sema.pool.get(pty).raw_ptr.elem;
+                    }
+                    return types.i64_ty;
+                },
+                .fn_addr => |fa| {
+                    if (!self.sema.impl_map.contains(fa.fn_name) and !self.sema.spec_map.contains(fa.fn_name)) {
+                        const msg = try std.fmt.allocPrint(self.sema.allocator, "unknown function `{s}` in `@fnAddr`", .{fa.fn_name});
+                        try self.sema.addDiag(self.fn_decl.name, "E_UNKNOWN_DECL", fa.span, msg, &.{});
+                    }
+                    return types.u64_ty;
+                },
                 .bit_builtin => |bb| {
                     const op_exp: ?types.TypeId = if (bb.kind == .byte_swap) expected else null;
                     var op_ty = try self.checkExpr(bb.operand, op_exp);
@@ -2542,6 +2605,7 @@ pub const Sema = struct {
                             if (mapped) |ct| expected_p = ct else if (concrete_targ) |ct| expected_p = ct else expected_p = types.invalid;
                         }
                         const aty = try self.checkExpr(a, if (expected_p == types.invalid) null else expected_p);
+                        try self.checkSendableCallArg(c.callee, idx, aty, a.span());
                         if (aty != types.invalid and expected_p != types.invalid and !self.sema.pool.canImplicitlyCoerce(aty, expected_p)) {
                             const msg = try std.fmt.allocPrint(self.sema.allocator, "argument {d} type mismatch for `{s}`: expected `{s}`, found `{s}`", .{ idx + 1, c.callee, try self.typeName(expected_p), try self.typeName(aty) });
                             try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", a.span(), msg, &.{});
@@ -2649,7 +2713,8 @@ pub const Sema = struct {
                                     const pt = try self.sema.resolveCanonicalTypeString(sp.params[idx].type_canonical);
                                     break :blk if (pt == types.invalid) null else pt;
                                 } else null;
-                                _ = try self.checkExpr(a, p_exp);
+                                const aty = try self.checkExpr(a, p_exp);
+                                try self.checkSendableCallArg(decl_name, idx, aty, a.span());
                             }
                             const ret_ty = try self.sema.resolveCanonicalTypeString(sp.ret_type_canonical);
                             var imp_b_idx: ?u32 = null;
@@ -2811,7 +2876,26 @@ pub const Sema = struct {
             }
         }
 
-        fn checkCallArgsAliasing(self: *BodyCtx, callee: []const u8, args: []const *ast.Expr, span: diag.Span) anyerror!void {
+        fn checkSendableCallArg(self: *BodyCtx, callee: []const u8, arg_idx: usize, arg_ty: types.TypeId, span: diag.Span) !void {
+        if (arg_ty == types.invalid) return;
+        const base = if (std.mem.lastIndexOfScalar(u8, callee, '.')) |dot| callee[dot + 1 ..] else callee;
+        const requires_sendable =
+            (std.mem.eql(u8, base, "thread_spawn") and arg_idx >= 1) or
+            (std.mem.eql(u8, base, "chan_send") and arg_idx == 1) or
+            (std.mem.eql(u8, base, "mutex_init") and arg_idx == 0);
+        if (!requires_sendable) return;
+        if (!self.sema.pool.isSendable(arg_ty)) {
+            if (self.sema.pool.containsSecondClassRef(arg_ty)) {
+                const msg = try std.fmt.allocPrint(self.sema.allocator, "cannot pass non-Sendable borrowed type `{s}` across thread boundary in `{s}`", .{ try self.typeName(arg_ty), callee });
+                try self.sema.addDiag(self.fn_decl.name, "E_THREAD_BORROW_ESCAPE", span, msg, &.{});
+            } else {
+                const msg = try std.fmt.allocPrint(self.sema.allocator, "type `{s}` is not Sendable and cannot cross thread boundary in `{s}`", .{ try self.typeName(arg_ty), callee });
+                try self.sema.addDiag(self.fn_decl.name, "E_NOT_SENDABLE", span, msg, &.{});
+            }
+        }
+    }
+
+    fn checkCallArgsAliasing(self: *BodyCtx, callee: []const u8, args: []const *ast.Expr, span: diag.Span) anyerror!void {
             // Owned by TIR borrow_check.zig (supports disjoint struct field borrows like ctx.rx / ctx.tx).
             _ = self;
             _ = callee;

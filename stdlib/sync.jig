@@ -1,0 +1,187 @@
+// Safe linear synchronization stdlib: Hylo Mutex & bounded MPMC Channel (Spec 18 §1.4, M45 T45.3).
+
+pub error SyncErr {
+    AllocFailed,
+    Closed,
+    Empty,
+}
+
+// ==================== Hylo Scoped Mutex ====================
+
+pub linear struct MutexI64 {
+    lock_id: u64,
+}
+
+extern fn jig_os_mutex_create(in init_val: i64) -> u64 caps(alloc, thread, unsafe_ffi);
+extern fn jig_os_mutex_lock_get(in id: u64) -> i64 caps(thread, unsafe_ffi);
+extern fn jig_os_mutex_unlock_set(in id: u64, in val: i64) -> void caps(thread, unsafe_ffi);
+extern fn jig_os_mutex_destroy(in id: u64) -> void caps(alloc, thread, unsafe_ffi);
+
+pub spec fn mutex_init(in init_val: i64) -> SyncErr!MutexI64 caps(alloc, thread, unsafe_ffi);
+pub impl fn mutex_init(in init_val: i64) -> SyncErr!MutexI64 caps(alloc, thread, unsafe_ffi) {
+    let id: u64 = jig_os_mutex_create(init_val);
+    if (id == 0) {
+        return error.AllocFailed;
+    }
+    return MutexI64 { .lock_id = id };
+}
+
+pub project fn mutex_lock(inout m: MutexI64) -> i64 caps(thread, unsafe_ffi) {
+    let v: i64 = jig_os_mutex_lock_get(m.lock_id);
+    yield v;
+    jig_os_mutex_unlock_set(m.lock_id, v);
+}
+
+pub spec fn mutex_update(inout m: MutexI64, in delta: i64) -> i64 caps(thread, unsafe_ffi);
+pub impl fn mutex_update(inout m: MutexI64, in delta: i64) -> i64 caps(thread, unsafe_ffi) {
+    let cur: i64 = jig_os_mutex_lock_get(m.lock_id);
+    let next: i64 = cur + delta;
+    jig_os_mutex_unlock_set(m.lock_id, next);
+    return next;
+}
+
+pub spec fn mutex_deinit(sink m: MutexI64) -> void caps(alloc, thread, unsafe_ffi);
+pub impl fn mutex_deinit(sink m: MutexI64) -> void caps(alloc, thread, unsafe_ffi) {
+    jig_os_mutex_destroy(m.lock_id);
+}
+
+// ==================== Linear Sendable OwnedBuf (ByteBuf) & Bounded MPMC Channel ====================
+
+pub linear struct OwnedBuf {
+    ptr_id: usize,
+    len: usize,
+    cap: usize,
+}
+
+extern fn jig_os_buf_init(inout v: OwnedBuf, in cap: usize) -> i64 caps(alloc, unsafe_ffi);
+extern fn jig_os_buf_push(inout v: OwnedBuf, in b: u8) -> i64 caps(alloc, unsafe_ffi);
+extern fn jig_os_buf_get(in v: OwnedBuf, in idx: usize) -> u8 caps(unsafe_ffi);
+extern fn jig_os_buf_set(inout v: OwnedBuf, in idx: usize, in val: u8) -> void caps(unsafe_ffi);
+extern fn jig_os_buf_deinit(sink v: OwnedBuf) -> void caps(alloc, unsafe_ffi);
+
+pub spec fn buf_init(in cap: usize) -> SyncErr!OwnedBuf caps(alloc, unsafe_ffi);
+pub impl fn buf_init(in cap: usize) -> SyncErr!OwnedBuf caps(alloc, unsafe_ffi) {
+    var b: OwnedBuf = OwnedBuf { .ptr_id = 0, .len = 0, .cap = 0 };
+    let rc: i64 = jig_os_buf_init(b, cap);
+    if (rc != 0) {
+        jig_os_buf_deinit(b);
+        return error.AllocFailed;
+    }
+    return b;
+}
+
+pub spec fn buf_push(inout b: OwnedBuf, in byte: u8) -> SyncErr!void caps(alloc, unsafe_ffi);
+pub impl fn buf_push(inout b: OwnedBuf, in byte: u8) -> SyncErr!void caps(alloc, unsafe_ffi) {
+    let rc: i64 = jig_os_buf_push(b, byte);
+    if (rc != 0) {
+        return error.AllocFailed;
+    }
+    return;
+}
+
+pub spec fn buf_get(in b: OwnedBuf, in idx: usize) -> u8 caps(unsafe_ffi);
+pub impl fn buf_get(in b: OwnedBuf, in idx: usize) -> u8 caps(unsafe_ffi) {
+    return jig_os_buf_get(b, idx);
+}
+
+pub spec fn buf_set(inout b: OwnedBuf, in idx: usize, in val: u8) -> void caps(unsafe_ffi);
+pub impl fn buf_set(inout b: OwnedBuf, in idx: usize, in val: u8) -> void caps(unsafe_ffi) {
+    jig_os_buf_set(b, idx, val);
+}
+
+pub spec fn buf_deinit(sink b: OwnedBuf) -> void caps(alloc, unsafe_ffi);
+pub impl fn buf_deinit(sink b: OwnedBuf) -> void caps(alloc, unsafe_ffi) {
+    jig_os_buf_deinit(b);
+}
+
+pub linear struct ChannelBuf {
+    ch_id: u64,
+}
+
+extern fn jig_os_chan_create(in capacity: usize) -> u64 caps(alloc, thread, unsafe_ffi);
+extern fn jig_os_chan_send_buf(in ch_id: u64, sink msg: OwnedBuf) -> i32 caps(thread, unsafe_ffi);
+extern fn jig_os_chan_recv3(in ch_id: u64, in out_sl: []i64) -> i32 caps(thread, unsafe_ffi);
+extern fn jig_os_chan_try_recv3(in ch_id: u64, in out_sl: []i64) -> i32 caps(thread, unsafe_ffi);
+extern fn jig_os_chan_close(in ch_id: u64) -> void caps(thread, unsafe_ffi);
+extern fn jig_os_chan_destroy(in ch_id: u64) -> void caps(alloc, thread, unsafe_ffi);
+
+pub spec fn chan_init(in capacity: usize) -> SyncErr!ChannelBuf caps(alloc, thread, unsafe_ffi)
+    requires capacity >= 1;
+;
+pub impl fn chan_init(in capacity: usize) -> SyncErr!ChannelBuf caps(alloc, thread, unsafe_ffi) {
+    let id: u64 = jig_os_chan_create(capacity);
+    if (id == 0) {
+        return error.AllocFailed;
+    }
+    return ChannelBuf { .ch_id = id };
+}
+
+pub spec fn chan_send(inout ch: ChannelBuf, sink msg: OwnedBuf) -> SyncErr!void caps(thread, unsafe_ffi);
+pub impl fn chan_send(inout ch: ChannelBuf, sink msg: OwnedBuf) -> SyncErr!void caps(thread, unsafe_ffi) {
+    let rc: i32 = jig_os_chan_send_buf(ch.ch_id, msg);
+    if (rc != 0) {
+        return error.Closed;
+    }
+    return;
+}
+
+pub spec fn chan_send_id(in ch_id: u64, sink msg: OwnedBuf) -> SyncErr!void caps(thread, unsafe_ffi);
+pub impl fn chan_send_id(in ch_id: u64, sink msg: OwnedBuf) -> SyncErr!void caps(thread, unsafe_ffi) {
+    let rc: i32 = jig_os_chan_send_buf(ch_id, msg);
+    if (rc != 0) {
+        return error.Closed;
+    }
+    return;
+}
+
+pub spec fn chan_recv(inout ch: ChannelBuf) -> SyncErr!OwnedBuf caps(thread, unsafe_ffi);
+pub impl fn chan_recv(inout ch: ChannelBuf) -> SyncErr!OwnedBuf caps(thread, unsafe_ffi) {
+    var raw: [3]i64 = [0, 0, 0];
+    let rc: i32 = jig_os_chan_recv3(ch.ch_id, raw[0..3]);
+    if (rc != 0) {
+        return error.Closed;
+    }
+    return OwnedBuf {
+        .ptr_id = @as(usize, raw[0]),
+        .len = @as(usize, raw[1]),
+        .cap = @as(usize, raw[2]),
+    };
+}
+
+pub spec fn chan_recv_id(in ch_id: u64) -> SyncErr!OwnedBuf caps(thread, unsafe_ffi);
+pub impl fn chan_recv_id(in ch_id: u64) -> SyncErr!OwnedBuf caps(thread, unsafe_ffi) {
+    var raw: [3]i64 = [0, 0, 0];
+    let rc: i32 = jig_os_chan_recv3(ch_id, raw[0..3]);
+    if (rc != 0) {
+        return error.Closed;
+    }
+    return OwnedBuf {
+        .ptr_id = @as(usize, raw[0]),
+        .len = @as(usize, raw[1]),
+        .cap = @as(usize, raw[2]),
+    };
+}
+
+pub spec fn chan_try_recv(inout ch: ChannelBuf) -> ?OwnedBuf caps(thread, unsafe_ffi);
+pub impl fn chan_try_recv(inout ch: ChannelBuf) -> ?OwnedBuf caps(thread, unsafe_ffi) {
+    var raw: [3]i64 = [0, 0, 0];
+    let rc: i32 = jig_os_chan_try_recv3(ch.ch_id, raw[0..3]);
+    if (rc != 1) {
+        return null;
+    }
+    return OwnedBuf {
+        .ptr_id = @as(usize, raw[0]),
+        .len = @as(usize, raw[1]),
+        .cap = @as(usize, raw[2]),
+    };
+}
+
+pub spec fn chan_close(inout ch: ChannelBuf) -> void caps(thread, unsafe_ffi);
+pub impl fn chan_close(inout ch: ChannelBuf) -> void caps(thread, unsafe_ffi) {
+    jig_os_chan_close(ch.ch_id);
+}
+
+pub spec fn chan_deinit(sink ch: ChannelBuf) -> void caps(alloc, thread, unsafe_ffi);
+pub impl fn chan_deinit(sink ch: ChannelBuf) -> void caps(alloc, thread, unsafe_ffi) {
+    jig_os_chan_destroy(ch.ch_id);
+}

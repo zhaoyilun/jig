@@ -1,0 +1,83 @@
+// Non-blocking epoll/kqueue/poll Reactor stdlib (Spec 18 §2.1, M46 T46.2).
+// Linear Poller enforces deterministic close on every exit path.
+
+pub error AioErr {
+    CreateFailed,
+    CtlFailed,
+    WaitFailed,
+}
+
+pub enum PollInterest {
+    Read,
+    Write,
+    ReadWrite,
+}
+
+pub struct PollEvent {
+    token: u64,
+    readable: bool,
+    writable: bool,
+    hup: bool,
+    err: bool,
+}
+
+pub linear struct Poller {
+    fd: i32,
+}
+
+extern fn jig_os_poller_create() -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_poller_add(in pfd: i32, in fd: i32, in token: u64, in interest: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_poller_mod(in pfd: i32, in fd: i32, in token: u64, in interest: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_poller_del(in pfd: i32, in fd: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_poller_wait(in pfd: i32, in tokens: []u64, in flags: []i32, in timeout_ms: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_poller_close(in pfd: i32) -> void caps(io.net, unsafe_ffi);
+
+pub spec fn poller_create() -> AioErr!Poller caps(io.net, unsafe_ffi);
+pub impl fn poller_create() -> AioErr!Poller caps(io.net, unsafe_ffi) {
+    let fd: i32 = jig_os_poller_create();
+    if (fd < 0) {
+        return error.CreateFailed;
+    }
+    return Poller { .fd = fd };
+}
+
+pub spec fn poller_add(inout p: Poller, in fd: i32, in token: u64, in interest: i32) -> AioErr!void caps(io.net, unsafe_ffi);
+pub impl fn poller_add(inout p: Poller, in fd: i32, in token: u64, in interest: i32) -> AioErr!void caps(io.net, unsafe_ffi) {
+    let rc: i32 = jig_os_poller_add(p.fd, fd, token, interest);
+    if (rc != 0) {
+        return error.CtlFailed;
+    }
+    return;
+}
+
+pub spec fn poller_mod(inout p: Poller, in fd: i32, in token: u64, in interest: i32) -> AioErr!void caps(io.net, unsafe_ffi);
+pub impl fn poller_mod(inout p: Poller, in fd: i32, in token: u64, in interest: i32) -> AioErr!void caps(io.net, unsafe_ffi) {
+    let rc: i32 = jig_os_poller_mod(p.fd, fd, token, interest);
+    if (rc != 0) {
+        return error.CtlFailed;
+    }
+    return;
+}
+
+pub spec fn poller_del(inout p: Poller, in fd: i32) -> AioErr!void caps(io.net, unsafe_ffi);
+pub impl fn poller_del(inout p: Poller, in fd: i32) -> AioErr!void caps(io.net, unsafe_ffi) {
+    let rc: i32 = jig_os_poller_del(p.fd, fd);
+    if (rc != 0) {
+        return error.CtlFailed;
+    }
+    return;
+}
+
+pub spec fn poller_wait_raw(inout p: Poller, in tokens: []u64, in flags: []i32, in timeout_ms: i32) -> AioErr!usize caps(io.net, unsafe_ffi);
+pub impl fn poller_wait_raw(inout p: Poller, in tokens: []u64, in flags: []i32, in timeout_ms: i32) -> AioErr!usize caps(io.net, unsafe_ffi) {
+    let n: i32 = jig_os_poller_wait(p.fd, tokens, flags, timeout_ms);
+    if (n < 0) {
+        return error.WaitFailed;
+    }
+    return @as(usize, n);
+}
+
+pub spec fn poller_close(sink p: Poller) -> void caps(io.net, unsafe_ffi);
+pub impl fn poller_close(sink p: Poller) -> void caps(io.net, unsafe_ffi) {
+    jig_os_poller_close(p.fd);
+}

@@ -1,0 +1,13 @@
+//@ expect-error: E_USE_AFTER_SINK
+// S64 (T45.3): Accessing a linear OwnedBuf after moving it into a Channel via
+// `chan_send(ch, msg)` must be statically rejected with E_USE_AFTER_SINK.
+import sync = "std/sync";
+
+impl fn bad_use_after_send() -> !u8 caps(alloc, thread, unsafe_ffi) {
+    var ch: sync.ChannelBuf = try sync.chan_init(4);
+    defer sync.chan_deinit(ch);
+    var msg: sync.OwnedBuf = try sync.buf_init(8);
+    try sync.buf_push(msg, 42);
+    try sync.chan_send(ch, msg);
+    return sync.buf_get(msg, 0);
+}

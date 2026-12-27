@@ -890,6 +890,70 @@ pub const FnLowerer = struct {
                 } });
                 return .{ .copy = .{ .local = tmp } };
             },
+            .atomic_load => |al| {
+                const p_op = try self.lowerExprToOperand(al.ptr);
+                const o_op = try self.lowerExprToOperand(al.order);
+                const args = try self.allocator.dupe(tir.Operand, &.{ p_op, o_op });
+                const modes = try self.allocator.dupe(ast.PassMode, &.{ .in, .in });
+                const tmp = try self.newTemp(ty, al.span);
+                const next_bb = try self.newBlock();
+                self.setTerminator(.{ .call = .{ .dst = .{ .local = tmp }, .callee_name = "jig_os_atomic_load_i64", .args = args, .param_modes = modes, .next_bb = next_bb, .span = al.span } });
+                self.cur_bb = next_bb;
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .atomic_store => |as_| {
+                const p_op = try self.lowerExprToOperand(as_.ptr);
+                const v_op = try self.lowerExprToOperand(as_.value);
+                const o_op = try self.lowerExprToOperand(as_.order);
+                const args = try self.allocator.dupe(tir.Operand, &.{ p_op, v_op, o_op });
+                const modes = try self.allocator.dupe(ast.PassMode, &.{ .in, .in, .in });
+                const next_bb = try self.newBlock();
+                self.setTerminator(.{ .call = .{ .dst = null, .callee_name = "jig_os_atomic_store_i64", .args = args, .param_modes = modes, .next_bb = next_bb, .span = as_.span } });
+                self.cur_bb = next_bb;
+                return .{ .const_int = .{ .value = 0, .ty = types.void_ty } };
+            },
+            .atomic_cas => |ac| {
+                const p_op = try self.lowerExprToOperand(ac.ptr);
+                const e_op = try self.lowerExprToOperand(ac.expected);
+                const d_op = try self.lowerExprToOperand(ac.desired);
+                const ok_op = try self.lowerExprToOperand(ac.ok_order);
+                const fl_op = try self.lowerExprToOperand(ac.fail_order);
+                const args = try self.allocator.dupe(tir.Operand, &.{ p_op, e_op, d_op, ok_op, fl_op });
+                const modes = try self.allocator.dupe(ast.PassMode, &.{ .in, .in, .in, .in, .in });
+                const tmp_i = try self.newTemp(types.i64_ty, ac.span);
+                const next_bb = try self.newBlock();
+                self.setTerminator(.{ .call = .{ .dst = .{ .local = tmp_i }, .callee_name = "jig_os_atomic_cas_i64", .args = args, .param_modes = modes, .next_bb = next_bb, .span = ac.span } });
+                self.cur_bb = next_bb;
+                const tmp_b = try self.newTemp(types.bool_ty, ac.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp_b },
+                    .src = .{ .binary = .{ .op = .ne, .left = .{ .copy = .{ .local = tmp_i } }, .right = .{ .const_int = .{ .value = 0, .ty = types.i64_ty } }, .ty = types.bool_ty, .span = ac.span } },
+                    .span = ac.span,
+                } });
+                return .{ .copy = .{ .local = tmp_b } };
+            },
+            .atomic_rmw => |ar| {
+                const p_op = try self.lowerExprToOperand(ar.ptr);
+                const op_op = try self.lowerExprToOperand(ar.op);
+                const v_op = try self.lowerExprToOperand(ar.value);
+                const o_op = try self.lowerExprToOperand(ar.order);
+                const args = try self.allocator.dupe(tir.Operand, &.{ p_op, op_op, v_op, o_op });
+                const modes = try self.allocator.dupe(ast.PassMode, &.{ .in, .in, .in, .in });
+                const tmp = try self.newTemp(ty, ar.span);
+                const next_bb = try self.newBlock();
+                self.setTerminator(.{ .call = .{ .dst = .{ .local = tmp }, .callee_name = "jig_os_atomic_rmw_i64", .args = args, .param_modes = modes, .next_bb = next_bb, .span = ar.span } });
+                self.cur_bb = next_bb;
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .fn_addr => |fa| {
+                const tmp = try self.newTemp(types.u64_ty, fa.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .fn_addr = fa.fn_name },
+                    .span = fa.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
             .bit_builtin => |bb| {
                 const op = try self.lowerExprToOperand(bb.operand);
                 const op_ty = self.exprType(bb.operand);
