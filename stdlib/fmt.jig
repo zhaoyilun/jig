@@ -1,0 +1,234 @@
+// Z3-verified pure integer, fixed-decimal & hex formatting / overflow-checked parsing (Spec 16 §4, M40 T40.1).
+// Pure caps(pure), zero unsafe, verified under --forbid-unsafe --lock-specs.
+
+pub struct ParseI64Result {
+    ok: bool,
+    value: i64,
+    consumed: usize,
+}
+
+pub struct ParseU64Result {
+    ok: bool,
+    value: u64,
+    consumed: usize,
+}
+
+pub spec fn fmt_hex_digit(in nibble: u8) -> u8
+    caps(pure)
+    requires nibble < 16;
+    ensures result >= 48 && result <= 102;
+;
+
+pub impl fn fmt_hex_digit(in nibble: u8) -> u8 caps(pure) {
+    if (nibble < 10) {
+        return 48 + nibble;
+    }
+    return 87 + nibble;
+}
+
+pub spec fn fmt_hex_u64(in val: u64, inout out: []u8) -> usize
+    caps(pure)
+    requires out.len >= 16;
+    ensures result == 16 && result <= out.len;
+    ensures out.len == old(out.len);
+;
+
+pub impl fn fmt_hex_u64(in val: u64, inout out: []u8) -> usize caps(pure) {
+    var v: u64 = val;
+    var i: usize = 0;
+    while (i < 16)
+        invariant i <= 16;
+        invariant out.len == old(out.len) && out.len >= 16;
+    {
+        let nib: u8 = @as(u8, v % 16);
+        out[15 - i] = fmt_hex_digit(nib);
+        v = v / 16;
+        i = i + 1;
+    }
+    return 16;
+}
+
+pub spec fn fmt_u64(in val: u64, inout out: []u8) -> usize
+    caps(pure)
+    requires out.len >= 20;
+    ensures result >= 1 && result <= 20 && result <= out.len;
+    ensures out.len == old(out.len);
+;
+
+pub impl fn fmt_u64(in val: u64, inout out: []u8) -> usize caps(pure) {
+    if (val == 0) {
+        out[0] = 48;
+        return 1;
+    }
+    var tmp: [20]u8 = [0; 20];
+    var n: usize = 0;
+    var v: u64 = val;
+    while (v > 0 && n < 20)
+        invariant n <= 20;
+    {
+        let d: u64 = v % 10;
+        tmp[n] = @as(u8, 48 + d);
+        v = v / 10;
+        n = n + 1;
+    }
+    if (n == 0) {
+        out[0] = 48;
+        return 1;
+    }
+    var i: usize = 0;
+    while (i < n)
+        invariant i <= n && n >= 1 && n <= 20;
+        invariant out.len == old(out.len) && out.len >= 20;
+    {
+        out[i] = tmp[n - 1 - i];
+        i = i + 1;
+    }
+    return n;
+}
+
+pub spec fn fmt_i64(in val: i64, inout out: []u8) -> usize
+    caps(pure)
+    requires out.len >= 21;
+    requires val > -9223372036854775807;
+    ensures result >= 1 && result <= 21 && result <= out.len;
+    ensures out.len == old(out.len);
+;
+
+pub impl fn fmt_i64(in val: i64, inout out: []u8) -> usize caps(pure) {
+    if (val < 0) {
+        out[0] = 45;
+        let mag: u64 = @as(u64, 0 - val);
+        var tmp: [20]u8 = [0; 20];
+        let n: usize = fmt_u64(mag, tmp[0..20]);
+        var i: usize = 0;
+        while (i < n)
+            invariant i <= n && n >= 1 && n <= 20;
+            invariant out.len == old(out.len) && out.len >= 21;
+        {
+            out[1 + i] = tmp[i];
+            i = i + 1;
+        }
+        return 1 + n;
+    }
+    let mag_pos: u64 = @as(u64, val);
+    return fmt_u64(mag_pos, out);
+}
+
+pub spec fn fmt_fixed3(in int_part: i64, in millis: u64, inout out: []u8) -> usize
+    caps(pure)
+    requires out.len >= 25;
+    requires int_part > -9223372036854775807;
+    requires millis < 1000;
+    ensures result >= 5 && result <= 25 && result <= out.len;
+    ensures out.len == old(out.len);
+;
+
+pub impl fn fmt_fixed3(in int_part: i64, in millis: u64, inout out: []u8) -> usize caps(pure) {
+    let n: usize = fmt_i64(int_part, out);
+    out[n] = 46;
+    out[n + 1] = @as(u8, 48 + (millis / 100));
+    out[n + 2] = @as(u8, 48 + ((millis / 10) % 10));
+    out[n + 3] = @as(u8, 48 + (millis % 10));
+    return n + 4;
+}
+
+pub spec fn parse_u64(in s: []const u8) -> ParseU64Result
+    caps(pure)
+    ensures result.consumed <= s.len;
+;
+
+pub impl fn parse_u64(in s: []const u8) -> ParseU64Result caps(pure) {
+    if (s.len == 0) {
+        return ParseU64Result { .ok = false, .value = 0, .consumed = 0 };
+    }
+    var acc: u64 = 0;
+    var i: usize = 0;
+    while (i < s.len)
+        invariant i <= s.len;
+    {
+        let ch: u8 = s[i];
+        if (ch < 48 || ch > 57) {
+            return ParseU64Result { .ok = false, .value = 0, .consumed = i };
+        }
+        let digit: u64 = @as(u64, ch - 48);
+        if (acc > 1844674407370955161) {
+            return ParseU64Result { .ok = false, .value = 0, .consumed = i };
+        }
+        if (acc == 1844674407370955161 && digit > 5) {
+            return ParseU64Result { .ok = false, .value = 0, .consumed = i };
+        }
+        acc = acc * 10 + digit;
+        i = i + 1;
+    }
+    return ParseU64Result { .ok = true, .value = acc, .consumed = i };
+}
+
+pub spec fn parse_i64(in s: []const u8) -> ParseI64Result
+    caps(pure)
+    ensures result.consumed <= s.len;
+;
+
+pub impl fn parse_i64(in s: []const u8) -> ParseI64Result caps(pure) {
+    if (s.len == 0) {
+        return ParseI64Result { .ok = false, .value = 0, .consumed = 0 };
+    }
+    var neg: bool = false;
+    var start: usize = 0;
+    if (s[0] == 45) {
+        neg = true;
+        start = 1;
+    }
+    if (start >= s.len) {
+        return ParseI64Result { .ok = false, .value = 0, .consumed = start };
+    }
+    var acc: i64 = 0;
+    var i: usize = start;
+    while (i < s.len)
+        invariant i >= start && i <= s.len;
+        invariant acc >= 0;
+    {
+        let ch: u8 = s[i];
+        if (ch < 48 || ch > 57) {
+            return ParseI64Result { .ok = false, .value = 0, .consumed = i };
+        }
+        let digit: i64 = @as(i64, ch - 48);
+        if (acc > 922337203685477580) {
+            return ParseI64Result { .ok = false, .value = 0, .consumed = i };
+        }
+        if (acc == 922337203685477580 && digit > 7) {
+            return ParseI64Result { .ok = false, .value = 0, .consumed = i };
+        }
+        acc = acc * 10 + digit;
+        i = i + 1;
+    }
+    if (neg) {
+        return ParseI64Result { .ok = true, .value = 0 - acc, .consumed = i };
+    }
+    return ParseI64Result { .ok = true, .value = acc, .consumed = i };
+}
+
+test "fmt_parse_roundtrip" caps(pure) {
+    var buf: [32]u8 = [0; 32];
+    let n1: usize = fmt_i64(123456789, buf[0..32]);
+    let p1: ParseI64Result = parse_i64(buf[0..n1]);
+    assert(p1.ok);
+    assert(p1.value == 123456789);
+
+    let n2: usize = fmt_i64(-98765, buf[0..32]);
+    let p2: ParseI64Result = parse_i64(buf[0..n2]);
+    assert(p2.ok);
+    assert(p2.value == -98765);
+
+    let n3: usize = fmt_u64(0, buf[0..32]);
+    let p3: ParseU64Result = parse_u64(buf[0..n3]);
+    assert(p3.ok);
+    assert(p3.value == 0);
+
+    let nh: usize = fmt_hex_u64(305419896, buf[0..32]);
+    assert(nh == 16);
+    assert(buf[15] == 56);
+
+    let nf: usize = fmt_fixed3(42, 75, buf[0..32]);
+    assert(nf == 6);
+    assert(buf[2] == 46 && buf[3] == 48 && buf[4] == 55 && buf[5] == 53);
+}

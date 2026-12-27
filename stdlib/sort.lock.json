@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "binary_search_i64": "de3d6f995da3d5288bec023b5bfcf3d552dc83d57e5d02a4295440fc252b5524",
+    "insertion_sort_i64": "965cee6e574cad6fc4a337a13b7f4235570fc9d53ff07970334029e655b21839",
+    "merge_runs_i64": "9efceef53e151b6a1a52762f190773956dbfddb1e0fd014eb39f09d9fe92da8c",
+    "merge_pass_i64": "45f55efa471c61314b35a17d933e1e4a7986bd1cb3291dd19f484118b7c262da",
+    "merge_sort_i64": "16e0c1e899774935416eeef66837f1934b1b7c1aea474cb0d1757dcf5a66b07d"
+  },
+  "layouts": {
+
+  }
+}

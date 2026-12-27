@@ -1,0 +1,147 @@
+// M39 T39.4: Pure .jig CLI Pipeline E2E tool
+// Exercises stdlib/args, stdlib/env, streaming linear stdlib/fs (File, DirIter),
+// and linear stdlib/process (ChildProcess piping through `cat`).
+import fs = "../../stdlib/fs.jig";
+import proc = "../../stdlib/process.jig";
+import args = "../../stdlib/args.jig";
+import env = "../../stdlib/env.jig";
+
+impl fn run_fs_and_pipe(in in_path: []const u8, in tmp_dir: []const u8, in env_sum: i64) -> i64 caps(io.stdout, io.fs, io.proc, unsafe_ffi) {
+    // 1. Streaming FS round-trip in tmp_dir: mkdir -> stat -> open_dir/next_dir/dir_close -> unlink
+    fs.fs_mkdir(tmp_dir) catch {};
+    let dir_stat: fs.FileStat = fs.fs_stat(tmp_dir) catch {
+        println_i64(-13);
+        return 1;
+    };
+    if (!dir_stat.is_dir) {
+        println_i64(-14);
+        return 1;
+    }
+
+    // Open input file via streaming linear File, seek + read
+    var f: fs.File = fs.fs_open(in_path, 0) catch {
+        println_i64(-15);
+        return 1;
+    };
+    let end_pos: u64 = fs.fs_seek(f, 0, 2) catch {
+        fs.fs_close(f);
+        println_i64(-16);
+        return 1;
+    };
+    let _reset: u64 = fs.fs_seek(f, 0, 0) catch {
+        fs.fs_close(f);
+        println_i64(-17);
+        return 1;
+    };
+
+    var file_buf: [4096]u8 = [0; 4096];
+    let n_read: usize = fs.fs_read(f, file_buf[0..4096]) catch {
+        fs.fs_close(f);
+        println_i64(-18);
+        return 1;
+    };
+    fs.fs_close(f);
+
+    if (@as(u64, n_read) != end_pos) {
+        println_i64(-19);
+        return 1;
+    }
+
+    // Open & iterate tmp_dir via linear DirIter, then unlink tmp_dir
+    var dit: fs.DirIter = fs.fs_open_dir(tmp_dir) catch {
+        println_i64(-20);
+        return 1;
+    };
+    var ent_buf: [256]u8 = [0; 256];
+    let _ent_n: usize = fs.fs_next_dir_into(dit, ent_buf[0..256]) catch 0;
+    fs.fs_dir_close(dit);
+    fs.fs_unlink(tmp_dir) catch {};
+
+    // 2. Spawn child `cat` via linear ChildProcess (zero shell invocation), pipe file_buf -> cat -> read back
+    var child: proc.ChildProcess = proc.proc_spawn1("cat") catch {
+        println_i64(-21);
+        return 1;
+    };
+    let _nw: usize = proc.proc_write_stdin(child, file_buf[0..n_read]) catch {
+        proc.proc_kill_and_wait(child);
+        println_i64(-22);
+        return 1;
+    };
+    proc.proc_close_stdin(child);
+
+    var pipe_buf: [4096]u8 = [0; 4096];
+    var total_piped: usize = 0;
+    while (total_piped < 4096) {
+        let got: usize = proc.proc_read_stdout(child, pipe_buf[total_piped..4096]) catch {
+            proc.proc_kill_and_wait(child);
+            println_i64(-23);
+            return 1;
+        };
+        if (got == 0) {
+            break;
+        }
+        total_piped = total_piped + got;
+    }
+
+    let exit_code: i32 = proc.proc_wait(child) catch {
+        println_i64(-24);
+        return 1;
+    };
+    if (exit_code != 0 || total_piped != n_read) {
+        println_i64(-25);
+        return 1;
+    }
+
+    // 3. Verify byte-for-byte match and compute deterministic checksum
+    var checksum: i64 = 0;
+    var i: usize = 0;
+    while (i < total_piped) {
+        if (pipe_buf[i] != file_buf[i]) {
+            println_i64(-26);
+            return 1;
+        }
+        checksum = checksum + @as(i64, pipe_buf[i]);
+        i = i + 1;
+    }
+
+    println_i64(@as(i64, total_piped) * 1000000 + checksum + env_sum);
+    return 0;
+}
+
+impl fn main() -> i64 caps(io.stdout, io.fs, io.proc, env, unsafe_ffi) {
+    let argc: usize = args.args_count();
+    if (argc < 3) {
+        println_i64(-10);
+        return 1;
+    }
+
+    var path_buf: [512]u8 = [0; 512];
+    let path_len_i: i64 = args.args_get_into(1, path_buf[0..512]);
+    if (path_len_i <= 0) {
+        println_i64(-11);
+        return 1;
+    }
+    let path_len: usize = @as(usize, path_len_i);
+
+    var dir_buf: [512]u8 = [0; 512];
+    let dir_len_i: i64 = args.args_get_into(2, dir_buf[0..512]);
+    if (dir_len_i <= 0) {
+        println_i64(-12);
+        return 1;
+    }
+    let dir_len: usize = @as(usize, dir_len_i);
+
+    var env_buf: [64]u8 = [0; 64];
+    let env_len_i: i64 = env.env_get_into("JIG_PIPE_TAG", env_buf[0..64]);
+    var env_sum: i64 = 0;
+    if (env_len_i > 0) {
+        var ei: usize = 0;
+        let elen: usize = @as(usize, env_len_i);
+        while (ei < elen) {
+            env_sum = env_sum + @as(i64, env_buf[ei]);
+            ei = ei + 1;
+        }
+    }
+
+    return run_fs_and_pipe(path_buf[0..path_len], dir_buf[0..dir_len], env_sum);
+}

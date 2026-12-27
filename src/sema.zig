@@ -176,6 +176,10 @@ pub const Sema = struct {
                 return .{ .caps = types.CapSet.pure, .ok = false };
             },
         };
+        if (self.opts.forbid_unsafe and cs.contains(.io_proc)) {
+            try self.addDiag(decl_id, "E_UNSAFE_FORBIDDEN", span, "`caps(io.proc)` is rejected under `--forbid-unsafe`", &.{});
+            return .{ .caps = cs, .ok = false };
+        }
         return .{ .caps = cs, .ok = true };
     }
 

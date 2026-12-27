@@ -1684,8 +1684,10 @@ pub const VcGenerator = struct {
             if (std.mem.indexOf(u8, d, " Int") != null) has_int = true;
             if (std.mem.indexOf(u8, d, "(as const") != null) has_const_arr = true;
         }
+        if (std.mem.indexOf(u8, pc_smt, "int2bv") != null or std.mem.indexOf(u8, pc_smt, "bv2int") != null or std.mem.indexOf(u8, goal_smt, "int2bv") != null or std.mem.indexOf(u8, goal_smt, "bv2int") != null) has_bv = true;
         for (coi.assumptions) |a| {
             if (std.mem.indexOf(u8, a, "(as const") != null) has_const_arr = true;
+            if (std.mem.indexOf(u8, a, "int2bv") != null or std.mem.indexOf(u8, a, "bv2int") != null or std.mem.indexOf(u8, a, "(_ BitVec") != null) has_bv = true;
         }
         const logic = if (has_const_arr or (has_bv and has_int))
             "ALL"

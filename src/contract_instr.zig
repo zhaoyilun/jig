@@ -200,7 +200,20 @@ pub fn instrumentSource(
             check_count += 1;
         }
         for (olds.items) |oc| {
-            try entry_prefix.writer().print("    let {s}: i64 = {s};\n", .{ oc.local_name, oc.inner_expr });
+            var old_ty: []const u8 = "i64";
+            if (std.mem.endsWith(u8, oc.inner_expr, ".len")) {
+                old_ty = "usize";
+            } else {
+                for (f.params) |pm| {
+                    if (std.mem.eql(u8, pm.name, oc.inner_expr)) {
+                        var ptbuf = std.ArrayList(u8).init(allocator);
+                        try pm.type_expr.formatCanonical(&ptbuf);
+                        old_ty = try ptbuf.toOwnedSlice();
+                        break;
+                    }
+                }
+            }
+            try entry_prefix.writer().print("    let {s}: {s} = {s};\n", .{ oc.local_name, old_ty, oc.inner_expr });
         }
 
         // Format return type canonically for `__jig_ret`

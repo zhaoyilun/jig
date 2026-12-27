@@ -1,0 +1,16 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "str_eq": "3f2cfe3a1f6ada6ea58567ed0ebc28afac059693f07070111e1c21745df05611",
+    "str_starts_with": "ea33a1b18e36bf1da393ad974423ca5c9eb1860820838ebcb2f294aaff0be0ec",
+    "str_ends_with": "312b5960f0a8c4b86f48e68c98fe938e770dc4eee3b9bbd76e42b2a8cca4f3c7",
+    "str_find_byte": "c6c310a20f7f154dfd4a935db05a1db00cdb06a0d0e5dc8a47222130551cba03",
+    "str_find_subslice": "c80193333dccae216f5cf12b231cd928e2f43eb7f2698eace8c21f87fdc68bcb",
+    "str_trim_ascii": "4065a27b83dd43249a23766807041e9e41a78fe8c88ef163bb4aa5a112dc4e57",
+    "str_split_next": "b8385d60b1de92174f7a3764893f0635dd6103a941878f9f651a54bebd7d5f3e"
+  },
+  "layouts": {
+    "struct:SliceSpan": "85c492690677ddba5ba1683efaa99829f47b39066267c2f9f7c652ce020f4151",
+    "struct:SplitStep": "af913069cd49bda298d948be6e7e169430951c0bd0c8a188127fbc6a66b25af5"
+  }
+}

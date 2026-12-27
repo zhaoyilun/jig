@@ -1,0 +1,31 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "json_state_init": "d41a08e9be3d84ae1af7824855a141bf5936531409f84ce47ef68513d88f3b23",
+    "hex_val": "472f59ece9280db536becff28a84406da302bd84c0c945a00626f229ee5d3f4a",
+    "json_simple_escape": "1b684ad16a778e780ab476197ff191b8129f20496ab095c4e89bfd61ed36d161",
+    "json_skip_ws": "cce50ade1cc507731f341dff1c65c3bc7a10a7cee3a42d760efeaf2db5c83deb",
+    "json_scan_escape_len": "7f833b369ec3c1629137025f4315296f637914ea52ac2d083cf4ea088287ee3e",
+    "json_scan_string": "36d81f2ce73620080048ab4969af97f432d7e9cfe65af0c014fc65d316fa391f",
+    "json_skip_digits": "bb479a8c7eec5a05a9420ca23def7a9fbd343d9b0416c5fbfaf9efc0f05eb6eb",
+    "json_scan_number": "50d49d1f1776f934fdcf7ef6c88e7385741c6f7231eda1f9c3bfda322767ce9d",
+    "json_next_token": "14469389b717a06459492ceb84f62368650e62476261ef322b5021c3fcb84588",
+    "json_escape_step_len": "d62420d06fa31cc9b15d60f6419b5e70b8ff93b3278e682e1869f08127314cca",
+    "json_decode_hex4": "47fd63c80db2a364a08d32b78c818b146cf69687aef7af5048d44e7a05c33653",
+    "json_unescape": "4e42b27f317641e7811563ce969d5086fc5c20de2954b13547f637572418972e",
+    "alloc_json_node": "13a2dfb04352d25a654332cedde870a006cb0a33a95234d1e2daaf8cfc694b0a",
+    "link_sibling": "d5bbb9f344c595b0cde38a3b8106c350fe1f7e6e305d2d5e1400433f5379c499",
+    "set_node_key": "b421311d94e569e767bafefb238348c4d939cb6b72d7395e314dddc7ddd39169",
+    "json_parse_value": "22b3ab1b373916e00e28be5919ee013b33247aba0ec7ee50e3e588433f32e0e0",
+    "json_parse_array": "43dac089f457844623bc21e1abba0922b969424b974f35adc3b714d3e6d0f090",
+    "json_parse_object": "cb49fe39e12a81a8820a3ad54b6b35c5b1ffd0447f8e748a38e84406e2fc161b",
+    "json_parse_dom": "38224dbf0dd364036bbeb43261cdc01f0ea3acf0d9017015e7783bef24d1efe6"
+  },
+  "layouts": {
+    "error_set:JsonErr": "a20cedb9cc2f703113806574927593cf56e1d866953b9b665c32cf9513c6e85a",
+    "struct:SliceSpan": "85c492690677ddba5ba1683efaa99829f47b39066267c2f9f7c652ce020f4151",
+    "struct:JsonToken": "45bb1019c4b840895544a21ba71c6f1a70336b8c46e6ed7d786ba278120eeed3",
+    "struct:JsonState": "a736348db87dbe93e12a7b2b0ec5cb1ddb3c1f512370c55ac482ae69aa747997",
+    "struct:JsonValue": "76286ffc20b13582a88fef1f0b507b46b87f5ff57ece1d381051bbaa0901c0a1"
+  }
+}

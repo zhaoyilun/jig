@@ -1,0 +1,14 @@
+//@ expect-error: E_CAP_VIOLATION
+// Soundness Trap S56 (T39.2): Calling io.proc function from caps(pure) rejected
+impl fn spawn_helper() -> i64 caps(io.proc) {
+    return 1;
+}
+
+impl fn pure_caller() -> i64 caps(pure) {
+    return spawn_helper();
+}
+
+impl fn main() -> i64 caps(io.stdout) {
+    println_i64(pure_caller());
+    return 0;
+}

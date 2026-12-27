@@ -365,7 +365,7 @@ pub fn emitQbeIl(
         const has_sret = usesHiddenSret(f, mono_mod, pool);
         const qbe_ret = qbeBaseType(f.ret_ty, pool);
         if (is_entry) {
-            try bw.writeAll("export function w $main(");
+            try bw.writeAll("export function w $main(w %_jig_argc, l %_jig_argv");
         } else if (has_sret) {
             try bw.print("export function ${s}(", .{try sanitizeQbeSym(allocator, f.name)});
         } else if (qbe_ret.len > 0) {
@@ -387,6 +387,9 @@ pub fn emitQbeIl(
             p_idx += 1;
         }
         try bw.writeAll(") {\n@start\n");
+        if (is_entry) {
+            try bw.writeAll("    call $jig_os_set_args(w %_jig_argc, l %_jig_argv)\n");
+        }
 
         // Allocate stack slots for locals using ABI layout size.
         for (f.locals) |loc| {
@@ -1709,7 +1712,7 @@ test "M20 T20.1: QBE SSA IL emitter produces valid export function, deduplicated
     };
     const mono_mod = try mono.monomorphize(alloc, &mod, &pool, &diags);
     const il = try emitQbeIl(alloc, &mono_mod, &pool);
-    try std.testing.expect(std.mem.indexOf(u8, il, "export function w $main()") != null);
+    try std.testing.expect(std.mem.indexOf(u8, il, "export function w $main(w %_jig_argc, l %_jig_argv)") != null);
     try std.testing.expect(std.mem.indexOf(u8, il, "call $jig_add_i64(l 20, l 22)") != null);
     try std.testing.expect(std.mem.indexOf(u8, il, "data $jig_str_0 = { b 104, b 101, b 108, b 108, b 111, b 0 }") != null);
     try std.testing.expect(std.mem.indexOf(u8, il, "data $jig_str_1 = { b 119, b 111, b 114, b 108, b 100, b 0 }") != null);

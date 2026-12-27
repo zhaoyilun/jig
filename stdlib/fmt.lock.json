@@ -1,0 +1,16 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "fmt_hex_digit": "86ef2407750d07e311220aa2250d7b7bde15b46a21824f0ef7407817678ae05e",
+    "fmt_hex_u64": "d8b733b21422fb8f7f7a31402f39517935252ef21a1a3e88e04d751b784865f5",
+    "fmt_u64": "fd289767b6d3d6a2f61f0b79c91e20311596dd5f4fabb106ea714d3f4049649b",
+    "fmt_i64": "1d11bc0a708a7ba7f7bace43b102fe8139c1613e063d234e27fed0353018a0c4",
+    "fmt_fixed3": "37d0bdd5dc8b3927e00a60fe7c907ffeff0d5d48cfeee58e92e63c3103a3928e",
+    "parse_u64": "a39624c029f5077f4552fa08e9c33550b0a83207cfdf871c6b9c31dc1051b876",
+    "parse_i64": "c58e596c57bb90be78384b65dfcbc27508783c1d3a8ed14fe8ad5b0927b9e99d"
+  },
+  "layouts": {
+    "struct:ParseI64Result": "5d44d8e9a9f341bc9ccd891ed59460a703288b46633b0b42df869a43e906c615",
+    "struct:ParseU64Result": "8b211b23fc0f2cbed9f983437d754d90a841a7f55fd46bf743329b1a5982e894"
+  }
+}

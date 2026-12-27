@@ -1,0 +1,15 @@
+// Command-line arguments stdlib (Spec 16 §3.4, M39 T39.3).
+// Rejected under --forbid-unsafe due to extern fn / unsafe_ffi.
+
+extern fn jig_os_args_count() -> usize caps(env, unsafe_ffi);
+extern fn jig_os_args_get_into(in idx: usize, in out: []u8) -> i64 caps(env, unsafe_ffi);
+
+pub spec fn args_count() -> usize caps(env, unsafe_ffi);
+pub impl fn args_count() -> usize caps(env, unsafe_ffi) {
+    return jig_os_args_count();
+}
+
+pub spec fn args_get_into(in idx: usize, in out: []u8) -> i64 caps(env, unsafe_ffi);
+pub impl fn args_get_into(in idx: usize, in out: []u8) -> i64 caps(env, unsafe_ffi) {
+    return jig_os_args_get_into(idx, out);
+}

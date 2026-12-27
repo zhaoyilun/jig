@@ -17,6 +17,11 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -492,3 +497,338 @@ uint64_t jig_bit_popcount(uint64_t x, uint64_t bits) {
     uint64_t v = x & mask;
     return (uint64_t)__builtin_popcountll(v);
 }
+
+/* ==================== M39: Streaming FS, Subprocess & Args/Env ==================== */
+
+static int jig_os_saved_argc = 0;
+static const char* const* jig_os_saved_argv = NULL;
+
+void jig_os_set_args(int argc, const char* const* argv) {
+    jig_os_saved_argc = argc;
+    jig_os_saved_argv = argv;
+}
+
+uint64_t jig_os_args_count(void) {
+    return (jig_os_saved_argc > 0) ? (uint64_t)jig_os_saved_argc : 0ULL;
+}
+
+int64_t jig_os_args_get_into(uint64_t idx, const void* out_sl) {
+    if (!out_sl || !jig_os_saved_argv || idx >= (uint64_t)jig_os_saved_argc) return -1;
+    const JigSliceU8* out = (const JigSliceU8*)out_sl;
+    const char* arg = jig_os_saved_argv[idx];
+    if (!arg) return -1;
+    size_t n = strlen(arg);
+    if (n > out->len) n = out->len;
+    if (n > 0 && out->ptr) memcpy(out->ptr, arg, n);
+    return (int64_t)n;
+}
+
+#ifndef JIG_FREESTANDING
+bool jig_os_args_get_vec(uint64_t idx, JigVecHdr* out_buf) {
+    if (!out_buf || !jig_os_saved_argv || idx >= (uint64_t)jig_os_saved_argc) return false;
+    const char* arg = jig_os_saved_argv[idx];
+    if (!arg) return false;
+    size_t n = strlen(arg);
+    JigConstSliceU8 sl = { (const uint8_t*)arg, n };
+    return jig_vec_u8_append_slice(out_buf, &sl) == 0;
+}
+
+bool jig_os_env_get_vec(const void* key_sl, JigVecHdr* out_buf) {
+    if (!out_buf) return false;
+    char key[1024];
+    if (!jig_os_copy_cstr(key_sl, key, sizeof(key))) return false;
+    const char* val = getenv(key);
+    if (!val) return false;
+    size_t n = strlen(val);
+    JigConstSliceU8 sl = { (const uint8_t*)val, n };
+    return jig_vec_u8_append_slice(out_buf, &sl) == 0;
+}
+#endif
+
+#if defined(__unix__) && !defined(JIG_FREESTANDING)
+static int32_t jig_errno_to_fs_err(int e) {
+    if (e == ENOENT) return -1;
+    if (e == EACCES || e == EPERM) return -2;
+    if (e == EEXIST) return -3;
+    if (e == EINVAL || e == ENAMETOOLONG) return -6;
+    return -4;
+}
+
+int32_t jig_os_fs_open(const void* path_sl, int32_t mode) {
+    char path[4096];
+    if (!jig_os_copy_cstr(path_sl, path, sizeof(path))) return -6;
+    int flags = O_RDONLY;
+    if (mode == 1) flags = O_WRONLY | O_CREAT | O_TRUNC;
+    else if (mode == 2) flags = O_WRONLY | O_CREAT | O_APPEND;
+    else if (mode == 3) flags = O_RDWR | O_CREAT;
+    int fd = open(path, flags, 0644);
+    if (fd < 0) return jig_errno_to_fs_err(errno);
+    return (int32_t)fd;
+}
+
+int64_t jig_os_fs_read(int32_t fd, const void* buf_sl) {
+    if (fd < 0 || !buf_sl) return -5;
+    const JigSliceU8* out = (const JigSliceU8*)buf_sl;
+    if (out->len == 0) return 0;
+    if (!out->ptr) return -4;
+    for (;;) {
+        ssize_t n = read(fd, out->ptr, out->len);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -4;
+        }
+        return (int64_t)n;
+    }
+}
+
+int64_t jig_os_fs_write_all(int32_t fd, const void* data_sl) {
+    if (fd < 0 || !data_sl) return -5;
+    const JigConstSliceU8* d = (const JigConstSliceU8*)data_sl;
+    if (d->len == 0) return 0;
+    if (!d->ptr) return -4;
+    size_t written = 0;
+    while (written < d->len) {
+        ssize_t n = write(fd, d->ptr + written, d->len - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -4;
+        }
+        if (n == 0) return -4;
+        written += (size_t)n;
+    }
+    return 0;
+}
+
+int64_t jig_os_fs_seek(int32_t fd, int64_t offset, int32_t whence) {
+    if (fd < 0) return -5;
+    int w = SEEK_SET;
+    if (whence == 1) w = SEEK_CUR;
+    else if (whence == 2) w = SEEK_END;
+    off_t res = lseek(fd, (off_t)offset, w);
+    if (res < 0) return -4;
+    return (int64_t)res;
+}
+
+int64_t jig_os_fs_stat_size(const void* path_sl) {
+    char path[4096];
+    if (!jig_os_copy_cstr(path_sl, path, sizeof(path))) return -6;
+    struct stat st;
+    if (stat(path, &st) != 0) return (int64_t)jig_errno_to_fs_err(errno);
+    return (int64_t)st.st_size;
+}
+
+int32_t jig_os_fs_stat_is_dir(const void* path_sl) {
+    char path[4096];
+    if (!jig_os_copy_cstr(path_sl, path, sizeof(path))) return -6;
+    struct stat st;
+    if (stat(path, &st) != 0) return jig_errno_to_fs_err(errno);
+    return S_ISDIR(st.st_mode) ? 1 : 0;
+}
+
+int32_t jig_os_fs_mkdir(const void* path_sl) {
+    char path[4096];
+    if (!jig_os_copy_cstr(path_sl, path, sizeof(path))) return -6;
+    if (mkdir(path, 0755) != 0) return jig_errno_to_fs_err(errno);
+    return 0;
+}
+
+int32_t jig_os_fs_unlink(const void* path_sl) {
+    char path[4096];
+    if (!jig_os_copy_cstr(path_sl, path, sizeof(path))) return -6;
+    if (unlink(path) != 0) {
+        if (errno == EISDIR && rmdir(path) == 0) return 0;
+        return jig_errno_to_fs_err(errno);
+    }
+    return 0;
+}
+
+uint64_t jig_os_fs_open_dir(const void* path_sl) {
+    char path[4096];
+    if (!jig_os_copy_cstr(path_sl, path, sizeof(path))) return 0;
+    DIR* d = opendir(path);
+    return (uint64_t)(uintptr_t)d;
+}
+
+int64_t jig_os_fs_next_dir_into(uint64_t handle, const void* out_sl) {
+    if (handle == 0 || !out_sl) return -5;
+    DIR* d = (DIR*)(uintptr_t)handle;
+    const JigSliceU8* out = (const JigSliceU8*)out_sl;
+    for (;;) {
+        errno = 0;
+        struct dirent* ent = readdir(d);
+        if (!ent) return (errno != 0) ? -4 : 0;
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        size_t n = strlen(ent->d_name);
+        if (n > out->len) n = out->len;
+        if (n > 0 && out->ptr) memcpy(out->ptr, ent->d_name, n);
+        return (int64_t)n;
+    }
+}
+
+void jig_os_fs_close(int32_t fd) {
+    if (fd >= 0) close(fd);
+}
+
+void jig_os_fs_dir_close(uint64_t handle) {
+    if (handle != 0) closedir((DIR*)(uintptr_t)handle);
+}
+
+/* M39 T39.2: Subprocess spawn with direct argv (zero shell invocation) & separate pipes */
+typedef struct {
+    const JigConstSliceU8* ptr;
+    size_t len;
+} JigSliceOfSlices;
+
+typedef struct {
+    int32_t* ptr;
+    size_t len;
+} JigSliceI32;
+
+static int32_t jig_os_proc_spawn_cargv(char* const* cargv, const void* out_fds_sl) {
+    if (!cargv || !cargv[0] || !out_fds_sl) return -1;
+    const JigSliceI32* out = (const JigSliceI32*)out_fds_sl;
+    if (!out->ptr || out->len < 4) return -1;
+    int in_p[2] = { -1, -1 };
+    int out_p[2] = { -1, -1 };
+    int err_p[2] = { -1, -1 };
+    if (pipe(in_p) != 0) return -2;
+    if (pipe(out_p) != 0) { close(in_p[0]); close(in_p[1]); return -2; }
+    if (pipe(err_p) != 0) { close(in_p[0]); close(in_p[1]); close(out_p[0]); close(out_p[1]); return -2; }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(in_p[0]); close(in_p[1]);
+        close(out_p[0]); close(out_p[1]);
+        close(err_p[0]); close(err_p[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        dup2(in_p[0], STDIN_FILENO);
+        dup2(out_p[1], STDOUT_FILENO);
+        dup2(err_p[1], STDERR_FILENO);
+        close(in_p[0]); close(in_p[1]);
+        close(out_p[0]); close(out_p[1]);
+        close(err_p[0]); close(err_p[1]);
+        execvp(cargv[0], cargv);
+        _exit(127);
+    }
+    close(in_p[0]);
+    close(out_p[1]);
+    close(err_p[1]);
+    out->ptr[0] = (int32_t)pid;
+    out->ptr[1] = (int32_t)in_p[1];
+    out->ptr[2] = (int32_t)out_p[0];
+    out->ptr[3] = (int32_t)err_p[0];
+    return 0;
+}
+
+int32_t jig_os_proc_spawn(const void* argv_sl, const void* out_fds_sl) {
+    if (!argv_sl) return -1;
+    const JigSliceOfSlices* av = (const JigSliceOfSlices*)argv_sl;
+    if (!av->ptr || av->len == 0 || av->len > 256) return -1;
+    char** cargv = (char**)calloc(av->len + 1, sizeof(char*));
+    if (!cargv) return -1;
+    for (size_t i = 0; i < av->len; i++) {
+        size_t n = av->ptr[i].len;
+        cargv[i] = (char*)malloc(n + 1);
+        if (!cargv[i]) {
+            for (size_t j = 0; j < i; j++) free(cargv[j]);
+            free(cargv);
+            return -1;
+        }
+        if (n > 0 && av->ptr[i].ptr) memcpy(cargv[i], av->ptr[i].ptr, n);
+        cargv[i][n] = '\0';
+    }
+    cargv[av->len] = NULL;
+    int32_t rc = jig_os_proc_spawn_cargv(cargv, out_fds_sl);
+    for (size_t i = 0; i < av->len; i++) free(cargv[i]);
+    free(cargv);
+    return rc;
+}
+
+int32_t jig_os_proc_spawn1(const void* prog_sl, const void* out_fds_sl) {
+    char p0[4096];
+    if (!jig_os_copy_cstr(prog_sl, p0, sizeof(p0))) return -1;
+    char* cargv[2] = { p0, NULL };
+    return jig_os_proc_spawn_cargv(cargv, out_fds_sl);
+}
+
+int32_t jig_os_proc_spawn2(const void* prog_sl, const void* arg1_sl, const void* out_fds_sl) {
+    char p0[4096];
+    char p1[4096];
+    if (!jig_os_copy_cstr(prog_sl, p0, sizeof(p0))) return -1;
+    if (!jig_os_copy_cstr(arg1_sl, p1, sizeof(p1))) return -1;
+    char* cargv[3] = { p0, p1, NULL };
+    return jig_os_proc_spawn_cargv(cargv, out_fds_sl);
+}
+
+int64_t jig_os_proc_write_fd(int32_t fd, const void* data_sl) {
+    if (fd < 0 || !data_sl) return -3;
+    const JigConstSliceU8* d = (const JigConstSliceU8*)data_sl;
+    if (d->len == 0) return 0;
+    if (!d->ptr) return -3;
+    size_t written = 0;
+    while (written < d->len) {
+        ssize_t n = write(fd, d->ptr + written, d->len - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -3;
+        }
+        if (n == 0) break;
+        written += (size_t)n;
+    }
+    return (int64_t)written;
+}
+
+int64_t jig_os_proc_read_fd(int32_t fd, const void* buf_sl) {
+    if (fd < 0 || !buf_sl) return -4;
+    const JigSliceU8* out = (const JigSliceU8*)buf_sl;
+    if (out->len == 0) return 0;
+    if (!out->ptr) return -4;
+    for (;;) {
+        ssize_t n = read(fd, out->ptr, out->len);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -4;
+        }
+        return (int64_t)n;
+    }
+}
+
+void jig_os_proc_close_fd(int32_t fd) {
+    if (fd >= 0) close(fd);
+}
+
+int32_t jig_os_proc_wait(int32_t pid, int32_t stdin_fd, int32_t stdout_fd, int32_t stderr_fd) {
+    if (stdin_fd >= 0) close(stdin_fd);
+    if (stdout_fd >= 0) close(stdout_fd);
+    if (stderr_fd >= 0) close(stderr_fd);
+    if (pid <= 0) return -5;
+    int status = 0;
+    for (;;) {
+        pid_t r = waitpid((pid_t)pid, &status, 0);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -5;
+        }
+        break;
+    }
+    if (WIFEXITED(status)) return (int32_t)WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return (int32_t)(128 + WTERMSIG(status));
+    return -5;
+}
+
+void jig_os_proc_kill_and_wait(int32_t pid, int32_t stdin_fd, int32_t stdout_fd, int32_t stderr_fd) {
+    if (stdin_fd >= 0) close(stdin_fd);
+    if (stdout_fd >= 0) close(stdout_fd);
+    if (stderr_fd >= 0) close(stderr_fd);
+    if (pid <= 0) return;
+    kill((pid_t)pid, SIGTERM);
+    int status = 0;
+    for (;;) {
+        pid_t r = waitpid((pid_t)pid, &status, 0);
+        if (r < 0 && errno == EINTR) continue;
+        break;
+    }
+}
+#endif /* __unix__ && !JIG_FREESTANDING */

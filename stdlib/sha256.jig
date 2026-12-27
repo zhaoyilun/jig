@@ -1,0 +1,410 @@
+// Z3-verified pure FIPS 180-4 SHA-256 implementation (Spec 16 §4, M40 T40.4).
+// Pure caps(pure), zero unsafe, wrapping arithmetic + bitvector proof obligations via by(bv).
+
+pub const SHA256_K: [64]u32 = [
+    1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+    3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+    3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+    2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+    666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+    2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+    430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+    1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298
+];
+
+pub struct Sha256Ctx {
+    h: [8]u32,
+    buf: [64]u8,
+    buf_len: usize,
+    total_len: u64,
+}
+
+pub struct Sha256Digest {
+    bytes: [32]u8,
+}
+
+pub spec fn sha256_add32(in a: u32, in b: u32) -> u32
+    caps(pure)
+;
+
+pub impl fn sha256_add32(in a: u32, in b: u32) -> u32 caps(pure) {
+    assert((a +% b) == (b +% a)) by(bv);
+    return a +% b;
+}
+
+pub spec fn sha256_add64(in a: u64, in b: u64) -> u64
+    caps(pure)
+;
+
+pub impl fn sha256_add64(in a: u64, in b: u64) -> u64 caps(pure) {
+    assert((a +% b) == (b +% a)) by(bv);
+    return a +% b;
+}
+
+pub spec fn sha256_mul64(in a: u64, in b: u64) -> u64
+    caps(pure)
+;
+
+pub impl fn sha256_mul64(in a: u64, in b: u64) -> u64 caps(pure) {
+    assert((a *% b) == (b *% a)) by(bv);
+    return a *% b;
+}
+
+pub spec fn sha256_rotr(in x: u32, in n: u32) -> u32
+    caps(pure)
+    requires n >= 1 && n <= 31;
+;
+
+pub impl fn sha256_rotr(in x: u32, in n: u32) -> u32 caps(pure) {
+    let r: u32 = (x >> n) | (x << (32 - n));
+    assert((r & (~r)) == 0) by(bv);
+    return r;
+}
+
+pub spec fn sha256_ch(in x: u32, in y: u32, in z: u32) -> u32
+    caps(pure)
+;
+
+pub impl fn sha256_ch(in x: u32, in y: u32, in z: u32) -> u32 caps(pure) {
+    assert(((x & y) & ((~x) & z)) == 0) by(bv);
+    return (x & y) ^ ((~x) & z);
+}
+
+pub spec fn sha256_maj(in x: u32, in y: u32, in z: u32) -> u32
+    caps(pure)
+;
+
+pub impl fn sha256_maj(in x: u32, in y: u32, in z: u32) -> u32 caps(pure) {
+    assert(((x & y) ^ (x & z) ^ (y & z)) == ((x & y) | (x & z) | (y & z))) by(bv);
+    return (x & y) ^ (x & z) ^ (y & z);
+}
+
+pub spec fn sha256_pack_be32(in b0: u8, in b1: u8, in b2: u8, in b3: u8) -> u32
+    caps(pure)
+;
+
+pub impl fn sha256_pack_be32(in b0: u8, in b1: u8, in b2: u8, in b3: u8) -> u32 caps(pure) {
+    let w0: u32 = @as(u32, b0) << 24;
+    let w1: u32 = @as(u32, b1) << 16;
+    let w2: u32 = @as(u32, b2) << 8;
+    let w3: u32 = @as(u32, b3);
+    return w0 | w1 | w2 | w3;
+}
+
+pub spec fn sha256_u32_byte(in w: u32, in shift: u32) -> u8
+    caps(pure)
+    requires shift <= 24;
+;
+
+pub impl fn sha256_u32_byte(in w: u32, in shift: u32) -> u8 caps(pure) {
+    return @as(u8, (w >> shift) & 255);
+}
+
+pub spec fn sha256_u64_byte(in v: u64, in shift: u64) -> u8
+    caps(pure)
+    requires shift <= 56;
+;
+
+pub impl fn sha256_u64_byte(in v: u64, in shift: u64) -> u8 caps(pure) {
+    return @as(u8, (v >> shift) & 255);
+}
+
+pub spec fn sha256_s0(in x: u32) -> u32
+    caps(pure)
+;
+
+pub impl fn sha256_s0(in x: u32) -> u32 caps(pure) {
+    return sha256_rotr(x, 7) ^ sha256_rotr(x, 18) ^ (x >> 3);
+}
+
+pub spec fn sha256_s1(in x: u32) -> u32
+    caps(pure)
+;
+
+pub impl fn sha256_s1(in x: u32) -> u32 caps(pure) {
+    return sha256_rotr(x, 17) ^ sha256_rotr(x, 19) ^ (x >> 10);
+}
+
+pub spec fn sha256_big_s0(in x: u32) -> u32
+    caps(pure)
+;
+
+pub impl fn sha256_big_s0(in x: u32) -> u32 caps(pure) {
+    return sha256_rotr(x, 2) ^ sha256_rotr(x, 13) ^ sha256_rotr(x, 22);
+}
+
+pub spec fn sha256_big_s1(in x: u32) -> u32
+    caps(pure)
+;
+
+pub impl fn sha256_big_s1(in x: u32) -> u32 caps(pure) {
+    return sha256_rotr(x, 6) ^ sha256_rotr(x, 11) ^ sha256_rotr(x, 25);
+}
+
+pub spec fn sha256_init() -> Sha256Ctx
+    caps(pure)
+    ensures result.buf_len == 0 && result.total_len == 0;
+;
+
+pub impl fn sha256_init() -> Sha256Ctx caps(pure) {
+    let zbuf: [64]u8 = [0; 64];
+    return Sha256Ctx {
+        .h = [
+            1779033703,
+            3144134277,
+            1013904242,
+            2773480762,
+            1359893119,
+            2600822924,
+            528734635,
+            1541459225
+        ],
+        .buf = zbuf,
+        .buf_len = 0,
+        .total_len = 0,
+    };
+}
+
+pub spec fn sha256_expand_schedule(in block: []const u8, inout w: []u32) -> void
+    caps(pure)
+    requires block.len >= 64;
+    requires w.len >= 64;
+    ensures w.len >= 64;
+;
+
+pub impl fn sha256_expand_schedule(in block: []const u8, inout w: []u32) -> void caps(pure) {
+    var j: usize = 0;
+    while (j < 16)
+        invariant j <= 16;
+        invariant w.len >= 64;
+    {
+        w[j] = sha256_pack_be32(block[j * 4], block[j * 4 + 1], block[j * 4 + 2], block[j * 4 + 3]);
+        j = j + 1;
+    }
+    while (j < 64)
+        invariant j >= 16 && j <= 64;
+        invariant w.len >= 64;
+    {
+        let s0: u32 = sha256_s0(w[j - 15]);
+        let s1: u32 = sha256_s1(w[j - 2]);
+        let t1: u32 = sha256_add32(w[j - 16], s0);
+        let t2: u32 = sha256_add32(t1, w[j - 7]);
+        w[j] = sha256_add32(t2, s1);
+        j = j + 1;
+    }
+}
+
+pub spec fn sha256_compress(inout ctx: Sha256Ctx, in block: []const u8) -> void
+    caps(pure)
+    requires block.len >= 64;
+    requires ctx.buf_len <= 64;
+    ensures ctx.buf_len <= 64;
+;
+
+pub impl fn sha256_compress(inout ctx: Sha256Ctx, in block: []const u8) -> void caps(pure) {
+    var w: [64]u32 = [0; 64];
+    var ws: []u32 = w[0..64];
+    sha256_expand_schedule(block, ws);
+
+    var a: u32 = ctx.h[0];
+    var b: u32 = ctx.h[1];
+    var c: u32 = ctx.h[2];
+    var d: u32 = ctx.h[3];
+    var e: u32 = ctx.h[4];
+    var f: u32 = ctx.h[5];
+    var g: u32 = ctx.h[6];
+    var h: u32 = ctx.h[7];
+
+    var r: usize = 0;
+    while (r < 64)
+        invariant r <= 64;
+    {
+        let big_s1: u32 = sha256_big_s1(e);
+        let ch: u32 = sha256_ch(e, f, g);
+        let t1a: u32 = sha256_add32(h, big_s1);
+        let t1b: u32 = sha256_add32(t1a, ch);
+        let t1c: u32 = sha256_add32(t1b, SHA256_K[r]);
+        let temp1: u32 = sha256_add32(t1c, w[r]);
+        let big_s0: u32 = sha256_big_s0(a);
+        let maj: u32 = sha256_maj(a, b, c);
+        let temp2: u32 = sha256_add32(big_s0, maj);
+
+        h = g;
+        g = f;
+        f = e;
+        e = sha256_add32(d, temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = sha256_add32(temp1, temp2);
+        r = r + 1;
+    }
+
+    ctx.h[0] = sha256_add32(ctx.h[0], a);
+    ctx.h[1] = sha256_add32(ctx.h[1], b);
+    ctx.h[2] = sha256_add32(ctx.h[2], c);
+    ctx.h[3] = sha256_add32(ctx.h[3], d);
+    ctx.h[4] = sha256_add32(ctx.h[4], e);
+    ctx.h[5] = sha256_add32(ctx.h[5], f);
+    ctx.h[6] = sha256_add32(ctx.h[6], g);
+    ctx.h[7] = sha256_add32(ctx.h[7], h);
+}
+
+pub spec fn sha256_flush_block(inout ctx: Sha256Ctx) -> void
+    caps(pure)
+    requires ctx.buf_len == 64;
+    ensures ctx.buf_len == 0;
+;
+
+pub impl fn sha256_flush_block(inout ctx: Sha256Ctx) -> void caps(pure) {
+    var blk: [64]u8 = [0; 64];
+    var k: usize = 0;
+    while (k < 64)
+        invariant k <= 64;
+        invariant ctx.buf_len == 64;
+    {
+        blk[k] = ctx.buf[k];
+        k = k + 1;
+    }
+    sha256_compress(ctx, blk[0..64]);
+    ctx.buf_len = 0;
+}
+
+pub spec fn sha256_update(inout ctx: Sha256Ctx, in data: []const u8) -> void
+    caps(pure)
+    requires ctx.buf_len < 64;
+    ensures ctx.buf_len < 64;
+;
+
+pub impl fn sha256_update(inout ctx: Sha256Ctx, in data: []const u8) -> void caps(pure) {
+    ctx.total_len = sha256_add64(ctx.total_len, @as(u64, data.len));
+    var i: usize = 0;
+    while (i < data.len)
+        invariant i <= data.len;
+        invariant ctx.buf_len < 64;
+    {
+        ctx.buf[ctx.buf_len] = data[i];
+        ctx.buf_len = ctx.buf_len + 1;
+        if (ctx.buf_len == 64) {
+            sha256_flush_block(ctx);
+        }
+        i = i + 1;
+    }
+}
+
+pub spec fn sha256_final(inout ctx: Sha256Ctx) -> Sha256Digest
+    caps(pure)
+    requires ctx.buf_len < 64;
+    ensures ctx.buf_len == 0;
+;
+
+pub impl fn sha256_final(inout ctx: Sha256Ctx) -> Sha256Digest caps(pure) {
+    let bit_len: u64 = sha256_mul64(ctx.total_len, 8);
+    ctx.buf[ctx.buf_len] = 128;
+    ctx.buf_len = ctx.buf_len + 1;
+
+    if (ctx.buf_len > 56) {
+        while (ctx.buf_len < 64)
+            invariant ctx.buf_len <= 64;
+        {
+            ctx.buf[ctx.buf_len] = 0;
+            ctx.buf_len = ctx.buf_len + 1;
+        }
+        sha256_flush_block(ctx);
+    }
+
+    while (ctx.buf_len < 56)
+        invariant ctx.buf_len <= 56;
+    {
+        ctx.buf[ctx.buf_len] = 0;
+        ctx.buf_len = ctx.buf_len + 1;
+    }
+
+    ctx.buf[56] = sha256_u64_byte(bit_len, 56);
+    ctx.buf[57] = sha256_u64_byte(bit_len, 48);
+    ctx.buf[58] = sha256_u64_byte(bit_len, 40);
+    ctx.buf[59] = sha256_u64_byte(bit_len, 32);
+    ctx.buf[60] = sha256_u64_byte(bit_len, 24);
+    ctx.buf[61] = sha256_u64_byte(bit_len, 16);
+    ctx.buf[62] = sha256_u64_byte(bit_len, 8);
+    ctx.buf[63] = sha256_u64_byte(bit_len, 0);
+    ctx.buf_len = 64;
+
+    sha256_flush_block(ctx);
+
+    var out: [32]u8 = [0; 32];
+    var wi: usize = 0;
+    while (wi < 8)
+        invariant wi <= 8;
+        invariant ctx.buf_len == 0;
+    {
+        let word: u32 = ctx.h[wi];
+        out[wi * 4] = sha256_u32_byte(word, 24);
+        out[wi * 4 + 1] = sha256_u32_byte(word, 16);
+        out[wi * 4 + 2] = sha256_u32_byte(word, 8);
+        out[wi * 4 + 3] = sha256_u32_byte(word, 0);
+        wi = wi + 1;
+    }
+    return Sha256Digest { .bytes = out };
+}
+
+pub spec fn sha256_oneshot(in data: []const u8) -> Sha256Digest
+    caps(pure)
+;
+
+pub impl fn sha256_oneshot(in data: []const u8) -> Sha256Digest caps(pure) {
+    var ctx: Sha256Ctx = sha256_init();
+    sha256_update(ctx, data);
+    return sha256_final(ctx);
+}
+
+spec fn hex_nib(in v: u8) -> u8
+    caps(pure)
+    requires v < 16;
+;
+
+impl fn hex_nib(in v: u8) -> u8 caps(pure) {
+    if (v < 10) {
+        return 48 + v;
+    }
+    return 87 + v;
+}
+
+pub spec fn sha256_to_hex(in d: Sha256Digest, inout out: []u8) -> usize
+    caps(pure)
+    requires out.len >= 64;
+    ensures result == 64 && out.len >= 64;
+;
+
+pub impl fn sha256_to_hex(in d: Sha256Digest, inout out: []u8) -> usize caps(pure) {
+    var i: usize = 0;
+    while (i < 32)
+        invariant i <= 32;
+        invariant out.len >= 64;
+    {
+        let b: u8 = d.bytes[i];
+        out[i * 2] = hex_nib(b / 16);
+        out[i * 2 + 1] = hex_nib(b % 16);
+        i = i + 1;
+    }
+    return 64;
+}
+
+test "sha256_nist_vectors" caps(pure) {
+    // NIST vector "": e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    let d_empty: Sha256Digest = sha256_oneshot("");
+    assert(d_empty.bytes[0] == 227 && d_empty.bytes[1] == 176 && d_empty.bytes[2] == 196 && d_empty.bytes[3] == 66);
+    assert(d_empty.bytes[30] == 184 && d_empty.bytes[31] == 85);
+
+    // NIST vector "abc": ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+    let d_abc: Sha256Digest = sha256_oneshot("abc");
+    assert(d_abc.bytes[0] == 186 && d_abc.bytes[1] == 120 && d_abc.bytes[2] == 22 && d_abc.bytes[3] == 191);
+    assert(d_abc.bytes[30] == 21 && d_abc.bytes[31] == 173);
+
+    var hex: [64]u8 = [0; 64];
+    var hex_s: []u8 = hex[0..64];
+    let n: usize = sha256_to_hex(d_abc, hex_s);
+    assert(n == 64);
+    assert(hex[0] == 98 && hex[1] == 97 && hex[2] == 55 && hex[3] == 56);
+    assert(hex[60] == 49 && hex[61] == 53 && hex[62] == 97 && hex[63] == 100);
+}

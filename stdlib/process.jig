@@ -1,0 +1,121 @@
+// Linear subprocess & pipe stdlib (Spec 16 §3.3, M39 T39.2).
+// Direct argv execution (zero shell invocation), linear ChildProcess requiring wait/kill_and_wait.
+
+pub error ProcErr {
+    SpawnFailed,
+    PipeFailed,
+    WriteFailed,
+    ReadFailed,
+    WaitFailed,
+    NonZeroExit,
+}
+
+pub linear struct ChildProcess {
+    pid: i32,
+    stdin_fd: i32,
+    stdout_fd: i32,
+    stderr_fd: i32,
+}
+
+extern fn jig_os_proc_spawn(in argv: []const []const u8, in out_fds: []i32) -> i32 caps(io.proc, unsafe_ffi);
+extern fn jig_os_proc_spawn1(in prog: []const u8, in out_fds: []i32) -> i32 caps(io.proc, unsafe_ffi);
+extern fn jig_os_proc_spawn2(in prog: []const u8, in arg1: []const u8, in out_fds: []i32) -> i32 caps(io.proc, unsafe_ffi);
+extern fn jig_os_proc_write_fd(in fd: i32, in data: []const u8) -> i64 caps(io.proc, unsafe_ffi);
+extern fn jig_os_proc_read_fd(in fd: i32, in buf: []u8) -> i64 caps(io.proc, unsafe_ffi);
+extern fn jig_os_proc_close_fd(in fd: i32) -> void caps(io.proc, unsafe_ffi);
+extern fn jig_os_proc_wait(in pid: i32, in stdin_fd: i32, in stdout_fd: i32, in stderr_fd: i32) -> i32 caps(io.proc, unsafe_ffi);
+extern fn jig_os_proc_kill_and_wait(in pid: i32, in stdin_fd: i32, in stdout_fd: i32, in stderr_fd: i32) -> void caps(io.proc, unsafe_ffi);
+
+pub spec fn proc_spawn(in argv: []const []const u8) -> ProcErr!ChildProcess caps(io.proc, unsafe_ffi);
+pub impl fn proc_spawn(in argv: []const []const u8) -> ProcErr!ChildProcess caps(io.proc, unsafe_ffi) {
+    var fds: [4]i32 = [0, -1, -1, -1];
+    let rc: i32 = jig_os_proc_spawn(argv, fds[0..4]);
+    if (rc == -2) { return error.PipeFailed; }
+    if (rc < 0) { return error.SpawnFailed; }
+    return ChildProcess {
+        .pid = fds[0],
+        .stdin_fd = fds[1],
+        .stdout_fd = fds[2],
+        .stderr_fd = fds[3],
+    };
+}
+
+pub spec fn proc_spawn1(in prog: []const u8) -> ProcErr!ChildProcess caps(io.proc, unsafe_ffi);
+pub impl fn proc_spawn1(in prog: []const u8) -> ProcErr!ChildProcess caps(io.proc, unsafe_ffi) {
+    var fds: [4]i32 = [0, -1, -1, -1];
+    let rc: i32 = jig_os_proc_spawn1(prog, fds[0..4]);
+    if (rc == -2) { return error.PipeFailed; }
+    if (rc < 0) { return error.SpawnFailed; }
+    return ChildProcess {
+        .pid = fds[0],
+        .stdin_fd = fds[1],
+        .stdout_fd = fds[2],
+        .stderr_fd = fds[3],
+    };
+}
+
+pub spec fn proc_spawn2(in prog: []const u8, in arg1: []const u8) -> ProcErr!ChildProcess caps(io.proc, unsafe_ffi);
+pub impl fn proc_spawn2(in prog: []const u8, in arg1: []const u8) -> ProcErr!ChildProcess caps(io.proc, unsafe_ffi) {
+    var fds: [4]i32 = [0, -1, -1, -1];
+    let rc: i32 = jig_os_proc_spawn2(prog, arg1, fds[0..4]);
+    if (rc == -2) { return error.PipeFailed; }
+    if (rc < 0) { return error.SpawnFailed; }
+    return ChildProcess {
+        .pid = fds[0],
+        .stdin_fd = fds[1],
+        .stdout_fd = fds[2],
+        .stderr_fd = fds[3],
+    };
+}
+
+pub spec fn proc_write_stdin(inout p: ChildProcess, in data: []const u8) -> ProcErr!usize caps(io.proc, unsafe_ffi);
+pub impl fn proc_write_stdin(inout p: ChildProcess, in data: []const u8) -> ProcErr!usize caps(io.proc, unsafe_ffi) {
+    if (p.stdin_fd < 0) { return error.WriteFailed; }
+    let n: i64 = jig_os_proc_write_fd(p.stdin_fd, data);
+    if (n < 0) { return error.WriteFailed; }
+    return @as(usize, n);
+}
+
+pub spec fn proc_close_stdin(inout p: ChildProcess) -> void caps(io.proc, unsafe_ffi);
+pub impl fn proc_close_stdin(inout p: ChildProcess) -> void caps(io.proc, unsafe_ffi) {
+    if (p.stdin_fd >= 0) {
+        jig_os_proc_close_fd(p.stdin_fd);
+        p.stdin_fd = -1;
+    }
+}
+
+pub spec fn proc_read_stdout(inout p: ChildProcess, in buf: []u8) -> ProcErr!usize caps(io.proc, unsafe_ffi);
+pub impl fn proc_read_stdout(inout p: ChildProcess, in buf: []u8) -> ProcErr!usize caps(io.proc, unsafe_ffi) {
+    if (p.stdout_fd < 0) { return error.ReadFailed; }
+    let n: i64 = jig_os_proc_read_fd(p.stdout_fd, buf);
+    if (n < 0) { return error.ReadFailed; }
+    return @as(usize, n);
+}
+
+pub spec fn proc_read_stderr(inout p: ChildProcess, in buf: []u8) -> ProcErr!usize caps(io.proc, unsafe_ffi);
+pub impl fn proc_read_stderr(inout p: ChildProcess, in buf: []u8) -> ProcErr!usize caps(io.proc, unsafe_ffi) {
+    if (p.stderr_fd < 0) { return error.ReadFailed; }
+    let n: i64 = jig_os_proc_read_fd(p.stderr_fd, buf);
+    if (n < 0) { return error.ReadFailed; }
+    return @as(usize, n);
+}
+
+pub spec fn proc_wait(sink p: ChildProcess) -> ProcErr!i32 caps(io.proc, unsafe_ffi);
+pub impl fn proc_wait(sink p: ChildProcess) -> ProcErr!i32 caps(io.proc, unsafe_ffi) {
+    let pid: i32 = p.pid;
+    let in_fd: i32 = p.stdin_fd;
+    let out_fd: i32 = p.stdout_fd;
+    let err_fd: i32 = p.stderr_fd;
+    let code: i32 = jig_os_proc_wait(pid, in_fd, out_fd, err_fd);
+    if (code < 0) { return error.WaitFailed; }
+    return code;
+}
+
+pub spec fn proc_kill_and_wait(sink p: ChildProcess) -> void caps(io.proc, unsafe_ffi);
+pub impl fn proc_kill_and_wait(sink p: ChildProcess) -> void caps(io.proc, unsafe_ffi) {
+    let pid: i32 = p.pid;
+    let in_fd: i32 = p.stdin_fd;
+    let out_fd: i32 = p.stdout_fd;
+    let err_fd: i32 = p.stderr_fd;
+    jig_os_proc_kill_and_wait(pid, in_fd, out_fd, err_fd);
+}

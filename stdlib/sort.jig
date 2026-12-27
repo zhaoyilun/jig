@@ -1,0 +1,190 @@
+// Z3-verified pure sorting & overflow-safe binary search (Spec 16 §4, M40 T40.2).
+// Pure caps(pure), zero unsafe, zero integer overflow on midpoint.
+
+pub spec fn binary_search_i64(in s: []const i64, in target: i64) -> ?usize
+    caps(pure)
+;
+
+pub impl fn binary_search_i64(in s: []const i64, in target: i64) -> ?usize caps(pure) {
+    var lo: usize = 0;
+    var hi: usize = s.len;
+    while (lo < hi)
+        invariant lo <= hi && hi <= s.len;
+    {
+        let mid: usize = lo + (hi - lo) / 2;
+        let v: i64 = s[mid];
+        if (v == target) {
+            return mid;
+        }
+        if (v < target) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return null;
+}
+
+pub spec fn insertion_sort_i64(inout s: []i64) -> void
+    caps(pure)
+    ensures s.len == old(s.len);
+;
+
+pub impl fn insertion_sort_i64(inout s: []i64) -> void caps(pure) {
+    if (s.len <= 1) {
+        return;
+    }
+    var i: usize = 1;
+    while (i < s.len)
+        invariant i >= 1 && i <= s.len;
+        invariant s.len == old(s.len);
+    {
+        let key: i64 = s[i];
+        var j: usize = i;
+        while (j > 0)
+            invariant j <= i && i < s.len;
+            invariant s.len == old(s.len);
+        {
+            if (s[j - 1] <= key) {
+                break;
+            }
+            s[j] = s[j - 1];
+            j = j - 1;
+        }
+        s[j] = key;
+        i = i + 1;
+    }
+}
+
+pub spec fn merge_runs_i64(inout s: []i64, inout scratch: []i64, in lo: usize, in mid: usize, in hi: usize) -> void
+    caps(pure)
+    requires scratch.len >= s.len;
+    requires lo <= mid && mid <= hi && hi <= s.len;
+    ensures s.len == old(s.len);
+    ensures scratch.len == old(scratch.len);
+;
+
+pub impl fn merge_runs_i64(inout s: []i64, inout scratch: []i64, in lo: usize, in mid: usize, in hi: usize) -> void caps(pure) {
+    var i: usize = lo;
+    var j: usize = mid;
+    var k: usize = lo;
+    while (i < mid && j < hi)
+        invariant lo <= i && i <= mid;
+        invariant mid <= j && j <= hi;
+        invariant k == lo + (i - lo) + (j - mid);
+        invariant k <= hi;
+        invariant s.len == old(s.len) && scratch.len == old(scratch.len);
+    {
+        if (s[i] <= s[j]) {
+            scratch[k] = s[i];
+            i = i + 1;
+        } else {
+            scratch[k] = s[j];
+            j = j + 1;
+        }
+        k = k + 1;
+    }
+    while (i < mid)
+        invariant lo <= i && i <= mid;
+        invariant mid <= j && j <= hi;
+        invariant k == lo + (i - lo) + (j - mid);
+        invariant k <= hi;
+        invariant s.len == old(s.len) && scratch.len == old(scratch.len);
+    {
+        scratch[k] = s[i];
+        i = i + 1;
+        k = k + 1;
+    }
+    while (j < hi)
+        invariant lo <= i && i <= mid;
+        invariant mid <= j && j <= hi;
+        invariant k == lo + (i - lo) + (j - mid);
+        invariant k <= hi;
+        invariant s.len == old(s.len) && scratch.len == old(scratch.len);
+    {
+        scratch[k] = s[j];
+        j = j + 1;
+        k = k + 1;
+    }
+    var c: usize = lo;
+    while (c < hi)
+        invariant lo <= c && c <= hi;
+        invariant s.len == old(s.len) && scratch.len == old(scratch.len);
+    {
+        s[c] = scratch[c];
+        c = c + 1;
+    }
+}
+
+pub spec fn merge_pass_i64(inout s: []i64, inout scratch: []i64, in width: usize) -> void
+    caps(pure)
+    requires scratch.len >= s.len;
+    requires width >= 1;
+    ensures s.len == old(s.len);
+    ensures scratch.len == old(scratch.len);
+;
+
+pub impl fn merge_pass_i64(inout s: []i64, inout scratch: []i64, in width: usize) -> void caps(pure) {
+    var lo: usize = 0;
+    while (lo < s.len)
+        invariant lo <= s.len;
+        invariant s.len == old(s.len) && scratch.len == old(scratch.len);
+    {
+        var mid: usize = s.len;
+        if (s.len - lo > width) {
+            mid = lo + width;
+        }
+        var hi: usize = s.len;
+        if (s.len - mid > width) {
+            hi = mid + width;
+        }
+        if (mid < hi) {
+            merge_runs_i64(s, scratch, lo, mid, hi);
+        }
+        lo = hi;
+    }
+}
+
+pub spec fn merge_sort_i64(inout s: []i64, inout scratch: []i64) -> void
+    caps(pure)
+    requires scratch.len >= s.len;
+    ensures s.len == old(s.len);
+    ensures scratch.len == old(scratch.len);
+;
+
+pub impl fn merge_sort_i64(inout s: []i64, inout scratch: []i64) -> void caps(pure) {
+    if (s.len <= 1) {
+        return;
+    }
+    var width: usize = 1;
+    var done: bool = false;
+    while (!done && width < s.len)
+        invariant width >= 1 && width <= s.len;
+        invariant s.len == old(s.len) && scratch.len == old(scratch.len);
+    {
+        merge_pass_i64(s, scratch, width);
+        if (s.len - width <= width) {
+            done = true;
+        } else {
+            width = width * 2;
+        }
+    }
+}
+
+test "sort_and_binary_search" caps(pure) {
+    var a: [8]i64 = [42, -5, 17, 0, 99, 17, -100, 8];
+    insertion_sort_i64(a[0..8]);
+    assert(a[0] == -100 && a[1] == -5 && a[2] == 0 && a[3] == 8);
+    assert(a[4] == 17 && a[5] == 17 && a[6] == 42 && a[7] == 99);
+
+    var b: [8]i64 = [9, 3, 7, 1, 8, 2, 6, 4];
+    var sc: [8]i64 = [0; 8];
+    merge_sort_i64(b[0..8], sc[0..8]);
+    assert(b[0] == 1 && b[1] == 2 && b[2] == 3 && b[3] == 4);
+    assert(b[4] == 6 && b[5] == 7 && b[6] == 8 && b[7] == 9);
+
+    let f: ?usize = binary_search_i64(b[0..8], 7);
+    assert(f != null);
+    let nf: ?usize = binary_search_i64(b[0..8], 5);
+    assert(nf == null);
+}

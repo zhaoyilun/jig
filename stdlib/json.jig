@@ -1,0 +1,696 @@
+// Z3-verified zero-copy RFC 8259 JSON tokenizer, UTF-8 unescaper & Arena DOM builder (Spec 16 §4, M40 T40.3).
+// Pure caps(pure) for tokenizer/unescaper, caps(alloc) for Arena(JsonValue) DOM builder; zero unsafe.
+
+pub error JsonErr {
+    unexpected_eof,
+    invalid_token,
+    invalid_string,
+    invalid_number,
+    budget_exhausted,
+    output_too_small,
+    alloc_failed,
+}
+
+pub const TOK_EOF: u8 = 0;
+pub const TOK_LBRACE: u8 = 1;
+pub const TOK_RBRACE: u8 = 2;
+pub const TOK_LBRACKET: u8 = 3;
+pub const TOK_RBRACKET: u8 = 4;
+pub const TOK_COLON: u8 = 5;
+pub const TOK_COMMA: u8 = 6;
+pub const TOK_STRING: u8 = 7;
+pub const TOK_NUMBER: u8 = 8;
+pub const TOK_TRUE: u8 = 9;
+pub const TOK_FALSE: u8 = 10;
+pub const TOK_NULL: u8 = 11;
+
+pub struct SliceSpan {
+    start: usize,
+    len: usize,
+}
+
+pub struct JsonToken {
+    kind: u8,
+    span: SliceSpan,
+}
+
+pub struct JsonState {
+    pos: usize,
+    traversal_budget: usize,
+}
+
+pub struct JsonValue {
+    kind: u8,
+    span: SliceSpan,
+    key_span: SliceSpan,
+    first_child: ?Handle(JsonValue),
+    next_sibling: ?Handle(JsonValue),
+}
+
+pub spec fn json_state_init(in budget: usize) -> JsonState
+    caps(pure)
+    ensures result.pos == 0 && result.traversal_budget == budget;
+;
+
+pub impl fn json_state_init(in budget: usize) -> JsonState caps(pure) {
+    return JsonState { .pos = 0, .traversal_budget = budget };
+}
+
+impl fn is_json_ws(in b: u8) -> bool caps(pure) {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+impl fn is_hex_digit(in b: u8) -> bool caps(pure) {
+    return (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102);
+}
+
+spec fn hex_val(in b: u8) -> u32
+    caps(pure)
+    ensures result <= 15;
+;
+
+impl fn hex_val(in b: u8) -> u32 caps(pure) {
+    if (b >= 48 && b <= 57) {
+        return @as(u32, b - 48);
+    }
+    if (b >= 65 && b <= 70) {
+        return @as(u32, b - 55);
+    }
+    if (b >= 97 && b <= 102) {
+        return @as(u32, b - 87);
+    }
+    return 0;
+}
+
+spec fn json_simple_escape(in esc: u8) -> u8
+    caps(pure)
+;
+
+impl fn json_simple_escape(in esc: u8) -> u8 caps(pure) {
+    if (esc == 34) { return 34; }
+    if (esc == 92) { return 92; }
+    if (esc == 47) { return 47; }
+    if (esc == 98) { return 8; }
+    if (esc == 102) { return 12; }
+    if (esc == 110) { return 10; }
+    if (esc == 114) { return 13; }
+    if (esc == 116) { return 9; }
+    return 0;
+}
+
+impl fn if_ge_sub(in a: usize, in b: usize) -> usize caps(pure) {
+    if (a >= b) {
+        return a - b;
+    }
+    return 0;
+}
+
+pub spec fn json_skip_ws(in input: []const u8, in pos: usize) -> usize
+    caps(pure)
+    requires pos <= input.len;
+    ensures result >= pos && result <= input.len;
+;
+
+pub impl fn json_skip_ws(in input: []const u8, in pos: usize) -> usize caps(pure) {
+    var i: usize = pos;
+    while (i < input.len)
+        invariant pos <= i && i <= input.len;
+    {
+        if (!is_json_ws(input[i])) {
+            break;
+        }
+        i = i + 1;
+    }
+    return i;
+}
+
+spec fn json_scan_escape_len(in input: []const u8, in i: usize) -> usize
+    caps(pure)
+    requires i < input.len;
+    ensures result <= input.len - i;
+;
+
+impl fn json_scan_escape_len(in input: []const u8, in i: usize) -> usize caps(pure) {
+    if (input.len - i < 2) {
+        return 0;
+    }
+    let esc: u8 = input[i + 1];
+    if (json_simple_escape(esc) != 0) {
+        return 2;
+    }
+    if (esc == 117) {
+        if (input.len - i >= 6) {
+            if (is_hex_digit(input[i + 2]) && is_hex_digit(input[i + 3]) && is_hex_digit(input[i + 4]) && is_hex_digit(input[i + 5])) {
+                return 6;
+            }
+        }
+    }
+    return 0;
+}
+
+pub spec fn json_scan_string(in input: []const u8, in start: usize) -> JsonErr!usize
+    caps(pure)
+    requires start < input.len;
+;
+
+pub impl fn json_scan_string(in input: []const u8, in start: usize) -> JsonErr!usize caps(pure) {
+    if (input[start] != 34) {
+        return error.invalid_string;
+    }
+    var i: usize = start + 1;
+    while (i < input.len)
+        invariant i <= input.len;
+    {
+        let c: u8 = input[i];
+        if (c == 34) {
+            return i + 1;
+        }
+        if (c < 32) {
+            return error.invalid_string;
+        }
+        if (c != 92) {
+            i = i + 1;
+        } else {
+            let adv: usize = json_scan_escape_len(input, i);
+            if (adv == 0) {
+                return error.invalid_string;
+            }
+            i = i + adv;
+        }
+    }
+    return error.invalid_string;
+}
+
+spec fn json_skip_digits(in input: []const u8, in pos: usize) -> usize
+    caps(pure)
+    requires pos <= input.len;
+    ensures result >= pos && result <= input.len;
+;
+
+impl fn json_skip_digits(in input: []const u8, in pos: usize) -> usize caps(pure) {
+    var i: usize = pos;
+    while (i < input.len)
+        invariant pos <= i && i <= input.len;
+    {
+        let ch: u8 = input[i];
+        if (ch < 48 || ch > 57) {
+            break;
+        }
+        i = i + 1;
+    }
+    return i;
+}
+
+pub spec fn json_scan_number(in input: []const u8, in start: usize) -> JsonErr!usize
+    caps(pure)
+    requires start < input.len;
+;
+
+pub impl fn json_scan_number(in input: []const u8, in start: usize) -> JsonErr!usize caps(pure) {
+    var i: usize = start;
+    if (input[i] == 45) {
+        i = i + 1;
+    }
+    if (i >= input.len) {
+        return error.invalid_number;
+    }
+    let first_d: u8 = input[i];
+    if (first_d == 48) {
+        i = i + 1;
+        if (i < input.len) {
+            let nxt: u8 = input[i];
+            if (nxt >= 48 && nxt <= 57) {
+                return error.invalid_number;
+            }
+        }
+    } else if (first_d >= 49 && first_d <= 57) {
+        i = json_skip_digits(input, i + 1);
+    } else {
+        return error.invalid_number;
+    }
+    if (i < input.len) {
+        if (input[i] == 46) {
+            i = i + 1;
+            if (i >= input.len) {
+                return error.invalid_number;
+            }
+            let frac0: u8 = input[i];
+            if (frac0 < 48 || frac0 > 57) {
+                return error.invalid_number;
+            }
+            i = json_skip_digits(input, i + 1);
+        }
+    }
+    if (i < input.len) {
+        let ec: u8 = input[i];
+        if (ec == 101 || ec == 69) {
+            i = i + 1;
+            if (i < input.len) {
+                let sc: u8 = input[i];
+                if (sc == 43 || sc == 45) {
+                    i = i + 1;
+                }
+            }
+            if (i >= input.len) {
+                return error.invalid_number;
+            }
+            let exp0: u8 = input[i];
+            if (exp0 < 48 || exp0 > 57) {
+                return error.invalid_number;
+            }
+            i = json_skip_digits(input, i + 1);
+        }
+    }
+    return i;
+}
+
+pub spec fn json_next_token(in input: []const u8, inout st: JsonState) -> JsonErr!JsonToken
+    caps(pure)
+    requires st.pos <= input.len;
+    ensures st.pos <= input.len;
+;
+
+pub impl fn json_next_token(in input: []const u8, inout st: JsonState) -> JsonErr!JsonToken caps(pure) {
+    let p: usize = json_skip_ws(input, st.pos);
+    st.pos = p;
+    if (p >= input.len) {
+        return JsonToken {
+            .kind = TOK_EOF,
+            .span = SliceSpan { .start = p, .len = 0 },
+        };
+    }
+    if (st.traversal_budget == 0) {
+        return error.budget_exhausted;
+    }
+    st.traversal_budget = st.traversal_budget - 1;
+    let c: u8 = input[p];
+    if (c == 123) {
+        st.pos = p + 1;
+        return JsonToken { .kind = TOK_LBRACE, .span = SliceSpan { .start = p, .len = 1 } };
+    }
+    if (c == 125) {
+        st.pos = p + 1;
+        return JsonToken { .kind = TOK_RBRACE, .span = SliceSpan { .start = p, .len = 1 } };
+    }
+    if (c == 91) {
+        st.pos = p + 1;
+        return JsonToken { .kind = TOK_LBRACKET, .span = SliceSpan { .start = p, .len = 1 } };
+    }
+    if (c == 93) {
+        st.pos = p + 1;
+        return JsonToken { .kind = TOK_RBRACKET, .span = SliceSpan { .start = p, .len = 1 } };
+    }
+    if (c == 58) {
+        st.pos = p + 1;
+        return JsonToken { .kind = TOK_COLON, .span = SliceSpan { .start = p, .len = 1 } };
+    }
+    if (c == 44) {
+        st.pos = p + 1;
+        return JsonToken { .kind = TOK_COMMA, .span = SliceSpan { .start = p, .len = 1 } };
+    }
+    if (c == 34) {
+        let end_pos: usize = try json_scan_string(input, p);
+        if (end_pos <= p || end_pos > input.len) {
+            return error.invalid_string;
+        }
+        st.pos = end_pos;
+        return JsonToken { .kind = TOK_STRING, .span = SliceSpan { .start = p, .len = end_pos - p } };
+    }
+    if (c == 116) {
+        if (input.len - p >= 4) {
+            if (input[p + 1] == 114 && input[p + 2] == 117 && input[p + 3] == 101) {
+                st.pos = p + 4;
+                return JsonToken { .kind = TOK_TRUE, .span = SliceSpan { .start = p, .len = 4 } };
+            }
+        }
+        return error.invalid_token;
+    }
+    if (c == 102) {
+        if (input.len - p >= 5) {
+            if (input[p + 1] == 97 && input[p + 2] == 108 && input[p + 3] == 115 && input[p + 4] == 101) {
+                st.pos = p + 5;
+                return JsonToken { .kind = TOK_FALSE, .span = SliceSpan { .start = p, .len = 5 } };
+            }
+        }
+        return error.invalid_token;
+    }
+    if (c == 110) {
+        if (input.len - p >= 4) {
+            if (input[p + 1] == 117 && input[p + 2] == 108 && input[p + 3] == 108) {
+                st.pos = p + 4;
+                return JsonToken { .kind = TOK_NULL, .span = SliceSpan { .start = p, .len = 4 } };
+            }
+        }
+        return error.invalid_token;
+    }
+    if (c == 45 || (c >= 48 && c <= 57)) {
+        let end_pos: usize = try json_scan_number(input, p);
+        if (end_pos <= p || end_pos > input.len) {
+            return error.invalid_number;
+        }
+        st.pos = end_pos;
+        return JsonToken { .kind = TOK_NUMBER, .span = SliceSpan { .start = p, .len = end_pos - p } };
+    }
+    return error.invalid_token;
+}
+
+spec fn json_escape_step_len(in quoted: []const u8, in i: usize, in end_idx: usize) -> usize
+    caps(pure)
+    requires end_idx <= quoted.len && i < end_idx;
+    ensures result == 0 || (result == 2 && i + 2 <= end_idx) || (result == 6 && i + 6 <= end_idx);
+;
+
+impl fn json_escape_step_len(in quoted: []const u8, in i: usize, in end_idx: usize) -> usize caps(pure) {
+    if (end_idx - i < 2) {
+        return 0;
+    }
+    let esc: u8 = quoted[i + 1];
+    if (json_simple_escape(esc) != 0) {
+        return 2;
+    }
+    if (esc == 117) {
+        if (end_idx - i >= 6) {
+            if (is_hex_digit(quoted[i + 2]) && is_hex_digit(quoted[i + 3]) && is_hex_digit(quoted[i + 4]) && is_hex_digit(quoted[i + 5])) {
+                return 6;
+            }
+        }
+    }
+    return 0;
+}
+
+spec fn json_decode_hex4(in quoted: []const u8, in i: usize) -> u32
+    caps(pure)
+    requires i + 6 <= quoted.len;
+    ensures result <= 65535;
+;
+
+impl fn json_decode_hex4(in quoted: []const u8, in i: usize) -> u32 caps(pure) {
+    return hex_val(quoted[i + 2]) * 4096 + hex_val(quoted[i + 3]) * 256 + hex_val(quoted[i + 4]) * 16 + hex_val(quoted[i + 5]);
+}
+
+pub spec fn json_unescape(in quoted: []const u8, inout out: []u8) -> JsonErr!usize
+    caps(pure)
+    requires out.len >= quoted.len;
+    ensures out.len >= quoted.len;
+;
+
+pub impl fn json_unescape(in quoted: []const u8, inout out: []u8) -> JsonErr!usize caps(pure) {
+    if (quoted.len < 2) {
+        return error.invalid_string;
+    }
+    if (quoted[0] != 34 || quoted[quoted.len - 1] != 34) {
+        return error.invalid_string;
+    }
+    let end_idx: usize = quoted.len - 1;
+    var i: usize = 1;
+    var w: usize = 0;
+    var failed: bool = false;
+    while (i < end_idx && !failed)
+        invariant 1 <= i && i <= end_idx;
+        invariant w <= i && w <= out.len;
+        invariant out.len >= quoted.len;
+    {
+        let c: u8 = quoted[i];
+        if (c < 32) {
+            failed = true;
+        } else if (c != 92) {
+            out[w] = c;
+            w = w + 1;
+            i = i + 1;
+        } else {
+            let adv: usize = json_escape_step_len(quoted, i, end_idx);
+            if (adv == 2) {
+                out[w] = json_simple_escape(quoted[i + 1]);
+                w = w + 1;
+                i = i + 2;
+            } else if (adv == 6) {
+                let cp: u32 = json_decode_hex4(quoted, i);
+                if (cp < 128) {
+                    out[w] = @as(u8, cp);
+                    w = w + 1;
+                } else if (cp < 2048) {
+                    out[w] = @as(u8, 192 + (cp / 64));
+                    out[w + 1] = @as(u8, 128 + (cp % 64));
+                    w = w + 2;
+                } else {
+                    out[w] = @as(u8, 224 + (cp / 4096));
+                    out[w + 1] = @as(u8, 128 + ((cp / 64) % 64));
+                    out[w + 2] = @as(u8, 128 + (cp % 64));
+                    w = w + 3;
+                }
+                i = i + 6;
+            } else {
+                failed = true;
+            }
+        }
+    }
+    if (failed) {
+        return error.invalid_string;
+    }
+    return w;
+}
+
+spec fn alloc_json_node(inout arena: Arena(JsonValue), in val: JsonValue) -> JsonErr!Handle(JsonValue)
+    caps(alloc)
+;
+
+impl fn alloc_json_node(inout arena: Arena(JsonValue), in val: JsonValue) -> JsonErr!Handle(JsonValue) caps(alloc) {
+    let h: Handle(JsonValue) = arena.alloc(val) catch {
+        return error.alloc_failed;
+    };
+    return h;
+}
+
+spec fn link_sibling(inout arena: Arena(JsonValue), in prev_h: Handle(JsonValue), in child_h: Handle(JsonValue)) -> void
+    caps(pure)
+;
+
+impl fn link_sibling(inout arena: Arena(JsonValue), in prev_h: Handle(JsonValue), in child_h: Handle(JsonValue)) -> void caps(pure) {
+    let prev_opt: ?JsonValue = arena.get(prev_h);
+    if (prev_opt != null) {
+        let pv: JsonValue = prev_opt.?;
+        let _ok: bool = arena.set(prev_h, JsonValue {
+            .kind = pv.kind,
+            .span = pv.span,
+            .key_span = pv.key_span,
+            .first_child = pv.first_child,
+            .next_sibling = child_h,
+        });
+    }
+}
+
+spec fn set_node_key(inout arena: Arena(JsonValue), in node_h: Handle(JsonValue), in key_span: SliceSpan) -> void
+    caps(pure)
+;
+
+impl fn set_node_key(inout arena: Arena(JsonValue), in node_h: Handle(JsonValue), in key_span: SliceSpan) -> void caps(pure) {
+    let opt: ?JsonValue = arena.get(node_h);
+    if (opt != null) {
+        let cv: JsonValue = opt.?;
+        let _ok: bool = arena.set(node_h, JsonValue {
+            .kind = cv.kind,
+            .span = cv.span,
+            .key_span = key_span,
+            .first_child = cv.first_child,
+            .next_sibling = cv.next_sibling,
+        });
+    }
+}
+
+pub spec fn json_parse_value(in input: []const u8, inout st: JsonState, inout arena: Arena(JsonValue), in depth: usize) -> JsonErr!Handle(JsonValue)
+    caps(alloc)
+    requires st.pos <= input.len;
+    ensures st.pos <= input.len;
+;
+
+spec fn json_parse_array(in input: []const u8, inout st: JsonState, inout arena: Arena(JsonValue), in start: usize, in depth: usize) -> JsonErr!Handle(JsonValue)
+    caps(alloc)
+    requires st.pos <= input.len;
+    requires depth <= 64;
+    ensures st.pos <= input.len;
+;
+
+impl fn json_parse_array(in input: []const u8, inout st: JsonState, inout arena: Arena(JsonValue), in start: usize, in depth: usize) -> JsonErr!Handle(JsonValue) caps(alloc) {
+    var first_child: ?Handle(JsonValue) = null;
+    var last_child: ?Handle(JsonValue) = null;
+    let p0: usize = json_skip_ws(input, st.pos);
+    st.pos = p0;
+    if (p0 < input.len) {
+        if (input[p0] == 93) {
+            let _end: JsonToken = try json_next_token(input, st);
+            return try alloc_json_node(arena, JsonValue {
+                .kind = TOK_LBRACKET,
+                .span = SliceSpan { .start = start, .len = if_ge_sub(st.pos, start) },
+                .key_span = SliceSpan { .start = 0, .len = 0 },
+                .first_child = null,
+                .next_sibling = null,
+            });
+        }
+    }
+    var done: bool = false;
+    while (!done)
+        invariant st.pos <= input.len;
+    {
+        let child_h: Handle(JsonValue) = try json_parse_value(input, st, arena, depth + 1);
+        if (last_child == null) {
+            first_child = child_h;
+        } else {
+            link_sibling(arena, last_child.?, child_h);
+        }
+        last_child = child_h;
+        let sep: JsonToken = try json_next_token(input, st);
+        if (sep.kind == TOK_RBRACKET) {
+            done = true;
+        } else if (sep.kind != TOK_COMMA) {
+            return error.invalid_token;
+        }
+    }
+    return try alloc_json_node(arena, JsonValue {
+        .kind = TOK_LBRACKET,
+        .span = SliceSpan { .start = start, .len = if_ge_sub(st.pos, start) },
+        .key_span = SliceSpan { .start = 0, .len = 0 },
+        .first_child = first_child,
+        .next_sibling = null,
+    });
+}
+
+spec fn json_parse_object(in input: []const u8, inout st: JsonState, inout arena: Arena(JsonValue), in start: usize, in depth: usize) -> JsonErr!Handle(JsonValue)
+    caps(alloc)
+    requires st.pos <= input.len;
+    requires depth <= 64;
+    ensures st.pos <= input.len;
+;
+
+impl fn json_parse_object(in input: []const u8, inout st: JsonState, inout arena: Arena(JsonValue), in start: usize, in depth: usize) -> JsonErr!Handle(JsonValue) caps(alloc) {
+    var first_child: ?Handle(JsonValue) = null;
+    var last_child: ?Handle(JsonValue) = null;
+    let p0: usize = json_skip_ws(input, st.pos);
+    st.pos = p0;
+    if (p0 < input.len) {
+        if (input[p0] == 125) {
+            let _end: JsonToken = try json_next_token(input, st);
+            return try alloc_json_node(arena, JsonValue {
+                .kind = TOK_LBRACE,
+                .span = SliceSpan { .start = start, .len = if_ge_sub(st.pos, start) },
+                .key_span = SliceSpan { .start = 0, .len = 0 },
+                .first_child = null,
+                .next_sibling = null,
+            });
+        }
+    }
+    var done: bool = false;
+    while (!done)
+        invariant st.pos <= input.len;
+    {
+        let key_tok: JsonToken = try json_next_token(input, st);
+        if (key_tok.kind != TOK_STRING) {
+            return error.invalid_token;
+        }
+        let colon_tok: JsonToken = try json_next_token(input, st);
+        if (colon_tok.kind != TOK_COLON) {
+            return error.invalid_token;
+        }
+        let child_h: Handle(JsonValue) = try json_parse_value(input, st, arena, depth + 1);
+        set_node_key(arena, child_h, key_tok.span);
+        if (last_child == null) {
+            first_child = child_h;
+        } else {
+            link_sibling(arena, last_child.?, child_h);
+        }
+        last_child = child_h;
+        let sep: JsonToken = try json_next_token(input, st);
+        if (sep.kind == TOK_RBRACE) {
+            done = true;
+        } else if (sep.kind != TOK_COMMA) {
+            return error.invalid_token;
+        }
+    }
+    return try alloc_json_node(arena, JsonValue {
+        .kind = TOK_LBRACE,
+        .span = SliceSpan { .start = start, .len = if_ge_sub(st.pos, start) },
+        .key_span = SliceSpan { .start = 0, .len = 0 },
+        .first_child = first_child,
+        .next_sibling = null,
+    });
+}
+
+pub impl fn json_parse_value(in input: []const u8, inout st: JsonState, inout arena: Arena(JsonValue), in depth: usize) -> JsonErr!Handle(JsonValue) caps(alloc) {
+    if (depth > 64) {
+        return error.budget_exhausted;
+    }
+    let tok: JsonToken = try json_next_token(input, st);
+    if (tok.kind == TOK_EOF) {
+        return error.unexpected_eof;
+    }
+    if (tok.kind == TOK_STRING || tok.kind == TOK_NUMBER || tok.kind == TOK_TRUE || tok.kind == TOK_FALSE || tok.kind == TOK_NULL) {
+        return try alloc_json_node(arena, JsonValue {
+            .kind = tok.kind,
+            .span = tok.span,
+            .key_span = SliceSpan { .start = 0, .len = 0 },
+            .first_child = null,
+            .next_sibling = null,
+        });
+    }
+    if (tok.kind == TOK_LBRACKET) {
+        return try json_parse_array(input, st, arena, tok.span.start, depth);
+    }
+    if (tok.kind == TOK_LBRACE) {
+        return try json_parse_object(input, st, arena, tok.span.start, depth);
+    }
+    return error.invalid_token;
+}
+
+pub spec fn json_parse_dom(in input: []const u8, inout st: JsonState, inout arena: Arena(JsonValue)) -> JsonErr!Handle(JsonValue)
+    caps(alloc)
+    requires st.pos <= input.len;
+    ensures st.pos <= input.len;
+;
+
+pub impl fn json_parse_dom(in input: []const u8, inout st: JsonState, inout arena: Arena(JsonValue)) -> JsonErr!Handle(JsonValue) caps(alloc) {
+    let root: Handle(JsonValue) = try json_parse_value(input, st, arena, 0);
+    let trail: JsonToken = try json_next_token(input, st);
+    if (trail.kind != TOK_EOF) {
+        return error.invalid_token;
+    }
+    return root;
+}
+
+test "json_dom_unescape_and_errors" caps(alloc) {
+    let doc: []const u8 = "{\"name\":\"jig\\n\\u0041\",\"nums\":[1,-2.5,true,null]}";
+    var st: JsonState = json_state_init(128);
+    var arena: Arena(JsonValue) = Arena(JsonValue).init();
+    let root: Handle(JsonValue) = json_parse_dom(doc, st, arena) catch {
+        arena.deinit();
+        assert(false);
+        return;
+    };
+    let rv_opt: ?JsonValue = arena.get(root);
+    assert(rv_opt != null);
+    let rv: JsonValue = rv_opt.?;
+    assert(rv.kind == TOK_LBRACE);
+    assert(rv.first_child != null);
+
+    var out: [32]u8 = [0; 32];
+    var out_s: []u8 = out[0..32];
+    let ulen: usize = json_unescape("\"jig\\n\\u0041\"", out_s) catch {
+        arena.deinit();
+        assert(false);
+        return;
+    };
+    assert(ulen == 5);
+    assert(out[3] == 10 && out[4] == 65);
+
+    var bad_st: JsonState = json_state_init(32);
+    let _bn: JsonToken = json_next_token("01", bad_st) catch {
+        var tiny_st: JsonState = json_state_init(2);
+        let _bh: Handle(JsonValue) = json_parse_dom("[1,2,3]", tiny_st, arena) catch {
+            arena.deinit();
+            return;
+        };
+        arena.deinit();
+        assert(false);
+        return;
+    };
+    arena.deinit();
+    assert(false);
+}

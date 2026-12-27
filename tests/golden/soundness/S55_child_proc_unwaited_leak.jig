@@ -1,0 +1,28 @@
+//@ expect-error: E_UNCONSUMED_LINEAR_VALUE
+// Soundness Trap S55 (T39.2): ChildProcess dropped without proc_wait / proc_kill_and_wait
+pub error ProcErr {
+    SpawnFailed,
+}
+
+pub linear struct ChildProcess {
+    pid: i32,
+    stdin_fd: i32,
+    stdout_fd: i32,
+    stderr_fd: i32,
+}
+
+impl fn fake_spawn() -> ProcErr!ChildProcess caps(io.proc) {
+    return ChildProcess { .pid = 100, .stdin_fd = 3, .stdout_fd = 4, .stderr_fd = 5 };
+}
+
+impl fn leak_child() -> ProcErr!i64 caps(io.proc) {
+    let p: ChildProcess = try fake_spawn();
+    // Missing proc_wait(p) / defer proc_kill_and_wait(p) -> must emit E_UNCONSUMED_LINEAR_VALUE
+    return @as(i64, p.pid);
+}
+
+impl fn main() -> i64 caps(io.stdout, io.proc) {
+    let r: i64 = leak_child() catch 0;
+    println_i64(r);
+    return 0;
+}

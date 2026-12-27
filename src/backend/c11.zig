@@ -575,7 +575,11 @@ pub fn emitC11FromMono(
         const is_entry = isEntryFn(f, mono_mod);
         const has_sret = usesHiddenSret(f, mono_mod, pool);
         if (is_entry) {
-            try w.writeAll("int main(void) {\n");
+            if (global_freestanding) {
+                try w.writeAll("int main(void) {\n");
+            } else {
+                try w.writeAll("extern void jig_os_set_args(int argc, const char* const* argv);\nint main(int _jig_argc, char** _jig_argv) {\n    jig_os_set_args(_jig_argc, (const char* const*)_jig_argv);\n");
+            }
         } else {
             try emitFnProto(w, &ctx, f);
             try w.writeAll(" {\n");

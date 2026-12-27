@@ -631,9 +631,11 @@ const BridgeCtx = struct {
                         }
                     }
                 }
+                const callee_cc = if (self.callee_contracts) |cmap| cmap.get(c.callee) else null;
                 var args = try self.allocator.alloc(*const vcgen.VcExpr, c.args.len);
                 for (c.args, 0..) |a, i| {
-                    args[i] = try self.lowerExpr(a, null);
+                    const param_hint: ?vcgen.VcType = if (callee_cc) |cc| (if (i < cc.params.len) cc.params[i].ty else null) else null;
+                    args[i] = try self.lowerExpr(a, param_hint);
                 }
                 var inout_targets: []const ?vcgen.VcLvalue = &.{};
                 if (self.callee_contracts) |cmap| {
@@ -1655,6 +1657,8 @@ pub fn verifyModule(
     const defs = try buildTypeDefs(allocator, module, imported_summaries, err_tags.tagsSlice());
     var callee_ret_types = std.StringHashMap(vcgen.VcType).init(allocator);
     var callees = std.StringHashMap(vcgen.VcContract).init(allocator);
+    var callee_ret_types_bv = std.StringHashMap(vcgen.VcType).init(allocator);
+    var callees_bv = std.StringHashMap(vcgen.VcContract).init(allocator);
     var failed_callees = std.StringHashMap([]const u8).init(allocator);
 
     if (imported_summaries) |sums| {
@@ -1679,6 +1683,9 @@ pub fn verifyModule(
             if (lowerTypeExpr(allocator, &defs.structs, &defs.enums, err_tags.tagsSlice(), sf.ret_type, false)) |rt| {
                 try callee_ret_types.put(sf.name, rt);
             }
+            if (lowerTypeExpr(allocator, &defs.structs, &defs.enums, err_tags.tagsSlice(), sf.ret_type, true)) |rt_bv| {
+                try callee_ret_types_bv.put(sf.name, rt_bv);
+            }
             var dummy_diags = diag.DiagList.init(allocator);
             const contract = buildContract(
                 allocator,
@@ -1699,6 +1706,23 @@ pub fn verifyModule(
                 continue;
             };
             try callees.put(sf.name, contract);
+            if (buildContract(
+                allocator,
+                typed,
+                &defs.structs,
+                &defs.enums,
+                &err_tags,
+                &callee_ret_types_bv,
+                &failed_callees,
+                &dummy_diags,
+                sf.name,
+                sf.params,
+                sf.ret_type,
+                sf.contracts,
+                true,
+            )) |bv_contract| {
+                try callees_bv.put(sf.name, bv_contract);
+            } else |_| {}
         }
     }
 
@@ -1724,7 +1748,7 @@ pub fn verifyModule(
             &defs.structs,
             &defs.enums,
             &err_tags,
-            &callee_ret_types,
+            if (use_bv) &callee_ret_types_bv else &callee_ret_types,
             &failed_callees,
             diags,
             f.name,
@@ -1745,8 +1769,8 @@ pub fn verifyModule(
             .struct_defs = &defs.structs,
             .enum_defs = &defs.enums,
             .err_tags = &err_tags,
-            .callee_ret_types = &callee_ret_types,
-            .callee_contracts = &callees,
+            .callee_ret_types = if (use_bv) &callee_ret_types_bv else &callee_ret_types,
+            .callee_contracts = if (use_bv) &callees_bv else &callees,
             .failed_callees = &failed_callees, .const_decls = &const_decls,
         };
         for (contract.params) |pm| try ctx.var_types.put(pm.name, pm.ty);
@@ -1786,7 +1810,7 @@ pub fn verifyModule(
                             .enum_defs = &defs.enums,
                             .err_tags = &err_tags,
                             .callee_ret_types = &callee_ret_types,
-                            .callee_contracts = &callees,
+                            .callee_contracts = if (use_bv) &callees_bv else &callees,
                             .failed_callees = &failed_callees, .const_decls = &const_decls,
                         };
                         try sctx.var_types.put("self", sty);
@@ -1810,7 +1834,7 @@ pub fn verifyModule(
             .struct_invariants = try struct_invs.toOwnedSlice(),
         };
 
-        const vr = try vcgen.verifyFnWithZ3(allocator, &vc_fn, &callees, timeout_ms);
+        const vr = try vcgen.verifyFnWithZ3(allocator, &vc_fn, if (use_bv) &callees_bv else &callees, timeout_ms);
         stats.obligations += vr.obligations;
         stats.proved += vr.proved;
         stats.refuted += vr.refuted;

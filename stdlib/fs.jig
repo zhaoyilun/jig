@@ -1,31 +1,163 @@
-// Narrow-capability filesystem wrapper (Spec 10 §2.4, T25.4).
+// Streaming linear filesystem stdlib (Spec 10 §2.4 + Spec 16 §3.2, M39 T39.1).
 // Rejected under --forbid-unsafe due to extern fn / unsafe_ffi.
 
+pub error FsErr {
+    NotFound,
+    PermissionDenied,
+    AlreadyExists,
+    IoError,
+    Closed,
+    InvalidPath,
+}
+
+pub linear struct File {
+    fd: i32,
+}
+
+pub linear struct DirIter {
+    handle: u64,
+}
+
+pub struct FileStat {
+    size: u64,
+    is_dir: bool,
+}
+
+// v3.0 backward-compatible helpers
 extern fn jig_os_fs_read_file_byte_count(in path: []const u8) -> i64 caps(io.fs, unsafe_ffi);
 extern fn jig_os_fs_read_into(in path: []const u8, in out: []u8) -> i64 caps(io.fs, unsafe_ffi);
 extern fn jig_os_fs_write_file_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi);
 extern fn jig_os_fs_append_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi);
 
-pub spec fn fs_read_file_byte_count(in path: []const u8) -> i64 caps(io.fs, unsafe_ffi);
+// M39 T39.1 streaming linear shims
+extern fn jig_os_fs_open(in path: []const u8, in mode: i32) -> i32 caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_read(in fd: i32, in buf: []u8) -> i64 caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_write_all(in fd: i32, in data: []const u8) -> i64 caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_seek(in fd: i32, in offset: i64, in whence: i32) -> i64 caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_stat_size(in path: []const u8) -> i64 caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_stat_is_dir(in path: []const u8) -> i32 caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_mkdir(in path: []const u8) -> i32 caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_unlink(in path: []const u8) -> i32 caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_open_dir(in path: []const u8) -> u64 caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_next_dir_into(in handle: u64, in out: []u8) -> i64 caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_close(in fd: i32) -> void caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_dir_close(in handle: u64) -> void caps(io.fs, unsafe_ffi);
 
+pub spec fn fs_read_file_byte_count(in path: []const u8) -> i64 caps(io.fs, unsafe_ffi);
 pub impl fn fs_read_file_byte_count(in path: []const u8) -> i64 caps(io.fs, unsafe_ffi) {
     return jig_os_fs_read_file_byte_count(path);
 }
 
 pub spec fn fs_read_into(in path: []const u8, in out: []u8) -> i64 caps(io.fs, unsafe_ffi);
-
 pub impl fn fs_read_into(in path: []const u8, in out: []u8) -> i64 caps(io.fs, unsafe_ffi) {
     return jig_os_fs_read_into(path, out);
 }
 
 pub spec fn fs_write_file_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi);
-
 pub impl fn fs_write_file_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi) {
     return jig_os_fs_write_file_str(path, data);
 }
 
 pub spec fn fs_append_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi);
-
 pub impl fn fs_append_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi) {
     return jig_os_fs_append_str(path, data);
+}
+
+impl fn map_fs_err(in code: i32) -> FsErr!void caps(pure) {
+    if (code == -1) { return error.NotFound; }
+    if (code == -2) { return error.PermissionDenied; }
+    if (code == -3) { return error.AlreadyExists; }
+    if (code == -5) { return error.Closed; }
+    if (code == -6) { return error.InvalidPath; }
+    return error.IoError;
+}
+
+pub spec fn fs_open(in path: []const u8, in mode: i32) -> FsErr!File caps(io.fs, unsafe_ffi);
+pub impl fn fs_open(in path: []const u8, in mode: i32) -> FsErr!File caps(io.fs, unsafe_ffi) {
+    let fd: i32 = jig_os_fs_open(path, mode);
+    if (fd < 0) {
+        if (fd == -1) { return error.NotFound; }
+        if (fd == -2) { return error.PermissionDenied; }
+        if (fd == -3) { return error.AlreadyExists; }
+        if (fd == -6) { return error.InvalidPath; }
+        return error.IoError;
+    }
+    return File { .fd = fd };
+}
+
+pub spec fn fs_read(inout f: File, in buf: []u8) -> FsErr!usize caps(io.fs, unsafe_ffi);
+pub impl fn fs_read(inout f: File, in buf: []u8) -> FsErr!usize caps(io.fs, unsafe_ffi) {
+    if (f.fd < 0) { return error.Closed; }
+    let n: i64 = jig_os_fs_read(f.fd, buf);
+    if (n < 0) { return error.IoError; }
+    return @as(usize, n);
+}
+
+pub spec fn fs_write_all(inout f: File, in data: []const u8) -> FsErr!void caps(io.fs, unsafe_ffi);
+pub impl fn fs_write_all(inout f: File, in data: []const u8) -> FsErr!void caps(io.fs, unsafe_ffi) {
+    if (f.fd < 0) { return error.Closed; }
+    let rc: i64 = jig_os_fs_write_all(f.fd, data);
+    if (rc < 0) { return error.IoError; }
+    return;
+}
+
+pub spec fn fs_seek(inout f: File, in offset: i64, in whence: i32) -> FsErr!u64 caps(io.fs, unsafe_ffi);
+pub impl fn fs_seek(inout f: File, in offset: i64, in whence: i32) -> FsErr!u64 caps(io.fs, unsafe_ffi) {
+    if (f.fd < 0) { return error.Closed; }
+    let pos: i64 = jig_os_fs_seek(f.fd, offset, whence);
+    if (pos < 0) { return error.IoError; }
+    return @as(u64, pos);
+}
+
+pub spec fn fs_stat(in path: []const u8) -> FsErr!FileStat caps(io.fs, unsafe_ffi);
+pub impl fn fs_stat(in path: []const u8) -> FsErr!FileStat caps(io.fs, unsafe_ffi) {
+    let sz: i64 = jig_os_fs_stat_size(path);
+    if (sz < 0) {
+        if (sz == -1) { return error.NotFound; }
+        if (sz == -2) { return error.PermissionDenied; }
+        return error.IoError;
+    }
+    let d: i32 = jig_os_fs_stat_is_dir(path);
+    return FileStat { .size = @as(u64, sz), .is_dir = d == 1 };
+}
+
+pub spec fn fs_mkdir(in path: []const u8) -> FsErr!void caps(io.fs, unsafe_ffi);
+pub impl fn fs_mkdir(in path: []const u8) -> FsErr!void caps(io.fs, unsafe_ffi) {
+    let rc: i32 = jig_os_fs_mkdir(path);
+    if (rc < 0) { try map_fs_err(rc); }
+    return;
+}
+
+pub spec fn fs_unlink(in path: []const u8) -> FsErr!void caps(io.fs, unsafe_ffi);
+pub impl fn fs_unlink(in path: []const u8) -> FsErr!void caps(io.fs, unsafe_ffi) {
+    let rc: i32 = jig_os_fs_unlink(path);
+    if (rc < 0) { try map_fs_err(rc); }
+    return;
+}
+
+pub spec fn fs_open_dir(in path: []const u8) -> FsErr!DirIter caps(io.fs, unsafe_ffi);
+pub impl fn fs_open_dir(in path: []const u8) -> FsErr!DirIter caps(io.fs, unsafe_ffi) {
+    let h: u64 = jig_os_fs_open_dir(path);
+    if (h == 0) { return error.NotFound; }
+    return DirIter { .handle = h };
+}
+
+pub spec fn fs_next_dir_into(inout d: DirIter, in out: []u8) -> FsErr!usize caps(io.fs, unsafe_ffi);
+pub impl fn fs_next_dir_into(inout d: DirIter, in out: []u8) -> FsErr!usize caps(io.fs, unsafe_ffi) {
+    if (d.handle == 0) { return error.Closed; }
+    let n: i64 = jig_os_fs_next_dir_into(d.handle, out);
+    if (n < 0) { return error.IoError; }
+    return @as(usize, n);
+}
+
+pub spec fn fs_close(sink f: File) -> void caps(io.fs, unsafe_ffi);
+pub impl fn fs_close(sink f: File) -> void caps(io.fs, unsafe_ffi) {
+    let fd: i32 = f.fd;
+    jig_os_fs_close(fd);
+}
+
+pub spec fn fs_dir_close(sink d: DirIter) -> void caps(io.fs, unsafe_ffi);
+pub impl fn fs_dir_close(sink d: DirIter) -> void caps(io.fs, unsafe_ffi) {
+    let h: u64 = d.handle;
+    jig_os_fs_dir_close(h);
 }

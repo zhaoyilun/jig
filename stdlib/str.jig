@@ -1,0 +1,210 @@
+// Z3-verified pure zero-copy string/byte-slice utilities (Spec 16 §4, M40 T40.1).
+// All returned SliceSpan satisfy start + len <= input.len; zero OOB reads.
+
+pub struct SliceSpan {
+    start: usize,
+    len: usize,
+}
+
+pub struct SplitStep {
+    found: bool,
+    token: SliceSpan,
+    next_pos: usize,
+}
+
+pub spec fn str_eq(in a: []const u8, in b: []const u8) -> bool
+    caps(pure)
+    ensures !result || a.len == b.len;
+;
+
+pub impl fn str_eq(in a: []const u8, in b: []const u8) -> bool caps(pure) {
+    if (a.len != b.len) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len)
+        invariant i <= a.len;
+    {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+pub spec fn str_starts_with(in s: []const u8, in prefix: []const u8) -> bool
+    caps(pure)
+    ensures !result || prefix.len <= s.len;
+;
+
+pub impl fn str_starts_with(in s: []const u8, in prefix: []const u8) -> bool caps(pure) {
+    if (prefix.len > s.len) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < prefix.len)
+        invariant i <= prefix.len;
+    {
+        if (s[i] != prefix[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+pub spec fn str_ends_with(in s: []const u8, in suffix: []const u8) -> bool
+    caps(pure)
+    ensures !result || suffix.len <= s.len;
+;
+
+pub impl fn str_ends_with(in s: []const u8, in suffix: []const u8) -> bool caps(pure) {
+    if (suffix.len > s.len) {
+        return false;
+    }
+    let off: usize = s.len - suffix.len;
+    var i: usize = 0;
+    while (i < suffix.len)
+        invariant i <= suffix.len;
+    {
+        if (s[off + i] != suffix[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+pub spec fn str_find_byte(in s: []const u8, in needle: u8) -> ?usize
+    caps(pure)
+;
+
+pub impl fn str_find_byte(in s: []const u8, in needle: u8) -> ?usize caps(pure) {
+    var i: usize = 0;
+    while (i < s.len)
+        invariant i <= s.len;
+    {
+        if (s[i] == needle) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return null;
+}
+
+pub spec fn str_find_subslice(in haystack: []const u8, in needle: []const u8) -> ?usize
+    caps(pure)
+;
+
+pub impl fn str_find_subslice(in haystack: []const u8, in needle: []const u8) -> ?usize caps(pure) {
+    if (needle.len == 0) {
+        return 0;
+    }
+    if (needle.len > haystack.len) {
+        return null;
+    }
+    let limit: usize = haystack.len - needle.len;
+    var i: usize = 0;
+    while (i <= limit)
+        invariant i <= limit + 1;
+    {
+        var j: usize = 0;
+        var matched: bool = true;
+        while (j < needle.len)
+            invariant j <= needle.len;
+        {
+            if (haystack[i + j] != needle[j]) {
+                matched = false;
+                break;
+            }
+            j = j + 1;
+        }
+        if (matched) {
+            return i;
+        }
+        if (i == limit) {
+            break;
+        }
+        i = i + 1;
+    }
+    return null;
+}
+
+impl fn is_ascii_ws(in b: u8) -> bool caps(pure) {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+pub spec fn str_trim_ascii(in s: []const u8) -> SliceSpan
+    caps(pure)
+    ensures result.start + result.len <= s.len;
+;
+
+pub impl fn str_trim_ascii(in s: []const u8) -> SliceSpan caps(pure) {
+    var lo: usize = 0;
+    while (lo < s.len)
+        invariant lo <= s.len;
+    {
+        if (!is_ascii_ws(s[lo])) {
+            break;
+        }
+        lo = lo + 1;
+    }
+    var hi: usize = s.len;
+    while (hi > lo)
+        invariant lo <= hi && hi <= s.len;
+    {
+        if (!is_ascii_ws(s[hi - 1])) {
+            break;
+        }
+        hi = hi - 1;
+    }
+    return SliceSpan { .start = lo, .len = hi - lo };
+}
+
+pub spec fn str_split_next(in s: []const u8, in pos: usize, in delim: u8) -> SplitStep
+    caps(pure)
+    requires pos <= s.len;
+    ensures result.token.start + result.token.len <= s.len;
+    ensures result.next_pos <= s.len;
+;
+
+pub impl fn str_split_next(in s: []const u8, in pos: usize, in delim: u8) -> SplitStep caps(pure) {
+    if (pos >= s.len) {
+        return SplitStep {
+            .found = false,
+            .token = SliceSpan { .start = s.len, .len = 0 },
+            .next_pos = s.len,
+        };
+    }
+    var i: usize = pos;
+    while (i < s.len)
+        invariant pos <= i && i <= s.len;
+    {
+        if (s[i] == delim) {
+            return SplitStep {
+                .found = true,
+                .token = SliceSpan { .start = pos, .len = i - pos },
+                .next_pos = i + 1,
+            };
+        }
+        i = i + 1;
+    }
+    return SplitStep {
+        .found = true,
+        .token = SliceSpan { .start = pos, .len = s.len - pos },
+        .next_pos = s.len,
+    };
+}
+
+test "str_zero_copy_helpers" caps(pure) {
+    let s: []const u8 = "  alpha,beta,gamma  ";
+    let trimmed: SliceSpan = str_trim_ascii(s);
+    assert(trimmed.start == 2);
+    assert(trimmed.len == 16);
+    assert(str_starts_with("hello_jig", "hello"));
+    assert(str_ends_with("hello_jig", "jig"));
+    assert(str_eq("abc", "abc"));
+    let sp1: SplitStep = str_split_next("a,bb,ccc", 0, 44);
+    assert(sp1.found && sp1.token.start == 0 && sp1.token.len == 1 && sp1.next_pos == 2);
+}

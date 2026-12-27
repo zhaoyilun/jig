@@ -1,0 +1,54 @@
+//@ expect-stdout: 3128432319
+import sha = "std/sha256";
+
+impl fn check_digest(in got: [32]u8, in expected: [32]u8) -> bool caps(pure) {
+    var i: usize = 0;
+    while (i < 32) {
+        if (got[i] != expected[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+impl fn main() -> i64 caps(io.stdout) {
+    // Vector 1: "" -> e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    let d_empty: sha.Sha256Digest = sha.sha256_oneshot("");
+    let exp_empty: [32]u8 = [
+        227, 176, 196, 66, 152, 252, 28, 20, 154, 251, 244, 200, 153, 111, 185, 36,
+        39, 174, 65, 228, 100, 155, 147, 76, 164, 149, 153, 27, 120, 82, 184, 85
+    ];
+    if (!check_digest(d_empty.bytes, exp_empty)) {
+        println_i64(-1);
+        return 1;
+    }
+
+    // Vector 2: "abc" -> ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+    let d_abc: sha.Sha256Digest = sha.sha256_oneshot("abc");
+    let exp_abc: [32]u8 = [
+        186, 120, 22, 191, 143, 1, 207, 234, 65, 65, 64, 222, 93, 174, 34, 35,
+        176, 3, 97, 163, 150, 23, 122, 156, 180, 16, 255, 97, 242, 0, 21, 173
+    ];
+    if (!check_digest(d_abc.bytes, exp_abc)) {
+        println_i64(-2);
+        return 2;
+    }
+
+    // Vector 3 (2-block): "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+    // -> 248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1
+    let d_long: sha.Sha256Digest = sha.sha256_oneshot("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+    let exp_long: [32]u8 = [
+        36, 141, 106, 97, 210, 6, 56, 184, 229, 192, 38, 147, 12, 62, 96, 57,
+        163, 60, 228, 89, 100, 255, 33, 103, 246, 236, 237, 212, 25, 219, 6, 193
+    ];
+    if (!check_digest(d_long.bytes, exp_long)) {
+        println_i64(-3);
+        return 3;
+    }
+
+    // 0xba7816bf = 3128432319
+    let head: u32 = (@as(u32, d_abc.bytes[0]) << 24) | (@as(u32, d_abc.bytes[1]) << 16) | (@as(u32, d_abc.bytes[2]) << 8) | @as(u32, d_abc.bytes[3]);
+    println_i64(@as(i64, head));
+    return 0;
+}

@@ -13,6 +13,7 @@ pub const CapBit = enum(u5) {
     clock = 6,
     env = 7,
     unsafe_ffi = 8,
+    io_proc = 9,
 
     pub fn mask(self: CapBit) u32 {
         return @as(u32, 1) << @intFromEnum(self);
@@ -29,6 +30,7 @@ pub const CapBit = enum(u5) {
             .clock => "clock",
             .env => "env",
             .unsafe_ffi => "unsafe_ffi",
+            .io_proc => "io.proc",
         };
     }
 };
@@ -55,6 +57,7 @@ pub const CapSet = struct {
         if (std.mem.eql(u8, name, "clock")) return .clock;
         if (std.mem.eql(u8, name, "env")) return .env;
         if (std.mem.eql(u8, name, "unsafe_ffi")) return .unsafe_ffi;
+        if (std.mem.eql(u8, name, "io.proc")) return .io_proc;
         return error.UnknownCapability;
     }
 
@@ -109,6 +112,7 @@ pub const CapSet = struct {
             .clock,
             .env,
             .unsafe_ffi,
+            .io_proc,
         };
         var first = true;
         for (all_bits) |bit| {
