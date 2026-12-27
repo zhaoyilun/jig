@@ -294,3 +294,201 @@ void jig_os_tcp_close(int32_t fd) {
     }
 }
 #endif /* __unix__ */
+
+/*
+ * Dynamic 2x-growth Vec(T) / ByteBuf / VecI64 & FixedBufAlloc runtime shims (Spec 16 §1.1-§1.2, M37).
+ */
+typedef struct {
+    uintptr_t ptr_id;
+    size_t len;
+    size_t cap;
+} JigVecHdr;
+
+static bool jig_vec_checked_mul(size_t a, size_t b, size_t* out) {
+    if (a != 0 && b > (SIZE_MAX / a)) return false;
+    *out = a * b;
+    return true;
+}
+
+int64_t jig_fixed_buf_alloc(uint8_t* base, size_t cap, size_t* offset, size_t size, size_t align) {
+    if (!base || !offset || align == 0 || (align & (align - 1)) != 0) return -1;
+    size_t cur = *offset;
+    size_t rem = cur & (align - 1);
+    size_t aligned = (rem == 0) ? cur : (cur + (align - rem));
+    if (aligned < cur || size > cap || aligned > cap - size) return -1;
+    *offset = aligned + size;
+    return (int64_t)aligned;
+}
+
+#ifndef JIG_FREESTANDING
+static int64_t jig_vec_grow_to(JigVecHdr* v, size_t min_cap, size_t elem_size) {
+    if (!v) return 1;
+    if (min_cap <= v->cap) return 0;
+    size_t new_cap = (v->cap == 0) ? 8 : v->cap;
+    while (new_cap < min_cap) {
+        if (new_cap > (SIZE_MAX / 2)) {
+            new_cap = min_cap;
+            break;
+        }
+        new_cap *= 2;
+    }
+    size_t total_bytes = 0;
+    if (!jig_vec_checked_mul(new_cap, elem_size, &total_bytes)) return 3; /* Overflow */
+    void* old_ptr = (void*)v->ptr_id;
+    void* new_ptr = realloc(old_ptr, total_bytes);
+    if (!new_ptr) return 1; /* OutOfMemory */
+    v->ptr_id = (uintptr_t)new_ptr;
+    v->cap = new_cap;
+    return 0;
+}
+
+int64_t jig_vec_with_capacity(JigVecHdr* out_v, size_t cap, size_t elem_size) {
+    if (!out_v) return 1;
+    out_v->ptr_id = 0;
+    out_v->len = 0;
+    out_v->cap = 0;
+    if (cap == 0) return 0;
+    size_t total_bytes = 0;
+    if (!jig_vec_checked_mul(cap, elem_size, &total_bytes)) return 3;
+    void* p = calloc(cap, elem_size);
+    if (!p) return 1;
+    out_v->ptr_id = (uintptr_t)p;
+    out_v->cap = cap;
+    return 0;
+}
+
+void jig_vec_deinit(JigVecHdr* v) {
+    if (!v) return;
+    if (v->ptr_id != 0) {
+        free((void*)v->ptr_id);
+        v->ptr_id = 0;
+    }
+    v->len = 0;
+    v->cap = 0;
+}
+
+void jig_vec_clear(JigVecHdr* v) {
+    if (v) v->len = 0;
+}
+
+void jig_vec_truncate(JigVecHdr* v, size_t new_len) {
+    if (!v) return;
+    if (new_len > v->len) abort();
+    v->len = new_len;
+}
+
+int64_t jig_vec_u8_push(JigVecHdr* v, uint8_t item) {
+    if (!v) return 1;
+    if (v->len == v->cap) {
+        int64_t err = jig_vec_grow_to(v, v->len + 1, sizeof(uint8_t));
+        if (err != 0) return err;
+    }
+    ((uint8_t*)v->ptr_id)[v->len] = item;
+    v->len += 1;
+    return 0;
+}
+
+void jig_vec_u8_pop(JigVecHdr* v, void* out_opt) {
+    if (!v || !out_opt) return;
+    if (v->len == 0 || v->ptr_id == 0) {
+        *(int64_t*)out_opt = 0LL;
+        return;
+    }
+    v->len -= 1;
+    *(int64_t*)out_opt = 1LL;
+    *((uint8_t*)out_opt + 8) = ((const uint8_t*)v->ptr_id)[v->len];
+}
+
+int64_t jig_vec_u8_append_slice(JigVecHdr* v, const void* src_sl) {
+    if (!v || !src_sl) return 1;
+    const JigConstSliceU8* s = (const JigConstSliceU8*)src_sl;
+    if (s->len == 0) return 0;
+    if (s->len > SIZE_MAX - v->len) return 3;
+    size_t needed = v->len + s->len;
+    if (needed > v->cap) {
+        int64_t err = jig_vec_grow_to(v, needed, sizeof(uint8_t));
+        if (err != 0) return err;
+    }
+    memcpy(((uint8_t*)v->ptr_id) + v->len, s->ptr, s->len);
+    v->len = needed;
+    return 0;
+}
+
+void jig_vec_as_slice(const JigVecHdr* v, void* out_sl) {
+    if (!out_sl) return;
+    struct { void* ptr; size_t len; }* sl = out_sl;
+    if (!v) {
+        sl->ptr = NULL;
+        sl->len = 0;
+        return;
+    }
+    sl->ptr = (void*)v->ptr_id;
+    sl->len = v->len;
+}
+
+int64_t jig_vec_i64_push(JigVecHdr* v, int64_t item) {
+    if (!v) return 1;
+    if (v->len == v->cap) {
+        int64_t err = jig_vec_grow_to(v, v->len + 1, sizeof(int64_t));
+        if (err != 0) return err;
+    }
+    ((int64_t*)v->ptr_id)[v->len] = item;
+    v->len += 1;
+    return 0;
+}
+
+void jig_vec_i64_pop(JigVecHdr* v, void* out_opt) {
+    if (!v || !out_opt) return;
+    if (v->len == 0 || v->ptr_id == 0) {
+        *(int64_t*)out_opt = 0LL;
+        return;
+    }
+    v->len -= 1;
+    *(int64_t*)out_opt = 1LL;
+    *(int64_t*)((uint8_t*)out_opt + 8) = ((const int64_t*)v->ptr_id)[v->len];
+}
+
+int64_t jig_vec_i64_get(const JigVecHdr* v, size_t idx) {
+    if (!v || !v->ptr_id || idx >= v->len) abort();
+    return ((const int64_t*)v->ptr_id)[idx];
+}
+
+void jig_vec_i64_set(JigVecHdr* v, size_t idx, int64_t val) {
+    if (!v || !v->ptr_id || idx >= v->len) abort();
+    ((int64_t*)v->ptr_id)[idx] = val;
+}
+#endif /* !JIG_FREESTANDING */
+
+/* M38 T38.3: Exact bit-manipulation runtime helpers (branchless/UB-free, handles x == 0). */
+uint64_t jig_bit_bswap(uint64_t x, uint64_t bits) {
+    if (bits == 16) {
+        uint16_t v = (uint16_t)x;
+        return (uint64_t)__builtin_bswap16(v);
+    }
+    if (bits == 32) {
+        uint32_t v = (uint32_t)x;
+        return (uint64_t)__builtin_bswap32(v);
+    }
+    return (uint64_t)__builtin_bswap64(x);
+}
+
+uint64_t jig_bit_clz(uint64_t x, uint64_t bits) {
+    uint64_t mask = (bits >= 64) ? ~0ULL : ((1ULL << bits) - 1ULL);
+    uint64_t v = x & mask;
+    if (v == 0) return bits;
+    uint64_t lz64 = (uint64_t)__builtin_clzll(v);
+    return lz64 - (64ULL - bits);
+}
+
+uint64_t jig_bit_ctz(uint64_t x, uint64_t bits) {
+    uint64_t mask = (bits >= 64) ? ~0ULL : ((1ULL << bits) - 1ULL);
+    uint64_t v = x & mask;
+    if (v == 0) return bits;
+    return (uint64_t)__builtin_ctzll(v);
+}
+
+uint64_t jig_bit_popcount(uint64_t x, uint64_t bits) {
+    uint64_t mask = (bits >= 64) ? ~0ULL : ((1ULL << bits) - 1ULL);
+    uint64_t v = x & mask;
+    return (uint64_t)__builtin_popcountll(v);
+}

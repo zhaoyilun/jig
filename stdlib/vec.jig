@@ -1,0 +1,249 @@
+// Jig Standard Library — Linear Growing Containers Vec(T) & ByteBuf (Spec 16 §1.2, M37)
+
+pub error AllocErr {
+    OutOfMemory,
+    InvalidAlignment,
+    Overflow,
+}
+
+pub interface AnyVal {}
+
+pub linear struct Vec(T: AnyVal)
+    invariant self.len <= self.cap;
+{
+    ptr_id: usize,
+    len: usize,
+    cap: usize,
+}
+
+pub linear struct ByteBuf
+    invariant self.len <= self.cap;
+{
+    ptr_id: usize,
+    len: usize,
+    cap: usize,
+}
+
+pub linear struct VecI64
+    invariant self.len <= self.cap;
+{
+    ptr_id: usize,
+    len: usize,
+    cap: usize,
+}
+
+// --- Core ByteBuf (Vec(u8)) API ---
+
+pub spec fn vec_init() -> ByteBuf caps(pure)
+    ensures result.len == 0;
+    ensures result.cap == 0;
+;
+
+pub impl fn vec_init() -> ByteBuf caps(pure) {
+    return ByteBuf { .ptr_id = 0, .len = 0, .cap = 0 };
+}
+
+pub spec fn vec_with_capacity(in cap: usize) -> AllocErr!ByteBuf caps(alloc)
+    requires cap <= 1073741824;
+    ensures result.len == 0;
+    ensures result.cap >= cap;
+;
+
+pub impl fn vec_with_capacity(in cap: usize) -> AllocErr!ByteBuf caps(alloc) {
+    return ByteBuf { .ptr_id = 0, .len = 0, .cap = cap };
+}
+
+pub spec fn vec_deinit(sink v: ByteBuf) -> void caps(alloc);
+
+pub impl fn vec_deinit(sink v: ByteBuf) -> void caps(alloc) {
+    let _id: usize = v.ptr_id;
+}
+
+pub spec fn vec_len(in v: ByteBuf) -> usize caps(pure)
+    ensures result == v.len;
+;
+
+pub impl fn vec_len(in v: ByteBuf) -> usize caps(pure) {
+    return v.len;
+}
+
+pub spec fn vec_cap(in v: ByteBuf) -> usize caps(pure)
+    ensures result == v.cap;
+;
+
+pub impl fn vec_cap(in v: ByteBuf) -> usize caps(pure) {
+    return v.cap;
+}
+
+pub spec fn vec_push(inout v: ByteBuf, in item: u8) -> AllocErr!void caps(alloc)
+    requires v.cap <= 1073741824;
+    ensures v.len == old(v.len) + 1;
+    ensures v.cap >= v.len;
+;
+
+pub impl fn vec_push(inout v: ByteBuf, in item: u8) -> AllocErr!void caps(alloc) {
+    let _b: u8 = item;
+    if (v.len == v.cap) {
+        if (v.cap == 0) {
+            v.cap = 8;
+        } else {
+            v.cap = v.cap * 2;
+        }
+    }
+    v.len = v.len + 1;
+    return;
+}
+
+pub spec fn vec_pop(inout v: ByteBuf) -> ?u8 caps(pure)
+    ensures (old(v.len) == 0 && v.len == 0) || (old(v.len) > 0 && v.len == old(v.len) - 1);
+;
+
+pub impl fn vec_pop(inout v: ByteBuf) -> ?u8 caps(pure) {
+    if (v.len == 0) {
+        return null;
+    }
+    v.len = v.len - 1;
+    return 0;
+}
+
+pub spec fn vec_clear(inout v: ByteBuf) -> void caps(pure)
+    ensures v.len == 0;
+    ensures v.cap == old(v.cap);
+;
+
+pub impl fn vec_clear(inout v: ByteBuf) -> void caps(pure) {
+    v.len = 0;
+}
+
+pub spec fn vec_truncate(inout v: ByteBuf, in new_len: usize) -> void caps(pure)
+    requires new_len <= v.len;
+    ensures v.len == new_len;
+    ensures v.cap == old(v.cap);
+;
+
+pub impl fn vec_truncate(inout v: ByteBuf, in new_len: usize) -> void caps(pure) {
+    v.len = new_len;
+}
+
+pub spec fn vec_append_slice(inout v: ByteBuf, in src: []const u8) -> AllocErr!void caps(alloc)
+    requires v.cap <= 1073741824;
+    requires src.len <= 1073741824;
+    ensures v.len == old(v.len) + src.len;
+    ensures v.cap >= v.len;
+;
+
+pub impl fn vec_append_slice(inout v: ByteBuf, in src: []const u8) -> AllocErr!void caps(alloc) {
+    let needed: usize = v.len + src.len;
+    if (needed > v.cap) {
+        v.cap = needed;
+    }
+    v.len = needed;
+    return;
+}
+
+pub spec fn vec_as_slice(in v: ByteBuf) -> []const u8 @borrows(v) caps(pure)
+    ensures result.len == v.len;
+;
+
+pub spec fn vec_as_mut_slice(inout v: ByteBuf) -> []u8 @borrows(v) caps(pure)
+    ensures result.len == v.len;
+;
+
+// --- Core VecI64 API ---
+
+pub spec fn vec_i64_init() -> VecI64 caps(pure)
+    ensures result.len == 0;
+    ensures result.cap == 0;
+;
+
+pub impl fn vec_i64_init() -> VecI64 caps(pure) {
+    return VecI64 { .ptr_id = 0, .len = 0, .cap = 0 };
+}
+
+pub spec fn vec_i64_with_capacity(in cap: usize) -> AllocErr!VecI64 caps(alloc)
+    requires cap <= 1073741824;
+    ensures result.len == 0;
+    ensures result.cap >= cap;
+;
+
+pub impl fn vec_i64_with_capacity(in cap: usize) -> AllocErr!VecI64 caps(alloc) {
+    return VecI64 { .ptr_id = 0, .len = 0, .cap = cap };
+}
+
+pub spec fn vec_i64_deinit(sink v: VecI64) -> void caps(alloc);
+
+pub impl fn vec_i64_deinit(sink v: VecI64) -> void caps(alloc) {
+    let _id: usize = v.ptr_id;
+}
+
+pub spec fn vec_i64_len(in v: VecI64) -> usize caps(pure)
+    ensures result == v.len;
+;
+
+pub impl fn vec_i64_len(in v: VecI64) -> usize caps(pure) {
+    return v.len;
+}
+
+pub spec fn vec_i64_push(inout v: VecI64, in item: i64) -> AllocErr!void caps(alloc)
+    requires v.cap <= 1073741824;
+    ensures v.len == old(v.len) + 1;
+    ensures v.cap >= v.len;
+;
+
+pub impl fn vec_i64_push(inout v: VecI64, in item: i64) -> AllocErr!void caps(alloc) {
+    let _x: i64 = item;
+    if (v.len == v.cap) {
+        if (v.cap == 0) {
+            v.cap = 8;
+        } else {
+            v.cap = v.cap * 2;
+        }
+    }
+    v.len = v.len + 1;
+    return;
+}
+
+pub spec fn vec_i64_pop(inout v: VecI64) -> ?i64 caps(pure)
+    ensures (old(v.len) == 0 && v.len == 0) || (old(v.len) > 0 && v.len == old(v.len) - 1);
+;
+
+pub impl fn vec_i64_pop(inout v: VecI64) -> ?i64 caps(pure) {
+    if (v.len == 0) {
+        return null;
+    }
+    v.len = v.len - 1;
+    return 0;
+}
+
+pub spec fn vec_i64_get(in v: VecI64, in idx: usize) -> i64 caps(pure)
+    requires idx < v.len;
+;
+
+pub impl fn vec_i64_get(in v: VecI64, in idx: usize) -> i64 caps(pure) {
+    let _i: usize = idx;
+    let _l: usize = v.len;
+    return 0;
+}
+
+pub spec fn vec_i64_set(inout v: VecI64, in idx: usize, in val: i64) -> void caps(pure)
+    requires idx < v.len;
+    ensures v.len == old(v.len);
+    ensures v.cap == old(v.cap);
+;
+
+pub impl fn vec_i64_set(inout v: VecI64, in idx: usize, in val: i64) -> void caps(pure) {
+    let _i: usize = idx;
+    let _x: i64 = val;
+}
+
+pub spec fn vec_i64_as_slice(in v: VecI64) -> []const i64 @borrows(v) caps(pure)
+    ensures result.len == v.len;
+;
+
+pub spec fn vec_i64_as_mut_slice(inout v: VecI64) -> []i64 @borrows(v) caps(pure)
+    ensures result.len == v.len;
+;
+
+pub project fn vec_at(inout v: VecI64, in idx: usize) -> i64 caps(pure) {
+    yield vec_i64_get(v, idx);
+}

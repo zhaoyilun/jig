@@ -669,6 +669,7 @@ fn scanRvalue(
             try scanOperand(b.right, str_set, str_lits, err_set, err_tags);
         },
         .cast => |c| try scanOperand(c.operand, str_set, str_lits, err_set, err_tags),
+        .bit_builtin => |bb| try scanOperand(bb.operand, str_set, str_lits, err_set, err_tags),
         .aggregate_struct => |st| {
             for (st.fields) |f| try scanOperand(f, str_set, str_lits, err_set, err_tags);
         },

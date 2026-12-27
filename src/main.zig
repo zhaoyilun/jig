@@ -13,6 +13,7 @@ const loader = @import("loader.zig");
 const iface_sum = @import("interface_summary.zig");
 const tir_lower = @import("tir_lower.zig");
 const borrow_check = @import("borrow_check.zig");
+const comptime_eval = @import("comptime_eval.zig");
 const mono = @import("mono.zig");
 const c11_backend = @import("backend/c11.zig");
 const qbe_backend = @import("backend/qbe.zig");
@@ -171,6 +172,9 @@ pub fn main() !void {
     var target_name: []const u8 = "native";
     var debug_info = false;
     var forbid_unsafe = false;
+    var comptime_max_steps: u64 = comptime_eval.DEFAULT_MAX_STEPS;
+    var max_embed_bytes: usize = comptime_eval.DEFAULT_MAX_EMBED_BYTES;
+    var freestanding_flag = false;
     var check_contracts_build = false;
     var repair_sketch = false;
     var lock_specs_path: ?[]const u8 = null;
@@ -202,6 +206,14 @@ pub fn main() !void {
             debug_info = true;
         } else if (std.mem.eql(u8, a, "--forbid-unsafe")) {
             forbid_unsafe = true;
+        } else if (std.mem.startsWith(u8, a, "--comptime-max-steps=")) {
+            const vstr = a["--comptime-max-steps=".len..];
+            comptime_max_steps = std.fmt.parseInt(u64, vstr, 10) catch comptime_eval.DEFAULT_MAX_STEPS;
+        } else if (std.mem.startsWith(u8, a, "--max-embed-bytes=")) {
+            const vstr = a["--max-embed-bytes=".len..];
+            max_embed_bytes = std.fmt.parseInt(usize, vstr, 10) catch comptime_eval.DEFAULT_MAX_EMBED_BYTES;
+        } else if (std.mem.eql(u8, a, "--freestanding")) {
+            freestanding_flag = true;
         } else if (std.mem.eql(u8, a, "--check-contracts")) {
             check_contracts_build = true;
         } else if (std.mem.eql(u8, a, "--repair-sketch")) {
@@ -311,12 +323,66 @@ pub fn main() !void {
         try imported_summaries.put(imp.alias, isum);
     }
 
+    const cfg_backend: []const u8 = if (std.mem.eql(u8, backend_name, "auto"))
+        (if (qbe_backend.isQbeAvailable(allocator)) "qbe" else "c11")
+    else
+        backend_name;
+    const is_freestanding = freestanding_flag or std.mem.eql(u8, target_name, "freestanding-c11") or std.mem.eql(u8, target_name, "freestanding");
+    const cfg_os: []const u8 = if (is_freestanding)
+        "freestanding"
+    else if (std.mem.eql(u8, target_name, "wasm32-wasi"))
+        "wasi"
+    else if (std.mem.indexOf(u8, target_name, "macos") != null)
+        "macos"
+    else if (std.mem.indexOf(u8, target_name, "windows") != null)
+        "windows"
+    else if (std.mem.indexOf(u8, target_name, "linux") != null)
+        "linux"
+    else
+        switch (@import("builtin").os.tag) {
+            .linux => "linux",
+            .macos => "macos",
+            .windows => "windows",
+            .wasi => "wasi",
+            else => "freestanding",
+        };
+    const cfg_arch: []const u8 = if (std.mem.indexOf(u8, target_name, "aarch64") != null)
+        "aarch64"
+    else if (std.mem.indexOf(u8, target_name, "riscv64") != null)
+        "riscv64"
+    else if (std.mem.indexOf(u8, target_name, "wasm32") != null)
+        "wasm32"
+    else if (std.mem.indexOf(u8, target_name, "x86_64") != null)
+        "x86_64"
+    else
+        switch (@import("builtin").cpu.arch) {
+            .x86_64 => "x86_64",
+            .aarch64 => "aarch64",
+            .riscv64 => "riscv64",
+            .wasm32 => "wasm32",
+            else => "x86_64",
+        };
+    if (!p.had_error) {
+        comptime_eval.pruneCfgInModule(&module, .{
+            .os = cfg_os,
+            .arch = cfg_arch,
+            .backend = cfg_backend,
+            .freestanding = is_freestanding,
+            .debug = debug_info,
+        });
+        try comptime_eval.resolveEmbedFiles(allocator, &module, file_path, ".", max_embed_bytes, &diags);
+    }
+
     var sem = sema.Sema.init(allocator, &module, &diags, .{
         .forbid_unsafe = forbid_unsafe,
         .imported_summaries = &imported_summaries,
     });
-    if (!p.had_error) {
+    if (!p.had_error and !diags.hasErrors()) {
         try sem.analyze();
+        if (!diags.hasErrors()) {
+            var ct_typed = sem.asTypedModule();
+            try comptime_eval.evalModule(allocator, &module, &ct_typed, &diags, comptime_max_steps);
+        }
         if (!diags.hasErrors()) {
             const typed = sem.asTypedModule();
             const lowered = try tir_lower.lowerModule(allocator, &typed);

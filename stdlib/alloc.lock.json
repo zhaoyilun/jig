@@ -1,0 +1,22 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "sys_alloc_init": "e5dce2b92316a751654faeb5ed25684d26057f90e9d364245e622033a0b7a244",
+    "sys_alloc_reserve": "f06a9ba801eb4df3c4067bae31600d5e197725b9e98f094777c2e0e3c63fc696",
+    "fixed_buf_alloc_init": "18bcb366c924ed379315d8219821cebd2d89c4886848bb0a06c825477bb0754c",
+    "fixed_buf_alloc_slice": "b286fe10c635195715e66b5e34f9c5c1e42375e04a1c01713c1556b584b177d3",
+    "fixed_buf_alloc_reset": "6c9d8c940f582412624b18bb9e6d65d88dc66f914d30954400045eb995d2d9c2",
+    "bump_alloc_init": "7c9234216ffb4c1dac37c2d3062dd55d0a8c3292106e0e37dd624ac4544ab7a3",
+    "bump_alloc_bump": "08ff6fdbda651b296fe5d6afc642c1616ef0a71742145e36440c9aea7340d7de",
+    "bump_alloc_reset": "ca1093583ebf5ffe8015cad3b44deced352669a2c1e15f812d57adbf135d13f5",
+    "bump_alloc_deinit": "104bd11597e1a13881b6e18c6b754e15ed5d46f36d9cc7d5ede420f48a8460f8"
+  },
+  "layouts": {
+    "error_set:AllocErr": "e9f586aa3170e4b5a50944dd013f621be843e62471826deb90c7540a324d31d5",
+    "interface:Allocator": "2756eb9a7388563684b84fc950f2543be665ee5efc6e4dc4d7f93e801e1c9925",
+    "struct:SysAlloc": "8f34f76225202830d1491d9941de08269c0ee8602b57e1e662f47bfa3560e3b1",
+    "struct:FixedBufAlloc": "d9adc85cae5e1a7a261750de0096e7bd5e61205d8d5b633efd576210177188f4",
+    "struct:FixedBufAlloc256": "366d0ac137de70ab8dba203625097e5a0b55f8fcff64cccbc98f2201b30049f1",
+    "struct:BumpAlloc": "f128f7c8f3144942ecf1398dadf78d96d03049fa53949d9daca44d63b3f596ea"
+  }
+}

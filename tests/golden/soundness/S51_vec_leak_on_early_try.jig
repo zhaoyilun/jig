@@ -1,0 +1,37 @@
+//@ expect-verify: fail
+//@ expect-error: E_UNCONSUMED_LINEAR_VALUE
+// S51: Linear ByteBuf/Vec(u8) missing `defer`/`errdefer` on early `try` error return leaks linear value
+pub enum MyErr {
+    Boom,
+}
+
+pub linear struct ByteBuf
+    invariant self.len <= self.cap;
+{
+    ptr_id: usize,
+    len: usize,
+    cap: usize,
+}
+
+impl fn vec_init() -> ByteBuf caps(pure) {
+    return ByteBuf { .ptr_id = 0, .len = 0, .cap = 0 };
+}
+
+impl fn vec_deinit(sink v: ByteBuf) -> void caps(pure) {
+    let _id: usize = v.ptr_id;
+}
+
+impl fn may_fail(in flag: bool) -> MyErr!i64 caps(pure) {
+    if (flag) {
+        return error.Boom;
+    }
+    return 1;
+}
+
+impl fn leaky_try(in flag: bool) -> MyErr!i64 caps(pure) {
+    var v: ByteBuf = vec_init();
+    // Missing `defer vec_deinit(v);` — if `may_fail` returns error, `v` is leaked!
+    let x: i64 = try may_fail(flag);
+    vec_deinit(v);
+    return x;
+}

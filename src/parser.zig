@@ -400,6 +400,11 @@ pub const Parser = struct {
             _ = try self.expect(mname.lexeme, .rparen, "expected ')'");
             _ = try self.expect(mname.lexeme, .arrow, "expected '->'");
             const rt = try self.parseTypeExpr(mname.lexeme);
+            if (self.match(.kw_borrows_builtin)) {
+                _ = try self.expect(mname.lexeme, .lparen, "expected '(' after '@borrows'");
+                _ = try self.expect(mname.lexeme, .ident, "expected parameter name in '@borrows(...)'");
+                _ = try self.expect(mname.lexeme, .rparen, "expected ')' after '@borrows' parameter");
+            }
             var caps = std.ArrayList([]const u8).init(self.allocator);
             if (self.match(.kw_caps)) {
                 _ = try self.expect(mname.lexeme, .lparen, "expected '('");
@@ -1377,6 +1382,53 @@ pub const Parser = struct {
             const inner = try self.parseExpr(decl_id);
             _ = try self.expect(decl_id, .rparen, "expected ')' after 'old' argument");
             e.* = .{ .old_expr = .{ .inner = inner, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_comptime)) {
+            if (self.check(.lbrace)) {
+                const stmts = try self.parseBlock(decl_id);
+                e.* = .{ .comptime_expr = .{ .stmts = stmts, .span = tok.span } };
+                return e;
+            } else {
+                const inner = try self.parseExpr(decl_id);
+                e.* = .{ .comptime_expr = .{ .expr = inner, .span = tok.span } };
+                return e;
+            }
+        }
+        if (self.match(.kw_cfg_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@cfg'");
+            const key_tok = try self.expect(decl_id, .ident, "expected predicate key in '@cfg(...)'");
+            var val_str: ?[]const u8 = null;
+            if (self.match(.eq_eq)) {
+                const vtok = try self.expect(decl_id, .string_lit, "expected string literal after '==' in '@cfg'");
+                const raw = vtok.lexeme;
+                val_str = if (raw.len >= 2 and raw[0] == '"' and raw[raw.len - 1] == '"') raw[1 .. raw.len - 1] else raw;
+            }
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@cfg' predicate");
+            e.* = .{ .cfg_expr = .{ .key = key_tok.lexeme, .value = val_str, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_byteswap_builtin) or self.match(.kw_clz_builtin) or self.match(.kw_ctz_builtin) or self.match(.kw_popcount_builtin)) {
+            const bkind: ast.BitBuiltinKind = switch (tok.kind) {
+                .kw_byteswap_builtin => .byte_swap,
+                .kw_clz_builtin => .clz,
+                .kw_ctz_builtin => .ctz,
+                .kw_popcount_builtin => .pop_count,
+                else => unreachable,
+            };
+            _ = try self.expect(decl_id, .lparen, "expected '(' after bit builtin");
+            const arg = try self.parseExpr(decl_id);
+            _ = try self.expect(decl_id, .rparen, "expected ')' after bit builtin argument");
+            e.* = .{ .bit_builtin = .{ .kind = bkind, .operand = arg, .span = tok.span } };
+            return e;
+        }
+        if (self.match(.kw_embedfile_builtin)) {
+            _ = try self.expect(decl_id, .lparen, "expected '(' after '@embedFile'");
+            const ptok = try self.expect(decl_id, .string_lit, "expected relative path string literal in '@embedFile(...)'");
+            _ = try self.expect(decl_id, .rparen, "expected ')' after '@embedFile' argument");
+            const raw = ptok.lexeme;
+            const path_str = if (raw.len >= 2 and raw[0] == '"' and raw[raw.len - 1] == '"') raw[1 .. raw.len - 1] else raw;
+            e.* = .{ .embed_file_expr = .{ .path_raw = path_str, .span = tok.span } };
             return e;
         }
         if (self.match(.kw_as_builtin)) {

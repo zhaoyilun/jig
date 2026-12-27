@@ -1,0 +1,16 @@
+//@ expect-error: E_COMPTIME_STEP_LIMIT
+// Soundness Trap S53 (M38 T38.1): Infinite loop inside `comptime` must halt deterministically with E_COMPTIME_STEP_LIMIT in < 200 ms.
+
+pub impl fn spin_forever() -> i64 caps(pure) {
+    var x: i64 = 0;
+    while (true) {
+        x = x + 1;
+    }
+    return x;
+}
+
+impl fn main() -> i64 caps(io.stdout) {
+    let v: i64 = comptime spin_forever();
+    println_i64(v);
+    return 0;
+}

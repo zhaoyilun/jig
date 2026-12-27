@@ -128,6 +128,7 @@ pub const SmtSort = union(enum) {
     enum_sort: struct { name: []const u8, variants: []const EnumVariantSort },
     arena_sort: struct { elem_ty: *const VcType },
     handle_sort: struct { elem_name: []const u8 },
+    vec_sort: struct { elem_ty: *const VcType },
 };
 
 /// Verification type pairing an SMT sort with optional mathematical integer bounds.
@@ -246,6 +247,10 @@ pub const VcType = struct {
     pub fn handleOf(elem_name: []const u8) VcType {
         return .{ .sort = .{ .handle_sort = .{ .elem_name = elem_name } } };
     }
+
+    pub fn vecOf(elem_ty: *const VcType) VcType {
+        return .{ .sort = .{ .vec_sort = .{ .elem_ty = elem_ty } } };
+    }
 };
 
 pub const StructFieldInit = struct {
@@ -357,6 +362,14 @@ pub const VcExpr = union(enum) {
         to_ty: VcType,
         span: diag.Span,
     },
+    bit_builtin: struct {
+        kind: ast.BitBuiltinKind,
+        operand: *const VcExpr,
+        from_ty: VcType,
+        op_bits: u16,
+        ret_ty: VcType,
+        span: diag.Span,
+    },
     call: struct {
         callee: []const u8,
         args: []const *const VcExpr,
@@ -392,6 +405,44 @@ pub const VcExpr = union(enum) {
         handle: *const VcExpr,
     },
     arena_len: *const VcExpr,
+    vec_init: VcType,
+    vec_with_capacity: struct {
+        vec_ty: VcType,
+        cap: *const VcExpr,
+        span: diag.Span,
+    },
+    vec_push: struct {
+        vec_var: []const u8,
+        item: *const VcExpr,
+        span: diag.Span,
+    },
+    vec_pop: struct {
+        vec_var: []const u8,
+        span: diag.Span,
+    },
+    vec_clear: struct {
+        vec_var: []const u8,
+        span: diag.Span,
+    },
+    vec_truncate: struct {
+        vec_var: []const u8,
+        new_len: *const VcExpr,
+        span: diag.Span,
+    },
+    vec_append_slice: struct {
+        vec_var: []const u8,
+        src: *const VcExpr,
+        span: diag.Span,
+    },
+    vec_as_slice: struct {
+        vec_expr: *const VcExpr,
+        span: diag.Span,
+    },
+    vec_at: struct {
+        vec_expr: *const VcExpr,
+        idx: *const VcExpr,
+        span: diag.Span,
+    },
 };
 
 pub const VcClause = struct {
@@ -571,6 +622,13 @@ pub const SymVal = union(enum) {
     handle_val: struct {
         idx_smt: []const u8,
         gen_smt: []const u8,
+    },
+    vec: struct {
+        elem_ty: VcType,
+        arr_smt: []const u8,
+        len_smt: []const u8,
+        cap_smt: []const u8,
+        col_vals: ?*SymArenaVals = null,
     },
 };
 
@@ -926,6 +984,24 @@ pub fn mergeSymValIte(
             } },
             else => then_v,
         },
+        .vec => |tv| switch (else_v) {
+            .vec => |ev| blk: {
+                var merged_col: ?*SymArenaVals = tv.col_vals;
+                if (tv.col_vals != null and ev.col_vals != null) {
+                    const mc = try allocator.create(SymArenaVals);
+                    mc.* = try mergeArenaValsIte(allocator, cond_smt, tv.col_vals.?.*, ev.col_vals.?.*);
+                    merged_col = mc;
+                }
+                break :blk .{ .vec = .{
+                    .elem_ty = tv.elem_ty,
+                    .arr_smt = try iteSmt(allocator, cond_smt, tv.arr_smt, ev.arr_smt),
+                    .len_smt = try iteSmt(allocator, cond_smt, tv.len_smt, ev.len_smt),
+                    .cap_smt = try iteSmt(allocator, cond_smt, tv.cap_smt, ev.cap_smt),
+                    .col_vals = merged_col,
+                } };
+            },
+            else => then_v,
+        },
     };
 }
 
@@ -946,6 +1022,7 @@ fn collectBvExprVars(expr: *const VcExpr, out: *std.StringHashMap(u16)) anyerror
             try collectBvExprVars(b.right, out);
         },
         .bv_cast => |bc| try collectBvExprVars(bc.operand, out),
+        .bit_builtin => |bb| try collectBvExprVars(bb.operand, out),
         else => {},
     }
 }
@@ -978,6 +1055,27 @@ fn collectModifiedInExpr(
             try collectModifiedInExpr(allocator, ai.handle, out_set);
         },
         .arena_len => |a| try collectModifiedInExpr(allocator, a, out_set),
+        .vec_init => {},
+        .vec_with_capacity => |vc| try collectModifiedInExpr(allocator, vc.cap, out_set),
+        .vec_push => |vp| {
+            try out_set.put(vp.vec_var, {});
+            try collectModifiedInExpr(allocator, vp.item, out_set);
+        },
+        .vec_pop => |vp| try out_set.put(vp.vec_var, {}),
+        .vec_clear => |vc| try out_set.put(vc.vec_var, {}),
+        .vec_truncate => |vt| {
+            try out_set.put(vt.vec_var, {});
+            try collectModifiedInExpr(allocator, vt.new_len, out_set);
+        },
+        .vec_append_slice => |va| {
+            try out_set.put(va.vec_var, {});
+            try collectModifiedInExpr(allocator, va.src, out_set);
+        },
+        .vec_as_slice => |vs| try collectModifiedInExpr(allocator, vs.vec_expr, out_set),
+        .vec_at => |va| {
+            try collectModifiedInExpr(allocator, va.vec_expr, out_set);
+            try collectModifiedInExpr(allocator, va.idx, out_set);
+        },
         .opt_some => |os| try collectModifiedInExpr(allocator, os.value, out_set),
         .opt_is_some => |oi| try collectModifiedInExpr(allocator, oi, out_set),
         .opt_unwrap => |ou| try collectModifiedInExpr(allocator, ou.operand, out_set),
@@ -1022,6 +1120,7 @@ fn collectModifiedInExpr(
             try collectModifiedInExpr(allocator, b.right, out_set);
         },
         .bv_cast => |bc| try collectModifiedInExpr(allocator, bc.operand, out_set),
+        .bit_builtin => |bb| try collectModifiedInExpr(allocator, bb.operand, out_set),
         .call => |c| {
             for (c.args) |a| try collectModifiedInExpr(allocator, a, out_set);
             for (c.inout_targets) |tgt_opt| {
@@ -1512,6 +1611,40 @@ pub const VcGenerator = struct {
                 try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} 0)", .{idx}));
                 try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} 1)", .{gen}));
                 return .{ .handle_val = .{ .idx_smt = idx, .gen_smt = gen } };
+            },
+            .vec_sort => |vs| {
+                const arr_name = try std.fmt.allocPrint(self.allocator, "{s}__arr", .{base_name});
+                const len_name = try std.fmt.allocPrint(self.allocator, "{s}__len", .{base_name});
+                const cap_name = try std.fmt.allocPrint(self.allocator, "{s}__cap", .{base_name});
+                const is_bv = (vs.elem_ty.sort == .bitvec_sort);
+                if (is_bv) {
+                    try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int (_ BitVec {d})))", .{ arr_name, vs.elem_ty.sort.bitvec_sort.bits }));
+                } else {
+                    try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Int))", .{arr_name}));
+                }
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{len_name}));
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{cap_name}));
+                // Ground capacity invariants (QF_AUFLIA, zero quantifiers): 0 <= len <= cap <= isize::MAX
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} 0)", .{len_name}));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(<= {s} {s})", .{ len_name, cap_name }));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(<= {s} 9223372036854775807)", .{cap_name}));
+                var col_ptr: ?*SymArenaVals = null;
+                const is_scalar = switch (vs.elem_ty.sort) {
+                    .int_sort, .bitvec_sort => true,
+                    else => false,
+                };
+                if (!is_scalar) {
+                    const cv = try self.allocator.create(SymArenaVals);
+                    cv.* = try self.declareArenaVals(base_name, vs.elem_ty.*);
+                    col_ptr = cv;
+                }
+                return .{ .vec = .{
+                    .elem_ty = vs.elem_ty.*,
+                    .arr_smt = arr_name,
+                    .len_smt = len_name,
+                    .cap_smt = cap_name,
+                    .col_vals = col_ptr,
+                } };
             },
         }
     }
@@ -2195,11 +2328,17 @@ pub const VcGenerator = struct {
             },
             .field_access => |fa| {
                 const obj = try self.evalExpr(fa.object, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
-                switch (obj) {
+                const target = if (obj == .err_union) obj.err_union.payload.* else obj;
+                switch (target) {
                     .struct_val => |sv| {
                         for (sv.fields) |sf| {
                             if (std.mem.eql(u8, sf.name, fa.field_name)) return sf.val;
                         }
+                        return .{ .scalar = "0" };
+                    },
+                    .vec => |vv| {
+                        if (std.mem.eql(u8, fa.field_name, "len")) return .{ .scalar = vv.len_smt };
+                        if (std.mem.eql(u8, fa.field_name, "cap")) return .{ .scalar = vv.cap_smt };
                         return .{ .scalar = "0" };
                     },
                     else => return .{ .scalar = "0" },
@@ -2228,6 +2367,75 @@ pub const VcGenerator = struct {
                     return try self.freshSymVal("cmp_nonscalar", VcType.boolType());
                 }
                 return .{ .scalar = try self.evalBinary(b.op, lv_sym.scalar, rv_sym.scalar, b.ty, b.left, b.span, pc_ptr.*, emit_obs) };
+            },
+            .bit_builtin => |bb| {
+                const op_raw = (try self.evalExpr(bb.operand, env, env_mut, old_env, result_val, pc_ptr, emit_obs)).scalar;
+                const w: u16 = if (bb.op_bits > 0) bb.op_bits else 64;
+                const op_bv = switch (bb.from_ty.sort) {
+                    .bitvec_sort => |fbv| if (fbv.bits == w)
+                        op_raw
+                    else if (fbv.bits < w)
+                        try std.fmt.allocPrint(self.allocator, "((_ zero_extend {d}) {s})", .{ w - fbv.bits, op_raw })
+                    else
+                        try std.fmt.allocPrint(self.allocator, "((_ extract {d} 0) {s})", .{ w - 1, op_raw }),
+                    .int_sort => try std.fmt.allocPrint(self.allocator, "((_ int2bv {d}) {s})", .{ w, op_raw }),
+                    else => op_raw,
+                };
+                const x_sym = try self.freshName("bb_x");
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (_ BitVec {d}))", .{ x_sym, w }));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(= {s} {s})", .{ x_sym, op_bv }));
+                const out_bits: u16 = switch (bb.ret_ty.sort) {
+                    .bitvec_sort => |rbv| rbv.bits,
+                    else => if (bb.kind == .byte_swap) w else 64,
+                };
+                var res_bv: []const u8 = undefined;
+                switch (bb.kind) {
+                    .byte_swap => {
+                        const nb: u16 = w / 8;
+                        // Start with highest byte on the right, prepend lower bytes on the left
+                        var acc = try std.fmt.allocPrint(self.allocator, "((_ extract {d} {d}) {s})", .{ w - 1, w - 8, x_sym });
+                        var bi: u16 = nb - 1;
+                        while (bi > 0) {
+                            bi -= 1;
+                            const hi: u16 = bi * 8 + 7;
+                            const lo: u16 = bi * 8;
+                            acc = try std.fmt.allocPrint(self.allocator, "(concat ((_ extract {d} {d}) {s}) {s})", .{ hi, lo, x_sym, acc });
+                        }
+                        res_bv = acc;
+                    },
+                    .clz => {
+                        var acc = try fmtBvLit(self.allocator, w, out_bits);
+                        var bit_i: u16 = 0;
+                        while (bit_i < w) : (bit_i += 1) {
+                            const lz: i128 = @as(i128, w - 1 - bit_i);
+                            const lz_lit = try fmtBvLit(self.allocator, lz, out_bits);
+                            acc = try std.fmt.allocPrint(self.allocator, "(ite (= ((_ extract {d} {d}) {s}) #b1) {s} {s})", .{ bit_i, bit_i, x_sym, lz_lit, acc });
+                        }
+                        res_bv = acc;
+                    },
+                    .ctz => {
+                        var acc = try fmtBvLit(self.allocator, w, out_bits);
+                        var bit_i: u16 = w;
+                        while (bit_i > 0) {
+                            bit_i -= 1;
+                            const tz_lit = try fmtBvLit(self.allocator, bit_i, out_bits);
+                            acc = try std.fmt.allocPrint(self.allocator, "(ite (= ((_ extract {d} {d}) {s}) #b1) {s} {s})", .{ bit_i, bit_i, x_sym, tz_lit, acc });
+                        }
+                        res_bv = acc;
+                    },
+                    .pop_count => {
+                        var acc = try std.fmt.allocPrint(self.allocator, "((_ zero_extend {d}) ((_ extract 0 0) {s}))", .{ out_bits - 1, x_sym });
+                        var bit_i: u16 = 1;
+                        while (bit_i < w) : (bit_i += 1) {
+                            acc = try std.fmt.allocPrint(self.allocator, "(bvadd {s} ((_ zero_extend {d}) ((_ extract {d} {d}) {s})))", .{ acc, out_bits - 1, bit_i, bit_i, x_sym });
+                        }
+                        res_bv = acc;
+                    },
+                }
+                if (bb.ret_ty.sort == .int_sort) {
+                    return .{ .scalar = try std.fmt.allocPrint(self.allocator, "(bv2int {s})", .{res_bv}) };
+                }
+                return .{ .scalar = res_bv };
             },
             .bv_cast => |bc| {
                 const op_v = (try self.evalExpr(bc.operand, env, env_mut, old_env, result_val, pc_ptr, emit_obs)).scalar;
@@ -2337,6 +2545,11 @@ pub const VcGenerator = struct {
                                     break :blk et;
                                 }),
                                 .handle_val => VcType.handleOf("T"),
+                                .vec => |vv| VcType.vecOf(blk: {
+                                    const et = try self.allocator.create(VcType);
+                                    et.* = vv.elem_ty;
+                                    break :blk et;
+                                }),
                                 else => VcType.unboundedInt(),
                             } else VcType.unboundedInt();
                             const hav_name = try std.fmt.allocPrint(self.allocator, "{s}__call_havoc", .{tgt.root});
@@ -2489,6 +2702,220 @@ pub const VcGenerator = struct {
                 const a_sym = try self.evalExpr(al, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
                 if (a_sym != .arena_val) return .{ .scalar = "0" };
                 return .{ .scalar = a_sym.arena_val.len_smt };
+            },
+            .vec_init => |vec_ty| {
+                const elem_ty = if (vec_ty.sort == .vec_sort) vec_ty.sort.vec_sort.elem_ty.* else VcType.unboundedInt();
+                const arr_name = try self.freshName("vec_init_arr");
+                if (elem_ty.sort == .bitvec_sort) {
+                    try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int (_ BitVec {d})))", .{ arr_name, elem_ty.sort.bitvec_sort.bits }));
+                } else {
+                    try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Int))", .{arr_name}));
+                }
+                var col_ptr: ?*SymArenaVals = null;
+                const is_scalar = switch (elem_ty.sort) {
+                    .int_sort, .bitvec_sort => true,
+                    else => false,
+                };
+                if (!is_scalar) {
+                    const cv = try self.allocator.create(SymArenaVals);
+                    cv.* = try self.declareArenaVals(try self.freshName("vec_init_col"), elem_ty);
+                    col_ptr = cv;
+                }
+                return .{ .vec = .{
+                    .elem_ty = elem_ty,
+                    .arr_smt = arr_name,
+                    .len_smt = "0",
+                    .cap_smt = "0",
+                    .col_vals = col_ptr,
+                } };
+            },
+            .vec_with_capacity => |vc| {
+                const elem_ty = if (vc.vec_ty.sort == .vec_sort) vc.vec_ty.sort.vec_sort.elem_ty.* else VcType.unboundedInt();
+                const req_cap = (try self.evalExpr(vc.cap, env, env_mut, old_env, result_val, pc_ptr, emit_obs)).scalar;
+                const arr_name = try self.freshName("vec_cap_arr");
+                const cap_name = try self.freshName("vec_cap");
+                if (elem_ty.sort == .bitvec_sort) {
+                    try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int (_ BitVec {d})))", .{ arr_name, elem_ty.sort.bitvec_sort.bits }));
+                } else {
+                    try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Int))", .{arr_name}));
+                }
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{cap_name}));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} 0)", .{cap_name}));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} {s})", .{ cap_name, req_cap }));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(<= {s} 9223372036854775807)", .{cap_name}));
+                var col_ptr: ?*SymArenaVals = null;
+                const is_scalar = switch (elem_ty.sort) {
+                    .int_sort, .bitvec_sort => true,
+                    else => false,
+                };
+                if (!is_scalar) {
+                    const cv = try self.allocator.create(SymArenaVals);
+                    cv.* = try self.declareArenaVals(try self.freshName("vec_cap_col"), elem_ty);
+                    col_ptr = cv;
+                }
+                return .{ .vec = .{
+                    .elem_ty = elem_ty,
+                    .arr_smt = arr_name,
+                    .len_smt = "0",
+                    .cap_smt = cap_name,
+                    .col_vals = col_ptr,
+                } };
+            },
+            .vec_push => |vp| {
+                const v_sym = env.get(vp.vec_var) orelse return .{ .scalar = "0" };
+                if (v_sym != .vec) return .{ .scalar = "0" };
+                const prev = v_sym.vec;
+                const item_sym = try self.evalExpr(vp.item, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                const new_len = try std.fmt.allocPrint(self.allocator, "(+ {s} 1)", .{prev.len_smt});
+                const new_cap = try self.freshName("vec_push_cap");
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{new_cap}));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} {s})", .{ new_cap, new_len }));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(<= {s} 9223372036854775807)", .{new_cap}));
+                const new_arr = if (item_sym == .scalar)
+                    try std.fmt.allocPrint(self.allocator, "(store {s} {s} {s})", .{ prev.arr_smt, prev.len_smt, item_sym.scalar })
+                else
+                    prev.arr_smt;
+                var new_col = prev.col_vals;
+                if (prev.col_vals) |cv| {
+                    const nc = try self.allocator.create(SymArenaVals);
+                    nc.* = try self.storeArenaVal(cv.*, prev.len_smt, item_sym);
+                    new_col = nc;
+                }
+                const next_v = SymVal{ .vec = .{
+                    .elem_ty = prev.elem_ty,
+                    .arr_smt = new_arr,
+                    .len_smt = new_len,
+                    .cap_smt = new_cap,
+                    .col_vals = new_col,
+                } };
+                if (env_mut) |em| {
+                    const merged = if (std.mem.eql(u8, pc_ptr.*, "true")) next_v else try mergeSymValIte(self.allocator, pc_ptr.*, next_v, v_sym);
+                    try em.put(vp.vec_var, merged);
+                }
+                return .{ .scalar = "0" };
+            },
+            .vec_pop => |vp| {
+                const v_sym = env.get(vp.vec_var) orelse return .{ .scalar = "0" };
+                if (v_sym != .vec) return .{ .scalar = "0" };
+                const prev = v_sym.vec;
+                const is_non_empty = try std.fmt.allocPrint(self.allocator, "(> {s} 0)", .{prev.len_smt});
+                const last_idx = try std.fmt.allocPrint(self.allocator, "(- {s} 1)", .{prev.len_smt});
+                const new_len = try std.fmt.allocPrint(self.allocator, "(ite (= {s} 0) 0 (- {s} 1))", .{ prev.len_smt, prev.len_smt });
+                const elem_ptr = try self.allocator.create(SymVal);
+                if (prev.col_vals) |cv| {
+                    elem_ptr.* = try self.selectArenaVal(cv.*, last_idx);
+                } else {
+                    elem_ptr.* = .{ .scalar = try std.fmt.allocPrint(self.allocator, "(select {s} {s})", .{ prev.arr_smt, last_idx }) };
+                }
+                const next_v = SymVal{ .vec = .{
+                    .elem_ty = prev.elem_ty,
+                    .arr_smt = prev.arr_smt,
+                    .len_smt = new_len,
+                    .cap_smt = prev.cap_smt,
+                    .col_vals = prev.col_vals,
+                } };
+                if (env_mut) |em| {
+                    const merged = if (std.mem.eql(u8, pc_ptr.*, "true")) next_v else try mergeSymValIte(self.allocator, pc_ptr.*, next_v, v_sym);
+                    try em.put(vp.vec_var, merged);
+                }
+                return .{ .optional = .{ .is_some_smt = is_non_empty, .val = elem_ptr } };
+            },
+            .vec_clear => |vc| {
+                const v_sym = env.get(vc.vec_var) orelse return .{ .scalar = "0" };
+                if (v_sym != .vec) return .{ .scalar = "0" };
+                const prev = v_sym.vec;
+                const next_v = SymVal{ .vec = .{
+                    .elem_ty = prev.elem_ty,
+                    .arr_smt = prev.arr_smt,
+                    .len_smt = "0",
+                    .cap_smt = prev.cap_smt,
+                    .col_vals = prev.col_vals,
+                } };
+                if (env_mut) |em| {
+                    const merged = if (std.mem.eql(u8, pc_ptr.*, "true")) next_v else try mergeSymValIte(self.allocator, pc_ptr.*, next_v, v_sym);
+                    try em.put(vc.vec_var, merged);
+                }
+                return .{ .scalar = "0" };
+            },
+            .vec_truncate => |vt| {
+                const v_sym = env.get(vt.vec_var) orelse return .{ .scalar = "0" };
+                if (v_sym != .vec) return .{ .scalar = "0" };
+                const prev = v_sym.vec;
+                const nlen = (try self.evalExpr(vt.new_len, env, env_mut, old_env, result_val, pc_ptr, emit_obs)).scalar;
+                if (emit_obs) {
+                    const goal = try std.fmt.allocPrint(self.allocator, "(and (>= {s} 0) (<= {s} {s}))", .{ nlen, nlen, prev.len_smt });
+                    try self.emitObligation(.bounds_check, "vec_truncate new_len <= v.len", vt.span, pc_ptr.*, goal);
+                }
+                const next_v = SymVal{ .vec = .{
+                    .elem_ty = prev.elem_ty,
+                    .arr_smt = prev.arr_smt,
+                    .len_smt = nlen,
+                    .cap_smt = prev.cap_smt,
+                    .col_vals = prev.col_vals,
+                } };
+                if (env_mut) |em| {
+                    const merged = if (std.mem.eql(u8, pc_ptr.*, "true")) next_v else try mergeSymValIte(self.allocator, pc_ptr.*, next_v, v_sym);
+                    try em.put(vt.vec_var, merged);
+                }
+                return .{ .scalar = "0" };
+            },
+            .vec_append_slice => |va| {
+                const v_sym = env.get(va.vec_var) orelse return .{ .scalar = "0" };
+                if (v_sym != .vec) return .{ .scalar = "0" };
+                const prev = v_sym.vec;
+                const src_sym = try self.evalExpr(va.src, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                const src_len = if (src_sym == .slice) src_sym.slice.len_smt else "0";
+                const new_len = try std.fmt.allocPrint(self.allocator, "(+ {s} {s})", .{ prev.len_smt, src_len });
+                const new_cap = try self.freshName("vec_app_cap");
+                try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} Int)", .{new_cap}));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(>= {s} {s})", .{ new_cap, new_len }));
+                try self.assumptions.append(try std.fmt.allocPrint(self.allocator, "(<= {s} 9223372036854775807)", .{new_cap}));
+                const new_arr = try self.freshName("vec_app_arr");
+                if (prev.elem_ty.sort == .bitvec_sort) {
+                    try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int (_ BitVec {d})))", .{ new_arr, prev.elem_ty.sort.bitvec_sort.bits }));
+                } else {
+                    try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int Int))", .{new_arr}));
+                }
+                const next_v = SymVal{ .vec = .{
+                    .elem_ty = prev.elem_ty,
+                    .arr_smt = new_arr,
+                    .len_smt = new_len,
+                    .cap_smt = new_cap,
+                    .col_vals = prev.col_vals,
+                } };
+                if (env_mut) |em| {
+                    const merged = if (std.mem.eql(u8, pc_ptr.*, "true")) next_v else try mergeSymValIte(self.allocator, pc_ptr.*, next_v, v_sym);
+                    try em.put(va.vec_var, merged);
+                }
+                return .{ .scalar = "0" };
+            },
+            .vec_as_slice => |vs| {
+                const v_sym = try self.evalExpr(vs.vec_expr, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                if (v_sym != .vec) return .{ .scalar = "0" };
+                const vv = v_sym.vec;
+                return .{ .slice = .{
+                    .arr_smt = vv.arr_smt,
+                    .offset_smt = "0",
+                    .len_smt = vv.len_smt,
+                    .elem_min = vv.elem_ty.min_bound,
+                    .elem_max = vv.elem_ty.max_bound,
+                    .elem_is_bv = (vv.elem_ty.sort == .bitvec_sort),
+                    .col_vals = vv.col_vals,
+                } };
+            },
+            .vec_at => |va| {
+                const v_sym = try self.evalExpr(va.vec_expr, env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                const idx_smt = (try self.evalExpr(va.idx, env, env_mut, old_env, result_val, pc_ptr, emit_obs)).scalar;
+                if (v_sym != .vec) return .{ .scalar = "0" };
+                const vv = v_sym.vec;
+                if (emit_obs) {
+                    const goal = try std.fmt.allocPrint(self.allocator, "(and (>= {s} 0) (< {s} {s}))", .{ idx_smt, idx_smt, vv.len_smt });
+                    try self.emitObligation(.bounds_check, "vec_at index in bounds [0, v.len)", va.span, pc_ptr.*, goal);
+                }
+                if (vv.col_vals) |cv| {
+                    return try self.selectArenaVal(cv.*, idx_smt);
+                }
+                return .{ .scalar = try std.fmt.allocPrint(self.allocator, "(select {s} {s})", .{ vv.arr_smt, idx_smt }) };
             },
         }
     }
@@ -3147,6 +3574,7 @@ fn exprMentionsResultOrInout(expr: *const VcExpr, inout_names: *const std.String
         },
         .old_ref => |o| exprMentionsResultOrInout(o, inout_names),
         .bv_cast => |bc| exprMentionsResultOrInout(bc.operand, inout_names),
+        .bit_builtin => |bb| exprMentionsResultOrInout(bb.operand, inout_names),
         else => false,
     };
 }
@@ -3991,4 +4419,108 @@ test "T30.4: pruneCoi drops unrelated declarations and assumptions" {
     try std.testing.expectEqual(@as(usize, 2), pruned.decls.len);
     try std.testing.expectEqual(@as(usize, 1), pruned.assumptions.len);
     try std.testing.expectEqualStrings("(= y (+ x 1))", pruned.assumptions[0]);
+}
+
+test "vcgen SymVal.vec push then pop preserves pushed element and length" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const sp = diag.Span{ .file = "vec_test.jig", .start_line = 1, .start_col = 1, .end_line = 1, .end_col = 1, .byte_start = 0, .byte_end = 1 };
+
+    const elem_ty = try alloc.create(VcType);
+    elem_ty.* = VcType.intBounded(std.math.minInt(i64), std.math.maxInt(i64));
+    const vec_ty = VcType.vecOf(elem_ty);
+
+    const e_x = try alloc.create(VcExpr);
+    e_x.* = .{ .var_ref = .{ .name = "x", .ty = elem_ty.* } };
+    const e_push = try alloc.create(VcExpr);
+    e_push.* = .{ .vec_push = .{ .vec_var = "v", .item = e_x, .span = sp } };
+    const e_pop = try alloc.create(VcExpr);
+    e_pop.* = .{ .vec_pop = .{ .vec_var = "v", .span = sp } };
+    const e_r = try alloc.create(VcExpr);
+    e_r.* = .{ .var_ref = .{ .name = "r", .ty = VcType.optionalOf(elem_ty) } };
+    const e_is_some = try alloc.create(VcExpr);
+    e_is_some.* = .{ .opt_is_some = e_r };
+    const e_unwrap = try alloc.create(VcExpr);
+    e_unwrap.* = .{ .opt_unwrap = .{ .operand = e_r, .span = sp } };
+
+    // Postcondition: result == x && v.len == old(v.len)
+    const e_res = try alloc.create(VcExpr);
+    e_res.* = .{ .result_ref = elem_ty.* };
+    const e_post_eq = try alloc.create(VcExpr);
+    e_post_eq.* = .{ .binary = .{ .op = .eq, .left = e_res, .right = e_x, .ty = VcType.boolType(), .span = sp } };
+
+    const e_v = try alloc.create(VcExpr);
+    e_v.* = .{ .var_ref = .{ .name = "v", .ty = vec_ty } };
+    const e_v_len = try alloc.create(VcExpr);
+    e_v_len.* = .{ .field_access = .{ .object = e_v, .field_name = "len", .field_ty = VcType.u64Type() } };
+    const e_old_v_len = try alloc.create(VcExpr);
+    e_old_v_len.* = .{ .old_ref = e_v_len };
+    const e_len_eq = try alloc.create(VcExpr);
+    e_len_eq.* = .{ .binary = .{ .op = .eq, .left = e_v_len, .right = e_old_v_len, .ty = VcType.boolType(), .span = sp } };
+
+    const params = [_]VcParam{
+        .{ .name = "v", .mode = .inout, .ty = vec_ty },
+        .{ .name = "x", .mode = .in, .ty = elem_ty.* },
+    };
+    const body = [_]VcStmt{
+        .{ .expr_stmt = e_push },
+        .{ .var_decl = .{ .name = "r", .ty = VcType.optionalOf(elem_ty), .init = e_pop, .span = sp } },
+        .{ .assert_stmt = .{ .expr = e_is_some, .raw_text = "is_some(r)", .span = sp } },
+        .{ .return_stmt = .{ .value = e_unwrap, .span = sp } },
+    };
+    const ensures = [_]VcClause{
+        .{ .expr = e_post_eq, .raw_text = "result == x", .span = sp },
+        .{ .expr = e_len_eq, .raw_text = "v.len == old(v.len)", .span = sp },
+    };
+    const func = VcFn{
+        .contract = .{
+            .name = "vec_push_pop_roundtrip",
+            .params = &params,
+            .ret_ty = elem_ty.*,
+            .ensures = &ensures,
+        },
+        .body = &body,
+    };
+    var contracts = std.StringHashMap(VcContract).init(alloc);
+    const res = try verifyFnWithZ3(alloc, &func, &contracts, 5000);
+    try std.testing.expectEqual(@as(usize, 0), res.refuted);
+    try std.testing.expect(res.proved >= 3);
+}
+
+test "vcgen SymVal.vec refutes OOB vec_at(v, v.len)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const sp = diag.Span{ .file = "vec_oob.jig", .start_line = 1, .start_col = 1, .end_line = 1, .end_col = 1, .byte_start = 0, .byte_end = 1 };
+
+    const elem_ty = try alloc.create(VcType);
+    elem_ty.* = VcType.intBounded(std.math.minInt(i64), std.math.maxInt(i64));
+    const vec_ty = VcType.vecOf(elem_ty);
+
+    const e_v = try alloc.create(VcExpr);
+    e_v.* = .{ .var_ref = .{ .name = "v", .ty = vec_ty } };
+    const e_v_len = try alloc.create(VcExpr);
+    e_v_len.* = .{ .field_access = .{ .object = e_v, .field_name = "len", .field_ty = VcType.u64Type() } };
+    const e_at = try alloc.create(VcExpr);
+    e_at.* = .{ .vec_at = .{ .vec_expr = e_v, .idx = e_v_len, .span = sp } };
+
+    const params = [_]VcParam{
+        .{ .name = "v", .mode = .in, .ty = vec_ty },
+    };
+    const body = [_]VcStmt{
+        .{ .return_stmt = .{ .value = e_at, .span = sp } },
+    };
+    const func = VcFn{
+        .contract = .{
+            .name = "vec_at_oob",
+            .params = &params,
+            .ret_ty = elem_ty.*,
+        },
+        .body = &body,
+    };
+    var contracts = std.StringHashMap(VcContract).init(alloc);
+    const res = try verifyFnWithZ3(alloc, &func, &contracts, 5000);
+    try std.testing.expect(res.refuted >= 1);
+    try std.testing.expectEqualStrings("E_SMT_BOUNDS_FAILED", res.refuted_items[0].error_code);
 }

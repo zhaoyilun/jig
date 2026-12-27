@@ -1,4 +1,35 @@
 const std = @import("std");
+
+fn unmangleVecFnName(name: []const u8) []const u8 {
+    const known = [_][]const u8{
+        "vec_i64_with_capacity", "vec_i64_as_mut_slice", "vec_i64_as_slice",
+        "vec_i64_deinit", "vec_i64_init", "vec_i64_push", "vec_i64_pop",
+        "vec_i64_get", "vec_i64_set", "vec_i64_len",
+        "vec_with_capacity", "vec_append_slice", "vec_as_mut_slice", "vec_as_slice",
+        "vec_truncate", "vec_deinit", "vec_clear", "vec_init", "vec_push",
+        "vec_pop", "vec_len", "vec_cap",
+    };
+    for (known) |k| {
+        if (std.mem.eql(u8, name, k)) return k;
+        if (name.len > k.len and std.mem.endsWith(u8, name, k)) {
+            const prev = name[name.len - k.len - 1];
+            if (prev == '.') return k;
+            if (std.mem.startsWith(u8, name, "_J") and prev >= '0' and prev <= '9') {
+                // Verify preceding decimal digits equal k.len
+                var d_end = name.len - k.len;
+                var val: usize = 0;
+                var mul: usize = 1;
+                while (d_end > 2 and name[d_end - 1] >= '0' and name[d_end - 1] <= '9') {
+                    d_end -= 1;
+                    val += (name[d_end] - '0') * mul;
+                    mul *= 10;
+                    if (val == k.len) return k;
+                }
+            }
+        }
+    }
+    return name;
+}
 const mono = @import("../mono.zig");
 const tir = @import("../tir.zig");
 const types = @import("../types.zig");
@@ -214,6 +245,7 @@ const QbeCtx = struct {
     pool: *const types.TypePool,
     str_map: std.StringHashMap(usize),
     str_list: std.ArrayList([]const u8),
+    embed_list: std.ArrayList([]const u8),
     fn_map: std.StringHashMap(*const tir.TirFn),
     tmp: usize = 0,
 
@@ -225,6 +257,12 @@ const QbeCtx = struct {
         try self.str_list.append(s);
         try self.str_map.put(s, idx);
         return try std.fmt.allocPrint(self.allocator, "$jig_str_{d}", .{idx});
+    }
+
+    fn internBytes(self: *QbeCtx, raw: []const u8) ![]const u8 {
+        const idx = self.embed_list.items.len;
+        try self.embed_list.append(raw);
+        return try std.fmt.allocPrint(self.allocator, "$jig_eb_{d}", .{idx});
     }
 
     fn freshTmp(self: *QbeCtx) usize {
@@ -302,10 +340,12 @@ pub fn emitQbeIl(
         .pool = pool,
         .str_map = std.StringHashMap(usize).init(allocator),
         .str_list = std.ArrayList([]const u8).init(allocator),
+        .embed_list = std.ArrayList([]const u8).init(allocator),
         .fn_map = std.StringHashMap(*const tir.TirFn).init(allocator),
     };
     defer ctx.str_map.deinit();
     defer ctx.str_list.deinit();
+    defer ctx.embed_list.deinit();
     defer ctx.fn_map.deinit();
 
     for (mono_mod.functions) |*f| {
@@ -568,7 +608,14 @@ pub fn emitQbeIl(
                                 try bw.print("    storel {s}, {s}\n", .{ tv.repr, dst_addr });
                             },
                             else => {
-                                if (pool.get(dst_ty) == .slice and a.src == .use and a.src.use == .const_str) {
+                                if (pool.get(dst_ty) == .slice and a.src == .use and a.src.use == .const_bytes) {
+                                    const raw_b = a.src.use.const_bytes;
+                                    const sym_b = try ctx.internBytes(raw_b);
+                                    try bw.print("    storel {s}, {s}\n", .{ sym_b, dst_addr });
+                                    const lp = ctx.freshTmp();
+                                    try bw.print("    %t{d} =l add {s}, 8\n", .{ lp, dst_addr });
+                                    try bw.print("    storel {d}, %t{d}\n", .{ raw_b.len, lp });
+                                } else if (pool.get(dst_ty) == .slice and a.src == .use and a.src.use == .const_str) {
                                     const raw_s = a.src.use.const_str;
                                     const sym_s = try ctx.internStr(raw_s);
                                     const dec_len: usize = if (@import("../lexer.zig").decodeStringLiteral(allocator, raw_s)) |dec| dec.len else |_| (if (raw_s.len >= 2 and raw_s[0] == '"' and raw_s[raw_s.len - 1] == '"') raw_s.len - 2 else raw_s.len);
@@ -624,6 +671,152 @@ pub fn emitQbeIl(
                     try bw.print("    jmp @bb{d}\n", .{sw.otherwise_bb});
                 },
                 .call => |c| {
+                    // Lower Vec(T) / ByteBuf / VecI64 runtime helpers to $jig_vec_* in jig_os.c.
+                    {
+                        const vfn = unmangleVecFnName(c.callee_name);
+                        if (std.mem.eql(u8, vfn, "vec_init") or std.mem.eql(u8, vfn, "vec_i64_init")) {
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                try bw.print("    storel 0, {s}\n", .{dst_addr});
+                                const p8 = ctx.freshTmp();
+                                try bw.print("    %t{d} =l add {s}, 8\n    storel 0, %t{d}\n", .{ p8, dst_addr, p8 });
+                                const p16 = ctx.freshTmp();
+                                try bw.print("    %t{d} =l add {s}, 16\n    storel 0, %t{d}\n", .{ p16, dst_addr, p16 });
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if ((std.mem.eql(u8, vfn, "vec_with_capacity") or std.mem.eql(u8, vfn, "vec_i64_with_capacity")) and c.args.len == 1) {
+                            const cap_v = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const esz: usize = if (std.mem.eql(u8, vfn, "vec_i64_with_capacity")) 8 else 1;
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                const pv = ctx.freshTmp();
+                                try bw.print("    %t{d} =l add {s}, 8\n", .{ pv, dst_addr });
+                                const r = ctx.freshTmp();
+                                try bw.print("    %t{d} =l call $jig_vec_with_capacity(l %t{d}, l {s}, l {d})\n", .{ r, pv, cap_v.repr, esz });
+                                try bw.print("    storel %t{d}, {s}\n", .{ r, dst_addr });
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if ((std.mem.eql(u8, vfn, "vec_deinit") or std.mem.eql(u8, vfn, "vec_i64_deinit")) and c.args.len == 1) {
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            try bw.print("    call $jig_vec_deinit(l {s})\n", .{vp.repr});
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if ((std.mem.eql(u8, vfn, "vec_len") or std.mem.eql(u8, vfn, "vec_i64_len")) and c.args.len == 1) {
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                const p8 = ctx.freshTmp();
+                                const lv = ctx.freshTmp();
+                                try bw.print("    %t{d} =l add {s}, 8\n    %t{d} =l loadl %t{d}\n    storel %t{d}, {s}\n", .{ p8, vp.repr, lv, p8, lv, dst_addr });
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, vfn, "vec_cap") and c.args.len == 1) {
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                const p16 = ctx.freshTmp();
+                                const cv = ctx.freshTmp();
+                                try bw.print("    %t{d} =l add {s}, 16\n    %t{d} =l loadl %t{d}\n    storel %t{d}, {s}\n", .{ p16, vp.repr, cv, p16, cv, dst_addr });
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, vfn, "vec_clear") and c.args.len == 1) {
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            try bw.print("    call $jig_vec_clear(l {s})\n", .{vp.repr});
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, vfn, "vec_truncate") and c.args.len == 2) {
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const nl = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            try bw.print("    call $jig_vec_truncate(l {s}, l {s})\n", .{ vp.repr, nl.repr });
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, vfn, "vec_push") and c.args.len == 2) {
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const item = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            const r = ctx.freshTmp();
+                            try bw.print("    %t{d} =l call $jig_vec_u8_push(l {s}, w {s})\n", .{ r, vp.repr, item.repr });
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                try bw.print("    storel %t{d}, {s}\n", .{ r, dst_addr });
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, vfn, "vec_pop") and c.args.len == 1) {
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                try bw.print("    call $jig_vec_u8_pop(l {s}, l {s})\n", .{ vp.repr, dst_addr });
+                            } else {
+                                const ign = ctx.freshTmp();
+                                try bw.print("    %t{d} =l alloc8 16\n    call $jig_vec_u8_pop(l {s}, l %t{d})\n", .{ ign, vp.repr, ign });
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, vfn, "vec_append_slice") and c.args.len == 2) {
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const sp = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            const r = ctx.freshTmp();
+                            try bw.print("    %t{d} =l call $jig_vec_u8_append_slice(l {s}, l {s})\n", .{ r, vp.repr, sp.repr });
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                try bw.print("    storel %t{d}, {s}\n", .{ r, dst_addr });
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if ((std.mem.eql(u8, vfn, "vec_as_slice") or std.mem.eql(u8, vfn, "vec_as_mut_slice") or std.mem.eql(u8, vfn, "vec_i64_as_slice") or std.mem.eql(u8, vfn, "vec_i64_as_mut_slice")) and c.args.len == 1) {
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                try bw.print("    call $jig_vec_as_slice(l {s}, l {s})\n", .{ vp.repr, dst_addr });
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, vfn, "vec_i64_push") and c.args.len == 2) {
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const item = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            const r = ctx.freshTmp();
+                            try bw.print("    %t{d} =l call $jig_vec_i64_push(l {s}, l {s})\n", .{ r, vp.repr, item.repr });
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                try bw.print("    storel %t{d}, {s}\n", .{ r, dst_addr });
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, vfn, "vec_i64_pop") and c.args.len == 1) {
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                try bw.print("    call $jig_vec_i64_pop(l {s}, l {s})\n", .{ vp.repr, dst_addr });
+                            } else {
+                                const ign = ctx.freshTmp();
+                                try bw.print("    %t{d} =l alloc8 16\n    call $jig_vec_i64_pop(l {s}, l %t{d})\n", .{ ign, vp.repr, ign });
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, vfn, "vec_i64_get") and c.args.len == 2) {
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const idx_v = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            const r = ctx.freshTmp();
+                            try bw.print("    %t{d} =l call $jig_vec_i64_get(l {s}, l {s})\n", .{ r, vp.repr, idx_v.repr });
+                            if (c.dst) |dst| {
+                                const dst_addr = try emitPlaceAddr(&ctx, bw, f, dst);
+                                try bw.print("    storel %t{d}, {s}\n", .{ r, dst_addr });
+                            }
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        } else if (std.mem.eql(u8, vfn, "vec_i64_set") and c.args.len == 3) {
+                            const vp = try emitQbeOperand(&ctx, bw, f, c.args[0]);
+                            const idx_v = try emitQbeOperand(&ctx, bw, f, c.args[1]);
+                            const val_v = try emitQbeOperand(&ctx, bw, f, c.args[2]);
+                            try bw.print("    call $jig_vec_i64_set(l {s}, l {s}, l {s})\n", .{ vp.repr, idx_v.repr, val_v.repr });
+                            try bw.print("    jmp @bb{d}\n", .{c.next_bb});
+                            continue;
+                        }
+                    }
                     // Lower Arena(T) intrinsic methods to jig_arena_* runtime helpers.
                     if (std.mem.eql(u8, c.callee_name, "Arena.init")) {
                         const elem_sz: u64 = if (c.dst) |dst| blk: {
@@ -897,6 +1090,19 @@ pub fn emitQbeIl(
         try w.writeAll("b 0 }\n");
     }
     if (ctx.str_list.items.len > 0) try w.writeByte('\n');
+    for (ctx.embed_list.items, 0..) |raw_b, idx| {
+        try w.print("data $jig_eb_{d} = {{ ", .{idx});
+        if (raw_b.len == 0) {
+            try w.writeAll("b 0");
+        } else {
+            for (raw_b, 0..) |bv, bi| {
+                if (bi > 0) try w.writeAll(", ");
+                try w.print("b {d}", .{bv});
+            }
+        }
+        try w.writeAll(" }\n");
+    }
+    if (ctx.embed_list.items.len > 0) try w.writeByte('\n');
 
     try w.writeAll(body.items);
     return out.toOwnedSlice();
@@ -1053,7 +1259,7 @@ fn operandType(f: *const tir.TirFn, op: tir.Operand) types.TypeId {
         .const_bool => types.bool_ty,
         .null_val => types.i64_ty,
         .error_val => types.u64_ty,
-        .const_str => types.u64_ty,
+        .const_str, .const_bytes => types.u64_ty,
         .copy, .move_sink => |p| placeResolvedType(f, p),
     };
 }
@@ -1201,6 +1407,7 @@ fn emitQbeOperand(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, op: tir.Operand
         .null_val => return .{ .repr = "0", .cls = "l", .is_const = true },
         .error_val => |ev| return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "{d}", .{lookupErrorTag(ctx.mono_mod, ev.tag)}), .cls = "l", .is_const = true },
         .const_str => |s| return .{ .repr = try ctx.internStr(s), .cls = "l", .is_const = true },
+        .const_bytes => |b| return .{ .repr = try ctx.internBytes(b), .cls = "l", .is_const = true },
         .copy, .move_sink => |p| {
             const addr = try emitPlaceAddr(ctx, w, f, p);
             const p_ty = placeResolvedType(f, p);
@@ -1333,6 +1540,24 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
         .cast => |c| {
             const v = try emitQbeOperand(ctx, w, f, c.operand);
             return try coerceVal(ctx, w, v, qbeAbiClass(c.target_ty, ctx.pool));
+        },
+        .bit_builtin => |bb| {
+            const v = try emitQbeOperand(ctx, w, f, bb.operand);
+            const bits: u16 = switch (ctx.pool.get(bb.op_ty)) {
+                .int_type => |im| im.effectiveBits(),
+                else => 64,
+            };
+            const lv = try coerceVal(ctx, w, v, "l");
+            const fn_sym: []const u8 = switch (bb.kind) {
+                .byte_swap => "$jig_bit_bswap",
+                .clz => "$jig_bit_clz",
+                .ctz => "$jig_bit_ctz",
+                .pop_count => "$jig_bit_popcount",
+            };
+            const r = ctx.freshTmp();
+            try w.print("    %t{d} =l call {s}(l {s}, l {d})\n", .{ r, fn_sym, lv.repr, bits });
+            const out_cls = qbeAbiClass(bb.ret_ty, ctx.pool);
+            return try coerceVal(ctx, w, .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = true }, out_cls);
         },
         .slice_len => |p| {
             const p_ty = placeResolvedType(f, p);

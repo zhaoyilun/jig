@@ -162,6 +162,13 @@ pub const BinOp = enum {
     mul_wrap,
 };
 
+pub const BitBuiltinKind = enum {
+    byte_swap,
+    clz,
+    ctz,
+    pop_count,
+};
+
 pub const UnOp = enum {
     neg,
     not,
@@ -219,6 +226,10 @@ pub const Expr = union(enum) {
     catch_expr: struct { operand: *Expr, err_binding: ?[]const u8 = null, fallback_expr: ?*Expr = null, fallback_stmts: []const *Stmt = &.{}, span: diag.Span },
     array_lit: struct { elems: []const *Expr, repeat_count: ?usize = null, span: diag.Span },
     variant_lit: struct { enum_name: ?[]const u8 = null, variant_name: []const u8, payload: ?*Expr = null, span: diag.Span },
+    comptime_expr: struct { expr: ?*Expr = null, stmts: []const *Stmt = &.{}, span: diag.Span },
+    cfg_expr: struct { key: []const u8, value: ?[]const u8 = null, span: diag.Span },
+    bit_builtin: struct { kind: BitBuiltinKind, operand: *Expr, span: diag.Span },
+    embed_file_expr: struct { path_raw: []const u8, bytes: ?[]const u8 = null, span: diag.Span },
 
     pub fn span(self: *const Expr) diag.Span {
         return switch (self.*) {
@@ -244,6 +255,10 @@ pub const Expr = union(enum) {
             .catch_expr => |v| v.span,
             .array_lit => |v| v.span,
             .variant_lit => |v| v.span,
+            .comptime_expr => |v| v.span,
+            .cfg_expr => |v| v.span,
+            .bit_builtin => |v| v.span,
+            .embed_file_expr => |v| v.span,
         };
     }
 };

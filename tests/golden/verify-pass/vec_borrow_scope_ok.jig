@@ -1,0 +1,85 @@
+//@ expect-stdout: 3
+// Positive test (T37.1): Linear ByteBuf with `defer vec_deinit(v)` across `try` and non-overlapping borrow scope
+pub error MyErr {
+    Boom,
+}
+
+pub linear struct ByteBuf
+    invariant self.len <= self.cap;
+{
+    ptr_id: usize,
+    len: usize,
+    cap: usize,
+}
+
+pub spec fn vec_init() -> ByteBuf caps(pure)
+    ensures result.len == 0;
+    ensures result.cap == 0;
+;
+
+pub impl fn vec_init() -> ByteBuf caps(pure) {
+    return ByteBuf { .ptr_id = 0, .len = 0, .cap = 0 };
+}
+
+pub spec fn vec_deinit(sink v: ByteBuf) -> void caps(pure);
+
+pub impl fn vec_deinit(sink v: ByteBuf) -> void caps(pure) {
+    let _id: usize = v.ptr_id;
+}
+
+pub spec fn vec_push_ok(inout v: ByteBuf, in x: u8) -> void caps(pure)
+    requires v.cap <= 1000;
+    ensures v.len == old(v.len) + 1;
+    ensures v.cap >= v.len;
+    ensures v.cap <= old(v.cap) * 2 + 8;
+;
+
+pub impl fn vec_push_ok(inout v: ByteBuf, in x: u8) -> void caps(pure) {
+    let _b: u8 = x;
+    if (v.len == v.cap) {
+        if (v.cap == 0) {
+            v.cap = 8;
+        } else {
+            v.cap = v.cap * 2;
+        }
+    }
+    v.len = v.len + 1;
+}
+
+pub spec fn push_three() -> usize caps(pure)
+    ensures result == 3;
+;
+
+pub impl fn push_three() -> usize caps(pure) {
+    var v: ByteBuf = vec_init();
+    defer {
+        vec_deinit(v);
+    }
+    vec_push_ok(v, 10);
+    vec_push_ok(v, 20);
+    vec_push_ok(v, 30);
+    let n: usize = v.len;
+    return n;
+}
+
+pub spec fn safe_try_with_defer(in fail: bool) -> MyErr!usize caps(pure);
+
+pub impl fn safe_try_with_defer(in fail: bool) -> MyErr!usize caps(pure) {
+    var v: ByteBuf = vec_init();
+    defer {
+        vec_deinit(v);
+    }
+    if (fail) {
+        return error.Boom;
+    }
+    vec_push_ok(v, 1);
+    let n: usize = v.len;
+    return n;
+}
+
+impl fn main() -> i64 caps(io.stdout) {
+    let r: usize = push_three();
+    let _k: usize = safe_try_with_defer(true) catch 0;
+    if (r == 3) { println_i64(3); } else { println_i64(0); }
+    return 0;
+}

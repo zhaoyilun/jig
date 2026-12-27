@@ -602,6 +602,23 @@ pub const FnLowerer = struct {
                 } });
                 return .{ .copy = .{ .local = tmp } };
             },
+            .cfg_expr => return .{ .const_bool = false },
+            .embed_file_expr => |ef| return .{ .const_bytes = ef.bytes orelse "" },
+            .bit_builtin => |bb| {
+                const op = try self.lowerExprToOperand(bb.operand);
+                const op_ty = self.exprType(bb.operand);
+                const tmp = try self.newTemp(ty, bb.span);
+                try self.emitStmt(.{ .assign = .{
+                    .dst = .{ .local = tmp },
+                    .src = .{ .bit_builtin = .{ .kind = bb.kind, .operand = op, .op_ty = op_ty, .ret_ty = ty } },
+                    .span = bb.span,
+                } });
+                return .{ .copy = .{ .local = tmp } };
+            },
+            .comptime_expr => |ce| {
+                if (ce.expr) |inner| return try self.lowerExprToOperand(inner);
+                return .{ .const_int = .{ .value = 0, .ty = types.i64_ty } };
+            },
             .variant_lit => |vl| {
                 const pl_op: ?tir.Operand = if (vl.payload) |pl| try self.lowerExprToOperand(pl) else null;
                 var v_idx: u32 = 0;
@@ -647,6 +664,20 @@ pub const FnLowerer = struct {
                     .src = .{ .err_wrap_tag = .{ .tag_op = .{ .copy = .{ .local = tag_tmp } }, .err_union_ty = self.ret_ty } },
                     .span = te.span,
                 } });
+                if (self.errdefer_stack.items.len > 0) {
+                    var ei = self.errdefer_stack.items.len;
+                    while (ei > 0) {
+                        ei -= 1;
+                        try self.lowerBlock(self.errdefer_stack.items[ei]);
+                    }
+                }
+                if (self.defer_stack.items.len > 0) {
+                    var di = self.defer_stack.items.len;
+                    while (di > 0) {
+                        di -= 1;
+                        try self.lowerBlock(self.defer_stack.items[di]);
+                    }
+                }
                 self.setTerminator(.{ .ret = .{ .value = .{ .copy = .{ .local = ret_eu_tmp } }, .span = te.span } });
 
                 self.cur_bb = branch_bb;
@@ -819,6 +850,7 @@ pub const FnLowerer = struct {
             .type_args = type_args,
             .param_modes = param_modes,
             .args = args,
+            .borrows_arg_idx = if (call_info) |ci| ci.borrows_arg_idx else null,
             .next_bb = next_bb,
             .unwind_err_bb = unwind_err_bb,
             .span = c.span,
@@ -1069,7 +1101,68 @@ pub const FnLowerer = struct {
                 _ = try self.lowerExprToOperand(ys.value);
             },
             .with_stmt => |ws| {
+                const call_ty = self.exprType(ws.call);
+                const bind_ty = if (call_ty != types.invalid) call_ty else types.i64_ty;
+                const bid = try self.addLocal(ws.binding, bind_ty, ws.is_inout, .value, .user_var, ws.span);
+
+                // Detect `vec_at(v, idx)` (or `<mod>.vec_at(v, idx)`) projection
+                var vec_at_v_op: ?tir.Operand = null;
+                var vec_at_idx_op: ?tir.Operand = null;
+                if (ws.call.* == .call) {
+                    const ce = ws.call.call;
+                    const dot_i = std.mem.lastIndexOfScalar(u8, ce.callee, '.');
+                    const base_name = if (dot_i) |di| ce.callee[di + 1 ..] else ce.callee;
+                    if (std.mem.eql(u8, base_name, "vec_at") and ce.args.len == 2) {
+                        vec_at_v_op = try self.lowerExprToOperand(ce.args[0]);
+                        vec_at_idx_op = try self.lowerExprToOperand(ce.args[1]);
+                        const next_bb = try self.newBlock();
+                        const args = try self.allocator.alloc(tir.Operand, 2);
+                        args[0] = vec_at_v_op.?;
+                        args[1] = vec_at_idx_op.?;
+                        const modes = try self.allocator.alloc(ast.PassMode, 2);
+                        modes[0] = .in;
+                        modes[1] = .in;
+                        self.setTerminator(.{ .call = .{
+                            .callee_name = "vec_i64_get",
+                            .args = args,
+                            .param_modes = modes,
+                            .dst = .{ .local = bid },
+                            .next_bb = next_bb,
+                            .span = ws.span,
+                        } });
+                        self.cur_bb = next_bb;
+                    } else {
+                        const val_op = try self.lowerExprToOperand(ws.call);
+                        try self.emitStmt(.{ .assign = .{ .dst = .{ .local = bid }, .src = .{ .use = val_op }, .span = ws.span } });
+                    }
+                } else {
+                    const val_op = try self.lowerExprToOperand(ws.call);
+                    try self.emitStmt(.{ .assign = .{ .dst = .{ .local = bid }, .src = .{ .use = val_op }, .span = ws.span } });
+                }
+
+                try self.bindLocal(ws.binding, bid);
                 try self.lowerBlock(ws.body);
+
+                if (ws.is_inout and vec_at_v_op != null and vec_at_idx_op != null) {
+                    const wb_bb = try self.newBlock();
+                    const wb_args = try self.allocator.alloc(tir.Operand, 3);
+                    wb_args[0] = vec_at_v_op.?;
+                    wb_args[1] = vec_at_idx_op.?;
+                    wb_args[2] = .{ .copy = .{ .local = bid } };
+                    const wb_modes = try self.allocator.alloc(ast.PassMode, 3);
+                    wb_modes[0] = .inout;
+                    wb_modes[1] = .in;
+                    wb_modes[2] = .in;
+                    self.setTerminator(.{ .call = .{
+                        .callee_name = "vec_i64_set",
+                        .args = wb_args,
+                        .param_modes = wb_modes,
+                        .dst = null,
+                        .next_bb = wb_bb,
+                        .span = ws.span,
+                    } });
+                    self.cur_bb = wb_bb;
+                }
             },
             .defer_stmt => |ds| {
                 try self.defer_stack.append(ds.body);
@@ -1167,6 +1260,13 @@ pub const FnLowerer = struct {
 
     pub fn finish(self: *FnLowerer) !tir.TirFn {
         if (!self.curTerminated()) {
+            if (self.defer_stack.items.len > 0) {
+                var di = self.defer_stack.items.len;
+                while (di > 0) {
+                    di -= 1;
+                    try self.lowerBlock(self.defer_stack.items[di]);
+                }
+            }
             self.setTerminator(.{ .ret = .{ .value = null, .span = self.fn_decl.span } });
         }
 
@@ -1201,6 +1301,7 @@ pub const FnLowerer = struct {
             .param_count = @intCast(self.fn_decl.params.len),
             .ret_ty = self.ret_ty,
             .caps = self.fn_caps,
+            .borrows_param = self.fn_decl.borrows_param,
             .entry_bb = 0,
             .blocks = final_blocks,
             .loops = try self.loops.toOwnedSlice(),

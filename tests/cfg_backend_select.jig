@@ -1,0 +1,18 @@
+impl fn main() -> i64 caps(io.stdout) {
+    var code: i64 = 0;
+    if (@cfg(backend == "c11")) {
+        code = 11;
+    } else {
+        if (@cfg(backend == "qbe")) {
+            code = 22;
+        } else {
+            code = 33;
+        }
+    }
+    if (@cfg(os == "windows")) {
+        // Untaken branch: references non-existent platform symbol, must be pruned before Sema!
+        code = nonexistent_windows_api_call(code);
+    }
+    println_i64(code);
+    return 0;
+}

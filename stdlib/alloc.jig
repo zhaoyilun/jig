@@ -1,0 +1,149 @@
+// Jig Standard Library — Pluggable Allocator Interface & Implementations (Spec 16 §1.1, M37)
+
+pub error AllocErr {
+    OutOfMemory,
+    InvalidAlignment,
+    Overflow,
+}
+
+pub interface Allocator {
+    fn alloc_bytes(inout self: Self, in len: usize, in align_bytes: usize) -> AllocErr![]u8 @borrows(self)
+        requires align_bytes >= 1;
+        ensures result.len == len;
+    ;
+    fn realloc_bytes(inout self: Self, sink old_len: usize, in new_len: usize, in align_bytes: usize) -> AllocErr![]u8 @borrows(self)
+        requires align_bytes >= 1;
+    ;
+    fn free_bytes(inout self: Self, in ptr_len: usize) -> void;
+}
+
+// Hosted system allocator (caps(alloc)).
+pub struct SysAlloc {
+    alloc_count: usize,
+    live_bytes: usize,
+}
+
+pub spec fn sys_alloc_init() -> SysAlloc caps(pure)
+    ensures result.alloc_count == 0;
+    ensures result.live_bytes == 0;
+;
+
+pub impl fn sys_alloc_init() -> SysAlloc caps(pure) {
+    return SysAlloc { .alloc_count = 0, .live_bytes = 0 };
+}
+
+pub spec fn sys_alloc_reserve(inout a: SysAlloc, in n: usize) -> AllocErr!usize caps(alloc)
+    requires n <= 1073741824;
+    requires a.live_bytes <= 1073741824;
+    requires a.alloc_count < 1073741824;
+    ensures a.live_bytes == old(a.live_bytes) + n;
+    ensures a.alloc_count == old(a.alloc_count) + 1;
+;
+
+pub impl fn sys_alloc_reserve(inout a: SysAlloc, in n: usize) -> AllocErr!usize caps(alloc) {
+    a.live_bytes = a.live_bytes + n;
+    a.alloc_count = a.alloc_count + 1;
+    return n;
+}
+
+// Freestanding-safe fixed-buffer bump allocator (caps(pure), zero OS dependency).
+pub struct FixedBufAlloc(const N: usize)
+    invariant self.offset <= N;
+{
+    buf: [N]u8,
+    offset: usize,
+}
+
+pub struct FixedBufAlloc256
+    invariant self.offset <= 256;
+{
+    buf: [256]u8,
+    offset: usize,
+}
+
+pub spec fn fixed_buf_alloc_init() -> FixedBufAlloc256 caps(pure)
+    ensures result.offset == 0;
+;
+
+pub impl fn fixed_buf_alloc_init() -> FixedBufAlloc256 caps(pure) {
+    return FixedBufAlloc256 {
+        .buf = [0; 256],
+        .offset = 0,
+    };
+}
+
+pub spec fn fixed_buf_alloc_slice(inout a: FixedBufAlloc256, in n: usize) -> AllocErr![]u8 @borrows(a) caps(pure)
+    requires n <= 256;
+    ensures a.offset <= 256;
+;
+
+pub impl fn fixed_buf_alloc_slice(inout a: FixedBufAlloc256, in n: usize) -> AllocErr![]u8 @borrows(a) caps(pure) {
+    if (n > 256 - a.offset) {
+        return error.OutOfMemory;
+    }
+    let start: usize = a.offset;
+    let end: usize = start + n;
+    a.offset = end;
+    return a.buf[start..end];
+}
+
+pub spec fn fixed_buf_alloc_reset(inout a: FixedBufAlloc256) -> void caps(pure)
+    ensures a.offset == 0;
+;
+
+pub impl fn fixed_buf_alloc_reset(inout a: FixedBufAlloc256) -> void caps(pure) {
+    a.offset = 0;
+}
+
+// Monotonic arena bump allocator with O(1) bulk reset and linear deinit.
+pub linear struct BumpAlloc
+    invariant self.used <= self.cap;
+{
+    handle_id: usize,
+    used: usize,
+    cap: usize,
+}
+
+pub spec fn bump_alloc_init(in initial_cap: usize) -> BumpAlloc caps(alloc)
+    requires initial_cap <= 1073741824;
+    ensures result.used == 0;
+    ensures result.cap == initial_cap;
+;
+
+pub impl fn bump_alloc_init(in initial_cap: usize) -> BumpAlloc caps(alloc) {
+    return BumpAlloc {
+        .handle_id = 0,
+        .used = 0,
+        .cap = initial_cap,
+    };
+}
+
+pub spec fn bump_alloc_bump(inout b: BumpAlloc, in n: usize) -> AllocErr!usize caps(alloc)
+    requires n <= 1073741824;
+    requires b.cap <= 1073741824;
+    ensures b.used <= b.cap;
+;
+
+pub impl fn bump_alloc_bump(inout b: BumpAlloc, in n: usize) -> AllocErr!usize caps(alloc) {
+    if (n > b.cap - b.used) {
+        return error.OutOfMemory;
+    }
+    let off: usize = b.used;
+    b.used = b.used + n;
+    return off;
+}
+
+pub spec fn bump_alloc_reset(inout b: BumpAlloc) -> void caps(pure)
+    ensures b.used == 0;
+    ensures b.cap == old(b.cap);
+;
+
+pub impl fn bump_alloc_reset(inout b: BumpAlloc) -> void caps(pure) {
+    b.used = 0;
+}
+
+pub spec fn bump_alloc_deinit(sink b: BumpAlloc) -> void caps(alloc);
+
+pub impl fn bump_alloc_deinit(sink b: BumpAlloc) -> void caps(alloc) {
+    let _id: usize = b.handle_id;
+}

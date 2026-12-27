@@ -62,6 +62,12 @@ pub const TokenKind = enum {
     kw_sizeof_builtin, // @sizeOf
     kw_alignof_builtin, // @alignOf
     kw_borrows_builtin, // @borrows
+    kw_cfg_builtin, // @cfg
+    kw_byteswap_builtin, // @byteSwap
+    kw_clz_builtin, // @clz
+    kw_ctz_builtin, // @ctz
+    kw_popcount_builtin, // @popCount
+    kw_embedfile_builtin, // @embedFile
 
     // Punctuation / Operators
     lparen,
@@ -241,6 +247,18 @@ pub const Lexer = struct {
                 .kw_alignof_builtin
             else if (std.mem.eql(u8, lex, "@borrows"))
                 .kw_borrows_builtin
+            else if (std.mem.eql(u8, lex, "@cfg"))
+                .kw_cfg_builtin
+            else if (std.mem.eql(u8, lex, "@byteSwap"))
+                .kw_byteswap_builtin
+            else if (std.mem.eql(u8, lex, "@clz"))
+                .kw_clz_builtin
+            else if (std.mem.eql(u8, lex, "@ctz"))
+                .kw_ctz_builtin
+            else if (std.mem.eql(u8, lex, "@popCount"))
+                .kw_popcount_builtin
+            else if (std.mem.eql(u8, lex, "@embedFile"))
+                .kw_embedfile_builtin
             else
                 .invalid;
             return .{

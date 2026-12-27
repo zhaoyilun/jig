@@ -18,6 +18,7 @@ pub const SpecSummary = struct {
     contracts: []const ast.ContractClause = &.{},
     generic_param: ?ast.GenericParam = null,
     generic_params: []const ast.GenericParam = &.{},
+    borrows_param: ?[]const u8 = null,
     doc_comment: ?[]const u8 = null,
 };
 
@@ -165,6 +166,7 @@ pub fn buildSummary(allocator: std.mem.Allocator, module: *const ast.Module) !Mo
                     .contracts = sf.contracts,
                     .generic_param = sf.generic_param,
                     .generic_params = sf.generic_params,
+                    .borrows_param = sf.borrows_param,
                     .doc_comment = sf.doc_comment,
                 });
                 try canon.appendSlice("spec:");

@@ -139,6 +139,7 @@ pub const Operand = union(enum) {
     const_int: struct { value: i128, ty: types.TypeId },
     const_bool: bool,
     const_str: []const u8,
+    const_bytes: []const u8,
     error_val: struct { tag: []const u8, ty: types.TypeId },
     null_val: types.TypeId,
 };
@@ -163,6 +164,7 @@ pub const Rvalue = union(enum) {
     err_wrap_tag: struct { tag_op: Operand, err_union_ty: types.TypeId },
     enum_tag: Operand,
     enum_payload: struct { val: Operand, variant_idx: u32, payload_ty: types.TypeId },
+    bit_builtin: struct { kind: ast.BitBuiltinKind, operand: Operand, op_ty: types.TypeId, ret_ty: types.TypeId },
 };
 
 pub const TirStmt = union(enum) {
@@ -196,6 +198,7 @@ pub const Terminator = union(enum) {
         type_args: []const types.TypeId = &.{},
         param_modes: []const ast.PassMode = &.{},
         args: []const Operand,
+        borrows_arg_idx: ?u32 = null,
         next_bb: BlockId,
         unwind_err_bb: ?BlockId = null,
         span: diag.Span,
@@ -227,6 +230,7 @@ pub const TirFn = struct {
     param_count: u32,
     ret_ty: types.TypeId,
     caps: types.CapSet,
+    borrows_param: ?[]const u8 = null,
     entry_bb: BlockId = 0,
     blocks: []const BasicBlock,
     loops: []const LoopInfo = &.{},
@@ -310,7 +314,7 @@ fn checkOperandUse(
                 if (moved[p.local]) {
                     return .{ .local = p.local, .block = block_id, .span = span };
                 }
-                moved[p.local] = true;
+                if (p.projections.len == 0) moved[p.local] = true;
             }
         },
         else => {},
@@ -332,6 +336,7 @@ fn checkRvalueUse(
             return checkOperandUse(b.right, moved, block_id, span);
         },
         .cast => |c| return checkOperandUse(c.operand, moved, block_id, span),
+        .bit_builtin => |bb| return checkOperandUse(bb.operand, moved, block_id, span),
         .slice_len => |p| {
             if (p.local < moved.len and moved[p.local]) {
                 return .{ .local = p.local, .block = block_id, .span = span };

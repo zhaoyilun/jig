@@ -1,0 +1,257 @@
+//@ expect-stdout: 364445
+// T37.4: Resizing open-addressed DynMap test — 500 keys across multiple 2x resizes, tombstone reuse, and deliberate collisions.
+
+pub error AllocErr {
+    OutOfMemory,
+    InvalidAlignment,
+    Overflow,
+}
+
+pub linear struct VecI64
+    invariant self.len <= self.cap;
+{
+    ptr_id: usize,
+    len: usize,
+    cap: usize,
+}
+
+pub spec fn vec_i64_init() -> VecI64 caps(pure)
+    ensures result.len == 0;
+    ensures result.cap == 0;
+;
+pub impl fn vec_i64_init() -> VecI64 caps(pure) {
+    return VecI64 { .ptr_id = 0, .len = 0, .cap = 0 };
+}
+
+pub spec fn vec_i64_deinit(sink v: VecI64) -> void caps(alloc);
+pub impl fn vec_i64_deinit(sink v: VecI64) -> void caps(alloc) {
+    let _id: usize = v.ptr_id;
+}
+
+pub spec fn vec_i64_push(inout v: VecI64, in item: i64) -> AllocErr!void caps(alloc)
+    requires v.cap <= 1073741824;
+    ensures v.len == old(v.len) + 1;
+    ensures v.cap >= v.len;
+;
+pub impl fn vec_i64_push(inout v: VecI64, in item: i64) -> AllocErr!void caps(alloc) {
+    let _x: i64 = item;
+    if (v.len == v.cap) {
+        if (v.cap == 0) { v.cap = 8; } else { v.cap = v.cap * 2; }
+    }
+    v.len = v.len + 1;
+    return;
+}
+
+pub spec fn vec_i64_get(in v: VecI64, in idx: usize) -> i64 caps(pure)
+    requires idx < v.len;
+;
+pub impl fn vec_i64_get(in v: VecI64, in idx: usize) -> i64 caps(pure) {
+    let _i: usize = idx;
+    let _l: usize = v.len;
+    return 0;
+}
+
+pub spec fn vec_i64_set(inout v: VecI64, in idx: usize, in val: i64) -> void caps(pure)
+    requires idx < v.len;
+;
+pub impl fn vec_i64_set(inout v: VecI64, in idx: usize, in val: i64) -> void caps(pure) {
+    let _i: usize = idx;
+    let _x: i64 = val;
+}
+
+pub linear struct DynMap {
+    keys: VecI64,
+    vals: VecI64,
+    states: VecI64,
+    len: usize,
+    tombstones: usize,
+    cap: usize,
+}
+
+impl fn hash_key(in key: i64, in cap: usize) -> usize caps(pure) {
+    // Keys >= 10000 intentionally collide into bucket 3 to test linear probing chains
+    if (key >= 10000) {
+        return 3 & (cap - 1);
+    }
+    var k: usize = 0;
+    var tmp: i64 = key;
+    while (tmp >= 256) {
+        k = k + 256;
+        tmp = tmp - 256;
+    }
+    while (tmp > 0) {
+        k = k + 1;
+        tmp = tmp - 1;
+    }
+    var h: usize = 14695981039346656037;
+    var b: usize = 0;
+    while (b < 8) {
+        h = (h ^ (k & 255)) *% 1099511628211;
+        k = k >> 8;
+        b = b + 1;
+    }
+    return h & (cap - 1);
+}
+
+impl fn map_alloc(in cap: usize) -> AllocErr!DynMap caps(alloc) {
+    var keys: VecI64 = vec_i64_init();
+    var vals: VecI64 = vec_i64_init();
+    var states: VecI64 = vec_i64_init();
+    errdefer {
+        vec_i64_deinit(keys);
+        vec_i64_deinit(vals);
+        vec_i64_deinit(states);
+    }
+    var i: usize = 0;
+    while (i < cap) {
+        try vec_i64_push(keys, 0);
+        try vec_i64_push(vals, 0);
+        try vec_i64_push(states, 0);
+        i = i + 1;
+    }
+    return DynMap {
+        .keys = keys,
+        .vals = vals,
+        .states = states,
+        .len = 0,
+        .tombstones = 0,
+        .cap = cap,
+    };
+}
+
+impl fn map_deinit(sink m: DynMap) -> void caps(alloc) {
+    vec_i64_deinit(m.keys);
+    vec_i64_deinit(m.vals);
+    vec_i64_deinit(m.states);
+}
+
+impl fn map_put_raw(inout m: DynMap, in key: i64, in val: i64) -> void caps(pure) {
+    let base: usize = hash_key(key, m.cap);
+    var first_tomb: usize = m.cap;
+    var step: usize = 0;
+    while (step < m.cap) {
+        let idx: usize = (base + step) & (m.cap - 1);
+        let st: i64 = vec_i64_get(m.states, idx);
+        if (st == 0) {
+            var target: usize = idx;
+            if (first_tomb < m.cap && m.tombstones > 0) {
+                target = first_tomb;
+                m.tombstones = m.tombstones - 1;
+            }
+            vec_i64_set(m.keys, target, key);
+            vec_i64_set(m.vals, target, val);
+            vec_i64_set(m.states, target, 1);
+            m.len = m.len + 1;
+            return;
+        }
+        if (st == 2) {
+            if (first_tomb == m.cap) { first_tomb = idx; }
+        } else {
+            if (vec_i64_get(m.keys, idx) == key) {
+                vec_i64_set(m.vals, idx, val);
+                return;
+            }
+        }
+        step = step + 1;
+    }
+}
+
+impl fn map_get(in m: DynMap, in key: i64) -> ?i64 caps(pure) {
+    if (m.cap == 0 || m.len == 0) { return null; }
+    let base: usize = hash_key(key, m.cap);
+    var step: usize = 0;
+    while (step < m.cap) {
+        let idx: usize = (base + step) & (m.cap - 1);
+        let st: i64 = vec_i64_get(m.states, idx);
+        if (st == 0) { return null; }
+        if (st == 1 && vec_i64_get(m.keys, idx) == key) {
+            return vec_i64_get(m.vals, idx);
+        }
+        step = step + 1;
+    }
+    return null;
+}
+
+impl fn map_remove(inout m: DynMap, in key: i64) -> bool caps(pure) {
+    if (m.cap == 0 || m.len == 0) { return false; }
+    let base: usize = hash_key(key, m.cap);
+    var step: usize = 0;
+    while (step < m.cap) {
+        let idx: usize = (base + step) & (m.cap - 1);
+        let st: i64 = vec_i64_get(m.states, idx);
+        if (st == 0) { return false; }
+        if (st == 1 && vec_i64_get(m.keys, idx) == key) {
+            vec_i64_set(m.states, idx, 2);
+            m.len = m.len - 1;
+            m.tombstones = m.tombstones + 1;
+            return true;
+        }
+        step = step + 1;
+    }
+    return false;
+}
+
+impl fn map_grow(sink old_m: DynMap) -> AllocErr!DynMap caps(alloc) {
+    errdefer { map_deinit(old_m); }
+    var new_cap: usize = 16; if (old_m.cap >= 8) { new_cap = old_m.cap * 2; }
+    var next_m: DynMap = try map_alloc(new_cap);
+    var i: usize = 0;
+    while (i < old_m.cap) {
+        if (vec_i64_get(old_m.states, i) == 1) {
+            let k: i64 = vec_i64_get(old_m.keys, i);
+            let v: i64 = vec_i64_get(old_m.vals, i);
+            map_put_raw(next_m, k, v);
+        }
+        i = i + 1;
+    }
+    map_deinit(old_m);
+    return next_m;
+}
+
+impl fn run_dyn_map() -> AllocErr!i64 caps(alloc) {
+    var m: DynMap = try map_alloc(16);
+    var k: i64 = 0;
+    while (k < 500) {
+        if ((m.len + m.tombstones + 1) * 4 > m.cap * 3) {
+            m = try map_grow(m);
+        }
+        map_put_raw(m, k, k * 3);
+        k = k + 1;
+    }
+    // Delete 0..99 (creating 100 tombstones)
+    var d: i64 = 0;
+    while (d < 100) {
+        let _ok: bool = map_remove(m, d);
+        d = d + 1;
+    }
+    // Insert 10 deliberate collision keys (>= 10000) reusing tombstones
+    var c: i64 = 0;
+    while (c < 10) {
+        map_put_raw(m, 10000 + c, 500 + c);
+        c = c + 1;
+    }
+    var sum: i64 = 0;
+    var q: i64 = 0;
+    while (q < 500) {
+        let r: ?i64 = map_get(m, q);
+        if (r != null) { sum = sum + r.?; }
+        q = q + 1;
+    }
+    var cq: i64 = 0;
+    while (cq < 10) {
+        let r: ?i64 = map_get(m, 10000 + cq);
+        if (r != null) { sum = sum + r.?; }
+        cq = cq + 1;
+    }
+    map_deinit(m);
+    return sum;
+}
+
+impl fn main() -> i64 caps(io.stdout, alloc) {
+    let ans: i64 = run_dyn_map() catch {
+        println_i64(-1);
+        return 1;
+    };
+    println_i64(ans);
+    return 0;
+}

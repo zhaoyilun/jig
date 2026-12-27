@@ -342,6 +342,18 @@ const jig_mono_rt_c: []const u8 =
     \\    if (!a) return;
     \\    free(a->slots); free(a->gens); free(a->alive); free(a->free_list); free(a);
     \\}
+    \\extern int64_t jig_vec_with_capacity(void* out_v, size_t cap, size_t elem_size);
+    \\extern void jig_vec_deinit(void* v);
+    \\extern void jig_vec_clear(void* v);
+    \\extern void jig_vec_truncate(void* v, size_t new_len);
+    \\extern int64_t jig_vec_u8_push(void* v, uint8_t item);
+    \\extern void jig_vec_u8_pop(void* v, void* out_opt);
+    \\extern int64_t jig_vec_u8_append_slice(void* v, const void* src_sl);
+    \\extern void jig_vec_as_slice(const void* v, void* out_sl);
+    \\extern int64_t jig_vec_i64_push(void* v, int64_t item);
+    \\extern void jig_vec_i64_pop(void* v, void* out_opt);
+    \\extern int64_t jig_vec_i64_get(const void* v, size_t idx);
+    \\extern void jig_vec_i64_set(void* v, size_t idx, int64_t val);
     \\
 ;
 
@@ -380,6 +392,13 @@ const Ctx = struct {
     mono_mod: *const mono.MonoTirModule,
     pool: *const types.TypePool,
     fn_map: std.StringHashMap(*const tir.TirFn),
+    tmp_counter: usize = 0,
+
+    fn freshTmp(self: *Ctx) usize {
+        const id = self.tmp_counter;
+        self.tmp_counter += 1;
+        return id;
+    }
 
     fn layoutOf(self: *const Ctx, ty: types.TypeId) ?mono.TypeLayout {
         for (self.mono_mod.layouts) |lay| {
@@ -488,7 +507,7 @@ fn operandType(f: *const tir.TirFn, op: tir.Operand) types.TypeId {
         .const_bool => types.bool_ty,
         .null_val => types.i64_ty,
         .error_val => types.u64_ty,
-        .const_str => types.u64_ty,
+        .const_str, .const_bytes => types.u64_ty,
         .copy, .move_sink => |p| placeResolvedType(f, p),
     };
 }
@@ -701,7 +720,21 @@ pub fn emitC11FromMono(
                                 try w.print("    *(int64_t*)({s}) = (int64_t)({s});\n", .{ dst_addr, tv });
                             },
                             else => {
-                                if (ctx.pool.get(dst_ty) == .slice and a.src == .use and a.src.use == .const_str) {
+                                if (ctx.pool.get(dst_ty) == .slice and a.src == .use and a.src.use == .const_bytes) {
+                                    const raw_b = a.src.use.const_bytes;
+                                    const ebid = ctx.freshTmp();
+                                    try w.print("    static const uint8_t jig_eb_{d}[{d}] = {{ ", .{ ebid, if (raw_b.len == 0) 1 else raw_b.len });
+                                    if (raw_b.len == 0) {
+                                        try w.writeAll("0");
+                                    } else {
+                                        for (raw_b, 0..) |bv, bi| {
+                                            if (bi > 0) try w.writeAll(", ");
+                                            try w.print("0x{x:0>2}", .{bv});
+                                        }
+                                    }
+                                    try w.writeAll(" };\n");
+                                    try w.print("    *(const uint8_t**)({s}) = jig_eb_{d}; *(size_t*)((uint8_t*)({s}) + 8) = {d}u;\n", .{ dst_addr, ebid, dst_addr, raw_b.len });
+                                } else if (ctx.pool.get(dst_ty) == .slice and a.src == .use and a.src.use == .const_str) {
                                     const raw_s = a.src.use.const_str;
                                     const c_str = try emitOperand(&ctx, w, f, a.src.use);
                                     const dec_len: usize = if (@import("../lexer.zig").decodeStringLiteral(ctx.allocator, raw_s)) |dec| dec.len else |_| (if (raw_s.len >= 2 and raw_s[0] == '"' and raw_s[raw_s.len - 1] == '"') raw_s.len - 2 else raw_s.len);
@@ -808,7 +841,154 @@ fn emitFnProto(w: anytype, ctx: *const Ctx, f: *const tir.TirFn) !void {
     try w.writeAll(")");
 }
 
+fn unmangleVecFnName(name: []const u8) []const u8 {
+    const known = [_][]const u8{
+        "vec_i64_with_capacity", "vec_i64_as_mut_slice", "vec_i64_as_slice",
+        "vec_i64_deinit", "vec_i64_init", "vec_i64_push", "vec_i64_pop",
+        "vec_i64_get", "vec_i64_set", "vec_i64_len",
+        "vec_with_capacity", "vec_append_slice", "vec_as_mut_slice", "vec_as_slice",
+        "vec_truncate", "vec_deinit", "vec_clear", "vec_init", "vec_push",
+        "vec_pop", "vec_len", "vec_cap",
+    };
+    for (known) |k| {
+        if (std.mem.eql(u8, name, k)) return k;
+        if (name.len > k.len and std.mem.endsWith(u8, name, k)) {
+            const prev = name[name.len - k.len - 1];
+            if (prev == '.') return k;
+            if (std.mem.startsWith(u8, name, "_J") and prev >= '0' and prev <= '9') {
+                // Verify preceding decimal digits equal k.len
+                var d_end = name.len - k.len;
+                var val: usize = 0;
+                var mul: usize = 1;
+                while (d_end > 2 and name[d_end - 1] >= '0' and name[d_end - 1] <= '9') {
+                    d_end -= 1;
+                    val += (name[d_end] - '0') * mul;
+                    mul *= 10;
+                    if (val == k.len) return k;
+                }
+            }
+        }
+    }
+    return name;
+}
+
 fn emitCall(ctx: *Ctx, w: anytype, f: *const tir.TirFn, c: anytype) !void {
+    {
+        const vfn = unmangleVecFnName(c.callee_name);
+        if (std.mem.eql(u8, vfn, "vec_init") or std.mem.eql(u8, vfn, "vec_i64_init")) {
+            if (c.dst) |dst| {
+                const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
+                try w.print("    memset((void*)({s}), 0, 24);\n", .{dst_addr});
+            }
+            return;
+        } else if ((std.mem.eql(u8, vfn, "vec_with_capacity") or std.mem.eql(u8, vfn, "vec_i64_with_capacity")) and c.args.len == 1) {
+            const cap_e = try emitOperand(ctx, w, f, c.args[0]);
+            const esz: usize = if (std.mem.eql(u8, vfn, "vec_i64_with_capacity")) 8 else 1;
+            if (c.dst) |dst| {
+                const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
+                try w.print("    *(int64_t*)({s}) = jig_vec_with_capacity((void*)((uint8_t*)({s}) + 8), (size_t)({s}), {d});\n", .{ dst_addr, dst_addr, cap_e, esz });
+            }
+            return;
+        } else if ((std.mem.eql(u8, vfn, "vec_deinit") or std.mem.eql(u8, vfn, "vec_i64_deinit")) and c.args.len == 1) {
+            const vp = try emitOperand(ctx, w, f, c.args[0]);
+            try w.print("    jig_vec_deinit((void*)({s}));\n", .{vp});
+            return;
+        } else if ((std.mem.eql(u8, vfn, "vec_len") or std.mem.eql(u8, vfn, "vec_i64_len")) and c.args.len == 1) {
+            const vp = try emitOperand(ctx, w, f, c.args[0]);
+            if (c.dst) |dst| {
+                const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
+                try w.print("    *(uint64_t*)({s}) = *(const uint64_t*)((const uint8_t*)({s}) + 8);\n", .{ dst_addr, vp });
+            }
+            return;
+        } else if (std.mem.eql(u8, vfn, "vec_cap") and c.args.len == 1) {
+            const vp = try emitOperand(ctx, w, f, c.args[0]);
+            if (c.dst) |dst| {
+                const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
+                try w.print("    *(uint64_t*)({s}) = *(const uint64_t*)((const uint8_t*)({s}) + 16);\n", .{ dst_addr, vp });
+            }
+            return;
+        } else if (std.mem.eql(u8, vfn, "vec_clear") and c.args.len == 1) {
+            const vp = try emitOperand(ctx, w, f, c.args[0]);
+            try w.print("    jig_vec_clear((void*)({s}));\n", .{vp});
+            return;
+        } else if (std.mem.eql(u8, vfn, "vec_truncate") and c.args.len == 2) {
+            const vp = try emitOperand(ctx, w, f, c.args[0]);
+            const nl = try emitOperand(ctx, w, f, c.args[1]);
+            try w.print("    jig_vec_truncate((void*)({s}), (size_t)({s}));\n", .{ vp, nl });
+            return;
+        } else if (std.mem.eql(u8, vfn, "vec_push") and c.args.len == 2) {
+            const vp = try emitOperand(ctx, w, f, c.args[0]);
+            const item = try emitOperand(ctx, w, f, c.args[1]);
+            if (c.dst) |dst| {
+                const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
+                try w.print("    *(int64_t*)({s}) = jig_vec_u8_push((void*)({s}), (uint8_t)({s}));\n", .{ dst_addr, vp, item });
+            } else {
+                try w.print("    (void)jig_vec_u8_push((void*)({s}), (uint8_t)({s}));\n", .{ vp, item });
+            }
+            return;
+        } else if (std.mem.eql(u8, vfn, "vec_pop") and c.args.len == 1) {
+            const vp = try emitOperand(ctx, w, f, c.args[0]);
+            if (c.dst) |dst| {
+                const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
+                try w.print("    jig_vec_u8_pop((void*)({s}), (void*)({s}));\n", .{ vp, dst_addr });
+            } else {
+                try w.print("    {{ uint8_t _vp_ign[16]; jig_vec_u8_pop((void*)({s}), (void*)_vp_ign); }}\n", .{vp});
+            }
+            return;
+        } else if (std.mem.eql(u8, vfn, "vec_append_slice") and c.args.len == 2) {
+            const vp = try emitOperand(ctx, w, f, c.args[0]);
+            const sp = try emitOperand(ctx, w, f, c.args[1]);
+            if (c.dst) |dst| {
+                const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
+                try w.print("    *(int64_t*)({s}) = jig_vec_u8_append_slice((void*)({s}), (const void*)({s}));\n", .{ dst_addr, vp, sp });
+            } else {
+                try w.print("    (void)jig_vec_u8_append_slice((void*)({s}), (const void*)({s}));\n", .{ vp, sp });
+            }
+            return;
+        } else if ((std.mem.eql(u8, vfn, "vec_as_slice") or std.mem.eql(u8, vfn, "vec_as_mut_slice") or std.mem.eql(u8, vfn, "vec_i64_as_slice") or std.mem.eql(u8, vfn, "vec_i64_as_mut_slice")) and c.args.len == 1) {
+            const vp = try emitOperand(ctx, w, f, c.args[0]);
+            if (c.dst) |dst| {
+                const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
+                try w.print("    jig_vec_as_slice((const void*)({s}), (void*)({s}));\n", .{ vp, dst_addr });
+            }
+            return;
+        } else if (std.mem.eql(u8, vfn, "vec_i64_push") and c.args.len == 2) {
+            const vp = try emitOperand(ctx, w, f, c.args[0]);
+            const item = try emitOperand(ctx, w, f, c.args[1]);
+            if (c.dst) |dst| {
+                const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
+                try w.print("    *(int64_t*)({s}) = jig_vec_i64_push((void*)({s}), (int64_t)({s}));\n", .{ dst_addr, vp, item });
+            } else {
+                try w.print("    (void)jig_vec_i64_push((void*)({s}), (int64_t)({s}));\n", .{ vp, item });
+            }
+            return;
+        } else if (std.mem.eql(u8, vfn, "vec_i64_pop") and c.args.len == 1) {
+            const vp = try emitOperand(ctx, w, f, c.args[0]);
+            if (c.dst) |dst| {
+                const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
+                try w.print("    jig_vec_i64_pop((void*)({s}), (void*)({s}));\n", .{ vp, dst_addr });
+            } else {
+                try w.print("    {{ uint8_t _vp_ign[16]; jig_vec_i64_pop((void*)({s}), (void*)_vp_ign); }}\n", .{vp});
+            }
+            return;
+        } else if (std.mem.eql(u8, vfn, "vec_i64_get") and c.args.len == 2) {
+            const vp = try emitOperand(ctx, w, f, c.args[0]);
+            const idx_e = try emitOperand(ctx, w, f, c.args[1]);
+            if (c.dst) |dst| {
+                const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
+                try w.print("    *(int64_t*)({s}) = jig_vec_i64_get((const void*)({s}), (size_t)({s}));\n", .{ dst_addr, vp, idx_e });
+            } else {
+                try w.print("    (void)jig_vec_i64_get((const void*)({s}), (size_t)({s}));\n", .{ vp, idx_e });
+            }
+            return;
+        } else if (std.mem.eql(u8, vfn, "vec_i64_set") and c.args.len == 3) {
+            const vp = try emitOperand(ctx, w, f, c.args[0]);
+            const idx_e = try emitOperand(ctx, w, f, c.args[1]);
+            const val_e = try emitOperand(ctx, w, f, c.args[2]);
+            try w.print("    jig_vec_i64_set((void*)({s}), (size_t)({s}), (int64_t)({s}));\n", .{ vp, idx_e, val_e });
+            return;
+        }
+    }
     if (std.mem.eql(u8, c.callee_name, "Arena.init")) {
         const elem_sz: u64 = if (c.dst) |dst| blk: {
             const dty = placeResolvedType(f, dst);
@@ -1025,6 +1205,20 @@ fn emitOperand(ctx: *Ctx, w: anytype, f: *const tir.TirFn, op: tir.Operand) ![]c
         .const_bool => |b| return if (b) "1" else "0",
         .null_val => return "0",
         .error_val => |ev| return try std.fmt.allocPrint(ctx.allocator, "{d}", .{lookupErrorTag(ctx.mono_mod, ev.tag)}),
+        .const_bytes => |raw_b| {
+            const ebid = ctx.freshTmp();
+            try w.print("    static const uint8_t jig_eb_{d}[{d}] = {{ ", .{ ebid, if (raw_b.len == 0) 1 else raw_b.len });
+            if (raw_b.len == 0) {
+                try w.writeAll("0");
+            } else {
+                for (raw_b, 0..) |bv, bi| {
+                    if (bi > 0) try w.writeAll(", ");
+                    try w.print("0x{x:0>2}", .{bv});
+                }
+            }
+            try w.writeAll(" };\n");
+            return try std.fmt.allocPrint(ctx.allocator, "jig_eb_{d}", .{ebid});
+        },
         .const_str => |s| {
             var buf = std.ArrayList(u8).init(ctx.allocator);
             const dec = @import("../lexer.zig").decodeStringLiteral(ctx.allocator, s) catch
@@ -1154,6 +1348,40 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
         .cast => |c| {
             const vr = try emitOperand(ctx, w, f, c.operand);
             return try std.fmt.allocPrint(ctx.allocator, "(({s})({s}))", .{ cScalarType(c.target_ty, ctx.pool), vr });
+        },
+        .bit_builtin => |bb| {
+            const vr = try emitOperand(ctx, w, f, bb.operand);
+            const bits: u16 = switch (ctx.pool.get(bb.op_ty)) {
+                .int_type => |im| im.effectiveBits(),
+                else => 64,
+            };
+            const tmp_id = ctx.freshTmp();
+            if (bits == 128) {
+                try w.print("    unsigned __int128 _bb_v_{d} = (unsigned __int128)({s});\n", .{ tmp_id, vr });
+                return switch (bb.kind) {
+                    .byte_swap => try std.fmt.allocPrint(ctx.allocator, "(((unsigned __int128)__builtin_bswap64((uint64_t)_bb_v_{d}) << 64) | (unsigned __int128)__builtin_bswap64((uint64_t)(_bb_v_{d} >> 64)))", .{ tmp_id, tmp_id }),
+                    .clz => try std.fmt.allocPrint(ctx.allocator, "((_bb_v_{d} == 0) ? 128ULL : (((uint64_t)(_bb_v_{d} >> 64) != 0) ? (uint64_t)__builtin_clzll((uint64_t)(_bb_v_{d} >> 64)) : (64ULL + (uint64_t)__builtin_clzll((uint64_t)_bb_v_{d}))))", .{ tmp_id, tmp_id, tmp_id, tmp_id }),
+                    .ctz => try std.fmt.allocPrint(ctx.allocator, "((_bb_v_{d} == 0) ? 128ULL : (((uint64_t)_bb_v_{d} != 0) ? (uint64_t)__builtin_ctzll((uint64_t)_bb_v_{d}) : (64ULL + (uint64_t)__builtin_ctzll((uint64_t)(_bb_v_{d} >> 64)))))", .{ tmp_id, tmp_id, tmp_id, tmp_id }),
+                    .pop_count => try std.fmt.allocPrint(ctx.allocator, "((uint64_t)__builtin_popcountll((uint64_t)_bb_v_{d}) + (uint64_t)__builtin_popcountll((uint64_t)(_bb_v_{d} >> 64)))", .{ tmp_id, tmp_id }),
+                };
+            }
+            const mask_expr: []const u8 = switch (bits) {
+                8 => "(uint64_t)(uint8_t)",
+                16 => "(uint64_t)(uint16_t)",
+                32 => "(uint64_t)(uint32_t)",
+                else => "(uint64_t)",
+            };
+            try w.print("    uint64_t _bb_v_{d} = {s}({s});\n", .{ tmp_id, mask_expr, vr });
+            return switch (bb.kind) {
+                .byte_swap => switch (bits) {
+                    16 => try std.fmt.allocPrint(ctx.allocator, "(uint16_t)__builtin_bswap16((uint16_t)_bb_v_{d})", .{tmp_id}),
+                    32 => try std.fmt.allocPrint(ctx.allocator, "(uint32_t)__builtin_bswap32((uint32_t)_bb_v_{d})", .{tmp_id}),
+                    else => try std.fmt.allocPrint(ctx.allocator, "(uint64_t)__builtin_bswap64(_bb_v_{d})", .{tmp_id}),
+                },
+                .clz => try std.fmt.allocPrint(ctx.allocator, "((_bb_v_{d} == 0ULL) ? {d}ULL : ((uint64_t)__builtin_clzll(_bb_v_{d}) - {d}ULL))", .{ tmp_id, bits, tmp_id, 64 - bits }),
+                .ctz => try std.fmt.allocPrint(ctx.allocator, "((_bb_v_{d} == 0ULL) ? {d}ULL : (uint64_t)__builtin_ctzll(_bb_v_{d}))", .{ tmp_id, bits, tmp_id }),
+                .pop_count => try std.fmt.allocPrint(ctx.allocator, "(uint64_t)__builtin_popcountll(_bb_v_{d})", .{tmp_id}),
+            };
         },
         .slice_len => |p| {
             const p_ty = placeResolvedType(f, p);

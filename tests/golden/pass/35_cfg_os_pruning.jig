@@ -1,0 +1,14 @@
+//@ expect-stdout: 42
+impl fn main() -> i64 caps(io.stdout) {
+    var v: i64 = 0;
+    if (@cfg(os == "linux")) {
+        v = 42;
+    } else {
+        v = nonexistent_other_os_stub(v);
+    }
+    if (@cfg(freestanding)) {
+        v = nonexistent_baremetal_stub(v);
+    }
+    println_i64(v);
+    return 0;
+}

@@ -60,7 +60,7 @@ fn rvalueTypeIsSecondClass(rv: tir.Rvalue, func: *const tir.TirFn, pool: *const 
         .err_ok => |eo| pool.containsSecondClassRef(eo.err_union_ty) or (if (operandPlace(eo.val)) |p| placeTypeIsSecondClass(p, func, pool) else false),
         .err_unwrap_val => |eu| pool.containsSecondClassRef(eu.ok_ty) or (if (operandPlace(eu.union_val)) |p| placeTypeIsSecondClass(p, func, pool) else false),
         .enum_payload => |ep| pool.containsSecondClassRef(ep.payload_ty) or (if (operandPlace(ep.val)) |p| placeTypeIsSecondClass(p, func, pool) else false),
-        .unary, .binary, .cast, .slice_len, .opt_is_some, .err_is_ok, .err_unwrap_tag, .err_wrap_tag, .enum_tag => false,
+        .unary, .binary, .cast, .bit_builtin, .slice_len, .opt_is_some, .err_is_ok, .err_unwrap_tag, .err_wrap_tag, .enum_tag => false,
     };
 }
 
@@ -79,6 +79,157 @@ fn placeTypeIsSecondClass(place: tir.Place, func: *const tir.TirFn, pool: *const
     return false;
 }
 
+fn operandReadsLocal(op: tir.Operand, target: tir.LocalId) bool {
+    return switch (op) {
+        .copy => |p| placeReadsLocal(p, target),
+        .move_sink => |p| placeReadsLocal(p, target),
+        else => false,
+    };
+}
+
+fn placeReadsLocal(p: tir.Place, target: tir.LocalId) bool {
+    if (p.local == target) return true;
+    for (p.projections) |proj| {
+        if (proj == .index and proj.index.idx_local == target) return true;
+    }
+    return false;
+}
+
+fn rvalueReadsLocal(rv: tir.Rvalue, target: tir.LocalId) bool {
+    return switch (rv) {
+        .use => |op| operandReadsLocal(op, target),
+        .unary => |u| operandReadsLocal(u.operand, target),
+        .binary => |b| operandReadsLocal(b.left, target) or operandReadsLocal(b.right, target),
+        .cast => |c| operandReadsLocal(c.operand, target),
+        .bit_builtin => |bb| operandReadsLocal(bb.operand, target),
+        .slice_len => |p| placeReadsLocal(p, target),
+        .subslice => |ss| operandReadsLocal(ss.base, target) or operandReadsLocal(ss.start, target) or operandReadsLocal(ss.end, target),
+        .aggregate_struct => |ag| blk: {
+            for (ag.fields) |fl| if (operandReadsLocal(fl, target)) break :blk true;
+            break :blk false;
+        },
+        .aggregate_array => |ar| blk: {
+            for (ar.elems) |el| if (operandReadsLocal(el, target)) break :blk true;
+            break :blk false;
+        },
+        .aggregate_enum => |en| if (en.payload) |pl| operandReadsLocal(pl, target) else false,
+        .opt_some => |os| operandReadsLocal(os.val, target),
+        .opt_is_some => |op| operandReadsLocal(op, target),
+        .opt_unwrap => |ou| operandReadsLocal(ou.opt, target),
+        .err_ok => |eo| operandReadsLocal(eo.val, target),
+        .err_is_ok => |op| operandReadsLocal(op, target),
+        .err_unwrap_val => |eu| operandReadsLocal(eu.union_val, target),
+        .err_unwrap_tag => |op| operandReadsLocal(op, target),
+        .err_wrap_tag => |ew| operandReadsLocal(ew.tag_op, target),
+        .enum_tag => |op| operandReadsLocal(op, target),
+        .enum_payload => |ep| operandReadsLocal(ep.val, target),
+    };
+}
+
+fn stmtReadsLocal(st: tir.TirStmt, target: tir.LocalId) bool {
+    return switch (st) {
+        .assign => |a| blk: {
+            if (rvalueReadsLocal(a.src, target)) break :blk true;
+            for (a.dst.projections) |proj| {
+                if (proj == .index and proj.index.idx_local == target) break :blk true;
+            }
+            if (a.dst.projections.len > 0 and a.dst.local == target) break :blk true;
+            break :blk false;
+        },
+        .assert_stmt => |as| operandReadsLocal(as.cond, target),
+    };
+}
+
+fn termReadsLocal(term: tir.Terminator, target: tir.LocalId) bool {
+    return switch (term) {
+        .goto, .unreachable_term => false,
+        .branch => |br| operandReadsLocal(br.cond, target),
+        .switch_int => |sw| operandReadsLocal(sw.discr, target),
+        .call => |c| blk: {
+            for (c.args) |a| if (operandReadsLocal(a, target)) break :blk true;
+            break :blk false;
+        },
+        .ret => |r| if (r.value) |v| operandReadsLocal(v, target) else false,
+    };
+}
+
+fn isLocalLiveFrom(
+    allocator: std.mem.Allocator,
+    func: *const tir.TirFn,
+    start_bb: tir.BlockId,
+    start_stmt_idx: usize,
+    target: tir.LocalId,
+) !bool {
+    if (start_bb >= func.blocks.len) return false;
+    var visited = try allocator.alloc(bool, func.blocks.len);
+    defer allocator.free(visited);
+    @memset(visited, false);
+    var queue = std.ArrayList(tir.BlockId).init(allocator);
+    defer queue.deinit();
+
+    // Check remaining statements in start_bb first.
+    const sb = func.blocks[start_bb];
+    if (start_stmt_idx < sb.stmts.len) {
+        for (sb.stmts[start_stmt_idx..]) |st| {
+            if (stmtReadsLocal(st, target)) return true;
+            // If target is completely overwritten before being read, it's dead on this path.
+            if (st == .assign and st.assign.dst.projections.len == 0 and st.assign.dst.local == target) return false;
+        }
+    }
+    if (termReadsLocal(sb.terminator, target)) return true;
+    visited[start_bb] = true;
+    switch (sb.terminator) {
+        .goto => |nx| try queue.append(nx),
+        .branch => |br| {
+            try queue.append(br.then_bb);
+            try queue.append(br.else_bb);
+        },
+        .switch_int => |sw| {
+            for (sw.targets) |t| try queue.append(t.target_bb);
+            try queue.append(sw.otherwise_bb);
+        },
+        .call => |c| {
+            try queue.append(c.next_bb);
+            if (c.unwind_err_bb) |ub| try queue.append(ub);
+        },
+        .ret, .unreachable_term => {},
+    }
+
+    while (queue.items.len > 0) {
+        const b_id = queue.orderedRemove(0);
+        if (b_id >= func.blocks.len or visited[b_id]) continue;
+        visited[b_id] = true;
+        const bb = func.blocks[b_id];
+        var killed = false;
+        for (bb.stmts) |st| {
+            if (stmtReadsLocal(st, target)) return true;
+            if (st == .assign and st.assign.dst.projections.len == 0 and st.assign.dst.local == target) {
+                killed = true;
+                break;
+            }
+        }
+        if (killed) continue;
+        if (termReadsLocal(bb.terminator, target)) return true;
+        switch (bb.terminator) {
+            .goto => |nx| try queue.append(nx),
+            .branch => |br| {
+                try queue.append(br.then_bb);
+                try queue.append(br.else_bb);
+            },
+            .switch_int => |sw| {
+                for (sw.targets) |t| try queue.append(t.target_bb);
+                try queue.append(sw.otherwise_bb);
+            },
+            .call => |c| {
+                try queue.append(c.next_bb);
+                if (c.unwind_err_bb) |ub| try queue.append(ub);
+            },
+            .ret, .unreachable_term => {},
+        }
+    }
+    return false;
+}
+
 pub fn checkFunction(
     allocator: std.mem.Allocator,
     func: *const tir.TirFn,
@@ -86,8 +237,8 @@ pub fn checkFunction(
     pool: *const types.TypePool,
     diags: *diag.DiagList,
 ) !void {
-    // Rule 1: Second-class references cannot escape via function return type.
-    if (pool.containsSecondClassRef(func.ret_ty)) {
+    // Rule 1: Second-class references cannot escape via function return type (unless `@borrows(param)` is declared).
+    if (pool.containsSecondClassRef(func.ret_ty) and func.borrows_param == null) {
         try diags.add(
             "borrow_check",
             "E_REF_ESCAPE_RETURN",
@@ -187,6 +338,145 @@ pub fn checkFunction(
         }
     }
 
+    // Rule 3b (T37.1 / S52): `@borrows(param)` view-slice invalidation check.
+    // Track locals whose value borrows from a container local `v`; mutating or sinking `v`
+    // while any derived borrowed view is still live emits `E_MUT_ALIAS`.
+    if (func.locals.len > 0 and func.blocks.len > 0) {
+        const num_loc = func.locals.len;
+        const borrowed_from = try allocator.alloc(?tir.LocalId, num_loc);
+        defer allocator.free(borrowed_from);
+        @memset(borrowed_from, null);
+        const borrow_start_bb = try allocator.alloc(?tir.BlockId, num_loc);
+        defer allocator.free(borrow_start_bb);
+        @memset(borrow_start_bb, null);
+
+        // Pass 1: collect `@borrows` call outputs (for second-class ref results) and copy/unwrap propagation.
+        var changed_b = true;
+        var iter_b: usize = 0;
+        while (changed_b and iter_b < 8) : (iter_b += 1) {
+            changed_b = false;
+            for (func.blocks) |bb| {
+                for (bb.stmts) |st| {
+                    if (st == .assign and st.assign.dst.projections.len == 0 and st.assign.dst.local < num_loc) {
+                        const dst_l = st.assign.dst.local;
+                        if (!pool.containsSecondClassRef(func.locals[dst_l].ty)) continue;
+                        const src_l: ?tir.LocalId = switch (st.assign.src) {
+                            .use => |op| if (operandPlace(op)) |p| p.local else null,
+                            .subslice => |ss| if (operandPlace(ss.base)) |p| p.local else null,
+                            .err_unwrap_val => |eu| if (operandPlace(eu.union_val)) |p| p.local else null,
+                            .opt_unwrap => |ou| if (operandPlace(ou.opt)) |p| p.local else null,
+                            else => null,
+                        };
+                        if (src_l) |sl| {
+                            if (sl < num_loc) {
+                                if (borrowed_from[sl]) |root_v| {
+                                    if (borrowed_from[dst_l] == null) {
+                                        borrowed_from[dst_l] = root_v;
+                                        borrow_start_bb[dst_l] = bb.id;
+                                        changed_b = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (bb.terminator == .call) {
+                    const c = bb.terminator.call;
+                    if (c.borrows_arg_idx) |b_idx| {
+                        if (c.dst) |dp| {
+                            if (dp.local < num_loc and b_idx < c.args.len and pool.containsSecondClassRef(func.locals[dp.local].ty)) {
+                                if (operandPlace(c.args[b_idx])) |sp| {
+                                    const orig = try resolvePlaceOrigin(allocator, sp, origins);
+                                    if (orig.local < num_loc and borrowed_from[dp.local] == null) {
+                                        borrowed_from[dp.local] = orig.local;
+                                        borrow_start_bb[dp.local] = c.next_bb;
+                                        changed_b = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pass 2: for each active borrowed view, walk blocks reachable from its definition block
+        // and reject any mutating/sinking call or assignment to its owner while the view is still live.
+        for (borrowed_from, 0..) |maybe_src, view_l| {
+            const src_v = maybe_src orelse continue;
+            const def_bb = borrow_start_bb[view_l] orelse continue;
+            if (def_bb >= func.blocks.len) continue;
+            var vis_b = try allocator.alloc(bool, func.blocks.len);
+            defer allocator.free(vis_b);
+            @memset(vis_b, false);
+            var q_b = std.ArrayList(tir.BlockId).init(allocator);
+            defer q_b.deinit();
+            try q_b.append(def_bb);
+            var reported_view = false;
+
+            while (q_b.items.len > 0 and !reported_view) {
+                const bid = q_b.orderedRemove(0);
+                if (bid >= func.blocks.len or vis_b[bid]) continue;
+                vis_b[bid] = true;
+                const bb = func.blocks[bid];
+
+                for (bb.stmts, 0..) |st, si| {
+                    if (st == .assign and st.assign.dst.local < num_loc) {
+                        const target_v = (try resolvePlaceOrigin(allocator, st.assign.dst, origins)).local;
+                        if (src_v == target_v and view_l != target_v) {
+                            if (try isLocalLiveFrom(allocator, func, bb.id, si + 1, @intCast(view_l))) {
+                                const vname = if (target_v < num_loc) func.locals[target_v].name else "<container>";
+                                const sname = if (view_l < num_loc) func.locals[view_l].name else "<view>";
+                                const msg = try std.fmt.allocPrint(allocator, "cannot mutate `{s}` while borrowed view `{s}` is still live", .{ vname, sname });
+                                try diags.add("borrow_check", "E_MUT_ALIAS", st.assign.span, msg, &.{}, "finish using the borrowed slice/view before mutating the container");
+                                reported_view = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (reported_view) break;
+
+                if (bb.terminator == .call) {
+                    const c = bb.terminator.call;
+                    for (c.args, 0..) |arg, ai| {
+                        const mode: ast.PassMode = if (ai < c.param_modes.len) c.param_modes[ai] else .value;
+                        const mutates = (mode == .inout or mode == .sink or arg == .move_sink);
+                        if (!mutates) continue;
+                        if (operandPlace(arg)) |ap| {
+                            const target_v = (try resolvePlaceOrigin(allocator, ap, origins)).local;
+                            if (src_v == target_v and (c.dst == null or c.dst.?.local != view_l)) {
+                                if (try isLocalLiveFrom(allocator, func, c.next_bb, 0, @intCast(view_l))) {
+                                    const vname = if (target_v < num_loc) func.locals[target_v].name else "<container>";
+                                    const sname = if (view_l < num_loc) func.locals[view_l].name else "<view>";
+                                    const msg = try std.fmt.allocPrint(allocator, "cannot pass `{s}` as `{s}` while borrowed view `{s}` is still live", .{ vname, @tagName(mode), sname });
+                                    try diags.add("borrow_check", "E_MUT_ALIAS", c.span, msg, &.{}, "finish using the borrowed slice/view before mutating or consuming the container");
+                                    reported_view = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!reported_view) {
+                        try q_b.append(c.next_bb);
+                        if (c.unwind_err_bb) |ub| try q_b.append(ub);
+                    }
+                } else switch (bb.terminator) {
+                    .goto => |nx| try q_b.append(nx),
+                    .branch => |br| {
+                        try q_b.append(br.then_bb);
+                        try q_b.append(br.else_bb);
+                    },
+                    .switch_int => |sw| {
+                        for (sw.targets) |t| try q_b.append(t.target_bb);
+                        try q_b.append(sw.otherwise_bb);
+                    },
+                    .call, .ret, .unreachable_term => {},
+                }
+            }
+        }
+    }
+
     // Rule 4: Linear `sink` ownership check across CFG.
     if (try tir.checkSinkLinearity(allocator, func)) |viol| {
         const name = if (viol.local < func.locals.len) func.locals[viol.local].name else "<local>";
@@ -205,7 +495,7 @@ pub fn checkFunction(
         );
     }
 
-    // Rule 5 (T34.1): Non-droppable `linear struct` values must be consumed on every exit path.
+    // Rule 5 (T34.1 / T37.1 / S51): Non-droppable `linear struct` values must be consumed on every exit path (CFG dataflow).
     var has_linear = false;
     for (func.locals) |ld| {
         if (pool.isLinear(ld.ty) and ld.kind != .temp and (ld.pass_mode != .in and ld.pass_mode != .inout)) {
@@ -215,68 +505,197 @@ pub fn checkFunction(
     }
     if (has_linear and func.blocks.len > 0) {
         const num_locals = func.locals.len;
-        const live = try allocator.alloc(bool, num_locals);
-        defer allocator.free(live);
-        @memset(live, false);
-        const consumed = try allocator.alloc(bool, num_locals);
-        defer allocator.free(consumed);
-        @memset(consumed, false);
+        const num_bbs = func.blocks.len;
+        // Flat 2D array: in_state[bb * num_locals + loc] = may be unconsumed at entry of bb.
+        const in_state = try allocator.alloc(bool, num_bbs * num_locals);
+        defer allocator.free(in_state);
+        @memset(in_state, false);
+        const visited_bb = try allocator.alloc(bool, num_bbs);
+        defer allocator.free(visited_bb);
+        @memset(visited_bb, false);
+
         for (func.locals) |ld| {
             if (ld.kind == .param and ld.pass_mode == .sink and pool.isLinear(ld.ty) and ld.id < num_locals) {
-                live[ld.id] = true;
+                in_state[func.entry_bb * num_locals + ld.id] = true;
             }
         }
+        visited_bb[func.entry_bb] = true;
+
+        const cur = try allocator.alloc(bool, num_locals);
+        defer allocator.free(cur);
+
+        var changed = true;
+        var rounds: usize = 0;
+        while (changed and rounds < num_bbs * 4 + 16) : (rounds += 1) {
+            changed = false;
+            for (func.blocks) |bb| {
+                if (!visited_bb[bb.id]) continue;
+                @memcpy(cur, in_state[bb.id * num_locals .. (bb.id + 1) * num_locals]);
+
+                for (bb.stmts) |st| {
+                    if (st == .assign) {
+                        const a = st.assign;
+                        if (a.dst.projections.len == 0 and a.dst.local < num_locals and func.locals[a.dst.local].kind != .temp and pool.isLinear(func.locals[a.dst.local].ty)) {
+                            cur[a.dst.local] = true;
+                        }
+                        switch (a.src) {
+                            .use => |op| {
+                                if (op == .move_sink and op.move_sink.local < num_locals) {
+                                    cur[op.move_sink.local] = false;
+                                } else if (op == .copy and op.copy.projections.len > 0 and op.copy.local < num_locals and func.locals[op.copy.local].kind == .param and func.locals[op.copy.local].pass_mode == .sink) {
+                                    cur[op.copy.local] = false;
+                                }
+                            },
+                            .err_ok => |eo| {
+                                switch (eo.val) {
+                                    .copy, .move_sink => |p| if (p.projections.len == 0 and p.local < num_locals) {
+                                        cur[p.local] = false;
+                                    },
+                                    else => {},
+                                }
+                            },
+                            .aggregate_struct => |sl| {
+                                for (sl.fields) |fv| {
+                                    switch (fv) {
+                                        .copy, .move_sink => |p| if (p.projections.len == 0 and p.local < num_locals) {
+                                            cur[p.local] = false;
+                                        },
+                                        else => {},
+                                    }
+                                }
+                            },
+                            else => {},
+                        }
+                    }
+                }
+
+                const propagate = struct {
+                    fn go(target_bb: tir.BlockId, state: []const bool, in_st: []bool, vis: []bool, nloc: usize, nbbs: usize) bool {
+                        if (target_bb >= nbbs) return false;
+                        var ch = false;
+                        if (!vis[target_bb]) {
+                            vis[target_bb] = true;
+                            ch = true;
+                        }
+                        const off = target_bb * nloc;
+                        for (0..nloc) |l| {
+                            if (state[l] and !in_st[off + l]) {
+                                in_st[off + l] = true;
+                                ch = true;
+                            }
+                        }
+                        return ch;
+                    }
+                }.go;
+
+                switch (bb.terminator) {
+                    .goto => |nx| {
+                        if (propagate(nx, cur, in_state, visited_bb, num_locals, num_bbs)) changed = true;
+                    },
+                    .branch => |br| {
+                        if (propagate(br.then_bb, cur, in_state, visited_bb, num_locals, num_bbs)) changed = true;
+                        if (propagate(br.else_bb, cur, in_state, visited_bb, num_locals, num_bbs)) changed = true;
+                    },
+                    .switch_int => |sw| {
+                        for (sw.targets) |t| {
+                            if (propagate(t.target_bb, cur, in_state, visited_bb, num_locals, num_bbs)) changed = true;
+                        }
+                        if (propagate(sw.otherwise_bb, cur, in_state, visited_bb, num_locals, num_bbs)) changed = true;
+                    },
+                    .call => |c| {
+                        for (c.args, 0..) |arg, ai| {
+                            const is_sink_param = (ai < c.param_modes.len and c.param_modes[ai] == .sink);
+                            if (arg == .move_sink and arg.move_sink.local < num_locals) {
+                                cur[arg.move_sink.local] = false;
+                            } else if (is_sink_param and arg == .copy and arg.copy.local < num_locals) {
+                                cur[arg.copy.local] = false;
+                            } else if (arg == .copy and arg.copy.projections.len > 0 and arg.copy.local < num_locals and func.locals[arg.copy.local].kind == .param and func.locals[arg.copy.local].pass_mode == .sink) {
+                                cur[arg.copy.local] = false;
+                            }
+                        }
+                        if (c.unwind_err_bb) |ub| {
+                            if (propagate(ub, cur, in_state, visited_bb, num_locals, num_bbs)) changed = true;
+                        }
+                        if (c.dst) |dp| {
+                            if (dp.projections.len == 0 and dp.local < num_locals and func.locals[dp.local].kind != .temp and pool.isLinear(func.locals[dp.local].ty)) {
+                                cur[dp.local] = true;
+                            }
+                        }
+                        if (propagate(c.next_bb, cur, in_state, visited_bb, num_locals, num_bbs)) changed = true;
+                    },
+                    .ret, .unreachable_term => {},
+                }
+            }
+        }
+
+        // Check every reachable `ret` terminator for unconsumed linear locals.
+        const reported = try allocator.alloc(bool, num_locals);
+        defer allocator.free(reported);
+        @memset(reported, false);
+
         for (func.blocks) |bb| {
+            if (!visited_bb[bb.id]) continue;
+            if (bb.terminator != .ret) continue;
+            @memcpy(cur, in_state[bb.id * num_locals .. (bb.id + 1) * num_locals]);
             for (bb.stmts) |st| {
                 if (st == .assign) {
                     const a = st.assign;
                     if (a.dst.projections.len == 0 and a.dst.local < num_locals and func.locals[a.dst.local].kind != .temp and pool.isLinear(func.locals[a.dst.local].ty)) {
-                        live[a.dst.local] = true;
-                        consumed[a.dst.local] = false;
+                        cur[a.dst.local] = true;
                     }
                     switch (a.src) {
                         .use => |op| {
                             if (op == .move_sink and op.move_sink.local < num_locals) {
-                                consumed[op.move_sink.local] = true;
+                                cur[op.move_sink.local] = false;
+                            } else if (op == .copy and op.copy.projections.len > 0 and op.copy.local < num_locals and func.locals[op.copy.local].kind == .param and func.locals[op.copy.local].pass_mode == .sink) {
+                                cur[op.copy.local] = false;
+                            }
+                        },
+                        .err_ok => |eo| {
+                            switch (eo.val) {
+                                .copy, .move_sink => |p| if (p.projections.len == 0 and p.local < num_locals) {
+                                    cur[p.local] = false;
+                                },
+                                else => {},
+                            }
+                        },
+                        .aggregate_struct => |sl| {
+                            for (sl.fields) |fv| {
+                                switch (fv) {
+                                    .copy, .move_sink => |p| if (p.projections.len == 0 and p.local < num_locals) {
+                                        cur[p.local] = false;
+                                    },
+                                    else => {},
+                                }
                             }
                         },
                         else => {},
                     }
                 }
             }
-            if (bb.terminator == .call) {
-                for (bb.terminator.call.args) |arg| {
-                    if (arg == .move_sink and arg.move_sink.local < num_locals) {
-                        consumed[arg.move_sink.local] = true;
-                    } else if (arg == .copy and arg.copy.local < num_locals and pool.isLinear(func.locals[arg.copy.local].ty)) {
-                        // Passing a linear value to a sink callee counts as consuming when callee accepts it.
-                        consumed[arg.copy.local] = true;
-                    }
+            if (bb.terminator.ret.value) |rv| {
+                switch (rv) {
+                    .move_sink => |p| if (p.local < num_locals) {
+                        cur[p.local] = false;
+                    },
+                    .copy => |p| if (p.local < num_locals) {
+                        cur[p.local] = false;
+                    },
+                    else => {},
                 }
-            } else if (bb.terminator == .ret) {
-                if (bb.terminator.ret.value) |rv| {
-                    switch (rv) {
-                        .move_sink => |p| if (p.local < num_locals) {
-                            consumed[p.local] = true;
-                        },
-                        .copy => |p| if (p.local < num_locals) {
-                            consumed[p.local] = true;
-                        },
-                        else => {},
-                    }
-                }
-                for (func.locals) |ld| {
-                    if (ld.id < num_locals and live[ld.id] and !consumed[ld.id]) {
-                        const msg = try std.fmt.allocPrint(allocator, "linear value '{s}' may exit without being consumed (add `defer`/`errdefer` cleanup or pass to a `sink` consumer)", .{ld.name});
-                        try diags.add(
-                            "borrow_check",
-                            "E_UNCONSUMED_LINEAR_VALUE",
-                            bb.terminator.ret.span,
-                            msg,
-                            &.{},
-                            "consume the linear value on all exit paths using a `sink` call or `defer`/`errdefer`",
-                        );
-                    }
+            }
+            for (func.locals) |ld| {
+                if (ld.id < num_locals and cur[ld.id] and !reported[ld.id]) {
+                    reported[ld.id] = true;
+                    const msg = try std.fmt.allocPrint(allocator, "linear value '{s}' may exit without being consumed (add `defer`/`errdefer` cleanup or pass to a `sink` consumer)", .{ld.name});
+                    try diags.add(
+                        "borrow_check",
+                        "E_UNCONSUMED_LINEAR_VALUE",
+                        bb.terminator.ret.span,
+                        msg,
+                        &.{},
+                        "consume the linear value on all exit paths using a `sink` call or `defer`/`errdefer`",
+                    );
                 }
             }
         }

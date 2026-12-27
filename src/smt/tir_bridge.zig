@@ -197,6 +197,15 @@ const BridgeCtx = struct {
                 break :blk vcgen.VcType.arrayOf(al.elems.len, et);
             },
             .struct_init => |si| self.struct_defs.get(si.type_name) orelse self.unsupported(si.span, "unknown_struct"),
+            .comptime_expr => |ce| if (ce.expr) |inner| try self.exprVcType(inner, hint_ty) else (hint_ty orelse vcgen.VcType.i64Type()),
+            .cfg_expr => vcgen.VcType.boolType(),
+            .embed_file_expr => vcgen.VcType.sliceOf(vcgen.VcType.intBounded(0, 255)),
+            .bit_builtin => |bb| blk: {
+                if (bb.kind == .byte_swap) {
+                    break :blk try self.exprVcType(bb.operand, hint_ty);
+                }
+                break :blk if (self.use_bitvec) vcgen.VcType.bitVec(64, false) else vcgen.VcType.intBounded(0, 128);
+            },
             .variant_lit => |vl| if (vl.enum_name) |en| (self.enum_defs.get(en) orelse self.unsupported(vl.span, "unknown_enum")) else (hint_ty orelse self.unsupported(vl.span, "untyped_variant")),
             .error_val => hint_ty orelse (if (self.ret_ty.sort == .err_union_sort) self.ret_ty else vcgen.VcType.errUnionOf(try self.boxType(vcgen.VcType.i64Type()), self.err_tags.tagsSlice())),
             .try_expr => |te| blk: {
@@ -354,6 +363,44 @@ const BridgeCtx = struct {
                     elems[i] = try self.lowerExpr(el, el_hint);
                 }
                 break :blk try self.mkExpr(.{ .array_lit = .{ .elems = elems, .elem_ty = elem_ty, .repeat_count = al.repeat_count } });
+            },
+            .comptime_expr => |ce| if (ce.expr) |inner| try self.lowerExpr(inner, hint_ty) else try self.mkExpr(.{ .int_lit = .{ .value = 0, .ty = vcgen.VcType.i64Type() } }),
+            .cfg_expr => try self.mkExpr(.{ .bool_lit = false }),
+            .embed_file_expr => |ef| blk: {
+                const raw = ef.bytes orelse "";
+                var elems = try self.allocator.alloc(*const vcgen.VcExpr, raw.len);
+                const bty = vcgen.VcType.intBounded(0, 255);
+                for (raw, 0..) |b, i| {
+                    elems[i] = try self.mkExpr(.{ .int_lit = .{ .value = b, .ty = bty } });
+                }
+                break :blk try self.mkExpr(.{ .array_lit = .{ .elems = elems, .elem_ty = bty, .repeat_count = null } });
+            },
+            .bit_builtin => |bb| blk: {
+                const op_vc_ty = try self.exprVcType(bb.operand, if (bb.kind == .byte_swap) hint_ty else null);
+                const op_e = try self.lowerExpr(bb.operand, op_vc_ty);
+                const op_bits: u16 = switch (op_vc_ty.sort) {
+                    .bitvec_sort => |bv| bv.bits,
+                    else => blk2: {
+                        if (self.typed.expr_types.get(bb.operand)) |tid| {
+                            if (self.typed.pool.get(tid) == .int_type) break :blk2 self.typed.pool.get(tid).int_type.effectiveBits();
+                        }
+                        break :blk2 64;
+                    },
+                };
+                const ret_ty = if (bb.kind == .byte_swap)
+                    op_vc_ty
+                else if (self.use_bitvec)
+                    vcgen.VcType.bitVec(64, false)
+                else
+                    vcgen.VcType.intBounded(0, 128);
+                break :blk try self.mkExpr(.{ .bit_builtin = .{
+                    .kind = bb.kind,
+                    .operand = op_e,
+                    .from_ty = op_vc_ty,
+                    .op_bits = op_bits,
+                    .ret_ty = ret_ty,
+                    .span = bb.span,
+                } });
             },
             .variant_lit => |vl| blk: {
                 const en_ty = if (vl.enum_name) |en|
@@ -1077,6 +1124,8 @@ fn exprNeedsBitVec(e: *const ast.Expr) bool {
         },
         .try_expr => |te| exprNeedsBitVec(te.operand),
         .catch_expr => |ce| exprNeedsBitVec(ce.operand) or (if (ce.fallback_expr) |fe| exprNeedsBitVec(fe) else false) or stmtsNeedBitVec(ce.fallback_stmts),
+        .comptime_expr => |ce| if (ce.expr) |inner| exprNeedsBitVec(inner) else false,
+        .bit_builtin => true,
         .variant_lit => |vl| if (vl.payload) |p| exprNeedsBitVec(p) else false,
         .match_expr => |me| blk: {
             if (exprNeedsBitVec(me.subject)) break :blk true;

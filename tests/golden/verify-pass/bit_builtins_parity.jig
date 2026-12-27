@@ -1,0 +1,67 @@
+//@ expect-stdout: 201984285
+spec fn swap32(in x: u32) -> u32
+    caps(pure)
+    ensures result == @byteSwap(x);
+;
+
+impl fn swap32(in x: u32) -> u32 caps(pure) {
+    return @byteSwap(x);
+}
+
+spec fn swap64(in x: u64) -> u64
+    caps(pure)
+    ensures result == @byteSwap(x);
+;
+
+impl fn swap64(in x: u64) -> u64 caps(pure) {
+    return @byteSwap(x);
+}
+
+spec fn clz32_zero_is_32(in x: u32) -> usize
+    caps(pure)
+    requires x == 0;
+    ensures result == 32;
+;
+
+impl fn clz32_zero_is_32(in x: u32) -> usize caps(pure) {
+    return @clz(x);
+}
+
+spec fn ctz32_zero_is_32(in x: u32) -> usize
+    caps(pure)
+    requires x == 0;
+    ensures result == 32;
+;
+
+impl fn ctz32_zero_is_32(in x: u32) -> usize caps(pure) {
+    return @ctz(x);
+}
+
+spec fn pop32_hi(in x: u32) -> usize
+    caps(pure)
+    requires x == 2147483648;
+    ensures result == 1;
+;
+
+impl fn pop32_hi(in x: u32) -> usize caps(pure) {
+    return @popCount(x);
+}
+
+impl fn main() -> i64 caps(io.stdout) {
+    let z32: u32 = 0;
+    let one32: u32 = 1;
+    let hi32: u32 = 2147483648;
+    let seq64: u64 = 72623859790382856;
+
+    let a: u64 = @as(u64, swap32(hi32));
+    let b: u64 = @as(u64, @clz(z32)) + @as(u64, @ctz(z32)) + @as(u64, @popCount(z32));
+    let c: u64 = @as(u64, @clz(one32)) + @as(u64, @ctz(one32)) + @as(u64, @popCount(one32));
+    let d: u64 = @as(u64, @clz(hi32)) + @as(u64, @ctz(hi32)) + @as(u64, @popCount(hi32));
+    let sw64: u64 = swap64(seq64);
+    let e: u64 = @as(u64, @clz(seq64)) + @as(u64, @ctz(seq64)) + @as(u64, @popCount(seq64));
+    let lo32: u64 = sw64 & 4294967295;
+    let hi_part: u64 = (sw64 >> 32) & 4294967295;
+    let total_u: u64 = a + b + c + d + e + lo32 + hi_part;
+    println_i64(@as(i64, total_u));
+    return 0;
+}

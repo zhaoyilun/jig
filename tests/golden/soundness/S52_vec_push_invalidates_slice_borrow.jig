@@ -1,0 +1,25 @@
+//@ expect-verify: fail
+//@ expect-error: E_MUT_ALIAS
+// S52: Calling `vec_push(inout v, x)` while `@borrows(v)` slice view is live emits E_MUT_ALIAS
+pub linear struct ByteBuf
+    invariant self.len <= self.cap;
+{
+    ptr_id: usize,
+    len: usize,
+    cap: usize,
+}
+
+pub spec fn vec_as_slice(in v: ByteBuf) -> []const u8 @borrows(v) caps(pure)
+    ensures result.len == v.len;
+;
+
+pub spec fn vec_push(inout v: ByteBuf, in x: u8) -> void caps(pure)
+    requires v.cap <= 1073741824;
+    ensures v.len == old(v.len) + 1;
+;
+
+impl fn bad_push_while_borrowed(inout v: ByteBuf) -> usize caps(pure) {
+    let s: []const u8 = vec_as_slice(v);
+    vec_push(v, 42);
+    return s.len;
+}

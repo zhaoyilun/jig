@@ -1,0 +1,348 @@
+// Jig Standard Library — Resizing Open-Addressed Hash Map (Spec 16 §1.5, M37 T37.4)
+// Backed by linear VecI64 parallel arrays with FNV-1a probing, tombstone reuse, and 2x resize at 75% load factor.
+
+pub error AllocErr {
+    OutOfMemory,
+    InvalidAlignment,
+    Overflow,
+}
+
+pub linear struct VecI64
+    invariant self.len <= self.cap;
+{
+    ptr_id: usize,
+    len: usize,
+    cap: usize,
+}
+
+pub spec fn vec_i64_init() -> VecI64 caps(pure)
+    ensures result.len == 0;
+    ensures result.cap == 0;
+;
+pub impl fn vec_i64_init() -> VecI64 caps(pure) {
+    return VecI64 { .ptr_id = 0, .len = 0, .cap = 0 };
+}
+
+pub spec fn vec_i64_deinit(sink v: VecI64) -> void caps(alloc);
+pub impl fn vec_i64_deinit(sink v: VecI64) -> void caps(alloc) {
+    let _id: usize = v.ptr_id;
+}
+
+pub spec fn vec_i64_push(inout v: VecI64, in item: i64) -> AllocErr!void caps(alloc)
+    requires v.cap <= 1073741824;
+    ensures v.len == old(v.len) + 1;
+    ensures v.cap >= v.len;
+    ensures v.cap <= old(v.cap) * 2 + 8;
+;
+pub impl fn vec_i64_push(inout v: VecI64, in item: i64) -> AllocErr!void caps(alloc) {
+    let _x: i64 = item;
+    if (v.len == v.cap) {
+        if (v.cap == 0) {
+            v.cap = 8;
+        } else {
+            v.cap = v.cap * 2;
+        }
+    }
+    v.len = v.len + 1;
+    return;
+}
+
+pub spec fn vec_i64_get(in v: VecI64, in idx: usize) -> i64 caps(pure)
+    requires idx < v.len;
+;
+pub impl fn vec_i64_get(in v: VecI64, in idx: usize) -> i64 caps(pure) {
+    let _i: usize = idx;
+    let _l: usize = v.len;
+    return 0;
+}
+
+pub spec fn vec_i64_set(inout v: VecI64, in idx: usize, in val: i64) -> void caps(pure)
+    requires idx < v.len;
+    ensures v.len == old(v.len);
+    ensures v.cap == old(v.cap);
+;
+pub impl fn vec_i64_set(inout v: VecI64, in idx: usize, in val: i64) -> void caps(pure) {
+    let _i: usize = idx;
+    let _x: i64 = val;
+}
+
+// Slot states: 0 = EMPTY, 1 = OCCUPIED, 2 = TOMBSTONE
+pub const SLOT_EMPTY: i64 = 0;
+pub const SLOT_OCCUPIED: i64 = 1;
+pub const SLOT_TOMBSTONE: i64 = 2;
+
+pub linear struct DynMap
+    invariant self.len <= self.cap && self.tombstones <= self.cap && self.len + self.tombstones <= self.cap && self.keys.len == self.cap && self.vals.len == self.cap && self.states.len == self.cap;
+{
+    keys: VecI64,
+    vals: VecI64,
+    states: VecI64,
+    len: usize,
+    tombstones: usize,
+    cap: usize,
+}
+
+// FNV-1a-style 64-bit hash mix over an i64 key (pure, deterministic across all backends)
+pub spec fn fnv1a_i64(in key: i64) -> u64 caps(pure);
+
+pub impl fn fnv1a_i64(in key: i64) -> u64 caps(pure) {
+    var k: u64 = 0;
+    if (key < 0) {
+        let neg: i64 = 0 -% key;
+        k = @as(u64, neg);
+    } else {
+        k = @as(u64, key);
+    }
+    var h: u64 = 14695981039346656037;
+    var b: usize = 0;
+    while (b < 8)
+        invariant b <= 8;
+    {
+        let byte_val: u64 = k & 255;
+        h = (h ^ byte_val) *% 1099511628211;
+        k = k >> 8;
+        b = b + 1;
+    }
+    return h;
+}
+
+// Load-factor check: 75% threshold without overflow (`(len + tombstones + 1) * 4 > cap * 3`)
+pub spec fn dyn_map_needs_resize(in len: usize, in tombstones: usize, in cap: usize) -> bool caps(pure)
+    requires cap <= 1073741824;
+    requires len + tombstones <= cap;
+    ensures result == (cap == 0 || (len + tombstones + 1) * 4 > cap * 3);
+;
+
+pub impl fn dyn_map_needs_resize(in len: usize, in tombstones: usize, in cap: usize) -> bool caps(pure) {
+    if (cap == 0) {
+        return true;
+    }
+    let next_used: usize = len + tombstones + 1;
+    return next_used * 4 > cap * 3;
+}
+
+pub spec fn dyn_map_next_cap(in cap: usize) -> usize caps(pure)
+    requires cap <= 536870912;
+    ensures result >= 16;
+    ensures result > cap;
+    ensures result <= 1073741824;
+;
+
+pub impl fn dyn_map_next_cap(in cap: usize) -> usize caps(pure) {
+    if (cap < 8) {
+        return 16;
+    }
+    return cap * 2;
+}
+
+pub spec fn dyn_map_mask_u64(in hash: u64, in mask: u64) -> u64 caps(pure);
+
+pub impl fn dyn_map_mask_u64(in hash: u64, in mask: u64) -> u64 caps(pure) {
+    return hash & mask;
+}
+
+pub spec fn dyn_map_bucket(in hash: u64, in cap: usize) -> usize caps(pure)
+    requires cap > 0;
+    requires cap <= 1073741824;
+    ensures result < cap;
+;
+
+pub impl fn dyn_map_bucket(in hash: u64, in cap: usize) -> usize caps(pure) {
+    let mask: u64 = @as(u64, cap - 1);
+    let masked: u64 = dyn_map_mask_u64(hash, mask);
+    let b: usize = @as(usize, masked);
+    if (b >= cap) {
+        return 0;
+    }
+    return b;
+}
+
+pub spec fn dyn_map_probe_index(in base: usize, in step: usize, in cap: usize) -> usize caps(pure)
+    requires cap > 0;
+    requires cap <= 1073741824;
+    requires base < cap;
+    requires step < cap;
+    ensures result < cap;
+;
+
+pub impl fn dyn_map_probe_index(in base: usize, in step: usize, in cap: usize) -> usize caps(pure) {
+    let sum: usize = base + step;
+    if (sum >= cap) {
+        return sum - cap;
+    }
+    return sum;
+}
+
+pub spec fn dyn_map_init() -> DynMap caps(pure)
+    ensures result.len == 0;
+    ensures result.tombstones == 0;
+    ensures result.cap == 0;
+;
+
+pub impl fn dyn_map_init() -> DynMap caps(pure) {
+    return DynMap {
+        .keys = vec_i64_init(),
+        .vals = vec_i64_init(),
+        .states = vec_i64_init(),
+        .len = 0,
+        .tombstones = 0,
+        .cap = 0,
+    };
+}
+
+pub spec fn dyn_map_deinit(sink m: DynMap) -> void caps(alloc);
+
+pub impl fn dyn_map_deinit(sink m: DynMap) -> void caps(alloc) {
+    vec_i64_deinit(m.keys);
+    vec_i64_deinit(m.vals);
+    vec_i64_deinit(m.states);
+}
+
+pub spec fn dyn_map_len(in m: DynMap) -> usize caps(pure)
+    ensures result == m.len;
+;
+
+pub impl fn dyn_map_len(in m: DynMap) -> usize caps(pure) {
+    return m.len;
+}
+
+pub spec fn dyn_map_cap(in m: DynMap) -> usize caps(pure)
+    ensures result == m.cap;
+;
+
+pub impl fn dyn_map_cap(in m: DynMap) -> usize caps(pure) {
+    return m.cap;
+}
+
+pub spec fn dyn_map_get(in m: DynMap, in key: i64) -> ?i64 caps(pure)
+    requires m.cap <= 1073741824;
+;
+
+pub impl fn dyn_map_get(in m: DynMap, in key: i64) -> ?i64 caps(pure) {
+    if (m.cap == 0 || m.len == 0) {
+        return null;
+    }
+    let h: u64 = fnv1a_i64(key);
+    let base: usize = dyn_map_bucket(h, m.cap);
+    var step: usize = 0;
+    while (step < m.cap)
+        invariant step <= m.cap;
+    {
+        let idx: usize = dyn_map_probe_index(base, step, m.cap);
+        let st: i64 = vec_i64_get(m.states, idx);
+        if (st == SLOT_EMPTY) {
+            return null;
+        }
+        if (st == SLOT_OCCUPIED) {
+            let k: i64 = vec_i64_get(m.keys, idx);
+            if (k == key) {
+                return vec_i64_get(m.vals, idx);
+            }
+        }
+        step = step + 1;
+    }
+    return null;
+}
+
+pub spec fn dyn_map_remove(inout m: DynMap, in key: i64) -> ?i64 caps(pure)
+    requires m.cap <= 1073741824;
+    ensures m.cap == old(m.cap);
+    ensures m.len <= old(m.len);
+    ensures m.len + m.tombstones == old(m.len) + old(m.tombstones);
+;
+
+pub impl fn dyn_map_remove(inout m: DynMap, in key: i64) -> ?i64 caps(pure) {
+    if (m.cap == 0 || m.len == 0) {
+        return null;
+    }
+    let h: u64 = fnv1a_i64(key);
+    let base: usize = dyn_map_bucket(h, m.cap);
+    var step: usize = 0;
+    while (step < m.cap)
+        invariant step <= m.cap;
+        invariant m.cap == old(m.cap);
+        invariant m.len == old(m.len);
+        invariant m.tombstones == old(m.tombstones);
+        invariant m.keys.len == m.cap;
+        invariant m.vals.len == m.cap;
+        invariant m.states.len == m.cap;
+    {
+        let idx: usize = dyn_map_probe_index(base, step, m.cap);
+        let st: i64 = vec_i64_get(m.states, idx);
+        if (st == SLOT_EMPTY) {
+            return null;
+        }
+        if (st == SLOT_OCCUPIED) {
+            let k: i64 = vec_i64_get(m.keys, idx);
+            if (k == key) {
+                let prev_val: i64 = vec_i64_get(m.vals, idx);
+                vec_i64_set(m.states, idx, SLOT_TOMBSTONE);
+                m.len = m.len - 1;
+                m.tombstones = m.tombstones + 1;
+                return prev_val;
+            }
+        }
+        step = step + 1;
+    }
+    return null;
+}
+
+// Put into an already-sized table with at least 1 free slot (reuses tombstones, handles collisions)
+pub spec fn dyn_map_put_in_place(inout m: DynMap, in key: i64, in val: i64) -> bool caps(pure)
+    requires m.cap > 0;
+    requires m.cap <= 1073741824;
+    requires m.len + m.tombstones < m.cap;
+    ensures m.cap == old(m.cap);
+    ensures m.len >= old(m.len);
+    ensures m.len <= old(m.len) + 1;
+    ensures m.len + m.tombstones <= m.cap;
+;
+
+pub impl fn dyn_map_put_in_place(inout m: DynMap, in key: i64, in val: i64) -> bool caps(pure) {
+    let h: u64 = fnv1a_i64(key);
+    let base: usize = dyn_map_bucket(h, m.cap);
+    var first_tomb: usize = m.cap;
+    var step: usize = 0;
+    while (step < m.cap)
+        invariant step <= m.cap;
+        invariant first_tomb <= m.cap;
+        invariant m.cap == old(m.cap);
+        invariant m.len == old(m.len);
+        invariant m.tombstones == old(m.tombstones);
+        invariant m.keys.len == m.cap;
+        invariant m.vals.len == m.cap;
+        invariant m.states.len == m.cap;
+    {
+        let idx: usize = dyn_map_probe_index(base, step, m.cap);
+        let st: i64 = vec_i64_get(m.states, idx);
+        if (st == SLOT_EMPTY) {
+            var target: usize = idx;
+            var reused_tomb: bool = false;
+            if (first_tomb < m.cap && m.tombstones > 0) {
+                target = first_tomb;
+                reused_tomb = true;
+            }
+            vec_i64_set(m.keys, target, key);
+            vec_i64_set(m.vals, target, val);
+            vec_i64_set(m.states, target, SLOT_OCCUPIED);
+            m.len = m.len + 1;
+            if (reused_tomb) {
+                m.tombstones = m.tombstones - 1;
+            }
+            return true;
+        }
+        if (st == SLOT_TOMBSTONE) {
+            if (first_tomb == m.cap) {
+                first_tomb = idx;
+            }
+        } else {
+            let k: i64 = vec_i64_get(m.keys, idx);
+            if (k == key) {
+                vec_i64_set(m.vals, idx, val);
+                return false;
+            }
+        }
+        step = step + 1;
+    }
+    return false;
+}

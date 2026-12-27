@@ -19,6 +19,7 @@ pub const CallTargetInfo = struct {
     sig_id: types.TypeId,
     type_args: []const types.TypeId = &.{},
     is_builtin: bool = false,
+    borrows_arg_idx: ?u32 = null,
 };
 
 pub const CallTargetMap = std.AutoHashMap(*const ast.Expr, CallTargetInfo);
@@ -765,6 +766,11 @@ pub const Sema = struct {
                         };
                         var locals = std.StringHashMap(LocalBinding).init(self.allocator);
                         try locals.put("self", .{ .name = "self", .ty = sid, .pass_mode = .in, .is_mutable = false, .is_second_class = false, .span = inv.span });
+                        for (sd.generic_params) |gp| {
+                            if (gp.is_const) {
+                                try locals.put(gp.name, .{ .name = gp.name, .ty = types.usize_ty, .pass_mode = .in, .is_mutable = false, .is_second_class = false, .span = inv.span });
+                            }
+                        }
                         var ctx = BodyCtx{
                             .sema = self,
                             .fn_decl = &dummy_fn,
@@ -1249,7 +1255,7 @@ pub const Sema = struct {
                             const msg = try std.fmt.allocPrint(self.sema.allocator, "return type mismatch: expected `{s}`, found `{s}`", .{ try self.typeName(self.fn_ret_ty), try self.typeName(vty) });
                             try self.sema.addDiag(self.fn_decl.name, "E_TYPE_MISMATCH", v.span(), msg, &.{});
                         }
-                        if (v.* == .ident) {
+                        if (v.* == .ident and self.fn_decl.borrows_param == null) {
                             if (self.locals.get(v.ident.name)) |lb| {
                                 if (lb.is_second_class) {
                                     try self.sema.addDiag(
@@ -1663,7 +1669,10 @@ pub const Sema = struct {
                 },
                 .binary => |b| return try self.checkBinary(b, expected),
                 .field => |f| {
-                    const obj_ty = try self.checkExpr(f.object, null);
+                    var obj_ty = try self.checkExpr(f.object, null);
+                    if (self.in_contract and obj_ty != types.invalid and self.sema.pool.get(obj_ty) == .error_union) {
+                        obj_ty = self.sema.pool.get(obj_ty).error_union.payload;
+                    }
                     return try self.resolveFieldType(obj_ty, f.name, f.span, e);
                 },
                 .index => |ix| {
@@ -1714,6 +1723,62 @@ pub const Sema = struct {
                     }
                     if (elem_ty == types.invalid or elem_ty == types.untyped_int_ty) elem_ty = types.i64_ty;
                     return try self.sema.pool.internArray(elem_ty, al.repeat_count orelse al.elems.len);
+                },
+                .cfg_expr => return types.bool_ty,
+                .embed_file_expr => return try self.sema.pool.internSlice(types.u8_ty, false),
+                .bit_builtin => |bb| {
+                    const op_exp: ?types.TypeId = if (bb.kind == .byte_swap) expected else null;
+                    var op_ty = try self.checkExpr(bb.operand, op_exp);
+                    if (op_ty == types.untyped_int_ty) {
+                        op_ty = if (op_exp != null and self.sema.pool.get(op_exp.?) == .int_type and !self.sema.pool.get(op_exp.?).int_type.is_signed)
+                            op_exp.?
+                        else
+                            types.u64_ty;
+                        try self.sema.expr_types.put(bb.operand, op_ty);
+                    }
+                    if (op_ty == types.invalid) return types.invalid;
+                    switch (self.sema.pool.get(op_ty)) {
+                        .int_type => |im| {
+                            if (im.is_signed) {
+                                try self.sema.diags.add(self.fn_decl.name, "E_TYPE_MISMATCH", bb.span, "bit-manipulation builtin requires an unsigned integer operand", &.{}, "");
+                                return types.invalid;
+                            }
+                            const bits = im.effectiveBits();
+                            if (bb.kind == .byte_swap) {
+                                if (bits != 16 and bits != 32 and bits != 64 and bits != 128) {
+                                    try self.sema.diags.add(self.fn_decl.name, "E_TYPE_MISMATCH", bb.span, "@byteSwap requires u16, u32, u64, or u128 operand", &.{}, "");
+                                    return types.invalid;
+                                }
+                                return op_ty;
+                            } else {
+                                return types.usize_ty;
+                            }
+                        },
+                        else => {
+                            try self.sema.diags.add(self.fn_decl.name, "E_TYPE_MISMATCH", bb.span, "bit-manipulation builtin requires an unsigned integer operand", &.{}, "");
+                            return types.invalid;
+                        },
+                    }
+                },
+                .comptime_expr => |ce| {
+                    if (ce.expr) |inner| {
+                        return try self.checkExpr(inner, expected);
+                    }
+                    var child_locals = try self.locals.clone();
+                    defer child_locals.deinit();
+                    var child = self.*;
+                    child.locals = &child_locals;
+                    if (expected) |ex| child.fn_ret_ty = ex;
+                    var inferred: types.TypeId = expected orelse types.void_ty;
+                    for (ce.stmts) |st| {
+                        try child.checkStmt(st);
+                        if (st.* == .return_stmt) {
+                            if (st.return_stmt.value) |rv| {
+                                if (self.sema.expr_types.get(rv)) |rt| inferred = rt;
+                            }
+                        }
+                    }
+                    return inferred;
                 },
                 .variant_lit => |vl| {
                     var enum_ty: types.TypeId = types.invalid;
@@ -2150,10 +2215,21 @@ pub const Sema = struct {
                         if (tid != types.invalid) try resolved_targs.append(tid);
                     }
                     const targs_slice = try resolved_targs.toOwnedSlice();
+                    var b_arg_idx: ?u32 = null;
+                    const b_name = cf.borrows_param orelse (if (self.sema.spec_map.get(c.callee)) |sp_d| sp_d.borrows_param else null);
+                    if (b_name) |bn| {
+                        for (cf.params, 0..) |pm, pi| {
+                            if (std.mem.eql(u8, pm.name, bn)) {
+                                b_arg_idx = @intCast(pi);
+                                break;
+                            }
+                        }
+                    }
                     try self.sema.call_targets.put(call_expr, .{
                         .decl_name = c.callee,
                         .sig_id = sig_id,
                         .type_args = targs_slice,
+                        .borrows_arg_idx = b_arg_idx,
                     });
                     if (fs.ret != types.invalid and self.sema.pool.get(fs.ret) == .type_param) {
                         const rp_info = self.sema.pool.get(fs.ret).type_param;
@@ -2202,6 +2278,27 @@ pub const Sema = struct {
                                 _ = try self.checkExpr(a, p_exp);
                             }
                             const ret_ty = try self.sema.resolveCanonicalTypeString(sp.ret_type_canonical);
+                            var imp_b_idx: ?u32 = null;
+                            if (sp.borrows_param) |bn| {
+                                for (sp.params, 0..) |pm, pi| {
+                                    if (std.mem.eql(u8, pm.name, bn)) {
+                                        imp_b_idx = @intCast(pi);
+                                        break;
+                                    }
+                                }
+                            }
+                            var imp_params = try self.sema.allocator.alloc(types.FnParamType, sp.params.len);
+                            for (sp.params, 0..) |pm, pi| {
+                                const pt = try self.sema.resolveCanonicalTypeString(pm.type_canonical);
+                                imp_params[pi] = .{ .mode = pm.mode, .ty = if (pt == types.invalid) types.i64_ty else pt };
+                            }
+                            const imp_sig = try self.sema.pool.internFnSig(imp_params, if (ret_ty == types.invalid) types.i64_ty else ret_ty, sp_caps);
+                            try self.sema.call_targets.put(call_expr, .{
+                                .module_alias = alias,
+                                .decl_name = decl_name,
+                                .sig_id = imp_sig,
+                                .borrows_arg_idx = imp_b_idx,
+                            });
                             return if (ret_ty == types.invalid) types.i64_ty else ret_ty;
                         }
                     }

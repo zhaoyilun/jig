@@ -1,0 +1,133 @@
+//@ expect-stdout: 730599
+// T37.3: Differential parity fixture growing VecI64 past 1,000 elements + `with (inout x = vec_at(...))`.
+
+pub error AllocErr {
+    OutOfMemory,
+    InvalidAlignment,
+    Overflow,
+}
+
+pub linear struct VecI64
+    invariant self.len <= self.cap;
+{
+    ptr_id: usize,
+    len: usize,
+    cap: usize,
+}
+
+pub spec fn vec_i64_init() -> VecI64 caps(pure)
+    ensures result.len == 0;
+    ensures result.cap == 0;
+;
+pub impl fn vec_i64_init() -> VecI64 caps(pure) {
+    return VecI64 { .ptr_id = 0, .len = 0, .cap = 0 };
+}
+
+pub spec fn vec_i64_deinit(sink v: VecI64) -> void caps(alloc);
+pub impl fn vec_i64_deinit(sink v: VecI64) -> void caps(alloc) {
+    let _id: usize = v.ptr_id;
+}
+
+pub spec fn vec_i64_push(inout v: VecI64, in item: i64) -> AllocErr!void caps(alloc)
+    requires v.cap <= 1073741824;
+    ensures v.len == old(v.len) + 1;
+    ensures v.cap >= v.len;
+;
+pub impl fn vec_i64_push(inout v: VecI64, in item: i64) -> AllocErr!void caps(alloc) {
+    let _x: i64 = item;
+    if (v.len == v.cap) {
+        if (v.cap == 0) {
+            v.cap = 8;
+        } else {
+            v.cap = v.cap * 2;
+        }
+    }
+    v.len = v.len + 1;
+    return;
+}
+
+pub spec fn vec_i64_pop(inout v: VecI64) -> ?i64 caps(pure)
+    ensures (old(v.len) == 0 && v.len == 0) || (old(v.len) > 0 && v.len == old(v.len) - 1);
+;
+pub impl fn vec_i64_pop(inout v: VecI64) -> ?i64 caps(pure) {
+    if (v.len == 0) {
+        return null;
+    }
+    v.len = v.len - 1;
+    return 0;
+}
+
+pub spec fn vec_i64_get(in v: VecI64, in idx: usize) -> i64 caps(pure)
+    requires idx < v.len;
+;
+pub impl fn vec_i64_get(in v: VecI64, in idx: usize) -> i64 caps(pure) {
+    let _i: usize = idx;
+    let _l: usize = v.len;
+    return 0;
+}
+
+pub spec fn vec_i64_set(inout v: VecI64, in idx: usize, in val: i64) -> void caps(pure)
+    requires idx < v.len;
+    ensures v.len == old(v.len);
+    ensures v.cap == old(v.cap);
+;
+pub impl fn vec_i64_set(inout v: VecI64, in idx: usize, in val: i64) -> void caps(pure) {
+    let _i: usize = idx;
+    let _x: i64 = val;
+}
+
+pub spec fn vec_i64_as_slice(in v: VecI64) -> []const i64 @borrows(v) caps(pure)
+    ensures result.len == v.len;
+;
+
+pub project fn vec_at(inout v: VecI64, in idx: usize) -> i64 caps(pure) {
+    yield vec_i64_get(v, idx);
+}
+
+spec fn run_vec_growth() -> AllocErr!i64 caps(alloc);
+
+impl fn run_vec_growth() -> AllocErr!i64 caps(alloc) {
+    var v: VecI64 = vec_i64_init();
+    errdefer { vec_i64_deinit(v); }
+
+    var i: usize = 0;
+    var val: i64 = 0;
+    while (i < 1200)
+        invariant i <= 1200;
+        invariant v.len == i;
+        invariant v.cap <= 2048;
+    {
+        try vec_i64_push(v, val);
+        i = i + 1;
+        val = val + 1;
+    }
+
+    with (inout x = vec_at(v, 500)) {
+        x = x + 10000;
+    }
+
+    var sum: i64 = 0;
+    let sl: []const i64 = vec_i64_as_slice(v);
+    var j: usize = 0;
+    while (j < sl.len)
+        invariant j <= sl.len;
+    {
+        sum = sum + sl[j];
+        j = j + 1;
+    }
+
+    let popped: ?i64 = vec_i64_pop(v);
+    var last_val: i64 = 0;
+    if (popped != null) { last_val = popped.?; }
+    vec_i64_deinit(v);
+    return sum + last_val;
+}
+
+impl fn main() -> i64 caps(io.stdout, alloc) {
+    let ans: i64 = run_vec_growth() catch {
+        println_i64(-1);
+        return 1;
+    };
+    println_i64(ans);
+    return 0;
+}

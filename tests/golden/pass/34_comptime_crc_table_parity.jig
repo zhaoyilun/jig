@@ -1,0 +1,40 @@
+//@ expect-stdout: 2044508369
+// Positive Test (M38 T38.1): Pure `comptime` CRC-style lookup table generation folded identically across zig, c11, qbe.
+
+pub impl fn build_crc_table() -> [16]i64 caps(pure) {
+    var tbl: [16]i64 = [0; 16];
+    var i: usize = 0;
+    var ci: i64 = 0;
+    while (i < 16) {
+        var c: i64 = ci;
+        var bit: usize = 0;
+        while (bit < 8) {
+            if ((c & 1) != 0) {
+                c = (c >> 1) ^ 3988292384;
+            } else {
+                c = c >> 1;
+            }
+            bit = bit + 1;
+        }
+        tbl[i] = c;
+        i = i + 1;
+        ci = ci + 1;
+    }
+    return tbl;
+}
+
+impl fn main() -> i64 caps(io.stdout) {
+    let tbl: [16]i64 = comptime build_crc_table();
+    let x: i64 = comptime {
+        var acc: i64 = 0;
+        var j: i64 = 0;
+        while (j < 10) {
+            acc = acc + j;
+            j = j + 1;
+        }
+        return acc;
+    };
+    let ans: i64 = (tbl[1] ^ tbl[7] ^ tbl[15]) + x;
+    println_i64(ans);
+    return 0;
+}

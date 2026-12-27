@@ -1,0 +1,7 @@
+//@ expect-error: E_EMBED_PATH_ESCAPE
+pub const LEAKED: []const u8 = @embedFile("../../etc/passwd");
+
+impl fn main() -> i64 caps(io.stdout) {
+    println_i64(@as(i64, LEAKED.len));
+    return 0;
+}

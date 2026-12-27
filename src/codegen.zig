@@ -144,6 +144,100 @@ pub const shared_runtime_zig: []const u8 =
     \\    };
     \\}
     \\
+
+    \\pub const JigVecAllocErr = error{ OutOfMemory, InvalidAlignment, Overflow };
+    \\fn jigVecGrow(comptime T: type, v: anytype, min_cap: usize) JigVecAllocErr!void {
+    \\    if (min_cap <= v.cap) return;
+    \\    var new_cap: usize = if (v.cap == 0) 8 else v.cap;
+    \\    while (new_cap < min_cap) {
+    \\        if (new_cap > std.math.maxInt(usize) / 2) {
+    \\            new_cap = min_cap;
+    \\            break;
+    \\        }
+    \\        new_cap *= 2;
+    \\    }
+    \\    const alloc = std.heap.page_allocator;
+    \\    const new_buf = alloc.alloc(T, new_cap) catch return error.OutOfMemory;
+    \\    if (v.ptr_id != 0 and v.len > 0) {
+    \\        const old_ptr: [*]T = @ptrFromInt(v.ptr_id);
+    \\        @memcpy(new_buf[0..v.len], old_ptr[0..v.len]);
+    \\    }
+    \\    if (v.ptr_id != 0 and v.cap > 0) {
+    \\        const old_ptr: [*]T = @ptrFromInt(v.ptr_id);
+    \\        alloc.free(old_ptr[0..v.cap]);
+    \\    }
+    \\    v.ptr_id = @intFromPtr(new_buf.ptr);
+    \\    v.cap = new_cap;
+    \\}
+    \\pub fn jig_vec_with_capacity(comptime V: type, comptime T: type, cap: usize) JigVecAllocErr!V {
+    \\    var v = V{ .ptr_id = 0, .len = 0, .cap = 0 };
+    \\    if (cap > 0) {
+    \\        const alloc = std.heap.page_allocator;
+    \\        const buf = alloc.alloc(T, cap) catch return error.OutOfMemory;
+    \\        @memset(buf, 0);
+    \\        v.ptr_id = @intFromPtr(buf.ptr);
+    \\        v.cap = cap;
+    \\    }
+    \\    return v;
+    \\}
+    \\pub fn jig_vec_deinit(comptime T: type, v_val: anytype) void {
+    \\    if (v_val.ptr_id != 0 and v_val.cap > 0) {
+    \\        const p: [*]T = @ptrFromInt(v_val.ptr_id);
+    \\        std.heap.page_allocator.free(p[0..v_val.cap]);
+    \\    }
+    \\}
+    \\pub fn jig_vec_u8_push(v: anytype, item: u8) JigVecAllocErr!void {
+    \\    if (v.len == v.cap) try jigVecGrow(u8, v, v.len + 1);
+    \\    const p: [*]u8 = @ptrFromInt(v.ptr_id);
+    \\    p[v.len] = item;
+    \\    v.len += 1;
+    \\}
+    \\pub fn jig_vec_u8_pop(v: anytype) ?u8 {
+    \\    if (v.len == 0 or v.ptr_id == 0) return null;
+    \\    v.len -= 1;
+    \\    const p: [*]const u8 = @ptrFromInt(v.ptr_id);
+    \\    return p[v.len];
+    \\}
+    \\pub fn jig_vec_u8_append_slice(v: anytype, src: []const u8) JigVecAllocErr!void {
+    \\    if (src.len == 0) return;
+    \\    const needed = v.len + src.len;
+    \\    if (needed > v.cap) try jigVecGrow(u8, v, needed);
+    \\    const p: [*]u8 = @ptrFromInt(v.ptr_id);
+    \\    @memcpy(p[v.len..needed], src);
+    \\    v.len = needed;
+    \\}
+    \\pub fn jig_vec_as_slice(comptime T: type, v: anytype) []const T {
+    \\    if (v.len == 0 or v.ptr_id == 0) return &[_]T{};
+    \\    const p: [*]const T = @ptrFromInt(v.ptr_id);
+    \\    return p[0..v.len];
+    \\}
+    \\pub fn jig_vec_as_mut_slice(comptime T: type, v: anytype) []T {
+    \\    if (v.len == 0 or v.ptr_id == 0) return &[_]T{};
+    \\    const p: [*]T = @ptrFromInt(v.ptr_id);
+    \\    return p[0..v.len];
+    \\}
+    \\pub fn jig_vec_i64_push(v: anytype, item: i64) JigVecAllocErr!void {
+    \\    if (v.len == v.cap) try jigVecGrow(i64, v, v.len + 1);
+    \\    const p: [*]i64 = @ptrFromInt(v.ptr_id);
+    \\    p[v.len] = item;
+    \\    v.len += 1;
+    \\}
+    \\pub fn jig_vec_i64_pop(v: anytype) ?i64 {
+    \\    if (v.len == 0 or v.ptr_id == 0) return null;
+    \\    v.len -= 1;
+    \\    const p: [*]const i64 = @ptrFromInt(v.ptr_id);
+    \\    return p[v.len];
+    \\}
+    \\pub fn jig_vec_i64_get(v: anytype, idx: usize) i64 {
+    \\    if (v.ptr_id == 0 or idx >= v.len) @panic("vec_i64_get out of bounds");
+    \\    const p: [*]const i64 = @ptrFromInt(v.ptr_id);
+    \\    return p[idx];
+    \\}
+    \\pub fn jig_vec_i64_set(v: anytype, idx: usize, val: i64) void {
+    \\    if (v.ptr_id == 0 or idx >= v.len) @panic("vec_i64_set out of bounds");
+    \\    const p: [*]i64 = @ptrFromInt(v.ptr_id);
+    \\    p[idx] = val;
+    \\}
 ;
 
 pub fn emitZig(allocator: std.mem.Allocator, jm: *const JirModule) ![]const u8 {
@@ -678,11 +772,33 @@ fn emitStmt(w: anytype, s: *const ast.Stmt, depth: usize, ctx: EmitCtx) anyerror
         .with_stmt => |ws| {
             try emitIndent(w, depth);
             try w.writeAll("{\n");
+            const is_vec_at = (ws.call.* == .call and ws.call.call.args.len == 2 and blk: {
+                const cn = ws.call.call.callee;
+                const d = std.mem.lastIndexOfScalar(u8, cn, '.');
+                const base = if (d) |di| cn[di + 1 ..] else cn;
+                break :blk std.mem.eql(u8, base, "vec_at");
+            });
             try emitIndent(w, depth + 1);
-            try w.print("{s} {s} = ", .{ if (ws.is_inout) "var" else "const", ws.binding });
-            try emitExpr(w, ws.call, ctx);
-            try w.writeAll(";\n");
+            if (is_vec_at) {
+                try w.print("{s} {s}: i64 = __jig_rt.jig_vec_i64_get(", .{ if (ws.is_inout) "var" else "const", ws.binding });
+                try emitExpr(w, ws.call.call.args[0], ctx);
+                try w.writeAll(", @as(usize, @intCast(");
+                try emitExpr(w, ws.call.call.args[1], ctx);
+                try w.writeAll(")));\n");
+            } else {
+                try w.print("{s} {s} = ", .{ if (ws.is_inout) "var" else "const", ws.binding });
+                try emitExpr(w, ws.call, ctx);
+                try w.writeAll(";\n");
+            }
             for (ws.body) |sub| try emitStmt(w, sub, depth + 1, ctx);
+            if (is_vec_at and ws.is_inout) {
+                try emitIndent(w, depth + 1);
+                try w.writeAll("__jig_rt.jig_vec_i64_set(&");
+                try emitExpr(w, ws.call.call.args[0], ctx);
+                try w.writeAll(", @as(usize, @intCast(");
+                try emitExpr(w, ws.call.call.args[1], ctx);
+                try w.print(")), {s});\n", .{ws.binding});
+            }
             try emitIndent(w, depth);
             try w.writeAll("}\n");
         },
@@ -760,11 +876,19 @@ fn emitExpr(w: anytype, e: *const ast.Expr, ctx: EmitCtx) anyerror!void {
         .result_ref => try w.writeAll("result"),
         .old_expr => |o| try emitExpr(w, o.inner, ctx),
         .as_expr => |a| {
+            const tn = a.target.name;
+            const is_int_target = std.mem.eql(u8, tn, "i8") or std.mem.eql(u8, tn, "i16") or std.mem.eql(u8, tn, "i32") or std.mem.eql(u8, tn, "i64") or std.mem.eql(u8, tn, "i128") or std.mem.eql(u8, tn, "isize") or std.mem.eql(u8, tn, "u8") or std.mem.eql(u8, tn, "u16") or std.mem.eql(u8, tn, "u32") or std.mem.eql(u8, tn, "u64") or std.mem.eql(u8, tn, "u128") or std.mem.eql(u8, tn, "usize");
             try w.writeAll("@as(");
             try emitType(w, a.target);
-            try w.writeAll(", ");
-            try emitExpr(w, a.value, ctx);
-            try w.writeByte(')');
+            if (is_int_target and a.value.* != .int_lit and a.value.* != .float_lit) {
+                try w.writeAll(", @intCast(");
+                try emitExpr(w, a.value, ctx);
+                try w.writeAll("))");
+            } else {
+                try w.writeAll(", ");
+                try emitExpr(w, a.value, ctx);
+                try w.writeByte(')');
+            }
         },
         .unary => |u| {
             try w.writeByte(switch (u.op) { .neg => '-', .not => '!', .bit_not => '~' });
@@ -896,6 +1020,43 @@ fn emitExpr(w: anytype, e: *const ast.Expr, ctx: EmitCtx) anyerror!void {
                 try w.writeAll(" }");
             }
         },
+        .comptime_expr => |ce| {
+            if (ce.expr) |inner| try emitExpr(w, inner, ctx) else try w.writeAll("0");
+        },
+        .cfg_expr => try w.writeAll("false"),
+        .embed_file_expr => |ef| {
+            const raw_b = ef.bytes orelse "";
+            try w.writeAll("@as([]const u8, &[_]u8{ ");
+            for (raw_b, 0..) |bv, bi| {
+                if (bi > 0) try w.writeAll(", ");
+                try w.print("0x{x:0>2}", .{bv});
+            }
+            try w.writeAll(" })");
+        },
+        .bit_builtin => |bb| {
+            switch (bb.kind) {
+                .byte_swap => {
+                    try w.writeAll("@byteSwap(");
+                    try emitExpr(w, bb.operand, ctx);
+                    try w.writeAll(")");
+                },
+                .clz => {
+                    try w.writeAll("@as(usize, @clz(");
+                    try emitExpr(w, bb.operand, ctx);
+                    try w.writeAll("))");
+                },
+                .ctz => {
+                    try w.writeAll("@as(usize, @ctz(");
+                    try emitExpr(w, bb.operand, ctx);
+                    try w.writeAll("))");
+                },
+                .pop_count => {
+                    try w.writeAll("@as(usize, @popCount(");
+                    try emitExpr(w, bb.operand, ctx);
+                    try w.writeAll("))");
+                },
+            }
+        },
         .variant_lit => |vl| {
             if (vl.payload) |pl| {
                 try w.print(".{{ .{s} = ", .{vl.variant_name});
@@ -929,6 +1090,100 @@ fn emitExpr(w: anytype, e: *const ast.Expr, ctx: EmitCtx) anyerror!void {
                 }
                 try w.writeByte(')');
                 return;
+            }
+            {
+                const vdot = std.mem.lastIndexOfScalar(u8, c.callee, '.');
+                const vfn = if (vdot) |di| c.callee[di + 1 ..] else c.callee;
+                if (std.mem.eql(u8, vfn, "vec_deinit") and c.args.len == 1) {
+                    try w.writeAll("__jig_rt.jig_vec_deinit(u8, ");
+                    try emitExpr(w, c.args[0], ctx);
+                    try w.writeByte(')');
+                    return;
+                } else if (std.mem.eql(u8, vfn, "vec_i64_deinit") and c.args.len == 1) {
+                    try w.writeAll("__jig_rt.jig_vec_deinit(i64, ");
+                    try emitExpr(w, c.args[0], ctx);
+                    try w.writeByte(')');
+                    return;
+                } else if (std.mem.eql(u8, vfn, "vec_push") and c.args.len == 2) {
+                    try w.writeAll("__jig_rt.jig_vec_u8_push(");
+                    const is_io_v = (c.args[0].* == .ident and ctx.isInoutParam(c.args[0].ident.name));
+                    if (!is_io_v) try w.writeByte('&');
+                    try emitExpr(w, c.args[0], ctx);
+                    try w.writeAll(", ");
+                    try emitExpr(w, c.args[1], ctx);
+                    try w.writeByte(')');
+                    return;
+                } else if (std.mem.eql(u8, vfn, "vec_pop") and c.args.len == 1) {
+                    try w.writeAll("__jig_rt.jig_vec_u8_pop(");
+                    const is_io_v = (c.args[0].* == .ident and ctx.isInoutParam(c.args[0].ident.name));
+                    if (!is_io_v) try w.writeByte('&');
+                    try emitExpr(w, c.args[0], ctx);
+                    try w.writeByte(')');
+                    return;
+                } else if (std.mem.eql(u8, vfn, "vec_append_slice") and c.args.len == 2) {
+                    try w.writeAll("__jig_rt.jig_vec_u8_append_slice(");
+                    const is_io_v = (c.args[0].* == .ident and ctx.isInoutParam(c.args[0].ident.name));
+                    if (!is_io_v) try w.writeByte('&');
+                    try emitExpr(w, c.args[0], ctx);
+                    try w.writeAll(", ");
+                    try emitExpr(w, c.args[1], ctx);
+                    try w.writeByte(')');
+                    return;
+                } else if (std.mem.eql(u8, vfn, "vec_as_slice") and c.args.len == 1) {
+                    try w.writeAll("__jig_rt.jig_vec_as_slice(u8, ");
+                    try emitExpr(w, c.args[0], ctx);
+                    try w.writeByte(')');
+                    return;
+                } else if (std.mem.eql(u8, vfn, "vec_as_mut_slice") and c.args.len == 1) {
+                    try w.writeAll("__jig_rt.jig_vec_as_mut_slice(u8, ");
+                    try emitExpr(w, c.args[0], ctx);
+                    try w.writeByte(')');
+                    return;
+                } else if (std.mem.eql(u8, vfn, "vec_i64_push") and c.args.len == 2) {
+                    try w.writeAll("__jig_rt.jig_vec_i64_push(");
+                    const is_io_v = (c.args[0].* == .ident and ctx.isInoutParam(c.args[0].ident.name));
+                    if (!is_io_v) try w.writeByte('&');
+                    try emitExpr(w, c.args[0], ctx);
+                    try w.writeAll(", ");
+                    try emitExpr(w, c.args[1], ctx);
+                    try w.writeByte(')');
+                    return;
+                } else if (std.mem.eql(u8, vfn, "vec_i64_pop") and c.args.len == 1) {
+                    try w.writeAll("__jig_rt.jig_vec_i64_pop(");
+                    const is_io_v = (c.args[0].* == .ident and ctx.isInoutParam(c.args[0].ident.name));
+                    if (!is_io_v) try w.writeByte('&');
+                    try emitExpr(w, c.args[0], ctx);
+                    try w.writeByte(')');
+                    return;
+                } else if (std.mem.eql(u8, vfn, "vec_i64_get") and c.args.len == 2) {
+                    try w.writeAll("__jig_rt.jig_vec_i64_get(");
+                    try emitExpr(w, c.args[0], ctx);
+                    try w.writeAll(", @as(usize, @intCast(");
+                    try emitExpr(w, c.args[1], ctx);
+                    try w.writeAll(")))");
+                    return;
+                } else if (std.mem.eql(u8, vfn, "vec_i64_set") and c.args.len == 3) {
+                    try w.writeAll("__jig_rt.jig_vec_i64_set(");
+                    const is_io_v = (c.args[0].* == .ident and ctx.isInoutParam(c.args[0].ident.name));
+                    if (!is_io_v) try w.writeByte('&');
+                    try emitExpr(w, c.args[0], ctx);
+                    try w.writeAll(", @as(usize, @intCast(");
+                    try emitExpr(w, c.args[1], ctx);
+                    try w.writeAll(")), ");
+                    try emitExpr(w, c.args[2], ctx);
+                    try w.writeByte(')');
+                    return;
+                } else if (std.mem.eql(u8, vfn, "vec_i64_as_slice") and c.args.len == 1) {
+                    try w.writeAll("__jig_rt.jig_vec_as_slice(i64, ");
+                    try emitExpr(w, c.args[0], ctx);
+                    try w.writeByte(')');
+                    return;
+                } else if (std.mem.eql(u8, vfn, "vec_i64_as_mut_slice") and c.args.len == 1) {
+                    try w.writeAll("__jig_rt.jig_vec_as_mut_slice(i64, ");
+                    try emitExpr(w, c.args[0], ctx);
+                    try w.writeByte(')');
+                    return;
+                }
             }
             if (std.mem.eql(u8, c.callee, "println_i64")) {
                 try w.writeAll("jig_println_i64");
@@ -1042,6 +1297,9 @@ fn exprUsesIdent(e: *const ast.Expr, name: []const u8) bool {
             }
             break :blk false;
         },
+        .comptime_expr => |ce| if (ce.expr) |inner| exprUsesIdent(inner, name) else stmtsUseIdent(ce.stmts, name),
+        .bit_builtin => |bb| exprUsesIdent(bb.operand, name),
+        .cfg_expr, .embed_file_expr => false,
         .variant_lit => |vl| if (vl.payload) |p| exprUsesIdent(p, name) else false,
         else => false,
     };
