@@ -30,9 +30,43 @@ pub const FieldProj = struct {
     ty: types.TypeId,
 };
 
+pub const OptLevel = enum {
+    debug,
+    safe,
+    proven,
+
+    pub fn asStr(self: OptLevel) []const u8 {
+        return switch (self) {
+            .debug => "debug",
+            .safe => "safe",
+            .proven => "proven",
+        };
+    }
+
+    pub fn fromStr(str: []const u8) ?OptLevel {
+        if (std.mem.eql(u8, str, "debug")) return .debug;
+        if (std.mem.eql(u8, str, "safe")) return .safe;
+        if (std.mem.eql(u8, str, "proven")) return .proven;
+        return null;
+    }
+};
+
+pub const CodegenStats = struct {
+    elided_bounds_checks: usize = 0,
+    elided_overflow_checks: usize = 0,
+    elided_div_checks: usize = 0,
+    retained_checks: usize = 0,
+    proved_restrict_params: usize = 0,
+    total_units: usize = 0,
+    recompiled_units: usize = 0,
+    cache_hits: usize = 0,
+    link_ms: f64 = 0.0,
+};
+
 pub const IndexProj = struct {
     idx_local: LocalId,
     elem_ty: types.TypeId,
+    span: diag.Span = .{},
 };
 
 pub const Projection = union(enum) {
@@ -148,7 +182,7 @@ pub const Operand = union(enum) {
 pub const Rvalue = union(enum) {
     use: Operand,
     unary: struct { op: ast.UnOp, operand: Operand, ty: types.TypeId },
-    binary: struct { op: ast.BinOp, left: Operand, right: Operand, ty: types.TypeId },
+    binary: struct { op: ast.BinOp, left: Operand, right: Operand, ty: types.TypeId, span: diag.Span = .{} },
     cast: struct { operand: Operand, target_ty: types.TypeId },
     slice_len: Place,
     subslice: struct { base: Operand, start: Operand, end: Operand, ty: types.TypeId },
@@ -243,6 +277,7 @@ pub const TirFn = struct {
     ret_ty: types.TypeId,
     caps: types.CapSet,
     borrows_param: ?[]const u8 = null,
+    has_unsafe: bool = false,
     entry_bb: BlockId = 0,
     blocks: []const BasicBlock,
     loops: []const LoopInfo = &.{},

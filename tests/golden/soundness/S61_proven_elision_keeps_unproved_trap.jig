@@ -1,0 +1,31 @@
+//@ expect-verify: pass
+// S61: Under --opt=proven, Z3-proved sites in verified functions are elided,
+// while unproved sites in unverified code (such as `main`) MUST still trap.
+
+spec fn safe_get_and_div(buf: []const i64, idx: usize, x: i64) -> i64 caps(pure)
+    requires idx < buf.len;
+    requires buf.len <= 1000;
+    requires x >= 0 && x <= 1000;
+    ensures result >= 0;
+;
+
+impl fn safe_get_and_div(buf: []const i64, idx: usize, x: i64) -> i64 caps(pure) {
+    let v: i64 = buf[idx];
+    let q: i64 = x / 10;
+    let next_idx: usize = idx + 1;
+    if (v >= 0 && next_idx >= 1) {
+        return q;
+    }
+    return 0;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    let arr: [4]i64 = [10, 20, 30, 40];
+    let ok_val: i64 = safe_get_and_div(arr[0..4], 2, 100);
+    // Unproved out-of-bounds index in unverified `main` MUST still trap even under --opt=proven!
+    var bad_idx: usize = 10;
+    let trap_val: i64 = arr[bad_idx];
+    if (ok_val == trap_val) {
+        return;
+    }
+}

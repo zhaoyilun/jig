@@ -33,6 +33,7 @@ fn unmangleVecFnName(name: []const u8) []const u8 {
 const mono = @import("../mono.zig");
 const tir = @import("../tir.zig");
 const types = @import("../types.zig");
+const vcgen = @import("../smt/vcgen.zig");
 
 /// C runtime shim linked alongside QBE-generated assembly so checked arithmetic traps,
 /// panic handling, bounds checks, Arena(T) generational slots, and stdout helpers work
@@ -248,6 +249,7 @@ const QbeCtx = struct {
     embed_list: std.ArrayList([]const u8),
     fn_map: std.StringHashMap(*const tir.TirFn),
     tmp: usize = 0,
+    stats: tir.CodegenStats = .{},
 
     fn internStr(self: *QbeCtx, s: []const u8) ![]const u8 {
         if (self.str_map.get(s)) |idx| {
@@ -1132,6 +1134,7 @@ pub fn emitQbeIl(
     if (ctx.embed_list.items.len > 0) try w.writeByte('\n');
 
     try w.writeAll(body.items);
+    last_codegen_stats = ctx.stats;
     return out.toOwnedSlice();
 }
 
@@ -1159,11 +1162,15 @@ fn fallbackLocalQbe(allocator: std.mem.Allocator) ?[]const u8 {
 }
 
 pub var global_target: ?[]const u8 = null;
+pub var global_cc_target: ?[]const u8 = null;
 pub var global_debug_info: bool = false;
 pub const EmitMode = @import("c11.zig").EmitMode;
 pub var global_emit_mode: EmitMode = .exe;
 pub var global_extra_links: []const []const u8 = &.{};
 pub var global_link_libs: []const []const u8 = &.{};
+pub var global_opt_level: tir.OptLevel = .safe;
+pub var global_proved_sites: vcgen.ProvedSiteSet = .{};
+pub var last_codegen_stats: tir.CodegenStats = .{};
 
 /// Checks whether the `qbe` compiler binary is available on `PATH` or `~/.local/bin/qbe`.
 pub fn isQbeAvailable(allocator: std.mem.Allocator) bool {
@@ -1205,7 +1212,13 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
     }
     var qcc_argv = std.ArrayList([]const u8).init(allocator);
     defer qcc_argv.deinit();
-    try qcc_argv.append("cc");
+    if (global_cc_target) |triple| {
+        const zig_exe = @import("../codegen.zig").findZigExecutable(allocator) catch "zig";
+        try qcc_argv.appendSlice(&[_][]const u8{ zig_exe, "cc", "-target", triple });
+        if (std.mem.endsWith(u8, triple, "-musl")) try qcc_argv.append("-static");
+    } else {
+        try qcc_argv.append("cc");
+    }
     if (global_debug_info) try qcc_argv.append("-g");
     try qcc_argv.appendSlice(&[_][]const u8{ asm_path, rt_c_path });
     if (has_os_c) try qcc_argv.append(os_c_path);
@@ -1394,19 +1407,31 @@ fn emitPlaceAddr(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![
 
                 const elem_sz = @max(ctx.typeSize(ix.elem_ty), 1);
                 var data_base = addr;
+                const can_elide_bounds = (global_opt_level == .proven and !f.has_unsafe and
+                    global_proved_sites.isProved(f.name, ix.span.file, @intCast(ix.span.byte_start), .bounds_check));
                 switch (ctx.pool.get(cur_ty)) {
                     .slice => {
-                        const len_addr_r = ctx.freshTmp();
-                        const len_r = ctx.freshTmp();
                         const ptr_r = ctx.freshTmp();
-                        try w.print("    %t{d} =l add {s}, 8\n", .{ len_addr_r, addr });
-                        try w.print("    %t{d} =l loadl %t{d}\n", .{ len_r, len_addr_r });
-                        try w.print("    call $jig_check_bounds(l {s}, l %t{d})\n", .{ idx_v.repr, len_r });
+                        if (can_elide_bounds) {
+                            ctx.stats.elided_bounds_checks += 1;
+                        } else {
+                            ctx.stats.retained_checks += 1;
+                            const len_addr_r = ctx.freshTmp();
+                            const len_r = ctx.freshTmp();
+                            try w.print("    %t{d} =l add {s}, 8\n", .{ len_addr_r, addr });
+                            try w.print("    %t{d} =l loadl %t{d}\n", .{ len_r, len_addr_r });
+                            try w.print("    call $jig_check_bounds(l {s}, l %t{d})\n", .{ idx_v.repr, len_r });
+                        }
                         try w.print("    %t{d} =l loadl {s}\n", .{ ptr_r, addr });
                         data_base = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{ptr_r});
                     },
                     .array => |ar| {
-                        try w.print("    call $jig_check_bounds(l {s}, l {d})\n", .{ idx_v.repr, ar.len });
+                        if (can_elide_bounds) {
+                            ctx.stats.elided_bounds_checks += 1;
+                        } else {
+                            ctx.stats.retained_checks += 1;
+                            try w.print("    call $jig_check_bounds(l {s}, l {d})\n", .{ idx_v.repr, ar.len });
+                        }
                     },
                     else => {},
                 }
@@ -1499,27 +1524,74 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
             switch (b.op) {
                 .add => {
                     const suf = intHelperSuffix(ctx.pool, b.ty);
-                    try w.print("    %t{d} =l call $jig_add_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
+                    const is_64 = std.mem.eql(u8, suf, "i64") or std.mem.eql(u8, suf, "u64");
+                    if (is_64 and global_opt_level == .proven and !f.has_unsafe and
+                        global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .arith_overflow))
+                    {
+                        ctx.stats.elided_overflow_checks += 1;
+                        try w.print("    %t{d} =l add {s}, {s}\n", .{ r, lv.repr, rv_op.repr });
+                    } else {
+                        ctx.stats.retained_checks += 1;
+                        try w.print("    %t{d} =l call $jig_add_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
+                    }
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .sub => {
                     const suf = intHelperSuffix(ctx.pool, b.ty);
-                    try w.print("    %t{d} =l call $jig_sub_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
+                    const is_64 = std.mem.eql(u8, suf, "i64") or std.mem.eql(u8, suf, "u64");
+                    if (is_64 and global_opt_level == .proven and !f.has_unsafe and
+                        global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .arith_overflow))
+                    {
+                        ctx.stats.elided_overflow_checks += 1;
+                        try w.print("    %t{d} =l sub {s}, {s}\n", .{ r, lv.repr, rv_op.repr });
+                    } else {
+                        ctx.stats.retained_checks += 1;
+                        try w.print("    %t{d} =l call $jig_sub_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
+                    }
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .mul => {
                     const suf = intHelperSuffix(ctx.pool, b.ty);
-                    try w.print("    %t{d} =l call $jig_mul_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
+                    const is_64 = std.mem.eql(u8, suf, "i64") or std.mem.eql(u8, suf, "u64");
+                    if (is_64 and global_opt_level == .proven and !f.has_unsafe and
+                        global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .arith_overflow))
+                    {
+                        ctx.stats.elided_overflow_checks += 1;
+                        try w.print("    %t{d} =l mul {s}, {s}\n", .{ r, lv.repr, rv_op.repr });
+                    } else {
+                        ctx.stats.retained_checks += 1;
+                        try w.print("    %t{d} =l call $jig_mul_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
+                    }
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .div => {
                     const suf = intHelperSuffix(ctx.pool, b.ty);
-                    try w.print("    %t{d} =l call $jig_div_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
+                    const is_64 = std.mem.eql(u8, suf, "i64") or std.mem.eql(u8, suf, "u64");
+                    const div_ok = global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .div_by_zero);
+                    const ov_ok = if (is_unsigned) true else global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .arith_overflow);
+                    if (is_64 and global_opt_level == .proven and !f.has_unsafe and div_ok and ov_ok) {
+                        ctx.stats.elided_div_checks += 1;
+                        const dop = if (is_unsigned) "udiv" else "div";
+                        try w.print("    %t{d} =l {s} {s}, {s}\n", .{ r, dop, lv.repr, rv_op.repr });
+                    } else {
+                        ctx.stats.retained_checks += 1;
+                        try w.print("    %t{d} =l call $jig_div_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
+                    }
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .mod => {
                     const suf = intHelperSuffix(ctx.pool, b.ty);
-                    try w.print("    %t{d} =l call $jig_mod_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
+                    const is_64 = std.mem.eql(u8, suf, "i64") or std.mem.eql(u8, suf, "u64");
+                    const div_ok = global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .div_by_zero);
+                    const ov_ok = if (is_unsigned) true else global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .arith_overflow);
+                    if (is_64 and global_opt_level == .proven and !f.has_unsafe and div_ok and ov_ok) {
+                        ctx.stats.elided_div_checks += 1;
+                        const rop = if (is_unsigned) "urem" else "rem";
+                        try w.print("    %t{d} =l {s} {s}, {s}\n", .{ r, rop, lv.repr, rv_op.repr });
+                    } else {
+                        ctx.stats.retained_checks += 1;
+                        try w.print("    %t{d} =l call $jig_mod_{s}(l {s}, l {s})\n", .{ r, suf, lv.repr, rv_op.repr });
+                    }
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .shl => {

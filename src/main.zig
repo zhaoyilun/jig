@@ -11,13 +11,15 @@ const agent_server = @import("agent/server.zig");
 const lsp_server = @import("lsp/server.zig");
 const loader = @import("loader.zig");
 const iface_sum = @import("interface_summary.zig");
+const types = @import("types.zig");
+const tir = @import("tir.zig");
+const obj_cache = @import("driver/obj_cache.zig");
 const tir_lower = @import("tir_lower.zig");
 const borrow_check = @import("borrow_check.zig");
 const comptime_eval = @import("comptime_eval.zig");
 const mono = @import("mono.zig");
 const c11_backend = @import("backend/c11.zig");
 const qbe_backend = @import("backend/qbe.zig");
-const llvm_backend = @import("backend/llvm.zig");
 const test_runner = @import("test_runner.zig");
 const pkg_mod = @import("pkg.zig");
 const mcp_server = @import("mcp/server.zig");
@@ -214,6 +216,7 @@ pub fn main() !void {
     var dump_mono = false;
     var dump_qbe = false;
     var backend_name: []const u8 = "auto";
+    var opt_level: tir.OptLevel = .safe;
     var target_name: []const u8 = "native";
     var debug_info = false;
     var forbid_unsafe = false;
@@ -243,6 +246,9 @@ pub fn main() !void {
             dump_qbe = true;
         } else if (std.mem.startsWith(u8, a, "--backend=")) {
             backend_name = a["--backend=".len..];
+        } else if (std.mem.startsWith(u8, a, "--opt=")) {
+            const ostr = a["--opt=".len..];
+            opt_level = tir.OptLevel.fromStr(ostr) orelse .safe;
         } else if (std.mem.startsWith(u8, a, "--target=")) {
             target_name = a["--target=".len..];
             if (std.mem.eql(u8, target_name, "freestanding-c11") or std.mem.eql(u8, target_name, "wasm32-wasi")) {
@@ -378,7 +384,8 @@ pub fn main() !void {
         (if (qbe_backend.isQbeAvailable(allocator)) "qbe" else "c11")
     else
         backend_name;
-    const is_freestanding = freestanding_flag or std.mem.eql(u8, target_name, "freestanding-c11") or std.mem.eql(u8, target_name, "freestanding");
+    types.active_target = types.TargetSpec.fromName(target_name) orelse types.TargetSpec.host();
+    const is_freestanding = freestanding_flag or types.active_target.freestanding or std.mem.eql(u8, target_name, "freestanding");
     const cfg_os: []const u8 = if (is_freestanding)
         "freestanding"
     else if (std.mem.eql(u8, target_name, "wasm32-wasi"))
@@ -505,17 +512,11 @@ pub fn main() !void {
         }
         c11_backend.global_debug_info = debug_info;
         qbe_backend.global_debug_info = debug_info;
-        c11_backend.global_freestanding = std.mem.eql(u8, target_name, "freestanding-c11");
+        c11_backend.global_freestanding = types.active_target.freestanding or freestanding_flag;
         c11_backend.global_wasm32 = std.mem.eql(u8, target_name, "wasm32-wasi");
-        if (std.mem.eql(u8, target_name, "x86_64-linux")) {
-            qbe_backend.global_target = "amd64_sysv";
-        } else if (std.mem.eql(u8, target_name, "aarch64-linux")) {
-            qbe_backend.global_target = "arm64";
-        } else if (std.mem.eql(u8, target_name, "riscv64-linux")) {
-            qbe_backend.global_target = "rv64";
-        } else {
-            qbe_backend.global_target = null;
-        }
+        c11_backend.global_target_triple = if (!std.mem.eql(u8, target_name, "native")) types.active_target.zig_cc_target else null;
+        qbe_backend.global_target = types.active_target.qbe_target;
+        qbe_backend.global_cc_target = if (!std.mem.eql(u8, target_name, "native")) types.active_target.zig_cc_target else null;
         // T42.2: Load nearest jig.toml [build] config and reject path traversal with E_PKG_MANIFEST_INVALID
         const found_manifest = pkg_mod.findNearestManifest(allocator, file_path) catch |err| {
             const msg = if (err == error.PathTraversal)
@@ -558,7 +559,7 @@ pub fn main() !void {
         else
             .exe;
 
-        const effective_backend: []const u8 = if (emit_mode != .exe and (std.mem.eql(u8, backend_name, "auto") or std.mem.eql(u8, backend_name, "zig")))
+        const effective_backend: []const u8 = if ((emit_mode != .exe or !std.mem.eql(u8, target_name, "native")) and (std.mem.eql(u8, backend_name, "auto") or std.mem.eql(u8, backend_name, "zig")))
             "c11"
         else if (std.mem.eql(u8, backend_name, "auto"))
             (if (qbe_backend.isQbeAvailable(allocator)) "qbe" else "c11")
@@ -617,17 +618,36 @@ pub fn main() !void {
         c11_backend.global_link_libs = link_libs.items;
         qbe_backend.global_extra_links = extra_links.items;
         qbe_backend.global_link_libs = link_libs.items;
+        c11_backend.global_opt_level = opt_level;
+        qbe_backend.global_opt_level = opt_level;
+        var proved_set = vcgen.ProvedSiteSet{};
+        var build_vs = smt.VerifyStats{};
+        if (opt_level == .proven) {
+            var verify_diags = diag.DiagList.init(allocator);
+            const typed_v = sem.asTypedModule();
+            build_vs = try smt.verifyModule(
+                allocator,
+                &typed_v,
+                if (imported_summaries.count() > 0) &imported_summaries else null,
+                &verify_diags,
+                smt_timeout_ms,
+            );
+            const clean = (build_vs.refuted == 0 and build_vs.unknown == 0 and build_vs.vacuous == 0 and !verify_diags.hasErrors());
+            proved_set = .{
+                .sites = if (clean) build_vs.proved_sites else &.{},
+                .module_verified_clean = clean,
+            };
+        }
+        c11_backend.global_proved_sites = proved_set;
+        qbe_backend.global_proved_sites = proved_set;
+        var build_cg_stats = tir.CodegenStats{};
         const exe_path = out_path orelse try std.fmt.allocPrint(allocator, "/tmp/jig_bin_{d}", .{std.time.milliTimestamp()});
         const jm = try jir.lowerFromAst(allocator, &module);
 
         if (std.mem.eql(u8, effective_backend, "llvm")) {
-            const typed = sem.asTypedModule();
-            const mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
-            llvm_backend.compileWithLlvm(allocator, &mono_mod, typed.pool, exe_path) catch {
-                try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "llvm backend is not enabled in this build (rebuild with -Denable-llvm)", &.{}, "");
-                try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
-                std.process.exit(1);
-            };
+            try diags.add("<codegen>", "E_BACKEND_UNSUPPORTED", .{ .file = file_path }, "LLVM backend has been retired; use `--backend=qbe` for fast native builds or `--backend=c11 --opt=proven` for proof-directed native optimization", &.{}, "pass `--backend=qbe` or `--backend=c11 --opt=proven`");
+            try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+            std.process.exit(1);
         } else if (std.mem.eql(u8, effective_backend, "qbe")) {
             const typed = sem.asTypedModule();
             const mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
@@ -646,17 +666,130 @@ pub fn main() !void {
                 try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
                 std.process.exit(1);
             };
+            build_cg_stats = qbe_backend.last_codegen_stats;
         } else if (std.mem.eql(u8, effective_backend, "c11")) {
             const typed = sem.asTypedModule();
             const mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
-            const c_code = try c11_backend.emitC11FromMono(allocator, &mono_mod, typed.pool);
-            const tmp_c = try std.fmt.allocPrint(allocator, "{s}/main.c", .{build_dir});
-            try std.fs.cwd().writeFile(.{ .sub_path = tmp_c, .data = c_code });
-            c11_backend.compileCToArtifact(allocator, tmp_c, exe_path, emit_mode) catch {
-                try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "c11 backend failed to compile lowered code", &.{}, "");
-                try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
-                std.process.exit(1);
-            };
+            if (emit_mode == .exe and !c11_backend.global_freestanding and module.imports.len > 0) {
+                var unit_infos = std.ArrayList(UnitCacheInfo).init(allocator);
+                var iface_map = std.StringHashMap([]const u8).init(allocator);
+                var visited_u = std.StringHashMap(void).init(allocator);
+                try collectUnitCacheInfos(allocator, file_path, &module, true, &visited_u, &iface_map, &unit_infos);
+
+                var obj_files = std.ArrayList([]const u8).init(allocator);
+                var recompiled_units: usize = 0;
+                var cache_hits: usize = 0;
+                var agg_stats = tir.CodegenStats{};
+                for (unit_infos.items, 0..) |uinfo, uidx| {
+                    var dep_ifaces = std.ArrayList(obj_cache.DepInterface).init(allocator);
+                    for (uinfo.dep_aliases, 0..) |dal, di| {
+                        const dh = iface_map.get(uinfo.dep_paths[di]) orelse "";
+                        try dep_ifaces.append(.{ .alias = dal, .interface_hash = dh });
+                    }
+                    // Per-unit fingerprint: root flag + owned monomorphized symbol names + unit proved sites.
+                    var ufp_buf = std.ArrayList(u8).init(allocator);
+                    try ufp_buf.writer().print("root={};", .{uinfo.is_root});
+                    for (mono_mod.functions) |*mf| {
+                        const belongs = if (mf.span.file.len > 0) std.mem.eql(u8, mf.span.file, uinfo.file_path) else uinfo.is_root;
+                        if (belongs) {
+                            try ufp_buf.writer().print("fn:{s};", .{mf.name});
+                        }
+                    }
+                    for (proved_set.sites) |ps| {
+                        if (ps.file.len == 0 or std.mem.eql(u8, ps.file, uinfo.file_path)) {
+                            try ufp_buf.writer().print("ps:{s}:{d}:{d};", .{ ps.fn_name, ps.byte_start, @intFromEnum(ps.kind) });
+                        }
+                    }
+                    const key = try obj_cache.computeUnitKey(
+                        allocator,
+                        types.active_target.name,
+                        "c11",
+                        opt_level,
+                        uinfo.file_path,
+                        uinfo.source_bytes,
+                        dep_ifaces.items,
+                        ufp_buf.items,
+                    );
+                    const obj_path = try obj_cache.cachedObjPath(
+                        allocator,
+                        ".jig-cache",
+                        types.active_target.name,
+                        "c11",
+                        opt_level,
+                        &key,
+                    );
+                    if (obj_cache.hasCachedObj(obj_path)) {
+                        cache_hits += 1;
+                        const ust = obj_cache.readUnitStats(allocator, obj_path);
+                        agg_stats.elided_bounds_checks += ust.elided_bounds_checks;
+                        agg_stats.elided_overflow_checks += ust.elided_overflow_checks;
+                        agg_stats.elided_div_checks += ust.elided_div_checks;
+                        agg_stats.retained_checks += ust.retained_checks;
+                        agg_stats.proved_restrict_params += ust.proved_restrict_params;
+                    } else {
+                        recompiled_units += 1;
+                        try obj_cache.ensureParentDir(obj_path);
+                        const unit_c_code = try c11_backend.emitC11UnitFromMono(allocator, &mono_mod, typed.pool, uinfo.file_path, uinfo.is_root);
+                        const tmp_uc = try std.fmt.allocPrint(allocator, "{s}/unit_{d}.c", .{ build_dir, uidx });
+                        try std.fs.cwd().writeFile(.{ .sub_path = tmp_uc, .data = unit_c_code });
+                        c11_backend.compileCToObj(allocator, tmp_uc, obj_path) catch {
+                            try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = uinfo.file_path }, "c11 backend failed to compile module unit to .o", &.{}, "");
+                            try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+                            std.process.exit(1);
+                        };
+                        const st = c11_backend.last_codegen_stats;
+                        obj_cache.writeUnitStats(allocator, obj_path, .{
+                            .elided_bounds_checks = st.elided_bounds_checks,
+                            .elided_overflow_checks = st.elided_overflow_checks,
+                            .elided_div_checks = st.elided_div_checks,
+                            .retained_checks = st.retained_checks,
+                            .proved_restrict_params = st.proved_restrict_params,
+                        });
+                        agg_stats.elided_bounds_checks += st.elided_bounds_checks;
+                        agg_stats.elided_overflow_checks += st.elided_overflow_checks;
+                        agg_stats.elided_div_checks += st.elided_div_checks;
+                        agg_stats.retained_checks += st.retained_checks;
+                        agg_stats.proved_restrict_params += st.proved_restrict_params;
+                    }
+                    try obj_files.append(obj_path);
+                }
+                const os_c_src = @import("build_options").jig_os_c;
+                if (os_c_src.len > 0 and !c11_backend.global_wasm32) {
+                    const rt_key = try obj_cache.computeUnitKey(allocator, types.active_target.name, "c11", opt_level, "runtime/jig_os.c", os_c_src, &.{}, "");
+                    const rt_obj = try obj_cache.cachedObjPath(allocator, ".jig-cache", types.active_target.name, "c11", opt_level, &rt_key);
+                    if (!obj_cache.hasCachedObj(rt_obj)) {
+                        try obj_cache.ensureParentDir(rt_obj);
+                        const tmp_rt = try std.fmt.allocPrint(allocator, "{s}/jig_os.c", .{build_dir});
+                        try std.fs.cwd().writeFile(.{ .sub_path = tmp_rt, .data = os_c_src });
+                        try c11_backend.compileCToObj(allocator, tmp_rt, rt_obj);
+                    }
+                    try obj_files.append(rt_obj);
+                }
+                const link_t0 = std.time.milliTimestamp();
+                c11_backend.linkObjsToExe(allocator, obj_files.items, exe_path) catch {
+                    try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "c11 backend failed to link cached .o units", &.{}, "");
+                    try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+                    std.process.exit(1);
+                };
+                const link_elapsed = @as(f64, @floatFromInt(std.time.milliTimestamp() - link_t0));
+                agg_stats.total_units = unit_infos.items.len;
+                agg_stats.recompiled_units = recompiled_units;
+                agg_stats.cache_hits = cache_hits;
+                agg_stats.link_ms = if (link_elapsed < 0) 0 else link_elapsed;
+                build_cg_stats = agg_stats;
+            } else {
+                const c_code = try c11_backend.emitC11FromMono(allocator, &mono_mod, typed.pool);
+                const tmp_c = try std.fmt.allocPrint(allocator, "{s}/main.c", .{build_dir});
+                try std.fs.cwd().writeFile(.{ .sub_path = tmp_c, .data = c_code });
+                c11_backend.compileCToArtifact(allocator, tmp_c, exe_path, emit_mode) catch {
+                    try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "c11 backend failed to compile lowered code", &.{}, "");
+                    try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+                    std.process.exit(1);
+                };
+                build_cg_stats = c11_backend.last_codegen_stats;
+                build_cg_stats.total_units = 1;
+                build_cg_stats.recompiled_units = 1;
+            }
         } else {
             const rt_path = try std.fmt.allocPrint(allocator, "{s}/__jig_rt.zig", .{build_dir});
             try std.fs.cwd().writeFile(.{ .sub_path = rt_path, .data = codegen.shared_runtime_zig });
@@ -678,7 +811,7 @@ pub fn main() !void {
         }
 
         if (std.mem.eql(u8, command, "build")) {
-            try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+            try emitDiagsWithAllStats(&diags, format_json, command, sem.decls_analyzed, timer, build_vs, build_cg_stats);
             return;
         }
 
@@ -792,6 +925,56 @@ fn collectMonoUnits(
     });
 }
 
+
+const UnitCacheInfo = struct {
+    file_path: []const u8,
+    source_bytes: []const u8,
+    is_root: bool,
+    dep_aliases: []const []const u8,
+    dep_paths: []const []const u8,
+};
+
+fn collectUnitCacheInfos(
+    allocator: std.mem.Allocator,
+    file_path: []const u8,
+    mod: *const @import("ast.zig").Module,
+    is_root: bool,
+    visited: *std.StringHashMap(void),
+    iface_map: *std.StringHashMap([]const u8),
+    out: *std.ArrayList(UnitCacheInfo),
+) anyerror!void {
+    if (visited.contains(file_path)) return;
+    try visited.put(file_path, {});
+
+    const sum = try iface_sum.buildSummary(allocator, mod);
+    try iface_map.put(file_path, sum.interface_hash);
+
+    const mod_dir = std.fs.path.dirname(file_path) orelse ".";
+    var dep_aliases = std.ArrayList([]const u8).init(allocator);
+    var dep_paths = std.ArrayList([]const u8).init(allocator);
+    for (mod.imports) |imp| {
+        const imp_path = try loader.resolveImportPath(allocator, mod_dir, imp.path);
+        try dep_aliases.append(imp.alias);
+        try dep_paths.append(imp_path);
+        if (!visited.contains(imp_path)) {
+            const imp_src = try std.fs.cwd().readFileAlloc(allocator, imp_path, 16 * 1024 * 1024);
+            var tmp_diags = diag.DiagList.init(allocator);
+            var p = try parser.Parser.init(allocator, imp_path, imp_src, &tmp_diags);
+            const imp_mod = try p.parseModule();
+            try collectUnitCacheInfos(allocator, imp_path, &imp_mod, false, visited, iface_map, out);
+        }
+    }
+
+    const src_bytes = try std.fs.cwd().readFileAlloc(allocator, file_path, 16 * 1024 * 1024);
+    try out.append(.{
+        .file_path = file_path,
+        .source_bytes = src_bytes,
+        .is_root = is_root,
+        .dep_aliases = try dep_aliases.toOwnedSlice(),
+        .dep_paths = try dep_paths.toOwnedSlice(),
+    });
+}
+
 fn buildMonoFromGraph(
     allocator: std.mem.Allocator,
     file_path: []const u8,
@@ -867,6 +1050,10 @@ fn emitDiags(diags: *const diag.DiagList, format_json: bool, command: []const u8
 }
 
 fn emitDiagsWithStats(diags: *const diag.DiagList, format_json: bool, command: []const u8, decls: usize, start_ms: i64, vs: smt.VerifyStats) !void {
+    try emitDiagsWithAllStats(diags, format_json, command, decls, start_ms, vs, .{});
+}
+
+fn emitDiagsWithAllStats(diags: *const diag.DiagList, format_json: bool, command: []const u8, decls: usize, start_ms: i64, vs: smt.VerifyStats, cg: tir.CodegenStats) !void {
     const elapsed = @as(f64, @floatFromInt(std.time.milliTimestamp() - start_ms));
     const stats = diag.Stats{
         .files_checked = 1,
@@ -877,6 +1064,15 @@ fn emitDiagsWithStats(diags: *const diag.DiagList, format_json: bool, command: [
         .proven_bounds = vs.proven_bounds,
         .elapsed_ms = if (elapsed < 0) 0 else elapsed,
         .solver_version = vs.solver_version,
+        .elided_bounds_checks = cg.elided_bounds_checks,
+        .elided_overflow_checks = cg.elided_overflow_checks,
+        .elided_div_checks = cg.elided_div_checks,
+        .retained_checks = cg.retained_checks,
+        .proved_restrict_params = cg.proved_restrict_params,
+        .total_units = cg.total_units,
+        .recompiled_units = cg.recompiled_units,
+        .cache_hits = cg.cache_hits,
+        .link_ms = cg.link_ms,
     };
     if (format_json) {
         try diags.writeJson(std.io.getStdOut().writer(), command, stats);
@@ -917,11 +1113,11 @@ test "v1 core skeletons" {
     _ = @import("smt/model_parser.zig");
     _ = @import("smt/tir_bridge.zig");
     _ = @import("driver/session.zig");
+    _ = @import("driver/obj_cache.zig");
     _ = @import("lsp/server.zig");
     _ = @import("mono.zig");
     _ = @import("backend/c11.zig");
     _ = @import("backend/qbe.zig");
-    _ = @import("backend/llvm.zig");
     _ = @import("pkg.zig");
     _ = @import("test_runner.zig");
 }

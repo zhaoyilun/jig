@@ -204,10 +204,10 @@ pub fn computeTypeLayout(
             const sz: u64 = if (fm.bits == 32) 4 else 8;
             break :blk .{ .ty = ty, .size = sz, .alignment = sz };
         },
-        .slice => .{ .ty = ty, .size = 16, .alignment = 8 },
+        .slice => .{ .ty = ty, .size = types.active_target.ptr_bytes * 2, .alignment = types.active_target.ptr_align },
         .handle => .{ .ty = ty, .size = 8, .alignment = 4 },
         .arena => .{ .ty = ty, .size = 48, .alignment = 8 },
-        .raw_ptr => .{ .ty = ty, .size = 8, .alignment = 8 },
+        .raw_ptr => .{ .ty = ty, .size = types.active_target.ptr_bytes, .alignment = types.active_target.ptr_align },
         .anyopaque_type => .{ .ty = ty, .size = 0, .alignment = 1 },
         .array => |ar| blk: {
             const elem = try computeTypeLayout(allocator, ar.elem, pool, cache);
@@ -667,6 +667,8 @@ pub fn monomorphize(
             .param_count = orig.param_count,
             .ret_ty = new_ret,
             .caps = orig.caps,
+            .borrows_param = orig.borrows_param,
+            .has_unsafe = orig.has_unsafe,
             .entry_bb = orig.entry_bb,
             .blocks = try new_blocks.toOwnedSlice(),
             .loops = orig.loops,
@@ -1220,6 +1222,8 @@ pub fn monomorphizeModules(
             .param_count = orig.param_count,
             .ret_ty = new_ret,
             .caps = orig.caps,
+            .borrows_param = orig.borrows_param,
+            .has_unsafe = orig.has_unsafe,
             .entry_bb = orig.entry_bb,
             .blocks = try new_blocks.toOwnedSlice(),
             .loops = orig.loops,

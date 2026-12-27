@@ -74,6 +74,15 @@ pub const Stats = struct {
     proven_bounds: usize = 0,
     elapsed_ms: f64 = 0.0,
     solver_version: ?[]const u8 = null,
+    elided_bounds_checks: usize = 0,
+    elided_overflow_checks: usize = 0,
+    elided_div_checks: usize = 0,
+    retained_checks: usize = 0,
+    proved_restrict_params: usize = 0,
+    total_units: usize = 0,
+    recompiled_units: usize = 0,
+    cache_hits: usize = 0,
+    link_ms: f64 = 0.0,
 };
 
 pub const DiagList = struct {
@@ -233,8 +242,25 @@ pub const DiagList = struct {
             try writer.writeByte('}');
         }
         try writer.print(
-            "],\"stats\":{{\"files_checked\":{d},\"decls_analyzed\":{d},\"smt_obligations\":{d},\"smt_proved\":{d},\"smt_refuted\":{d},\"proven_bounds\":{d},\"elapsed_ms\":{d:.2}}}}}\n",
-            .{ stats.files_checked, stats.decls_analyzed, stats.smt_obligations, stats.smt_proved, stats.smt_refuted, stats.proven_bounds, stats.elapsed_ms },
+            "],\"stats\":{{\"files_checked\":{d},\"decls_analyzed\":{d},\"smt_obligations\":{d},\"smt_proved\":{d},\"smt_refuted\":{d},\"proven_bounds\":{d},\"elided_bounds_checks\":{d},\"elided_overflow_checks\":{d},\"elided_div_checks\":{d},\"retained_checks\":{d},\"proved_restrict_params\":{d},\"total_units\":{d},\"recompiled_units\":{d},\"cache_hits\":{d},\"link_ms\":{d:.2},\"elapsed_ms\":{d:.2}}}}}\n",
+            .{
+                stats.files_checked,
+                stats.decls_analyzed,
+                stats.smt_obligations,
+                stats.smt_proved,
+                stats.smt_refuted,
+                stats.proven_bounds,
+                stats.elided_bounds_checks,
+                stats.elided_overflow_checks,
+                stats.elided_div_checks,
+                stats.retained_checks,
+                stats.proved_restrict_params,
+                stats.total_units,
+                stats.recompiled_units,
+                stats.cache_hits,
+                stats.link_ms,
+                stats.elapsed_ms,
+            },
         );
     }
 

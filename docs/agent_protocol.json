@@ -41,7 +41,8 @@
     "E_SMT_UNSUPPORTED_CONSTRUCT": "Unmodeled SMT construct rejected explicitly (Iron Law #1)",
     "E_PKG_MANIFEST_INVALID": "Invalid `jig.toml` manifest key, syntax, or path traversal escape",
     "E_PKG_LOCK_MISMATCH": "Dependency `interface_hash` or Merkle `spec_lock_merkle` disagrees with `jig.lock`",
-    "E_UNSUPPORTED_TARGET": "Construct (such as inline `asm volatile`) is not supported on the selected backend/target"
+    "E_UNSUPPORTED_TARGET": "Construct (such as inline `asm volatile`) is not supported on the selected backend/target",
+    "E_BACKEND_UNSUPPORTED": "Requested backend is retired or unsupported (e.g. `--backend=llvm`; use `--backend=qbe` or `--backend=c11 --opt=proven`)"
   },
   "rpc_methods": {
     "jig/check": {

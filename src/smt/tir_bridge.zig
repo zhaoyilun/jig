@@ -11,7 +11,9 @@ pub const VerifyStats = struct {
     proved: usize = 0,
     refuted: usize = 0,
     unknown: usize = 0,
+    vacuous: usize = 0,
     proven_bounds: usize = 0,
+    proved_sites: []const vcgen.ProvedSite = &.{},
     solver_version: ?[]const u8 = null,
 };
 
@@ -1771,6 +1773,7 @@ pub fn verifyModule(
 ) !VerifyStats {
     const module = typed.module;
     var stats = VerifyStats{ .solver_version = detectZ3Version(allocator) };
+    var proved_sites_all = std.ArrayList(vcgen.ProvedSite).init(allocator);
     var err_tags = ErrTagTable.init(allocator);
     try err_tags.seedSorted(module, imported_summaries);
     var const_decls = std.StringHashMap(*const ast.Expr).init(allocator);
@@ -1970,7 +1973,13 @@ pub fn verifyModule(
         stats.proved += vr.proved;
         stats.refuted += vr.refuted;
         stats.unknown += vr.unknown;
+        stats.vacuous += vr.vacuous;
         stats.proven_bounds += vr.proven_bounds;
+        for (vr.proved_sites) |ps| {
+            var ps_mod = ps;
+            ps_mod.module_id = module.file;
+            try proved_sites_all.append(ps_mod);
+        }
 
         // T31.3: Collect referenced dependency summaries for context_slice.dependencies
         var dep_list = std.ArrayList(diag.DependencyInfo).init(allocator);
@@ -2052,6 +2061,7 @@ pub fn verifyModule(
     }
 
     try verifyInterfaceLiskov(allocator, typed, &defs, &err_tags, &callee_ret_types, &failed_callees, diags, timeout_ms, &stats);
+    stats.proved_sites = try proved_sites_all.toOwnedSlice();
     return stats;
 }
 

@@ -839,3 +839,106 @@ test "borrow_check allows disjoint field inout and catches alias laundering, esc
     defer std.testing.allocator.free(c_cs);
     try std.testing.expectEqualStrings("E_USE_AFTER_SINK", c_cs);
 }
+
+
+fn typeContainsRawPtr(ty: types.TypeId, pool: *const types.TypePool) bool {
+    return switch (pool.get(ty)) {
+        .raw_ptr => true,
+        .slice => |sl| typeContainsRawPtr(sl.elem, pool),
+        .array => |ar| typeContainsRawPtr(ar.elem, pool),
+        .optional => |opt| typeContainsRawPtr(opt.inner, pool),
+        .struct_type => |st| blk: {
+            for (st.fields) |fl| {
+                if (typeContainsRawPtr(fl.ty, pool)) break :blk true;
+            }
+            break :blk false;
+        },
+        else => false,
+    };
+}
+
+/// Returns true iff `loc` (a function parameter) is proven non-aliasing by Jig's
+/// borrow checker so the C11 backend may emit C99 `restrict` on its pointer parameter.
+/// Strictly returns false for any function containing `unsafe` blocks or any raw-pointer type.
+pub fn isParamProvablyDisjoint(
+    func: *const tir.TirFn,
+    loc: tir.LocalDecl,
+    pool: *const types.TypePool,
+) bool {
+    if (func.has_unsafe) return false;
+    if (loc.kind != .param) return false;
+    if (typeContainsRawPtr(loc.ty, pool)) return false;
+
+    // Exclusive `inout` parameters are proven non-aliasing with all other borrows by borrow_check.
+    if (loc.pass_mode == .inout) return true;
+
+    // Mutable `[]T` slice buffers are exclusive borrows proven disjoint by borrow_check.
+    switch (pool.get(loc.ty)) {
+        .slice => |sl| {
+            if (!sl.is_const) return true;
+            // A read-only `[]const T` slice is guaranteed disjoint from exclusive mutable
+            // parameters when it is the sole `[]const T` slice parameter and the function
+            // also takes an exclusive (`inout` or mutable `[]T`) parameter.
+            var has_exclusive = false;
+            var const_slice_count: usize = 0;
+            for (func.locals) |other| {
+                if (other.kind != .param) continue;
+                if (typeContainsRawPtr(other.ty, pool)) return false;
+                if (other.pass_mode == .inout) {
+                    has_exclusive = true;
+                } else switch (pool.get(other.ty)) {
+                    .slice => |osl| {
+                        if (!osl.is_const) has_exclusive = true else const_slice_count += 1;
+                    },
+                    else => {},
+                }
+            }
+            return has_exclusive and const_slice_count == 1;
+        },
+        else => return false,
+    }
+}
+
+test "T43.2 isParamProvablyDisjoint: safe inout & mut slice yes, unsafe/raw_ptr no" {
+    var pool = try types.TypePool.init(std.testing.allocator);
+    defer pool.deinit();
+    const mut_slice_u8 = try pool.internSlice(types.u8_ty, false);
+    const const_slice_u8 = try pool.internSlice(types.u8_ty, true);
+    const raw_u8 = try pool.internRawPtr(.single, false, types.u8_ty);
+
+    const sp = diag.Span{};
+    const locals = [_]tir.LocalDecl{
+        .{ .id = 0, .name = "_ret", .ty = types.void_ty, .is_mutable = true, .kind = .return_slot, .span = sp },
+        .{ .id = 1, .name = "acc", .ty = types.i64_ty, .is_mutable = true, .pass_mode = .inout, .kind = .param, .span = sp },
+        .{ .id = 2, .name = "dst", .ty = mut_slice_u8, .is_mutable = true, .pass_mode = .value, .kind = .param, .span = sp },
+        .{ .id = 3, .name = "src", .ty = const_slice_u8, .is_mutable = false, .pass_mode = .value, .kind = .param, .span = sp },
+    };
+    const safe_fn = tir.TirFn{
+        .name = "safe_copy",
+        .is_pub = true,
+        .locals = &locals,
+        .param_count = 3,
+        .ret_ty = types.void_ty,
+        .caps = types.CapSet.pure,
+        .has_unsafe = false,
+        .blocks = &.{},
+        .span = sp,
+    };
+    try std.testing.expect(isParamProvablyDisjoint(&safe_fn, locals[1], &pool));
+    try std.testing.expect(isParamProvablyDisjoint(&safe_fn, locals[2], &pool));
+    try std.testing.expect(isParamProvablyDisjoint(&safe_fn, locals[3], &pool));
+
+    var unsafe_fn = safe_fn;
+    unsafe_fn.has_unsafe = true;
+    try std.testing.expect(!isParamProvablyDisjoint(&unsafe_fn, locals[1], &pool));
+    try std.testing.expect(!isParamProvablyDisjoint(&unsafe_fn, locals[2], &pool));
+
+    const raw_locals = [_]tir.LocalDecl{
+        .{ .id = 0, .name = "_ret", .ty = types.void_ty, .is_mutable = true, .kind = .return_slot, .span = sp },
+        .{ .id = 1, .name = "p", .ty = raw_u8, .is_mutable = true, .pass_mode = .inout, .kind = .param, .span = sp },
+    };
+    var raw_fn = safe_fn;
+    raw_fn.locals = &raw_locals;
+    raw_fn.param_count = 1;
+    try std.testing.expect(!isParamProvablyDisjoint(&raw_fn, raw_locals[1], &pool));
+}

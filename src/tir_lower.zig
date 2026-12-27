@@ -83,6 +83,7 @@ pub const FnLowerer = struct {
     ret_ty: types.TypeId,
     fn_caps: types.CapSet,
     is_err_ret: bool,
+    has_unsafe: bool = false,
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -280,6 +281,7 @@ pub const FnLowerer = struct {
                 projs[base.projections.len] = .{ .index = .{
                     .idx_local = idx_local,
                     .elem_ty = elem_ty,
+                    .span = ix.span,
                 } };
                 return tir.Place{ .local = base.local, .projections = projs };
             },
@@ -444,7 +446,7 @@ pub const FnLowerer = struct {
                 const idx_op = try self.lowerExprToOperand(ix.idx);
                 const idx_l = try self.ensureLocal(idx_op, self.exprType(ix.idx), ix.span);
                 const projs = try self.allocator.alloc(tir.Projection, 1);
-                projs[0] = .{ .index = .{ .idx_local = idx_l, .elem_ty = ty } };
+                projs[0] = .{ .index = .{ .idx_local = idx_l, .elem_ty = ty, .span = ix.span } };
                 return .{ .copy = .{ .local = obj_l, .projections = projs } };
             },
             .unary => |u| {
@@ -477,7 +479,7 @@ pub const FnLowerer = struct {
                 } else {
                     try self.emitStmt(.{ .assign = .{
                         .dst = .{ .local = tmp },
-                        .src = .{ .binary = .{ .op = b.op, .left = l, .right = r, .ty = ty } },
+                        .src = .{ .binary = .{ .op = b.op, .left = l, .right = r, .ty = ty, .span = b.span } },
                         .span = b.span,
                     } });
                 }
@@ -1309,10 +1311,10 @@ pub const FnLowerer = struct {
                         .{ .opt_some = .{ .val = rhs_op, .opt_ty = dst_ty } }
                     else
                         .{ .use = rhs_op },
-                    .add_assign => .{ .binary = .{ .op = .add, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty } },
-                    .sub_assign => .{ .binary = .{ .op = .sub, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty } },
-                    .mul_assign => .{ .binary = .{ .op = .mul, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty } },
-                    .div_assign => .{ .binary = .{ .op = .div, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty } },
+                    .add_assign => .{ .binary = .{ .op = .add, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty, .span = as.span } },
+                    .sub_assign => .{ .binary = .{ .op = .sub, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty, .span = as.span } },
+                    .mul_assign => .{ .binary = .{ .op = .mul, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty, .span = as.span } },
+                    .div_assign => .{ .binary = .{ .op = .div, .left = .{ .copy = dst }, .right = rhs_op, .ty = dst_ty, .span = as.span } },
                 };
                 try self.emitStmt(.{ .assign = .{
                     .dst = dst,
@@ -1472,6 +1474,7 @@ pub const FnLowerer = struct {
                 }
             },
             .unsafe_block => |ub| {
+                self.has_unsafe = true;
                 try self.lowerBlock(ub.body);
             },
             .block_stmt => |bs| {
@@ -1692,6 +1695,7 @@ pub const FnLowerer = struct {
             .ret_ty = self.ret_ty,
             .caps = self.fn_caps,
             .borrows_param = self.fn_decl.borrows_param,
+            .has_unsafe = self.has_unsafe,
             .entry_bb = 0,
             .blocks = final_blocks,
             .loops = try self.loops.toOwnedSlice(),

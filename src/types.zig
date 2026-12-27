@@ -152,13 +152,99 @@ pub const f64_ty: TypeId = 19;
 pub const str_ty: TypeId = 20;
 pub const anyopaque_ty: TypeId = 21;
 
+
+/// Target ABI/layout specification for zero-LLVM cross-compilation (Spec 17 §4.2, T44.2).
+pub const TargetSpec = struct {
+    name: []const u8,
+    ptr_bits: u16,
+    ptr_bytes: u64,
+    ptr_align: u64,
+    zig_cc_target: ?[]const u8 = null,
+    qbe_target: ?[]const u8 = null,
+    freestanding: bool = false,
+
+    pub fn host() TargetSpec {
+        return .{
+            .name = "x86_64-linux",
+            .ptr_bits = 64,
+            .ptr_bytes = 8,
+            .ptr_align = 8,
+            .zig_cc_target = null,
+            .qbe_target = "amd64_sysv",
+            .freestanding = false,
+        };
+    }
+
+    pub fn fromName(name: []const u8) ?TargetSpec {
+        if (std.mem.eql(u8, name, "native")) return host();
+        if (std.mem.eql(u8, name, "x86_64-linux")) {
+            return .{
+                .name = "x86_64-linux",
+                .ptr_bits = 64,
+                .ptr_bytes = 8,
+                .ptr_align = 8,
+                .zig_cc_target = "x86_64-linux-gnu",
+                .qbe_target = "amd64_sysv",
+                .freestanding = false,
+            };
+        }
+        if (std.mem.eql(u8, name, "aarch64-linux")) {
+            return .{
+                .name = "aarch64-linux",
+                .ptr_bits = 64,
+                .ptr_bytes = 8,
+                .ptr_align = 8,
+                .zig_cc_target = "aarch64-linux-musl",
+                .qbe_target = "arm64",
+                .freestanding = false,
+            };
+        }
+        if (std.mem.eql(u8, name, "riscv64-linux")) {
+            return .{
+                .name = "riscv64-linux",
+                .ptr_bits = 64,
+                .ptr_bytes = 8,
+                .ptr_align = 8,
+                .zig_cc_target = "riscv64-linux-musl",
+                .qbe_target = "rv64",
+                .freestanding = false,
+            };
+        }
+        if (std.mem.eql(u8, name, "wasm32-wasi")) {
+            return .{
+                .name = "wasm32-wasi",
+                .ptr_bits = 32,
+                .ptr_bytes = 4,
+                .ptr_align = 4,
+                .zig_cc_target = "wasm32-wasi",
+                .qbe_target = null,
+                .freestanding = false,
+            };
+        }
+        if (std.mem.eql(u8, name, "freestanding-c11")) {
+            return .{
+                .name = "freestanding-c11",
+                .ptr_bits = 64,
+                .ptr_bytes = 8,
+                .ptr_align = 8,
+                .zig_cc_target = null,
+                .qbe_target = null,
+                .freestanding = true,
+            };
+        }
+        return null;
+    }
+};
+
+pub var active_target: TargetSpec = TargetSpec.host();
+
 pub const IntMeta = struct {
     bits: u16,
     is_signed: bool,
     is_ptr_sized: bool = false,
 
     pub fn effectiveBits(self: IntMeta) u16 {
-        return if (self.is_ptr_sized) 64 else self.bits;
+        return if (self.is_ptr_sized) active_target.ptr_bits else self.bits;
     }
 
     pub fn minI128(self: IntMeta) ?i128 {
@@ -554,7 +640,8 @@ pub const TypePool = struct {
         return switch (self.items.items[ty]) {
             .invalid, .void_type, .never_type, .anyopaque_type, .interface_type, .type_param => .{ .size = 0, .alignment = 1 },
             .bool_type => .{ .size = 1, .alignment = 1 },
-            .untyped_int, .untyped_float, .raw_ptr, .fn_sig => .{ .size = 8, .alignment = 8 },
+            .untyped_int, .untyped_float => .{ .size = 8, .alignment = 8 },
+            .raw_ptr, .fn_sig => .{ .size = active_target.ptr_bytes, .alignment = active_target.ptr_align },
             .int_type => |im| blk: {
                 const bits = im.effectiveBits();
                 const bytes: u64 = @max(@as(u64, 1), @as(u64, (bits + 7) / 8));
@@ -562,7 +649,7 @@ pub const TypePool = struct {
                 break :blk .{ .size = bytes, .alignment = al };
             },
             .float_type => |fl| if (fl.bits <= 32) .{ .size = 4, .alignment = 4 } else .{ .size = 8, .alignment = 8 },
-            .slice => .{ .size = 16, .alignment = 8 },
+            .slice => .{ .size = active_target.ptr_bytes * 2, .alignment = active_target.ptr_align },
             .array => |ar| blk: {
                 const el = self.computeLayoutDepth(ar.elem, depth + 1);
                 break :blk .{ .size = el.size * ar.len, .alignment = el.alignment };
@@ -1125,4 +1212,27 @@ test "CapSet lattice subset, diff, and pure conflict rejection" {
     defer buf.deinit();
     try missing.formatCanonical(buf.writer());
     try std.testing.expectEqualStrings("alloc, io.fs", buf.items);
+}
+
+
+test "T44.2 TargetSpec 32-bit wasm32-wasi vs 64-bit x86_64-linux slice & usize layout" {
+    const saved = active_target;
+    defer active_target = saved;
+
+    var pool = try TypePool.init(std.testing.allocator);
+    defer pool.deinit();
+    const slice_u8 = try pool.internSlice(u8_ty, false);
+    const raw_u8 = try pool.internRawPtr(.single, false, u8_ty);
+
+    active_target = TargetSpec.fromName("wasm32-wasi").?;
+    try std.testing.expectEqual(@as(u64, 8), pool.computeLayout(slice_u8).size);
+    try std.testing.expectEqual(@as(u64, 4), pool.computeLayout(slice_u8).alignment);
+    try std.testing.expectEqual(@as(u64, 4), pool.computeLayout(usize_ty).size);
+    try std.testing.expectEqual(@as(u64, 4), pool.computeLayout(raw_u8).size);
+
+    active_target = TargetSpec.fromName("x86_64-linux").?;
+    try std.testing.expectEqual(@as(u64, 16), pool.computeLayout(slice_u8).size);
+    try std.testing.expectEqual(@as(u64, 8), pool.computeLayout(slice_u8).alignment);
+    try std.testing.expectEqual(@as(u64, 8), pool.computeLayout(usize_ty).size);
+    try std.testing.expectEqual(@as(u64, 8), pool.computeLayout(raw_u8).size);
 }

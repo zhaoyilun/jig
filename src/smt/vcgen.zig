@@ -691,12 +691,55 @@ pub const RefutedItem = struct {
     conflict_chain: []const diag.ConflictNode = &.{},
 };
 
+pub const ProvedSiteKind = enum {
+    bounds_check,
+    arith_overflow,
+    div_by_zero,
+};
+
+pub const ProvedSite = struct {
+    module_id: []const u8 = "",
+    fn_name: []const u8,
+    file: []const u8,
+    byte_start: u32,
+    kind: ProvedSiteKind,
+};
+
+pub const ProvedSiteSet = struct {
+    sites: []const ProvedSite = &.{},
+    module_verified_clean: bool = false,
+
+    pub fn isProved(
+        self: *const ProvedSiteSet,
+        fn_name: []const u8,
+        file: []const u8,
+        byte_start: u32,
+        kind: ProvedSiteKind,
+    ) bool {
+        if (!self.module_verified_clean) return false;
+        if (byte_start == 0 and file.len == 0) return false;
+        for (self.sites) |st| {
+            if (st.kind != kind) continue;
+            if (st.byte_start != byte_start) continue;
+            if (file.len > 0 and st.file.len > 0 and !std.mem.eql(u8, st.file, file)) continue;
+            if (std.mem.eql(u8, st.fn_name, fn_name) or
+                (fn_name.len > st.fn_name.len and std.mem.endsWith(u8, fn_name, st.fn_name)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
 pub const VcRunResult = struct {
     obligations: usize = 0,
     proved: usize = 0,
     refuted: usize = 0,
     unknown: usize = 0,
+    vacuous: usize = 0,
     proven_bounds: usize = 0,
+    proved_sites: []const ProvedSite = &.{},
     first_failed_code: ?[]const u8 = null,
     first_failed_clause: ?[]const u8 = null,
     first_failed_span: diag.Span = .{},
@@ -3699,6 +3742,7 @@ pub fn verifyFnWithZ3(
 
     var res = VcRunResult{ .obligations = obligations.len };
     var refuted_list = std.ArrayList(RefutedItem).init(allocator);
+    var proved_sites_list = std.ArrayList(ProvedSite).init(allocator);
     var z3_sess = z3_pipe.Z3Session.init(allocator);
     defer z3_sess.deinit();
     var vc_cache = z3_pipe.VcCache.init(allocator, global_use_vc_cache);
@@ -3710,6 +3754,7 @@ pub fn verifyFnWithZ3(
         if (vchain.len > 0) {
             res.obligations += 1;
             res.refuted += 1;
+            res.vacuous += 1;
             const first_sp = vchain[0].span;
             try refuted_list.append(.{
                 .error_code = "E_SMT_VACUOUS_SPEC",
@@ -3755,6 +3800,21 @@ pub fn verifyFnWithZ3(
         if (std.mem.eql(u8, status, "unsat")) {
             res.proved += 1;
             if (ob.kind == .bounds_check) res.proven_bounds += 1;
+            const psk: ?ProvedSiteKind = switch (ob.kind) {
+                .bounds_check => .bounds_check,
+                .arith_overflow => .arith_overflow,
+                .div_by_zero => .div_by_zero,
+                else => null,
+            };
+            if (psk) |k| {
+                try proved_sites_list.append(.{
+                    .module_id = "",
+                    .fn_name = func.contract.name,
+                    .file = ob.span.file,
+                    .byte_start = @intCast(ob.span.byte_start),
+                    .kind = k,
+                });
+            }
         } else if (std.mem.eql(u8, status, "sat")) {
             res.refuted += 1;
             const model_slice = if (nl < z3_out.len) z3_out[nl + 1 ..] else "";
@@ -3802,6 +3862,7 @@ pub fn verifyFnWithZ3(
         }
     }
     res.refuted_items = try refuted_list.toOwnedSlice();
+    res.proved_sites = try proved_sites_list.toOwnedSlice();
     return res;
 }
 

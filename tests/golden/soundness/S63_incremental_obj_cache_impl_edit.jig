@@ -1,0 +1,19 @@
+//@ expect-verify: pass
+// S63: Per-module `.o` incremental cache soundness contract.
+// Editing a leaf `impl fn` body while preserving its `spec fn` signature keeps
+// `interface_hash` invariant so only the edited leaf unit recompiles
+// (`recompiled_units == 1`, `cache_hits == 9` in a 10-module workspace; verified live
+// by `tools/test_cross_targets.py`).
+
+pub spec fn leaf_compute(x: i64) -> i64 caps(pure)
+    requires x >= 0 && x <= 10000;
+    ensures result >= x;
+;
+
+pub impl fn leaf_compute(x: i64) -> i64 caps(pure) {
+    return x + 42;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    println_i64(leaf_compute(100));
+}

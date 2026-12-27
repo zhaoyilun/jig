@@ -1,0 +1,39 @@
+//@ expect-verify: pass
+// S62: Borrow-driven C99 `restrict` on safe `inout` & non-aliasing `[]T` slices +
+// Z3 proof-guided check elision must preserve exact output/exit parity across
+// zig, c11 --opt=safe, c11 --opt=proven, qbe --opt=safe, and qbe --opt=proven.
+
+spec fn accum_scaled(inout acc: i64, dst: []i64, src: []const i64, base: i64) -> void caps(pure)
+    requires dst.len == 4 && src.len == 4;
+    requires base >= 10 && base <= 1000;
+    requires acc >= 0 && acc <= 10000;
+    ensures acc >= 0;
+;
+
+impl fn accum_scaled(inout acc: i64, dst: []i64, src: []const i64, base: i64) -> void caps(pure) {
+    var i: usize = 0;
+    while (i < 4)
+        invariant i <= 4;
+        invariant dst.len == 4;
+        invariant acc >= 0 && acc <= 10000 + @as(i64, i) * 1000;
+    {
+        let v: i64 = src[i];
+        let q: i64 = base / 5;
+        var clamped: i64 = 0;
+        if (v >= 0 && v <= 1000) {
+            clamped = v;
+        }
+        dst[i] = clamped + q;
+        acc = acc + q;
+        i = i + 1;
+    }
+}
+
+impl fn main() -> void caps(io.stdout) {
+    var total: i64 = 100;
+    var dst: [4]i64 = [0, 0, 0, 0];
+    let src: [4]i64 = [3, 7, 11, 13];
+    accum_scaled(total, dst[0..4], src[0..4], 100);
+    let check: i64 = total + dst[0] + dst[1] + dst[2] + dst[3];
+    println_i64(check);
+}
