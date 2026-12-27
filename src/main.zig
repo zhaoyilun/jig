@@ -177,6 +177,10 @@ pub fn main() !void {
     var out_path: ?[]const u8 = null;
     var smt_timeout_ms: u32 = 500;
     var input_file: ?[]const u8 = null;
+    var extra_links = std.ArrayList([]const u8).init(allocator);
+    var link_zig_files = std.ArrayList([]const u8).init(allocator);
+    var link_libs = std.ArrayList([]const u8).init(allocator);
+    var run_args = std.ArrayList([]const u8).init(allocator);
 
     var i: usize = 2;
     while (i < args.len) : (i += 1) {
@@ -213,6 +217,25 @@ pub fn main() !void {
             vcgen.global_rlimit = std.fmt.parseInt(u64, a["--rlimit=".len..], 10) catch 5_000_000;
         } else if (std.mem.eql(u8, a, "--no-vc-cache")) {
             vcgen.global_use_vc_cache = false;
+        } else if (std.mem.eql(u8, a, "--")) {
+            i += 1;
+            while (i < args.len) : (i += 1) try run_args.append(args[i]);
+            break;
+        } else if (std.mem.startsWith(u8, a, "--link=")) {
+            try extra_links.append(a["--link=".len..]);
+        } else if (std.mem.eql(u8, a, "--link") and i + 1 < args.len) {
+            i += 1;
+            try extra_links.append(args[i]);
+        } else if (std.mem.startsWith(u8, a, "--link-zig=")) {
+            try link_zig_files.append(a["--link-zig=".len..]);
+        } else if (std.mem.eql(u8, a, "--link-zig") and i + 1 < args.len) {
+            i += 1;
+            try link_zig_files.append(args[i]);
+        } else if (std.mem.startsWith(u8, a, "--link-lib=")) {
+            try link_libs.append(a["--link-lib=".len..]);
+        } else if (std.mem.eql(u8, a, "--link-lib") and i + 1 < args.len) {
+            i += 1;
+            try link_libs.append(args[i]);
         } else if (std.mem.eql(u8, a, "-o") and i + 1 < args.len) {
             i += 1;
             out_path = args[i];
@@ -382,6 +405,32 @@ pub fn main() !void {
             backend_name;
         const build_dir = try std.fmt.allocPrint(allocator, "/tmp/jig_cu_{d}", .{std.time.milliTimestamp()});
         try std.fs.cwd().makePath(build_dir);
+        if (link_zig_files.items.len > 0) {
+            const zig_exe = try codegen.findZigExecutable(allocator);
+            for (link_zig_files.items, 0..) |zf, zidx| {
+                const lib_path = try std.fmt.allocPrint(allocator, "{s}/libjig_zig_bridge_{d}.a", .{ build_dir, zidx });
+                const emit_flag = try std.fmt.allocPrint(allocator, "-femit-bin={s}", .{lib_path});
+                var zc = std.process.Child.init(&[_][]const u8{ zig_exe, "build-lib", "-O", "ReleaseSafe", "-fcompiler-rt", "-lc", emit_flag, zf }, allocator);
+                zc.stderr_behavior = .Pipe;
+                zc.stdout_behavior = .Pipe;
+                try zc.spawn();
+                const zerr = try zc.stderr.?.readToEndAlloc(allocator, 256 * 1024);
+                const zterm = try zc.wait();
+                if (zterm != .Exited or zterm.Exited != 0) {
+                    std.debug.print("zig build-lib failed for {s}:\n{s}\n", .{ zf, zerr });
+                    try diags.add("<codegen>", "E_CODEGEN_FAILED", .{ .file = file_path }, "zig build-lib failed for --link-zig bridge", &.{}, "");
+                    try emitDiags(&diags, format_json, command, sem.decls_analyzed, timer);
+                    std.process.exit(1);
+                }
+                try extra_links.append(lib_path);
+            }
+            try link_libs.append("pthread");
+            try link_libs.append("m");
+        }
+        c11_backend.global_extra_links = extra_links.items;
+        c11_backend.global_link_libs = link_libs.items;
+        qbe_backend.global_extra_links = extra_links.items;
+        qbe_backend.global_link_libs = link_libs.items;
         const exe_path = out_path orelse try std.fmt.allocPrint(allocator, "/tmp/jig_bin_{d}", .{std.time.milliTimestamp()});
         const jm = try jir.lowerFromAst(allocator, &module);
 
@@ -441,7 +490,10 @@ pub fn main() !void {
         }
 
         // run
-        var child = std.process.Child.init(&[_][]const u8{exe_path}, allocator);
+        var run_argv = std.ArrayList([]const u8).init(allocator);
+        try run_argv.append(exe_path);
+        for (run_args.items) |ra| try run_argv.append(ra);
+        var child = std.process.Child.init(run_argv.items, allocator);
         child.stdout_behavior = .Inherit;
         child.stderr_behavior = .Inherit;
         try child.spawn();

@@ -2,7 +2,9 @@
 // Rejected under --forbid-unsafe due to extern fn / unsafe_ffi.
 
 extern fn jig_os_fs_read_file_byte_count(in path: []const u8) -> i64 caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_read_into(in path: []const u8, in out: []u8) -> i64 caps(io.fs, unsafe_ffi);
 extern fn jig_os_fs_write_file_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_append_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi);
 
 pub spec fn fs_read_file_byte_count(in path: []const u8) -> i64 caps(io.fs, unsafe_ffi);
 
@@ -10,8 +12,20 @@ pub impl fn fs_read_file_byte_count(in path: []const u8) -> i64 caps(io.fs, unsa
     return jig_os_fs_read_file_byte_count(path);
 }
 
+pub spec fn fs_read_into(in path: []const u8, in out: []u8) -> i64 caps(io.fs, unsafe_ffi);
+
+pub impl fn fs_read_into(in path: []const u8, in out: []u8) -> i64 caps(io.fs, unsafe_ffi) {
+    return jig_os_fs_read_into(path, out);
+}
+
 pub spec fn fs_write_file_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi);
 
 pub impl fn fs_write_file_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi) {
     return jig_os_fs_write_file_str(path, data);
+}
+
+pub spec fn fs_append_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi);
+
+pub impl fn fs_append_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi) {
+    return jig_os_fs_append_str(path, data);
 }

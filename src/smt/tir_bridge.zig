@@ -108,6 +108,7 @@ const BridgeCtx = struct {
     callee_ret_types: *const std.StringHashMap(vcgen.VcType),
     callee_contracts: ?*const std.StringHashMap(vcgen.VcContract) = null,
     failed_callees: *const std.StringHashMap([]const u8),
+    const_decls: ?*const std.StringHashMap(*const ast.Expr) = null,
 
     fn unsupported(self: *BridgeCtx, span: diag.Span, construct: []const u8) BridgeError {
         const msg = std.fmt.allocPrint(
@@ -352,7 +353,7 @@ const BridgeCtx = struct {
                     const el_hint: ?vcgen.VcType = if (el.* == .null_lit and elem_ty.sort != .optional_sort) null else elem_ty;
                     elems[i] = try self.lowerExpr(el, el_hint);
                 }
-                break :blk try self.mkExpr(.{ .array_lit = .{ .elems = elems, .elem_ty = elem_ty } });
+                break :blk try self.mkExpr(.{ .array_lit = .{ .elems = elems, .elem_ty = elem_ty, .repeat_count = al.repeat_count } });
             },
             .variant_lit => |vl| blk: {
                 const en_ty = if (vl.enum_name) |en|
@@ -398,6 +399,13 @@ const BridgeCtx = struct {
                 } });
             },
             .ident => |id| blk: {
+                if (self.var_types.get(id.name) == null) {
+                    if (self.const_decls) |cds| {
+                        if (cds.get(id.name)) |cval| {
+                            break :blk try self.lowerExpr(cval, hint_ty);
+                        }
+                    }
+                }
                 const ty = self.var_types.get(id.name) orelse (hint_ty orelse vcgen.VcType.i64Type());
                 break :blk try self.mkExpr(.{ .var_ref = .{ .name = id.name, .ty = ty } });
             },
@@ -1589,6 +1597,12 @@ pub fn verifyModule(
     var stats = VerifyStats{ .solver_version = detectZ3Version(allocator) };
     var err_tags = ErrTagTable.init(allocator);
     try err_tags.seedSorted(module, imported_summaries);
+    var const_decls = std.StringHashMap(*const ast.Expr).init(allocator);
+    for (module.decls) |d| {
+        if (d == .const_decl) {
+            try const_decls.put(d.const_decl.name, d.const_decl.value);
+        }
+    }
     const defs = try buildTypeDefs(allocator, module, imported_summaries, err_tags.tagsSlice());
     var callee_ret_types = std.StringHashMap(vcgen.VcType).init(allocator);
     var callees = std.StringHashMap(vcgen.VcContract).init(allocator);
@@ -1684,7 +1698,7 @@ pub fn verifyModule(
             .err_tags = &err_tags,
             .callee_ret_types = &callee_ret_types,
             .callee_contracts = &callees,
-            .failed_callees = &failed_callees,
+            .failed_callees = &failed_callees, .const_decls = &const_decls,
         };
         for (contract.params) |pm| try ctx.var_types.put(pm.name, pm.ty);
 
@@ -1724,7 +1738,7 @@ pub fn verifyModule(
                             .err_tags = &err_tags,
                             .callee_ret_types = &callee_ret_types,
                             .callee_contracts = &callees,
-                            .failed_callees = &failed_callees,
+                            .failed_callees = &failed_callees, .const_decls = &const_decls,
                         };
                         try sctx.var_types.put("self", sty);
                         const iexpr = sctx.lowerExpr(sinv.expr, vcgen.VcType.boolType()) catch continue;

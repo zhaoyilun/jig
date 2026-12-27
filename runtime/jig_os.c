@@ -50,12 +50,40 @@ int64_t jig_os_fs_read_file_byte_count(const void* path_sl) {
     return (sz >= 0) ? (int64_t)sz : -1;
 }
 
+int64_t jig_os_fs_read_into(const void* path_sl, const void* out_sl) {
+    char path[4096];
+    if (!jig_os_copy_cstr(path_sl, path, sizeof(path)) || !out_sl) return -1;
+    const JigSliceU8* out = (const JigSliceU8*)out_sl;
+    if (!out->ptr && out->len > 0) return -1;
+    FILE* f = fopen(path, "rb");
+    if (!f) return -1;
+    size_t total = 0;
+    if (out->len > 0) {
+        total = fread(out->ptr, 1, out->len, f);
+    }
+    int err = ferror(f);
+    fclose(f);
+    return err ? -1 : (int64_t)total;
+}
+
 bool jig_os_fs_write_file_str(const void* path_sl, const void* data_sl) {
     char path[4096];
     if (!jig_os_copy_cstr(path_sl, path, sizeof(path)) || !data_sl) return false;
     const JigConstSliceU8* d = (const JigConstSliceU8*)data_sl;
     if (!d->ptr && d->len > 0) return false;
     FILE* f = fopen(path, "wb");
+    if (!f) return false;
+    bool ok = (d->len == 0) || (fwrite(d->ptr, 1, d->len, f) == d->len);
+    fclose(f);
+    return ok;
+}
+
+bool jig_os_fs_append_str(const void* path_sl, const void* data_sl) {
+    char path[4096];
+    if (!jig_os_copy_cstr(path_sl, path, sizeof(path)) || !data_sl) return false;
+    const JigConstSliceU8* d = (const JigConstSliceU8*)data_sl;
+    if (!d->ptr && d->len > 0) return false;
+    FILE* f = fopen(path, "ab");
     if (!f) return false;
     bool ok = (d->len == 0) || (fwrite(d->ptr, 1, d->len, f) == d->len);
     fclose(f);
@@ -72,6 +100,92 @@ bool jig_os_env_has(const void* key_sl) {
     char key[4096];
     if (!jig_os_copy_cstr(key_sl, key, sizeof(key))) return false;
     return getenv(key) != NULL;
+}
+
+int64_t jig_os_env_get_into(const void* key_sl, const void* out_sl) {
+    char key[4096];
+    if (!jig_os_copy_cstr(key_sl, key, sizeof(key)) || !out_sl) return -1;
+    const JigSliceU8* out = (const JigSliceU8*)out_sl;
+    const char* val = getenv(key);
+    if (!val) return -1;
+    size_t len = strlen(val);
+    if (len > out->len || (!out->ptr && len > 0)) return -1;
+    if (len > 0) memcpy(out->ptr, val, len);
+    return (int64_t)len;
+}
+
+int64_t jig_os_stdout_write_bytes(const void* data_sl) {
+    if (!data_sl) return -1;
+    const JigConstSliceU8* d = (const JigConstSliceU8*)data_sl;
+    if (!d->ptr && d->len > 0) return -1;
+    if (d->len == 0) return 0;
+    size_t written = fwrite(d->ptr, 1, d->len, stdout);
+    fflush(stdout);
+    return (written == d->len) ? (int64_t)written : -1;
+}
+
+int64_t jig_os_stdin_read_line_into(const void* out_sl) {
+    if (!out_sl) return -1;
+    const JigSliceU8* out = (const JigSliceU8*)out_sl;
+    if (!out->ptr && out->len > 0) return -1;
+    size_t n = 0;
+    int ch;
+    while ((ch = fgetc(stdin)) != EOF) {
+        if (ch == '\n') {
+            if (n > 0 && out->ptr[n - 1] == '\r') n--;
+            return (int64_t)n;
+        }
+        if (n < out->len) {
+            out->ptr[n++] = (uint8_t)ch;
+        }
+    }
+    if (n == 0) return -1;
+    return (int64_t)n;
+}
+
+static size_t jig_os_read_proc_cmdline(uint8_t* buf, size_t cap) {
+    FILE* f = fopen("/proc/self/cmdline", "rb");
+    if (!f) return 0;
+    size_t n = fread(buf, 1, cap, f);
+    fclose(f);
+    return n;
+}
+
+int64_t jig_os_cli_argc(void) {
+    uint8_t buf[32768];
+    size_t n = jig_os_read_proc_cmdline(buf, sizeof(buf));
+    if (n == 0) return 0;
+    int64_t count = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (buf[i] == '\0') count++;
+    }
+    if (buf[n - 1] != '\0') count++;
+    return count;
+}
+
+int64_t jig_os_cli_argv_into(int64_t idx, const void* out_sl) {
+    if (idx < 0 || !out_sl) return -1;
+    const JigSliceU8* out = (const JigSliceU8*)out_sl;
+    if (!out->ptr && out->len > 0) return -1;
+    uint8_t buf[32768];
+    size_t n = jig_os_read_proc_cmdline(buf, sizeof(buf));
+    if (n == 0) return -1;
+    int64_t cur = 0;
+    size_t start = 0;
+    for (size_t i = 0; i <= n; i++) {
+        if (i == n || buf[i] == '\0') {
+            if (cur == idx) {
+                if (start == n) return -1;
+                size_t len = i - start;
+                if (len > out->len) return -1;
+                if (len > 0) memcpy(out->ptr, buf + start, len);
+                return (int64_t)len;
+            }
+            cur++;
+            start = i + 1;
+        }
+    }
+    return -1;
 }
 
 #ifdef __unix__

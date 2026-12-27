@@ -883,12 +883,18 @@ fn emitExpr(w: anytype, e: *const ast.Expr, ctx: EmitCtx) anyerror!void {
             try w.writeByte(')');
         },
         .array_lit => |al| {
-            try w.writeAll(".{ ");
-            for (al.elems, 0..) |el, i| {
-                if (i > 0) try w.writeAll(", ");
-                try emitExpr(w, el, ctx);
+            if (al.repeat_count) |rcnt| {
+                try w.writeAll("(.{ ");
+                if (al.elems.len > 0) try emitExpr(w, al.elems[0], ctx);
+                try w.print(" }} ** {d})", .{rcnt});
+            } else {
+                try w.writeAll(".{ ");
+                for (al.elems, 0..) |el, i| {
+                    if (i > 0) try w.writeAll(", ");
+                    try emitExpr(w, el, ctx);
+                }
+                try w.writeAll(" }");
             }
-            try w.writeAll(" }");
         },
         .variant_lit => |vl| {
             if (vl.payload) |pl| {

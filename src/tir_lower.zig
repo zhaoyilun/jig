@@ -597,7 +597,7 @@ pub const FnLowerer = struct {
                 const tmp = try self.newTemp(ty, al.span);
                 try self.emitStmt(.{ .assign = .{
                     .dst = .{ .local = tmp },
-                    .src = .{ .aggregate_array = .{ .ty = ty, .elem_ty = elem_ty, .elems = elem_ops } },
+                    .src = .{ .aggregate_array = .{ .ty = ty, .elem_ty = elem_ty, .elems = elem_ops, .repeat_count = al.repeat_count } },
                     .span = al.span,
                 } });
                 return .{ .copy = .{ .local = tmp } };
@@ -795,7 +795,20 @@ pub const FnLowerer = struct {
                     continue;
                 }
             }
-            args[mode_idx] = try self.lowerExprToOperand(arg_e);
+            var arg_op = try self.lowerExprToOperand(arg_e);
+            if (arg_op == .const_str and (callee_mod != null or (!std.mem.eql(u8, callee_name, "println_str") and !std.mem.eql(u8, callee_name, "print_str")))) {
+                const arg_ty = self.exprType(arg_e);
+                if (arg_ty != types.invalid and self.typed.pool.get(arg_ty) == .slice) {
+                    const stmp = try self.newTemp(arg_ty, arg_e.span());
+                    try self.emitStmt(.{ .assign = .{
+                        .dst = .{ .local = stmp },
+                        .src = .{ .use = arg_op },
+                        .span = arg_e.span(),
+                    } });
+                    arg_op = .{ .copy = .{ .local = stmp } };
+                }
+            }
+            args[mode_idx] = arg_op;
         }
 
         const next_bb = try self.newBlock();

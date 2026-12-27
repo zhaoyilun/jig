@@ -1,0 +1,66 @@
+// jig-pi v0.1 — Thin Capability Shell FFI Declarations (Zig Ecosystem Bridge)
+// Separated from core/ so core/ stays 100% --forbid-unsafe --lock-specs verified.
+
+extern fn pi_zig_bash_exec(in cmd: []const u8, in out: []u8) -> i64 caps(io.fs, unsafe_ffi);
+extern fn pi_zig_last_exit_code() -> i64 caps(unsafe_ffi);
+extern fn pi_zig_append_jsonl(
+    in path: []const u8,
+    in role_tag: u8,
+    in seq: usize,
+    in token_est: usize,
+    in content: []const u8
+) -> bool caps(io.fs, unsafe_ffi);
+extern fn pi_zig_emit_json_event(in event: []const u8, in turn: usize, in payload: []const u8) -> void caps(io.stdout, unsafe_ffi);
+extern fn pi_zig_provider_next_turn(
+    in turn: usize,
+    in prompt: []const u8,
+    in tool_obs: []const u8,
+    in out: []u8
+) -> i64 caps(io.net, io.fs, env, unsafe_ffi);
+
+pub spec fn bash_exec(in cmd: []const u8, in out: []u8) -> i64 caps(io.fs, unsafe_ffi);
+pub impl fn bash_exec(in cmd: []const u8, in out: []u8) -> i64 caps(io.fs, unsafe_ffi) {
+    return pi_zig_bash_exec(cmd, out);
+}
+
+pub spec fn last_exit_code() -> i64 caps(unsafe_ffi);
+pub impl fn last_exit_code() -> i64 caps(unsafe_ffi) {
+    return pi_zig_last_exit_code();
+}
+
+pub spec fn append_jsonl(
+    in path: []const u8,
+    in role_tag: u8,
+    in seq: usize,
+    in token_est: usize,
+    in content: []const u8
+) -> bool caps(io.fs, unsafe_ffi);
+pub impl fn append_jsonl(
+    in path: []const u8,
+    in role_tag: u8,
+    in seq: usize,
+    in token_est: usize,
+    in content: []const u8
+) -> bool caps(io.fs, unsafe_ffi) {
+    return pi_zig_append_jsonl(path, role_tag, seq, token_est, content);
+}
+
+pub spec fn emit_json_event(in event: []const u8, in turn: usize, in payload: []const u8) -> void caps(io.stdout, unsafe_ffi);
+pub impl fn emit_json_event(in event: []const u8, in turn: usize, in payload: []const u8) -> void caps(io.stdout, unsafe_ffi) {
+    pi_zig_emit_json_event(event, turn, payload);
+}
+
+pub spec fn provider_next_turn(
+    in turn: usize,
+    in prompt: []const u8,
+    in tool_obs: []const u8,
+    in out: []u8
+) -> i64 caps(io.net, io.fs, env, unsafe_ffi);
+pub impl fn provider_next_turn(
+    in turn: usize,
+    in prompt: []const u8,
+    in tool_obs: []const u8,
+    in out: []u8
+) -> i64 caps(io.net, io.fs, env, unsafe_ffi) {
+    return pi_zig_provider_next_turn(turn, prompt, tool_obs, out);
+}

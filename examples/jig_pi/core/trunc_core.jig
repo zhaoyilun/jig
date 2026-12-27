@@ -1,0 +1,120 @@
+// jig-pi v0.1 — Pure Verified Core: Bounded 50 KB / 2,000-Line Truncation & Read Range
+// Reuses stdlib/utf8.jig (RFC 3629 safe boundary cut).
+
+import utf8 = "../../../stdlib/utf8.jig";
+
+pub const MAX_BASH_BYTES: usize = 51200;
+pub const MAX_BASH_LINES: usize = 2000;
+
+pub struct ByteSpan {
+    start: usize,
+    len: usize,
+}
+
+pub struct TruncResult
+    invariant self.kept_bytes <= 51200
+        && self.kept_lines <= 2000
+        && self.kept_bytes <= self.total_bytes;
+{
+    kept_bytes: usize,
+    kept_lines: usize,
+    total_bytes: usize,
+    truncated_by_bytes: bool,
+    truncated_by_lines: bool,
+}
+
+pub spec fn compute_bounded_truncation(in src: []const u8) -> TruncResult caps(pure)
+    requires src.len <= 16777216;
+    ensures result.kept_bytes <= 51200;
+    ensures result.kept_lines <= 2000;
+    ensures result.kept_bytes <= src.len;
+;
+
+pub impl fn compute_bounded_truncation(in src: []const u8) -> TruncResult caps(pure) {
+    var i: usize = 0;
+    var lines: usize = 0;
+
+    while (i < src.len && i < MAX_BASH_BYTES && lines < MAX_BASH_LINES)
+        invariant i <= src.len;
+        invariant i <= MAX_BASH_BYTES;
+        invariant lines <= MAX_BASH_LINES;
+    {
+        if (src[i] == 10) {
+            lines = lines + 1;
+        }
+        i = i + 1;
+    }
+
+    let cut_by_bytes: bool = (i < src.len && i >= MAX_BASH_BYTES);
+    let cut_by_lines: bool = (i < src.len && lines >= MAX_BASH_LINES);
+
+    // Back off at most 3 bytes if we stopped in the middle of a multi-byte UTF-8 sequence.
+    var safe_end: usize = i;
+    if (safe_end > 0 && safe_end < src.len) {
+        var steps: usize = 0;
+        var backing_off: bool = true;
+        while (backing_off && steps < 3 && safe_end > 0)
+            invariant steps <= 3;
+            invariant safe_end <= i;
+            invariant safe_end <= src.len;
+            invariant safe_end <= MAX_BASH_BYTES;
+        {
+            if (utf8.utf8_is_cont(src[safe_end])) {
+                safe_end = safe_end - 1;
+                steps = steps + 1;
+            } else {
+                backing_off = false;
+            }
+        }
+    }
+
+    return TruncResult {
+        .kept_bytes = safe_end,
+        .kept_lines = lines,
+        .total_bytes = src.len,
+        .truncated_by_bytes = cut_by_bytes,
+        .truncated_by_lines = cut_by_lines,
+    };
+}
+
+pub spec fn read_line_range(in src: []const u8, in start_line: usize, in max_lines: usize, in max_bytes: usize) -> ByteSpan caps(pure)
+    requires src.len <= 16777216;
+    requires start_line >= 1;
+    requires max_lines <= 100000;
+    requires max_bytes <= 16777216;
+    ensures result.start <= src.len;
+    ensures result.start + result.len <= src.len;
+;
+
+pub impl fn read_line_range(in src: []const u8, in start_line: usize, in max_lines: usize, in max_bytes: usize) -> ByteSpan caps(pure) {
+    var i: usize = 0;
+    var cur_line: usize = 1;
+    while (i < src.len && cur_line < start_line)
+        invariant i <= src.len;
+        invariant cur_line >= 1;
+    {
+        if (src[i] == 10) {
+            cur_line = cur_line + 1;
+        }
+        i = i + 1;
+    }
+
+    let start_pos: usize = i;
+    var end_pos: usize = start_pos;
+    var taken_lines: usize = 0;
+    while (end_pos < src.len && taken_lines < max_lines && end_pos - start_pos < max_bytes)
+        invariant end_pos >= start_pos;
+        invariant end_pos <= src.len;
+        invariant taken_lines <= max_lines;
+    {
+        if (src[end_pos] == 10) {
+            taken_lines = taken_lines + 1;
+        }
+        end_pos = end_pos + 1;
+    }
+
+    return ByteSpan {
+        .start = start_pos,
+        .len = end_pos - start_pos,
+    };
+}

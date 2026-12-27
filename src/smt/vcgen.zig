@@ -328,6 +328,7 @@ pub const VcExpr = union(enum) {
     array_lit: struct {
         elems: []const *const VcExpr,
         elem_ty: VcType,
+        repeat_count: ?usize = null,
     },
     struct_lit: struct {
         ty: VcType,
@@ -2136,9 +2137,27 @@ pub const VcGenerator = struct {
                         .col_vals = col_ptr,
                     } };
                 }
-                const arr_name = try self.freshName("arr_lit");
-                const sl_ty = VcType.arrayOf(al.elems.len, al.elem_ty);
+                const total_len = al.repeat_count orelse al.elems.len;
+                const sl_ty = VcType.arrayOf(total_len, al.elem_ty);
                 const sl_info = sl_ty.sort.slice_sort;
+                if (al.repeat_count != null and al.elems.len == 1) {
+                    const ev_sym = try self.evalExpr(al.elems[0], env, env_mut, old_env, result_val, pc_ptr, emit_obs);
+                    if (ev_sym == .scalar) {
+                        const const_arr = if (sl_info.elem_is_bv)
+                            try std.fmt.allocPrint(self.allocator, "((as const (Array Int (_ BitVec {d}))) {s})", .{ sl_info.elem_bits, ev_sym.scalar })
+                        else
+                            try std.fmt.allocPrint(self.allocator, "((as const (Array Int Int)) {s})", .{ev_sym.scalar});
+                        return .{ .slice = .{
+                            .arr_smt = const_arr,
+                            .offset_smt = "0",
+                            .len_smt = try std.fmt.allocPrint(self.allocator, "{d}", .{total_len}),
+                            .elem_min = sl_info.elem_min,
+                            .elem_max = sl_info.elem_max,
+                            .elem_is_bv = sl_info.elem_is_bv,
+                        } };
+                    }
+                }
+                const arr_name = try self.freshName("arr_lit");
                 if (sl_info.elem_is_bv) {
                     try self.decls.append(try std.fmt.allocPrint(self.allocator, "(declare-const {s} (Array Int (_ BitVec {d})))", .{ arr_name, sl_info.elem_bits }));
                 } else {
@@ -2154,7 +2173,7 @@ pub const VcGenerator = struct {
                 return .{ .slice = .{
                     .arr_smt = cur_arr,
                     .offset_smt = "0",
-                    .len_smt = try std.fmt.allocPrint(self.allocator, "{d}", .{al.elems.len}),
+                    .len_smt = try std.fmt.allocPrint(self.allocator, "{d}", .{total_len}),
                     .elem_min = sl_info.elem_min,
                     .elem_max = sl_info.elem_max,
                     .elem_is_bv = sl_info.elem_is_bv,

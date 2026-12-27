@@ -1,0 +1,11 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "compute_bounded_truncation": "2b46e76d9942801522877f8c94874abfefddf2617fc5f90b3d7219ed7ce0e84b",
+    "read_line_range": "fb95b64ad8b1fd8c04eaff500a6880ae36927284b2aac6872379e7f9a4235be1"
+  },
+  "layouts": {
+    "struct:ByteSpan": "423b5fa8819e90c510d08e18dfd14ab52b120838da2303f5fe407da89c9174d1",
+    "struct:TruncResult": "8268d21fe612d24f18408fa4075baa3a897aea29a5c3fca26208607f0ae320a0"
+  }
+}

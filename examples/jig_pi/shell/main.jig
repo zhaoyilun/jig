@@ -1,0 +1,296 @@
+// jig-pi v0.1 — End-to-End Coding Agent CLI (Print `-p` & JSON/RPC `--mode json`)
+// Orchestrates 5 pure Z3-verified core modules + Zig 0.13 ecosystem bridge.
+
+import st = "../core/state.jig";
+import ed = "../core/edit_core.jig";
+import tr = "../core/trunc_core.jig";
+import jl = "../core/jsonl_core.jig";
+import pr = "../core/protocol.jig";
+import br = "./bridge_ffi.jig";
+import fs = "../../../stdlib/fs.jig";
+import cli = "../../../stdlib/cli.jig";
+import env = "../../../stdlib/env.jig";
+
+spec fn bytes_eq(in a: []const u8, in b: []const u8) -> bool caps(pure);
+
+impl fn bytes_eq(in a: []const u8, in b: []const u8) -> bool caps(pure) {
+    if (a.len != b.len) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len)
+        invariant i <= a.len;
+    {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+impl fn main() -> !void caps(alloc, env, io.fs, io.net, io.stdin, io.stdout, unsafe_ffi) {
+    var json_mode: bool = false;
+    var prompt_buf: [4096]u8 = [0; 4096];
+    var prompt_len: usize = 0;
+
+    var session_path_buf: [512]u8 = [0; 512];
+    var session_path_len: usize = 0;
+    let env_sp: i64 = env.env_get_into("JIG_PI_SESSION", session_path_buf[0..512]);
+    if (env_sp > 0) {
+        session_path_len = @as(usize, env_sp);
+    }
+
+    // Parse CLI arguments: `-p "<prompt>"`, `--mode json`, `--session <path>`
+    let argc: i64 = cli.cli_argc();
+    var arg_tmp: [4096]u8 = [0; 4096];
+    var ai: i64 = 1;
+    while (ai < argc) {
+        let alen: i64 = cli.cli_argv_into(ai, arg_tmp[0..4096]);
+        if (alen > 0) {
+            let arg_s: []const u8 = arg_tmp[0..@as(usize, alen)];
+            if (bytes_eq(arg_s, "-p") && ai + 1 < argc) {
+                ai = ai + 1;
+                let plen: i64 = cli.cli_argv_into(ai, prompt_buf[0..4096]);
+                if (plen > 0) {
+                    prompt_len = @as(usize, plen);
+                }
+            } else if (bytes_eq(arg_s, "--mode") && ai + 1 < argc) {
+                ai = ai + 1;
+                let mlen: i64 = cli.cli_argv_into(ai, arg_tmp[0..4096]);
+                if (mlen > 0 && bytes_eq(arg_tmp[0..@as(usize, mlen)], "json")) {
+                    json_mode = true;
+                }
+            } else if (bytes_eq(arg_s, "--session") && ai + 1 < argc) {
+                ai = ai + 1;
+                let slen: i64 = cli.cli_argv_into(ai, session_path_buf[0..512]);
+                if (slen > 0) {
+                    session_path_len = @as(usize, slen);
+                }
+            }
+        }
+        ai = ai + 1;
+    }
+
+    // In JSON/RPC mode without `-p`, read prompt line from stdin
+    if (prompt_len == 0 && json_mode) {
+        let rlen: i64 = cli.stdin_read_line_into(prompt_buf[0..4096]);
+        if (rlen > 0) {
+            prompt_len = @as(usize, rlen);
+        }
+    }
+    if (prompt_len == 0) {
+        println_str("usage: jig-pi [-p <prompt>] [--mode json] [--session <file.jsonl>]");
+        return;
+    }
+
+    let prompt: []const u8 = prompt_buf[0..prompt_len];
+    var agent: st.AgentState = st.state_init(16);
+    var session_arena: Arena(jl.SessionEntry) = jl.session_arena_new();
+    var session_log: jl.SessionLog = jl.session_log_init(100000);
+
+    // Record user prompt in verified Arena session + optional JSONL file
+    let u_tok: usize = jl.session_reserve(session_log, prompt.len) catch {
+        st.state_orphan(agent);
+        jl.session_arena_deinit(session_arena);
+        return;
+    };
+    let _uh: Handle(jl.SessionEntry) = try jl.session_alloc_node(session_arena, 1, u_tok, prompt.len, session_log.count);
+    if (session_path_len > 0) {
+        let _ok: bool = br.append_jsonl(session_path_buf[0..session_path_len], 1, session_log.count, u_tok, prompt);
+    }
+
+    if (json_mode) {
+        br.emit_json_event("start", 0, prompt);
+    }
+
+    // Pre-allocated zero-GC working buffers (O(1) [0; N] repeat initialization!)
+    var sse_buf: [8192]u8 = [0; 8192];
+    var file_buf: [65536]u8 = [0; 65536];
+    var edit_out_buf: [65536]u8 = [0; 65536];
+    var bash_raw_buf: [131072]u8 = [0; 131072];
+    var obs_buf: [53248]u8 = [0; 53248];
+    var obs_len: usize = 0;
+
+    var running: bool = true;
+    while (running) {
+        st.state_start_turn(agent) catch {
+            st.state_orphan(agent);
+            break;
+        };
+
+        let sse_n: i64 = br.provider_next_turn(agent.turn, prompt, obs_buf[0..obs_len], sse_buf[0..8192]);
+        if (sse_n <= 0) {
+            st.state_orphan(agent);
+            if (json_mode) {
+                br.emit_json_event("error", agent.turn, "provider returned no action");
+            } else {
+                println_str("[jig-pi] error: provider returned no action");
+            }
+            break;
+        }
+
+        let sse_line: []const u8 = sse_buf[0..@as(usize, sse_n)];
+        let act: pr.ParsedAction = pr.parse_sse_line(sse_line);
+
+        if (act.kind == 1) {
+            // FINAL answer
+            let ans_start: usize = act.arg1.start;
+            let ans_end: usize = act.arg1.start + act.arg1.len;
+            if (ans_end <= sse_line.len) {
+                let answer: []const u8 = sse_line[ans_start..ans_end];
+                let a_tok: usize = jl.session_reserve(session_log, answer.len) catch {
+                    st.state_orphan(agent);
+                    break;
+                };
+                let _ah: Handle(jl.SessionEntry) = try jl.session_alloc_node(session_arena, 2, a_tok, answer.len, session_log.count);
+                if (session_path_len > 0) {
+                    let _ok: bool = br.append_jsonl(session_path_buf[0..session_path_len], 2, session_log.count, a_tok, answer);
+                }
+                st.state_complete(agent) catch {};
+                if (json_mode) {
+                    br.emit_json_event("final", agent.turn, answer);
+                } else {
+                    let _w: i64 = cli.stdout_write_bytes(answer);
+                    println_str("");
+                }
+            }
+            running = false;
+        } else if (act.kind == 2 && act.tool_id >= 1 && act.tool_id <= 4) {
+            // Enqueue & dequeue through verified AgentState transition
+            st.state_enqueue_tool(agent, act.tool_id) catch {
+                st.state_orphan(agent);
+                break;
+            };
+            let tid: u8 = st.state_dequeue_tool(agent) catch {
+                st.state_orphan(agent);
+                break;
+            };
+
+            obs_len = 0;
+            if (tid == 1) {
+                // TOOL: read(path)
+                let p_end: usize = act.arg1.start + act.arg1.len;
+                if (p_end <= sse_line.len) {
+                    let path_s: []const u8 = sse_line[act.arg1.start..p_end];
+                    let nread: i64 = fs.fs_read_into(path_s, file_buf[0..65536]);
+                    if (nread >= 0) {
+                        let f_slice: []const u8 = file_buf[0..@as(usize, nread)];
+                        let span: tr.ByteSpan = tr.read_line_range(f_slice, 1, 2000, 51200);
+                        let sp_end: usize = span.start + span.len;
+                        if (sp_end <= f_slice.len && span.len <= 53248) {
+                            var ci: usize = 0;
+                            while (ci < span.len) {
+                                obs_buf[ci] = f_slice[span.start + ci];
+                                ci = ci + 1;
+                            }
+                            obs_len = span.len;
+                        }
+                    }
+                    if (json_mode) {
+                        br.emit_json_event("tool_read", agent.turn, obs_buf[0..obs_len]);
+                    }
+                }
+            } else if (tid == 2) {
+                // TOOL: write(path, content)
+                let p_end: usize = act.arg1.start + act.arg1.len;
+                let c_end: usize = act.arg2.start + act.arg2.len;
+                if (p_end <= sse_line.len && c_end <= sse_line.len) {
+                    let path_s: []const u8 = sse_line[act.arg1.start..p_end];
+                    let content_s: []const u8 = sse_line[act.arg2.start..c_end];
+                    let wrote: bool = fs.fs_write_file_str(path_s, content_s);
+                    if (json_mode) {
+                        if (wrote) {
+                            br.emit_json_event("tool_write", agent.turn, "ok");
+                        } else {
+                            br.emit_json_event("tool_write", agent.turn, "error");
+                        }
+                    }
+                }
+            } else if (tid == 3) {
+                // TOOL: edit(path, old, new) via Z3-verified ed.apply_exact_edit
+                let p_end: usize = act.arg1.start + act.arg1.len;
+                let o_end: usize = act.arg2.start + act.arg2.len;
+                let n_end: usize = act.arg3.start + act.arg3.len;
+                if (p_end <= sse_line.len && o_end <= sse_line.len && n_end <= sse_line.len) {
+                    let path_s: []const u8 = sse_line[act.arg1.start..p_end];
+                    let old_s: []const u8 = sse_line[act.arg2.start..o_end];
+                    let new_s: []const u8 = sse_line[act.arg3.start..n_end];
+                    let nread: i64 = fs.fs_read_into(path_s, file_buf[0..65536]);
+                    if (nread >= 0) {
+                        let new_len: usize = ed.apply_exact_edit(
+                            file_buf[0..@as(usize, nread)],
+                            old_s,
+                            new_s,
+                            edit_out_buf[0..65536]
+                        ) catch {
+                            if (json_mode) {
+                                br.emit_json_event("tool_edit", agent.turn, "edit_error");
+                            }
+                            continue;
+                        };
+                        let wrote: bool = fs.fs_write_file_str(path_s, edit_out_buf[0..new_len]);
+                        if (wrote) {
+                            var ei: usize = 0;
+                            while (ei < new_len && ei < 53248) {
+                                obs_buf[ei] = edit_out_buf[ei];
+                                ei = ei + 1;
+                            }
+                            obs_len = ei;
+                            if (json_mode) {
+                                br.emit_json_event("tool_edit", agent.turn, "ok");
+                            }
+                        }
+                    }
+                }
+            } else if (tid == 4) {
+                // TOOL: bash(cmd) via Zig std.process.Child + Z3-verified 50KB/2000-line truncation
+                let c_end: usize = act.arg1.start + act.arg1.len;
+                if (c_end <= sse_line.len) {
+                    let cmd_s: []const u8 = sse_line[act.arg1.start..c_end];
+                    let braw: i64 = br.bash_exec(cmd_s, bash_raw_buf[0..131072]);
+                    let exit_code: i64 = br.last_exit_code();
+                    if (braw >= 0) {
+                        let raw_sl: []const u8 = bash_raw_buf[0..@as(usize, braw)];
+                        let tres: tr.TruncResult = tr.compute_bounded_truncation(raw_sl);
+                        var bi: usize = 0;
+                        while (bi < tres.kept_bytes && bi < 51200) {
+                            obs_buf[bi] = raw_sl[bi];
+                            bi = bi + 1;
+                        }
+                        obs_len = bi;
+                        if (json_mode) {
+                            if (tres.truncated_by_bytes) {
+                                br.emit_json_event("tool_bash_truncated_bytes", agent.turn, obs_buf[0..obs_len]);
+                            } else if (tres.truncated_by_lines) {
+                                br.emit_json_event("tool_bash_truncated_lines", agent.turn, obs_buf[0..obs_len]);
+                            } else {
+                                br.emit_json_event("tool_bash", agent.turn, obs_buf[0..obs_len]);
+                            }
+                        }
+                        if (!json_mode && (tres.truncated_by_bytes || tres.truncated_by_lines)) {
+                            println_str("[jig-pi] bash output truncated (cap: 50KB / 2000 lines)");
+                            print_str("[jig-pi] bash exit_code=");
+                            println_i64(exit_code);
+                        }
+                    }
+                }
+            }
+
+            // Record tool observation in Arena session + JSONL
+            let t_tok: usize = jl.session_reserve(session_log, obs_len) catch {
+                st.state_orphan(agent);
+                break;
+            };
+            let _th: Handle(jl.SessionEntry) = try jl.session_alloc_node(session_arena, 3, t_tok, obs_len, session_log.count);
+            if (session_path_len > 0) {
+                let _ok: bool = br.append_jsonl(session_path_buf[0..session_path_len], 3, session_log.count, t_tok, obs_buf[0..obs_len]);
+            }
+        } else {
+            st.state_orphan(agent);
+            break;
+        }
+    }
+
+    jl.session_arena_deinit(session_arena);
+}

@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "estimate_tokens": "dd3cf00e5d062e657b764b83799109c8f9dc76a9fdd06aecb9a586dc12eb0693",
+    "session_arena_new": "c4a2a96e4e17233c92968fc5bdcf772ec15c7af6f5aea8a7e74e7590c403fb9b",
+    "session_arena_deinit": "649dc0d73ba2d25d137d78115d5e92289ce76765ce9cd08004d5fc9f0f6bbe20",
+    "session_log_init": "b4c9d411274aa2e60b2ff2c8adb867608b5356d95c929d72a0f334e33d5bd5a6",
+    "session_reserve": "3249382c86a268e43a0900979fd4c8de50f595283821736691e191e797f08966",
+    "session_alloc_node": "e141578a8ef63234f2af52cbcc4583c425946f47156ef34fc428cfec79bc1251",
+    "session_remaining_tokens": "a3127c069eeab0bd406429061be8aa351f74fec7d4e19294287420bd3b0b04bf"
+  },
+  "layouts": {
+    "error_set:SessionErr": "671ad0282866e776a05276355d3ccd222ed3aa91b4f1006614ea0853c484cef7",
+    "struct:SessionEntry": "772738a3eb22bbb7462a624bbda17e51ab841823b26705a7f8825fde5f386395",
+    "struct:SessionLog": "2d8fcf1f6acab82035c8c6427de30a39da037a52acb9aeb3610d3a857d4d396c"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "state_init": "2bede99b15d42b815bf746fdb8b0c8d6d21a1d8c406ccca9182e47d4b8fb908a",
+    "state_start_turn": "f0620448cd31b5a5c84603ff953067ff252a438a02dbebd9016d0945727e01e4",
+    "state_enqueue_tool": "cf4df8a61e71186973aae6bba9aa8ba39bf1298d855586f0509b267e1e5ec3f4",
+    "state_dequeue_tool": "c1921fd6482240ac8440289876a10b92b5ea20cd224854dfbda3f57932969b58",
+    "state_complete": "9a468cec8d9988f1c91f827c7c52f82800bc314c8ee3d2f6cd5443c0dfff58e6",
+    "state_orphan": "6c7fb46f5b989cfc776555b5217424ea5b6d48b130249181430a1c4b81f4d8ad"
+  },
+  "layouts": {
+    "error_set:AgentErr": "a0da9c9c649facdcbae17228164e92f65fa62eb474b630ba8299315f59a1dc84",
+    "struct:AgentState": "b922b5436dacb081e2791d6da50916c89e7b9a124d5e28bd6a526049536329b5"
+  }
+}

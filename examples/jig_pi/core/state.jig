@@ -1,0 +1,142 @@
+// jig-pi v0.1 — Pure Verified Core: Agent State Machine & Tool Queue
+// 100% --forbid-unsafe --lock-specs verified (zero unsafe_ffi).
+
+pub const STATUS_PENDING: u8 = 0;
+pub const STATUS_RUNNING: u8 = 1;
+pub const STATUS_BLOCKED: u8 = 2;
+pub const STATUS_COMPLETED: u8 = 3;
+pub const STATUS_ORPHANED: u8 = 4;
+
+pub const TOOL_NONE: u8 = 0;
+pub const TOOL_READ: u8 = 1;
+pub const TOOL_WRITE: u8 = 2;
+pub const TOOL_EDIT: u8 = 3;
+pub const TOOL_BASH: u8 = 4;
+
+pub const MAX_AGENT_TURNS: usize = 64;
+pub const TOOL_QUEUE_CAP: usize = 16;
+
+pub error AgentErr {
+    InvalidTransition,
+    QueueFull,
+    QueueEmpty,
+    MaxTurnsExceeded,
+}
+
+pub struct AgentState
+    invariant self.status <= 4
+        && self.turn <= self.max_turns
+        && self.max_turns <= 64
+        && self.queue_head < 16
+        && self.queue_len <= 16
+        && (self.status != 3 || self.queue_len == 0)
+        && (self.status != 4 || self.queue_len == 0);
+{
+    status: u8,
+    turn: usize,
+    max_turns: usize,
+    queue_tools: [16]u8,
+    queue_head: usize,
+    queue_len: usize,
+    tool_calls_executed: usize,
+}
+
+pub spec fn state_init(in max_turns: usize) -> AgentState caps(pure)
+    requires max_turns > 0 && max_turns <= 64;
+    ensures result.status == 0;
+    ensures result.turn == 0;
+    ensures result.max_turns == max_turns;
+    ensures result.queue_head == 0 && result.queue_len == 0;
+    ensures result.tool_calls_executed == 0;
+;
+
+pub impl fn state_init(in max_turns: usize) -> AgentState caps(pure) {
+    return AgentState {
+        .status = STATUS_PENDING,
+        .turn = 0,
+        .max_turns = max_turns,
+        .queue_tools = [0; 16],
+        .queue_head = 0,
+        .queue_len = 0,
+        .tool_calls_executed = 0,
+    };
+}
+
+pub spec fn state_start_turn(inout st: AgentState) -> AgentErr!void caps(pure)
+    ensures st.turn <= st.max_turns;
+;
+
+pub impl fn state_start_turn(inout st: AgentState) -> AgentErr!void caps(pure) {
+    if (st.status == STATUS_COMPLETED || st.status == STATUS_ORPHANED || st.status == STATUS_BLOCKED) {
+        return error.InvalidTransition;
+    }
+    if (st.turn >= st.max_turns) {
+        return error.MaxTurnsExceeded;
+    }
+    st.status = STATUS_RUNNING;
+    st.turn = st.turn + 1;
+}
+
+pub spec fn state_enqueue_tool(inout st: AgentState, in tool_id: u8) -> AgentErr!void caps(pure)
+    requires tool_id >= 1 && tool_id <= 4;
+    ensures st.queue_len <= 16;
+;
+
+pub impl fn state_enqueue_tool(inout st: AgentState, in tool_id: u8) -> AgentErr!void caps(pure) {
+    if (st.status != STATUS_RUNNING) {
+        return error.InvalidTransition;
+    }
+    if (st.queue_len >= TOOL_QUEUE_CAP) {
+        return error.QueueFull;
+    }
+    let idx: usize = (st.queue_head + st.queue_len) % TOOL_QUEUE_CAP;
+    var q: [16]u8 = st.queue_tools;
+    q[idx] = tool_id;
+    st.queue_tools = q;
+    st.queue_len = st.queue_len + 1;
+    st.status = STATUS_BLOCKED;
+}
+
+pub spec fn state_dequeue_tool(inout st: AgentState) -> AgentErr!u8 caps(pure)
+    ensures st.queue_len <= 16;
+;
+
+pub impl fn state_dequeue_tool(inout st: AgentState) -> AgentErr!u8 caps(pure) {
+    if (st.status != STATUS_BLOCKED) {
+        return error.InvalidTransition;
+    }
+    if (st.queue_len == 0) {
+        return error.QueueEmpty;
+    }
+    let tid: u8 = st.queue_tools[st.queue_head];
+    st.queue_head = (st.queue_head + 1) % TOOL_QUEUE_CAP;
+    st.queue_len = st.queue_len - 1;
+    if (st.tool_calls_executed < 1000000) {
+        st.tool_calls_executed = st.tool_calls_executed + 1;
+    }
+    if (st.queue_len == 0) {
+        st.status = STATUS_RUNNING;
+    }
+    return tid;
+}
+
+pub spec fn state_complete(inout st: AgentState) -> AgentErr!void caps(pure)
+    ensures st.queue_len <= 16;
+;
+
+pub impl fn state_complete(inout st: AgentState) -> AgentErr!void caps(pure) {
+    if (st.status != STATUS_RUNNING || st.queue_len != 0) {
+        return error.InvalidTransition;
+    }
+    st.status = STATUS_COMPLETED;
+}
+
+pub spec fn state_orphan(inout st: AgentState) -> void caps(pure)
+    ensures st.status == 4 && st.queue_len == 0;
+;
+
+pub impl fn state_orphan(inout st: AgentState) -> void caps(pure) {
+    st.queue_len = 0;
+    st.queue_head = 0;
+    st.status = STATUS_ORPHANED;
+}

@@ -217,7 +217,7 @@ pub const Expr = union(enum) {
     struct_init: struct { type_name: []const u8, fields: []const FieldInit, span: diag.Span },
     match_expr: struct { subject: *Expr, arms: []const MatchArm, span: diag.Span },
     catch_expr: struct { operand: *Expr, err_binding: ?[]const u8 = null, fallback_expr: ?*Expr = null, fallback_stmts: []const *Stmt = &.{}, span: diag.Span },
-    array_lit: struct { elems: []const *Expr, span: diag.Span },
+    array_lit: struct { elems: []const *Expr, repeat_count: ?usize = null, span: diag.Span },
     variant_lit: struct { enum_name: ?[]const u8 = null, variant_name: []const u8, payload: ?*Expr = null, span: diag.Span },
 
     pub fn span(self: *const Expr) diag.Span {

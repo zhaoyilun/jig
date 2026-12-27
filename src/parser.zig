@@ -1403,15 +1403,23 @@ pub const Parser = struct {
         }
         if (self.match(.lbracket)) {
             var elems = std.ArrayList(*ast.Expr).init(self.allocator);
+            var repeat_count: ?usize = null;
             if (!self.check(.rbracket)) {
-                while (true) {
-                    try elems.append(try self.parseExpr(decl_id));
-                    if (!self.match(.comma)) break;
-                    if (self.check(.rbracket)) break;
+                const first = try self.parseExpr(decl_id);
+                try elems.append(first);
+                if (self.match(.semicolon)) {
+                    const cnt_tok = try self.expect(decl_id, .int_lit, "expected integer repeat count after ';' in array literal");
+                    const cnt_val = lexer.parseIntLiteralU128(cnt_tok.lexeme) catch 0;
+                    repeat_count = @intCast(cnt_val);
+                } else if (self.match(.comma)) {
+                    while (!self.check(.rbracket)) {
+                        try elems.append(try self.parseExpr(decl_id));
+                        if (!self.match(.comma)) break;
+                    }
                 }
             }
             _ = try self.expect(decl_id, .rbracket, "expected ']' after array literal");
-            e.* = .{ .array_lit = .{ .elems = try elems.toOwnedSlice(), .span = tok.span } };
+            e.* = .{ .array_lit = .{ .elems = try elems.toOwnedSlice(), .repeat_count = repeat_count, .span = tok.span } };
             return e;
         }
         if (self.match(.dot)) {

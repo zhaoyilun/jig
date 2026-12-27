@@ -1713,7 +1713,7 @@ pub const Sema = struct {
                         if (elem_ty == types.invalid and et != types.invalid) elem_ty = et;
                     }
                     if (elem_ty == types.invalid or elem_ty == types.untyped_int_ty) elem_ty = types.i64_ty;
-                    return try self.sema.pool.internArray(elem_ty, al.elems.len);
+                    return try self.sema.pool.internArray(elem_ty, al.repeat_count orelse al.elems.len);
                 },
                 .variant_lit => |vl| {
                     var enum_ty: types.TypeId = types.invalid;

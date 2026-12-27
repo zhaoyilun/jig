@@ -1,0 +1,10 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "find_subslice": "1e0d9a0e3978ca3255e87f0f93150676fc19ebee52cc635554f6b8ab57eca42a",
+    "apply_exact_edit": "dd2134416c5e2b71c50cb7fdc5b08a62f53123e99af3fde8304bf0da06641041"
+  },
+  "layouts": {
+    "error_set:EditErr": "62a1f148569a1476cb02ac6de3f7f10863003ffdb11dd7f48af239919e0732ca"
+  }
+}

@@ -1,0 +1,136 @@
+// jig-pi v0.1 — Pure Verified Core: Exact Substring Edit Engine
+// Uses byte_cursor bounds invariants, zero out-of-bounds, satisfies E_MUT_ALIAS.
+
+import bc = "../../../stdlib/byte_cursor.jig";
+
+pub error EditErr {
+    EmptyNeedle,
+    NotFound,
+    AmbiguousMatch,
+    BufferTooSmall,
+}
+
+pub spec fn find_subslice(in haystack: []const u8, in needle: []const u8, in start: usize) -> ?usize caps(pure)
+    requires start <= haystack.len;
+    requires haystack.len <= 1048576;
+    requires needle.len <= 1048576;
+;
+
+pub impl fn find_subslice(in haystack: []const u8, in needle: []const u8, in start: usize) -> ?usize caps(pure) {
+    if (needle.len == 0) {
+        return null;
+    }
+    if (needle.len > haystack.len - start) {
+        return null;
+    }
+    let limit: usize = haystack.len - needle.len;
+    var i: usize = start;
+    while (i <= limit)
+        invariant i >= start;
+        invariant i <= limit + 1;
+    {
+        var j: usize = 0;
+        var matched: bool = true;
+        while (j < needle.len)
+            invariant j <= needle.len;
+        {
+            if (haystack[i + j] != needle[j]) {
+                matched = false;
+                break;
+            }
+            j = j + 1;
+        }
+        if (matched) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return null;
+}
+
+pub spec fn apply_exact_edit(
+    in src: []const u8,
+    in needle: []const u8,
+    in replacement: []const u8,
+    in out: []u8
+) -> EditErr!usize caps(pure)
+    requires src.len <= 1048576;
+    requires needle.len <= 1048576;
+    requires replacement.len <= 1048576;
+    requires out.len <= 2097152;
+;
+
+pub impl fn apply_exact_edit(
+    in src: []const u8,
+    in needle: []const u8,
+    in replacement: []const u8,
+    in out: []u8
+) -> EditErr!usize caps(pure) {
+    if (needle.len == 0) {
+        return error.EmptyNeedle;
+    }
+    let first_opt: ?usize = find_subslice(src, needle, 0);
+    if (first_opt == null) {
+        return error.NotFound;
+    }
+    let pos: usize = first_opt.?;
+    if (pos > src.len) {
+        return error.NotFound;
+    }
+    if (src.len - pos < needle.len) {
+        return error.NotFound;
+    }
+    let after_pos: usize = pos + needle.len;
+    let second_opt: ?usize = find_subslice(src, needle, after_pos);
+    if (second_opt != null) {
+        return error.AmbiguousMatch;
+    }
+    let suffix_len: usize = bc.slice_remaining(src, after_pos);
+    let new_len: usize = pos + replacement.len + suffix_len;
+    if (new_len > out.len) {
+        return error.BufferTooSmall;
+    }
+
+    var w: usize = 0;
+    var i: usize = 0;
+    while (i < pos)
+        invariant i <= pos;
+        invariant w == i;
+        invariant out.len == old(out.len);
+        invariant new_len <= out.len;
+        invariant w <= new_len;
+    {
+        out[w] = src[i];
+        w = w + 1;
+        i = i + 1;
+    }
+
+    var r: usize = 0;
+    while (r < replacement.len)
+        invariant r <= replacement.len;
+        invariant w == pos + r;
+        invariant out.len == old(out.len);
+        invariant new_len <= out.len;
+        invariant w <= new_len;
+    {
+        out[w] = replacement[r];
+        w = w + 1;
+        r = r + 1;
+    }
+
+    var k: usize = 0;
+    while (k < suffix_len)
+        invariant k <= suffix_len;
+        invariant w == pos + replacement.len + k;
+        invariant after_pos + k <= src.len;
+        invariant out.len == old(out.len);
+        invariant new_len <= out.len;
+        invariant w <= new_len;
+    {
+        out[w] = src[after_pos + k];
+        w = w + 1;
+        k = k + 1;
+    }
+
+    return new_len;
+}

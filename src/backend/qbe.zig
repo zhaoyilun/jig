@@ -476,7 +476,39 @@ pub fn emitQbeIl(
                             },
                             .aggregate_array => |ar| {
                                 const elem_sz = @max(ctx.typeSize(ar.elem_ty), 1);
-                                for (ar.elems, 0..) |el, idx| {
+                                if (ar.repeat_count) |rcnt| {
+                                    if (ar.elems.len == 1) {
+                                        const el = ar.elems[0];
+                                        if (isAggType(ar.elem_ty, pool) and el == .null_val) {
+                                            try bw.print("    call $memset(l {s}, w 0, l {d})\n", .{ dst_addr, @as(u64, rcnt) * elem_sz });
+                                        } else {
+                                            const ev = try emitQbeOperand(&ctx, bw, f, el);
+                                            if (!isAggType(ar.elem_ty, pool) and elem_sz == 1) {
+                                                const wv = try coerceVal(&ctx, bw, ev, "w");
+                                                try bw.print("    call $memset(l {s}, w {s}, l {d})\n", .{ dst_addr, wv.repr, rcnt });
+                                            } else {
+                                                const lbl_id = ctx.freshTmp();
+                                                const idx_slot = ctx.freshTmp();
+                                                try bw.print("    %t{d} =l alloc8 8\n    storel 0, %t{d}\n", .{ idx_slot, idx_slot });
+                                                try bw.print("@rep_hdr_{d}\n", .{lbl_id});
+                                                const cur_i = ctx.freshTmp();
+                                                const cond = ctx.freshTmp();
+                                                try bw.print("    %t{d} =l loadl %t{d}\n    %t{d} =w cultl %t{d}, {d}\n    jnz %t{d}, @rep_body_{d}, @rep_end_{d}\n@rep_body_{d}\n", .{ cur_i, idx_slot, cond, cur_i, rcnt, cond, lbl_id, lbl_id, lbl_id });
+                                                const off_t = ctx.freshTmp();
+                                                const addr_t = ctx.freshTmp();
+                                                try bw.print("    %t{d} =l mul %t{d}, {d}\n    %t{d} =l add {s}, %t{d}\n", .{ off_t, cur_i, elem_sz, addr_t, dst_addr, off_t });
+                                                const addr_s = try std.fmt.allocPrint(allocator, "%t{d}", .{addr_t});
+                                                if (isAggType(ar.elem_ty, pool)) {
+                                                    try bw.print("    blit {s}, {s}, {d}\n", .{ ev.repr, addr_s, elem_sz });
+                                                } else {
+                                                    try emitStoreVal(&ctx, bw, ev, addr_s, ar.elem_ty);
+                                                }
+                                                const nxt_i = ctx.freshTmp();
+                                                try bw.print("    %t{d} =l add %t{d}, 1\n    storel %t{d}, %t{d}\n    jmp @rep_hdr_{d}\n@rep_end_{d}\n", .{ nxt_i, cur_i, nxt_i, idx_slot, lbl_id, lbl_id });
+                                            }
+                                        }
+                                    }
+                                } else for (ar.elems, 0..) |el, idx| {
                                     const addr_t = ctx.freshTmp();
                                     try bw.print("    %t{d} =l add {s}, {d}\n", .{ addr_t, dst_addr, @as(u64, idx) * elem_sz });
                                     const addr = try std.fmt.allocPrint(allocator, "%t{d}", .{addr_t});
@@ -895,6 +927,8 @@ fn fallbackLocalQbe(allocator: std.mem.Allocator) ?[]const u8 {
 
 pub var global_target: ?[]const u8 = null;
 pub var global_debug_info: bool = false;
+pub var global_extra_links: []const []const u8 = &.{};
+pub var global_link_libs: []const []const u8 = &.{};
 
 /// Checks whether the `qbe` compiler binary is available on `PATH` or `~/.local/bin/qbe`.
 pub fn isQbeAvailable(allocator: std.mem.Allocator) bool {
@@ -940,14 +974,24 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
     if (global_debug_info) try qcc_argv.append("-g");
     try qcc_argv.appendSlice(&[_][]const u8{ asm_path, rt_c_path });
     if (has_os_c) try qcc_argv.append(os_c_path);
+    for (global_extra_links) |extra| try qcc_argv.append(extra);
     try qcc_argv.appendSlice(&[_][]const u8{ "-o", out_exe });
+    for (global_link_libs) |lib| {
+        const flag = try std.fmt.allocPrint(allocator, "-l{s}", .{lib});
+        try qcc_argv.append(flag);
+    }
     const cc_argv: []const []const u8 = qcc_argv.items;
     var cc_child = std.process.Child.init(cc_argv, allocator);
     cc_child.stderr_behavior = .Pipe;
     cc_child.stdout_behavior = .Pipe;
     try cc_child.spawn();
+    const stderr_buf = try cc_child.stderr.?.readToEndAlloc(allocator, 256 * 1024);
+    defer allocator.free(stderr_buf);
     const cc_term = try cc_child.wait();
-    if (cc_term != .Exited or cc_term.Exited != 0) return error.QbeLinkFailed;
+    if (cc_term != .Exited or cc_term.Exited != 0) {
+        std.debug.print("qbe cc link failed:\n{s}\n", .{stderr_buf});
+        return error.QbeLinkFailed;
+    }
 }
 
 fn coerceVal(ctx: *QbeCtx, w: anytype, val: QbeVal, target_cls: []const u8) !QbeVal {

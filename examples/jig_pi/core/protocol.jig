@@ -1,0 +1,229 @@
+// jig-pi v0.1 — Pure Verified Core: Zero-Copy SSE Frame & Tool-Call Action Scanner
+// Extracts SSE `data:` payloads and tool directives (`TOOL|read|...`, `TOOL|write|...`,
+// `TOOL|edit|...`, `TOOL|bash|...`, `FINAL|...`) using offset-length spans without heap alloc.
+
+pub const ACT_NONE: u8 = 0;
+pub const ACT_FINAL: u8 = 1;
+pub const ACT_TOOL: u8 = 2;
+
+pub struct Span {
+    start: usize,
+    len: usize,
+}
+
+pub struct ParsedAction
+    invariant self.kind <= 2 && self.tool_id <= 4;
+{
+    kind: u8,
+    tool_id: u8,
+    arg1: Span,
+    arg2: Span,
+    arg3: Span,
+}
+
+pub spec fn empty_action() -> ParsedAction caps(pure)
+    ensures result.kind == 0 && result.tool_id == 0;
+;
+
+pub impl fn empty_action() -> ParsedAction caps(pure) {
+    let z: Span = Span { .start = 0, .len = 0 };
+    return ParsedAction {
+        .kind = ACT_NONE,
+        .tool_id = 0,
+        .arg1 = z,
+        .arg2 = z,
+        .arg3 = z,
+    };
+}
+
+pub spec fn find_byte(in buf: []const u8, in start: usize, in end: usize, in target: u8) -> ?usize caps(pure)
+    requires start <= end && end <= buf.len;
+    requires buf.len <= 1048576;
+;
+
+pub impl fn find_byte(in buf: []const u8, in start: usize, in end: usize, in target: u8) -> ?usize caps(pure) {
+    var i: usize = start;
+    while (i < end)
+        invariant i >= start;
+        invariant i <= end;
+    {
+        if (buf[i] == target) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return null;
+}
+
+// ASCII byte prefix helpers (pure Z3-verified, zero string literals)
+pub spec fn is_data_prefix(in buf: []const u8, in pos: usize, in end: usize) -> bool caps(pure)
+    requires pos <= end && end <= buf.len;
+    requires buf.len <= 1048576;
+;
+
+pub impl fn is_data_prefix(in buf: []const u8, in pos: usize, in end: usize) -> bool caps(pure) {
+    if (end - pos < 6) { return false; }
+    // "data: " = 100, 97, 116, 97, 58, 32
+    return buf[pos] == 100 && buf[pos + 1] == 97 && buf[pos + 2] == 116
+        && buf[pos + 3] == 97 && buf[pos + 4] == 58 && buf[pos + 5] == 32;
+}
+
+pub spec fn is_final_prefix(in buf: []const u8, in pos: usize, in end: usize) -> bool caps(pure)
+    requires pos <= end && end <= buf.len;
+    requires buf.len <= 1048576;
+;
+
+pub impl fn is_final_prefix(in buf: []const u8, in pos: usize, in end: usize) -> bool caps(pure) {
+    if (end - pos < 6) { return false; }
+    // "FINAL|" = 70, 73, 78, 65, 76, 124
+    return buf[pos] == 70 && buf[pos + 1] == 73 && buf[pos + 2] == 78
+        && buf[pos + 3] == 65 && buf[pos + 4] == 76 && buf[pos + 5] == 124;
+}
+
+pub spec fn is_tool_prefix(in buf: []const u8, in pos: usize, in end: usize) -> bool caps(pure)
+    requires pos <= end && end <= buf.len;
+    requires buf.len <= 1048576;
+;
+
+pub impl fn is_tool_prefix(in buf: []const u8, in pos: usize, in end: usize) -> bool caps(pure) {
+    if (end - pos < 5) { return false; }
+    // "TOOL|" = 84, 79, 79, 76, 124
+    return buf[pos] == 84 && buf[pos + 1] == 79 && buf[pos + 2] == 79
+        && buf[pos + 3] == 76 && buf[pos + 4] == 124;
+}
+
+pub spec fn classify_tool_name(in buf: []const u8, in pos: usize, in end: usize) -> u8 caps(pure)
+    requires pos <= end && end <= buf.len;
+    requires buf.len <= 1048576;
+    ensures result <= 4;
+;
+
+pub impl fn classify_tool_name(in buf: []const u8, in pos: usize, in end: usize) -> u8 caps(pure) {
+    let n: usize = end - pos;
+    if (n == 4) {
+        // "read" = 114, 101, 97, 100
+        if (buf[pos] == 114 && buf[pos + 1] == 101 && buf[pos + 2] == 97 && buf[pos + 3] == 100) {
+            return 1;
+        }
+        // "edit" = 101, 100, 105, 116
+        if (buf[pos] == 101 && buf[pos + 1] == 100 && buf[pos + 2] == 105 && buf[pos + 3] == 116) {
+            return 3;
+        }
+        // "bash" = 98, 97, 115, 104
+        if (buf[pos] == 98 && buf[pos + 1] == 97 && buf[pos + 2] == 115 && buf[pos + 3] == 104) {
+            return 4;
+        }
+    }
+    if (n == 5) {
+        // "write" = 119, 114, 105, 116, 101
+        if (buf[pos] == 119 && buf[pos + 1] == 114 && buf[pos + 2] == 105 && buf[pos + 3] == 116 && buf[pos + 4] == 101) {
+            return 2;
+        }
+    }
+    return 0;
+}
+
+pub spec fn parse_sse_line(in buf: []const u8) -> ParsedAction caps(pure)
+    requires buf.len <= 1048576;
+    ensures result.kind <= 2 && result.tool_id <= 4;
+;
+
+pub impl fn parse_sse_line(in buf: []const u8) -> ParsedAction caps(pure) {
+    var pos: usize = 0;
+    var end: usize = buf.len;
+
+    while (end > pos)
+        invariant end >= pos;
+        invariant end <= buf.len;
+    {
+        let last_b: u8 = buf[end - 1];
+        if (last_b != 10 && last_b != 13) {
+            break;
+        }
+        end = end - 1;
+    }
+
+    if (is_data_prefix(buf, pos, end) && end - pos >= 6) {
+        pos = pos + 6;
+    }
+
+    let z: Span = Span { .start = 0, .len = 0 };
+
+    if (is_final_prefix(buf, pos, end) && end - pos >= 6) {
+        let s: usize = pos + 6;
+        return ParsedAction {
+            .kind = ACT_FINAL,
+            .tool_id = 0,
+            .arg1 = Span { .start = s, .len = end - s },
+            .arg2 = z,
+            .arg3 = z,
+        };
+    }
+
+    if (!is_tool_prefix(buf, pos, end) || end - pos < 5) {
+        return empty_action();
+    }
+    let after_tool: usize = pos + 5;
+    let p1_opt: ?usize = find_byte(buf, after_tool, end, 124);
+    if (p1_opt == null) {
+        return empty_action();
+    }
+    let p1: usize = p1_opt.?;
+    if (p1 < after_tool || p1 >= end) {
+        return empty_action();
+    }
+
+    let tid: u8 = classify_tool_name(buf, after_tool, p1);
+    if (tid == 0) {
+        return empty_action();
+    }
+
+    let a1_start: usize = p1 + 1;
+    if (tid == 4) {
+        return ParsedAction {
+            .kind = ACT_TOOL,
+            .tool_id = 4,
+            .arg1 = Span { .start = a1_start, .len = end - a1_start },
+            .arg2 = z,
+            .arg3 = z,
+        };
+    }
+
+    let p2_opt: ?usize = find_byte(buf, a1_start, end, 124);
+    if (p2_opt == null) {
+        return ParsedAction {
+            .kind = ACT_TOOL,
+            .tool_id = tid,
+            .arg1 = Span { .start = a1_start, .len = end - a1_start },
+            .arg2 = z,
+            .arg3 = z,
+        };
+    }
+    let p2: usize = p2_opt.?;
+    if (p2 < a1_start || p2 >= end) {
+        return empty_action();
+    }
+    let a2_start: usize = p2 + 1;
+    let p3_opt: ?usize = find_byte(buf, a2_start, end, 124);
+    if (p3_opt == null) {
+        return ParsedAction {
+            .kind = ACT_TOOL,
+            .tool_id = tid,
+            .arg1 = Span { .start = a1_start, .len = p2 - a1_start },
+            .arg2 = Span { .start = a2_start, .len = end - a2_start },
+            .arg3 = z,
+        };
+    }
+    let p3: usize = p3_opt.?;
+    if (p3 < a2_start || p3 >= end) {
+        return empty_action();
+    }
+    let a3_start: usize = p3 + 1;
+    return ParsedAction {
+        .kind = ACT_TOOL,
+        .tool_id = tid,
+        .arg1 = Span { .start = a1_start, .len = p2 - a1_start },
+        .arg2 = Span { .start = a2_start, .len = p3 - a2_start },
+        .arg3 = Span { .start = a3_start, .len = end - a3_start },
+    };
+}

@@ -6,6 +6,8 @@ const types = @import("../types.zig");
 pub var global_freestanding: bool = false;
 pub var global_wasm32: bool = false;
 pub var global_debug_info: bool = false;
+pub var global_extra_links: []const []const u8 = &.{};
+pub var global_link_libs: []const []const u8 = &.{};
 
 /// Minimal freestanding C11 runtime header (`jig_rt.h`) per Spec 07 §3.3.
 /// Mirrors `stdlib/arena.zig` generational slot/free-list logic identically.
@@ -640,7 +642,24 @@ pub fn emitC11FromMono(
                             },
                             .aggregate_array => |ar| {
                                 const elem_sz = @max(ctx.typeSize(ar.elem_ty), 1);
-                                for (ar.elems, 0..) |el, idx| {
+                                if (ar.repeat_count) |rcnt| {
+                                    if (ar.elems.len == 1) {
+                                        const el = ar.elems[0];
+                                        if (isAggType(ar.elem_ty, pool) and el == .null_val) {
+                                            try w.print("    memset((uint8_t*)({s}), 0, {d});\n", .{ dst_addr, @as(u64, rcnt) * elem_sz });
+                                        } else {
+                                            const er = try emitOperand(&ctx, w, f, el);
+                                            if (isAggType(ar.elem_ty, pool)) {
+                                                try w.print("    for (size_t _ri = 0; _ri < {d}; _ri++) memcpy((uint8_t*)({s}) + _ri * {d}, (const void*)({s}), {d});\n", .{ rcnt, dst_addr, elem_sz, er, elem_sz });
+                                            } else if (elem_sz == 1) {
+                                                try w.print("    memset((uint8_t*)({s}), (int)(uint8_t)({s}), {d});\n", .{ dst_addr, er, rcnt });
+                                            } else {
+                                                const ct = cScalarType(ar.elem_ty, pool);
+                                                try w.print("    for (size_t _ri = 0; _ri < {d}; _ri++) *(({s}*)((uint8_t*)({s}) + _ri * {d})) = ({s})({s});\n", .{ rcnt, ct, dst_addr, elem_sz, ct, er });
+                                            }
+                                        }
+                                    }
+                                } else for (ar.elems, 0..) |el, idx| {
                                     if (isAggType(ar.elem_ty, pool) and el == .null_val) {
                                         try w.print("    memset((uint8_t*)({s}) + {d}, 0, {d});\n", .{ dst_addr, @as(u64, idx) * elem_sz, elem_sz });
                                     } else {
@@ -1204,7 +1223,12 @@ pub fn compileCToExe(allocator: std.mem.Allocator, c_path: []const u8, out_exe: 
     if (global_wasm32) try argv_list.append("-DJIG_WASM32=1");
     try argv_list.append(c_path);
     if (has_os_c) try argv_list.append(os_c_path);
+    for (global_extra_links) |extra| try argv_list.append(extra);
     try argv_list.appendSlice(&[_][]const u8{ "-o", out_exe });
+    for (global_link_libs) |lib| {
+        const flag = try std.fmt.allocPrint(allocator, "-l{s}", .{lib});
+        try argv_list.append(flag);
+    }
     const argv_with_os = argv_list.items;
     const argv_no_os = argv_list.items;
     const argv: []const []const u8 = if (has_os_c) argv_with_os else argv_no_os;

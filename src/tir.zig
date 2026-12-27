@@ -151,7 +151,7 @@ pub const Rvalue = union(enum) {
     slice_len: Place,
     subslice: struct { base: Operand, start: Operand, end: Operand, ty: types.TypeId },
     aggregate_struct: struct { ty: types.TypeId, fields: []const Operand },
-    aggregate_array: struct { ty: types.TypeId, elem_ty: types.TypeId, elems: []const Operand },
+    aggregate_array: struct { ty: types.TypeId, elem_ty: types.TypeId, elems: []const Operand, repeat_count: ?usize = null },
     aggregate_enum: struct { ty: types.TypeId, variant_idx: u32, payload: ?Operand },
     opt_some: struct { val: Operand, opt_ty: types.TypeId },
     opt_is_some: Operand,

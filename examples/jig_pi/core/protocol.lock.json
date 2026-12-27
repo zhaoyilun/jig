@@ -1,0 +1,16 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "empty_action": "5551dcbb5db3409676242b5cae8d9c49f97bcfa9937a39a3e40761e8133da200",
+    "find_byte": "6d46f52f63472704d833eb2aeda2af788dc5130bc3c3e9f8bc4e3a021aacf084",
+    "is_data_prefix": "e09f89af6cfff18fd2e48456479150f8f3bc785a2be8ec8779452e3a0f0868b6",
+    "is_final_prefix": "9d45836bd54745a483bb2e92aed8727dc4307fedd282dbfcc57d9a255ec6deca",
+    "is_tool_prefix": "88eb805a0f46862bf4376c0feede6c2821e016100b5798a8e0876d1749156c7a",
+    "classify_tool_name": "e27e6efb54f4546b3829a0e488c5e3c93f521a999164a22c3394b23d03bb799a",
+    "parse_sse_line": "a30acf631e4a779bf4e0eabf683b4321d960d952e97c423963a0a44bb4ca8c9d"
+  },
+  "layouts": {
+    "struct:Span": "abbe206defad5d1e8dadaa15cadfd9d90ff8f7d54422920138bb6fa9a3d4a240",
+    "struct:ParsedAction": "bfa2788ac775fbb297beafc12977218f7860217528a39940c3ce71e34cd55a16"
+  }
+}

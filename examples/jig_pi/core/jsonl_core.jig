@@ -1,0 +1,125 @@
+// jig-pi v0.1 — Pure Verified Core: Append-Only JSONL Session & Token Budget
+// Backed by generational Arena(SessionEntry) + struct invariant budget upper bound.
+
+pub const ROLE_USER: u8 = 1;
+pub const ROLE_ASSISTANT: u8 = 2;
+pub const ROLE_TOOL: u8 = 3;
+
+pub const MAX_SESSION_ENTRIES: usize = 256;
+pub const MAX_TOKEN_BUDGET: usize = 1000000;
+
+pub error SessionErr {
+    BudgetExceeded,
+    TooManyEntries,
+}
+
+pub struct SessionEntry {
+    role_tag: u8,
+    token_est: usize,
+    byte_len: usize,
+    seq: usize,
+}
+
+pub struct SessionLog
+    invariant self.count <= 256
+        && self.used_tokens <= self.token_budget
+        && self.token_budget <= 1000000;
+{
+    count: usize,
+    used_tokens: usize,
+    token_budget: usize,
+    last_handle: ?Handle(SessionEntry),
+}
+
+pub spec fn estimate_tokens(in byte_len: usize) -> usize caps(pure)
+    requires byte_len <= 1048576;
+    ensures result <= 262145;
+;
+
+pub impl fn estimate_tokens(in byte_len: usize) -> usize caps(pure) {
+    if (byte_len == 0) {
+        return 0;
+    }
+    return (byte_len + 3) / 4;
+}
+
+pub spec fn session_arena_new() -> Arena(SessionEntry) caps(alloc);
+
+pub impl fn session_arena_new() -> Arena(SessionEntry) caps(alloc) {
+    return Arena(SessionEntry).init();
+}
+
+pub spec fn session_arena_deinit(sink a: Arena(SessionEntry)) -> void caps(alloc);
+
+pub impl fn session_arena_deinit(sink a: Arena(SessionEntry)) -> void caps(alloc) {
+    a.deinit();
+}
+
+pub spec fn session_log_init(in budget: usize) -> SessionLog caps(pure)
+    requires budget <= 1000000;
+    ensures result.count == 0;
+    ensures result.used_tokens == 0;
+    ensures result.token_budget == budget;
+;
+
+pub impl fn session_log_init(in budget: usize) -> SessionLog caps(pure) {
+    return SessionLog {
+        .count = 0,
+        .used_tokens = 0,
+        .token_budget = budget,
+        .last_handle = null,
+    };
+}
+
+pub spec fn session_reserve(inout log: SessionLog, in byte_len: usize) -> SessionErr!usize caps(pure)
+    requires byte_len <= 1048576;
+    ensures log.count <= 256;
+    ensures log.used_tokens <= log.token_budget;
+;
+
+pub impl fn session_reserve(inout log: SessionLog, in byte_len: usize) -> SessionErr!usize caps(pure) {
+    if (log.count >= MAX_SESSION_ENTRIES) {
+        return error.TooManyEntries;
+    }
+    let tok: usize = estimate_tokens(byte_len);
+    if (tok > log.token_budget - log.used_tokens) {
+        return error.BudgetExceeded;
+    }
+    log.count = log.count + 1;
+    log.used_tokens = log.used_tokens + tok;
+    return tok;
+}
+
+pub spec fn session_alloc_node(
+    inout arena: Arena(SessionEntry),
+    in role_tag: u8,
+    in token_est: usize,
+    in byte_len: usize,
+    in seq: usize
+) -> !Handle(SessionEntry) caps(alloc)
+    requires role_tag >= 1 && role_tag <= 3;
+;
+
+pub impl fn session_alloc_node(
+    inout arena: Arena(SessionEntry),
+    in role_tag: u8,
+    in token_est: usize,
+    in byte_len: usize,
+    in seq: usize
+) -> !Handle(SessionEntry) caps(alloc) {
+    let h: Handle(SessionEntry) = try arena.alloc(SessionEntry {
+        .role_tag = role_tag,
+        .token_est = token_est,
+        .byte_len = byte_len,
+        .seq = seq,
+    });
+    return h;
+}
+
+pub spec fn session_remaining_tokens(in log: SessionLog) -> usize caps(pure)
+    ensures result == log.token_budget - log.used_tokens;
+;
+
+pub impl fn session_remaining_tokens(in log: SessionLog) -> usize caps(pure) {
+    return log.token_budget - log.used_tokens;
+}
