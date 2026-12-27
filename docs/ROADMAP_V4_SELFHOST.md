@@ -1,298 +1,189 @@
-# Jig v4.0–v6.0 Master Roadmap — Horizon 13–16 (Waves 13–20, Milestones M37–M52: Zig-Parity Systems Toolchain & Verified Self-Hosting)
+# Jig v4.0–v5.0 Master Roadmap — Waves 13–19 (`M37–M50`): Zero-LLVM Proof-Directed Systems Toolchain & Pure `--forbid-unsafe` Self-Hosting
 
-This master roadmap continues directly from [docs/ROADMAP_V3.md](ROADMAP_V3.md) (M29–M36) after sign-off of commit `f9265ac`. It specifies the complete, end-to-end engineering path from Jig v3.0 to **Zig-parity industrial systems capabilities** and a **Z3-verified, three-stage deterministic self-hosting compiler** (`sha256(jig-stage2) == sha256(jig-stage3)`), retiring the Zig prototype transpiler `src/codegen.zig`.
+This master roadmap continues directly from [docs/ROADMAP_V3.md](ROADMAP_V3.md) (`M29–M36`, `f9265ac`), records completion of **Waves 13–15 (`M37–M42`, `S51–S60`) at `4c6d624`**, and **realigns Waves 16–19 (`M43–M50`, `S61–S72`)** back to Jig's original founding identity: **AI-native, locally decidable, minimal-TCB, zero-LLVM, proof-directed systems programming**.
 
-When `M52` closes, Jig satisfies all five **Endgame Completion Criteria**:
-1. **Systems Expressiveness Parity**: Pluggable `Allocator` interface with leak-free linear dynamic containers (`Vec(T)`, `ByteBuf`, `DynMap(K, V)`), fuel-bounded pure `comptime` evaluation with `@cfg` target conditionals, and `unsafe`-fenced low-level primitives (`*T`, `[*]T`, `[*:0]const u8`, `*anyopaque`, `extern struct`, `packed struct`, `extern union`, `align(N)`, `volatile`, `asm volatile`).
-2. **C Ecosystem & Industrial Native Toolchain**: `jig translate-c` header translator, mixed C source builds, `.a`/`.so`/`.dylib`/`.dll` + C header emission, real `LLVM-18+` backend with borrow-driven `noalias` optimization and DWARF debug info, per-module `.o` incremental caching, and verified multi-architecture / `wasm32-wasi` / `freestanding` cross-compilation.
-3. **Complete Stdlib & Zero-Race Linear Concurrency**: Streaming `std/fs`, `std/process`, `std/env`, `std/args`, verified `std/fmt`/`std/str`/`std/sort`/`std/json`/`std/sha256`, `caps(thread)` + `Sendable` linear ownership concurrency (`JoinHandle`, `Mutex(T)`, `Channel(T)`), and `epoll`/`kqueue` non-blocking I/O powering concurrent `examples/resp_kv/` v4.0.
-4. **Zero-Quantifier Formal Verification Preservation**: Every safe feature remains strictly inside quantifier-free decidable SMT (`QF_AUFLIA` / `QF_ABV`). Neither `src/smt/vcgen.zig` nor `selfhost/src/smt/` contains any `forall`/`exists` quantifier. All historical traps `S01`–`S50` and new traps `S51`–`S74` pass 100%.
-5. **Three-Stage Fixed-Point Self-Hosting**: Pure `.jig` compiler in `selfhost/` (core `types`, `borrow_check`, and `spec_lock` modules verified by Z3 under `--forbid-unsafe --lock-specs`) builds itself in a PATH-jailed sandbox without `zig` or `zig-out/`, achieving `sha256(build/jig-stage2) == sha256(build/jig-stage3)` and retiring `src/codegen.zig`.
-
----
-
-## 1. Verified v3.0 Baseline Sign-Off (`f9265ac`)
-
-All v3.0 verification gates pass cleanly on `origin/master` (`f9265ac`, 28,129 LOC across `src/`, `stdlib/`, and `runtime/`):
-
-| Gate | Command | Result | Notes |
-| :--- | :--- | :--- | :--- |
-| Compiler build | `zig build` | PASS | Zero-LLVM default Debug build (Zig `0.13.0`) |
-| Unit tests | `zig build test --summary all` | PASS (`48/48` tests) | Zero memory leaks; includes `types`, `tir`, `vcgen`, `tir_bridge`, `stdlib/arena.zig` |
-| Golden E2E | `python3 tools/golden_runner.py` | PASS (`148/148`, `0` failed) | Includes soundness traps `S01`–`S50` (`S46` Liskov Z3, `S47` `with`, `S48` linear leak, `S49` `traversal_budget`, `S50` collision isolation) |
-| Backend parity | `python3 tools/diff_backends.py --backends=zig,c11,qbe` | PASS (`45/45`, `0` failed) | `c11` compiles `11.12x` faster than `zig` (`119.45 ms` vs `1328.41 ms`) |
-| Stdlib Z3 verify | `jig verify --forbid-unsafe --lock-specs` | PASS (`0` refuted) | `fixed_vec` (`26/26`), `ring_buf` (`35/35`), `wire` (`46/46`), `utf8` (`22/22`), `hash_map` (`5/5`); `clock`/`fs`/`env`/`net` rejected under `--forbid-unsafe` |
-| Flagship `resp_kv` | `python3 tools/test_resp_kv.py` | PASS (`7/7` checks) | Live `AF_INET` TCP/poll `PING -> +PONG`, embedded `runtime/jig_os.c`, `0` stray PIDs |
-| Agent daemon | `python3 tools/test_agent_daemon.py` | PASS | `patch_impl -> check -> verify`: `22.05 ms` |
-| LSP & MCP | `python3 tools/test_lsp.py && python3 tools/test_mcp.py` | PASS | Clean shutdown, `0` stray PIDs |
-| Daemon stress | `python3 tools/stress_daemon.py` | PASS (`5,000` cycles) | RSS drift `+0.04 MB`, `p99=0.62 ms`, `0` stray PIDs |
-
-*(Honest boundary at `f9265ac`: `src/backend/llvm.zig` is a 25-line stub returning `error.LlvmIrLoweringNotImplemented` gated behind `-Denable-llvm=true` because `llvm-18-dev` was absent from the build container.)*
-
-### Eight Strategic Ceilings Remaining After `f9265ac`
-
-1. **Static-Capacity Memory Ceiling**: Only fixed-size `[N]T` arrays and homogeneous generational `Arena(T)` pools exist (`JIG_DEFINE_ARENA` in `src/backend/c11.zig:105-150` hardcodes libc `realloc`/`free`). There is no pluggable `Allocator` interface and no verified linear dynamic `Vec(T)`, `ByteBuf`, or resizing `DynMap(K, V)` — blocking freestanding dynamic containers and compiler data structures.
-2. **Missing Bounded `comptime` & Target Conditionals**: While `const N: usize` generic parameters exist (`src/ast.zig:279-284`), there is no compile-time pure function evaluation (`comptime`), no `@cfg(os/arch/freestanding)` branch pruning, and `src/lexer.zig:60-64` defines only five builtins (`@as`, `@import`, `@sizeOf`, `@alignOf`, `@borrows`).
-3. **Thin OS & Algorithmic Stdlib**: `runtime/jig_os.c` (183 lines) lacks streaming `File`/`DirIter` descriptors, `ChildProcess` pipes/wait, `argv` inspection, and `env_get` into dynamic buffers. `stdlib/` (~1,100 lines total) lacks buffered `fmt`, `str`, `sort`, `json`, and `sha256`.
-4. **Hardware & Low-Level Systems Layout Ceiling**: `TypeInfo` (`src/types.zig:222-268`) lacks `unsafe`-fenced raw pointers (`*T`, `[*]T`, `[*:0]const u8`, `*anyopaque`), `extern struct` (exact C ABI layout), `packed struct` (bitfield layout), `extern union`, `align(N)`, `volatile` accesses, `@offsetOf`/`@bitCast`/`@ptrCast`/`@intFromPtr`/`@ptrFromInt`, and inline `asm volatile`.
-5. **Manual C FFI & Single-TU Backend Pipeline**: `src/backend/llvm.zig` returns `error.LlvmIrLoweringNotImplemented`; there is no `jig translate-c`, no `jig.toml` C source mixed compilation, and no `.a`/`.so`/`.dylib`/`.dll` + C header output. `buildMonoFromGraph` (`src/main.zig:490-550`) merges every module into one monolithic `main.c` or `main.ssa` with no per-module `.o` cache, and `--target=wasm32-wasi` (`src/backend/c11.zig:1204`) only passes `-DJIG_WASM32=1` to the host `cc`.
-6. **Single-Threaded Synchronous Execution**: Zero concurrency primitives (`caps(thread)`, `Sendable` isolation, atomics, `Mutex(T)`, `Channel(T)`), no `epoll`/`kqueue` event reactor, and IPv4-only TCP in `runtime/jig_os.c:77-182` (no IPv6, UDP, or Unix domain sockets).
-7. **Developer Ecosystem Gaps**: Missing `jig fmt` (canonical idempotent formatter), `jig doc` (HTML + `llms.txt` contract index), `jig bench` (statistical micro-benchmark runner), remote Git/HTTPS content-addressed `jig pkg`, and LSP `completion`/`references`/`rename`.
-8. **Host Dependency on Zig `0.13.0`**: The compiler itself is ~26.8k lines of Zig (`stage0`), not yet rewritten in `.jig`, self-verified via Z3, and bootstrapped to a deterministic fixed point.
+When `M50` closes, Jig satisfies all five **Endgame Completion Criteria**:
+1. **Minimal-TCB Proof-Directed Dual Backends (`C11` + `QBE`, Zero LLVM)**: `src/backend/llvm.zig` is retired in `M43`; no heavy C++ `libLLVM` dependency exists anywhere. `c11.zig` emits borrow-driven C99 `restrict` pointers + Z3 proof-guided check elision (`--opt=proven`) so GCC/Clang `-O3` deliver native peak performance for free, while `qbe.zig` provides `< 15 ms` native inner-loop compilation.
+2. **Quarantined Systems & C Ecosystem Interop**: Wave 15 raw pointers (`*T`, `[*]T`, `[*:0]const u8`, `*anyopaque`), `extern`/`packed struct`, `volatile`/`asm`, `jig translate-c`, `.a`/`.so`/`.h` emission, and optional `--link-zig` remain available at thin OS/C boundaries — strictly walled off from safe core modules via **Iron Law #8 (`--forbid-unsafe` Safe-Core Firewall)**.
+3. **Share-Nothing FCIS Concurrency & AI-First Tooling**: Single-threaded non-blocking `Poller` (`epoll`/`kqueue`/`poll`) + subprocess isolation (`stdlib/process.jig`) drive concurrent I/O (`examples/resp_kv/` v4.0 at 64 clients / 50k requests) with zero locks, zero data races, and zero Concurrent Separation Logic. Offline `--frozen-lockfile`/`vendor`, idempotent `jig fmt`, token-minimal `jig doc --llms-txt`, and semantic LSP/MCP complete the AI-native workflow.
+4. **Zero-Quantifier Formal Verification Preservation**: Every safe feature stays inside decidable `QF_AUFLIA` / `QF_ABV`. Neither `src/smt/vcgen.zig` nor `selfhost/src/smt/` contains `forall`/`exists`. All historical traps `S01`–`S60` and new traps `S61`–`S72` pass 100%.
+5. **100% `--forbid-unsafe` Three-Stage Fixed-Point Self-Hosting**: Pure safe `.jig` compiler in `selfhost/` (zero raw pointers, zero `unsafe` blocks in core passes, zero `llvm.zig`, core `types`/`borrow_check`/`spec_lock` verified by Z3) builds itself in a PATH-jailed sandbox without `zig` or `zig-out/`, achieving `sha256(build/jig-stage2) == sha256(build/jig-stage3)` and retiring `src/codegen.zig`.
 
 ---
 
-## 2. Dependency DAG (Waves 13–20, `M37–M52`)
+## 1. Verified Wave 15 Baseline Sign-Off (`4c6d624`) & Architectural Course Correction
+
+### 1.1 Completed Milestones Since `f9265ac`
+| Commit | Scope | Key Verified Deliverables |
+| :--- | :--- | :--- |
+| `f9ca6e1` / `df8b2a0` | `examples/jig_pi/` v0.1 + `--link-zig` | Pure `--forbid-unsafe --lock-specs` agent core (`327/327` VCs proved, `0` refuted, `50` proven bounds across `state` 41, `edit_core` 70, `trunc_core` 45, `jsonl_core` 24, `protocol` 147) bridged cleanly to Zig 0.13 TLS/SSE HTTP via `pi_bridge.zig` |
+| `cf28c3e` | **Wave 13 (`M37–M38`)** | `Allocator` interface (`SysAlloc`, `FixedBufAlloc`, `BumpAlloc`), linear `Vec(T)`/`ByteBuf`/`DynMap(K, V)` with `QF_AUFLIA` ghost capacity, fuel-bounded `comptime`, `@cfg`, bit builtins, workspace-jailed `@embedFile`, traps `S51–S54` |
+| `eda0f75` | **Wave 14 (`M39–M40`)** | `CapBit.io_proc`, streaming linear `fs`/`process`/`args`/`env` (`tools/test_cli_pipeline.py`, `0` FD/ASan/LSan/UBSan leaks), Z3-verified `--forbid-unsafe --lock-specs` pure stdlib: `fmt` (`107/107`), `str` (`64/64`), `sort` (`106/106`), `json` (`265/265`), `sha256` (`183/183`, NIST parity across `zig`/`c11`/`qbe`), traps `S55–S56` |
+| `4c6d624` | **Wave 15 (`M41–M42`)** | `unsafe`-fenced raw pointers (`*T`, `[*]T`, `[*:0]const u8`, `*anyopaque`), `extern struct`/`extern union`/`align(N)`/`@offsetOf`, `packed struct(UInt)` (`QF_BV`), `volatile`/`@bitCast`/`asm volatile`, `src/c_translate.zig` (`jig translate-c`), `jig.toml` `[build]`, `--emit=exe|static-lib|shared-lib|obj|c-header`, `tools/test_c_interop.py` (zero-hand-edit `/usr/include/zlib.h` + `libz` round-trip, mixed C build, external C calling `.a`/`.so` via generated `.h`), traps `S57–S60` |
+
+### 1.2 Architectural Course Correction (Why We Pruned the Original Wave 16–20 Draft)
+After Wave 15 completed, auditing the original Zig-parity draft (`0e559e3`) against Jig's founding pillars revealed four scope deviations that are **intentionally corrected** here:
+
+| Cut / Realigned Item | Why It Deviated from Jig's Mission | Realigned Minimal-TCB Replacement |
+| :--- | :--- | :--- |
+| **`LLVM-18+` C++ backend** (old `M43`, selfhost `T51.4`) | Adds tens of millions of LOC C++ dependency, slows builds, couples compiler to fragile versioned C APIs, and forces `unsafe_ffi` bindings inside `selfhost/` | **Delete `src/backend/llvm.zig`**. Ship **Proof-Directed C11** (borrow-driven `restrict` + GCC/Clang `-O3`) and **Z3 Proof-Guided Check Elision** (`--opt=proven`) across `c11.zig` and `qbe.zig` (`M43`) |
+| **Shared-memory threads, `Mutex` & `@atomic*`** (old `M45`) | Largest source of non-deterministic AI bugs; threatens local single-threaded SMT soundness | **Share-nothing FCIS concurrency**: single-threaded non-blocking `Poller` (`epoll`/`kqueue`/`poll`) for I/O + OS subprocesses (`stdlib/process.jig`) for CPU parallelism (`M45`) |
+| **Network Git/HTTPS fetcher & static HTML doc site** (old `M47`) | Expands supply-chain attack surface and wastes effort on web UI boilerplate instead of AI ergonomics | **Offline reproducible vendoring** (`jig pkg vendor` + `--frozen-lockfile`) and **token-minimal `jig doc --llms-txt`** stripped contract digests (`M46`) |
+| **LLVM-coupled self-hosting** (old `M49–M52`) | Prevented `selfhost/` from staying pure safe `.jig` | **100% `--forbid-unsafe` pure `.jig` `selfhost/`** (`M47–M50`) targeting only `C11` and `QBE`, achieving a zero-C++, zero-Zig fixed-point bootstrap (`stage2 == stage3`) |
+
+---
+
+## 2. Dependency DAG (Waves 13–19, `M37–M50`)
 
 ```mermaid
 flowchart LR
-    BASE["HEAD (f9265ac)\nv3.0 Baseline (M36)"]
+    DONE["Waves 13–15 COMPLETED (4c6d624)\nM37–M42 | S51–S60 | jig-pi v0.1"]
 
-    subgraph W13["Wave 13 — Dynamic Memory & Comptime"]
-        M37["M37: Allocator Interface,\nLinear Vec/ByteBuf/DynMap\n& QF Ghost Capacity SMT"]
-        M38["M38: Bounded comptime,\n@cfg Pruning & Bit/Embed\nBuiltins"]
-        M37 --> M38
-    end
-
-    subgraph W14["Wave 14 — OS & Pure Stdlib"]
-        M39["M39: CapBit.io_proc,\nStreaming fs/process,\nenv_get & args"]
-        M40["M40: Z3-Verified fmt,\nstr, sort, json &\nsha256 (by bv)"]
-        M39 --> M40
-    end
-
-    subgraph W15["Wave 15 — Low-Level & C Interop"]
-        M41["M41: unsafe Raw Pointers,\nextern/packed struct,\nalign/volatile/asm"]
-        M42["M42: jig translate-c,\nC Mixed Builds &\n.a/.so/.h Emission"]
-        M41 --> M42
-    end
-
-    subgraph W16["Wave 16 — LLVM, ObjCache & Cross"]
-        M43["M43: Live LLVM-18+ O3,\nnoalias, DWARF &\n4-Backend Parity"]
-        M44["M44: Per-Module .o Cache\n& Multi-Arch/WASI\nCross-Compilation"]
+    subgraph W16["Wave 16 — Proof-Directed Codegen & Cache"]
+        M43["M43: Retire llvm.zig,\nBorrow restrict & Z3 Check\nElision (--opt=proven)"]
+        M44["M44: Per-Module .o Cache\n& Zero-LLVM Cross-Targets"]
         M43 --> M44
     end
 
-    subgraph W17["Wave 17 — Concurrency & Async I/O"]
-        M45["M45: caps(thread), Sendable,\nAtomics, Mutex(T) &\nLinear Channel(T)"]
-        M46["M46: epoll/kqueue Poller,\nIPv6/UDP/Unix &\nresp_kv v4.0"]
+    subgraph W17["Wave 17 — FCIS Async I/O & AI Tooling"]
+        M45["M45: Share-Nothing Poller\n(epoll/kqueue), IPv6/UDP/Unix\n& resp_kv v4.0"]
+        M46["M46: jig fmt, doc --llms-txt,\n--frozen-lockfile/vendor\n& Semantic LSP/MCP"]
         M45 --> M46
     end
 
-    subgraph W18["Wave 18 — Ecosystem & IDE"]
-        M47["M47: jig fmt, jig doc,\njig bench & Remote\nContent-Addressed pkg"]
-        M48["M48: LSP Completion,\nReferences, Rename &\nWorkspace MCP Tools"]
+    subgraph W18["Wave 18 — Pure Selfhost Frontend & Midend"]
+        M47["M47: selfhost/ Lexer,\nArena AST, Parser,\nSummary & Spec-Lock"]
+        M48["M48: Z3-Verified Types,\nSema, TIR, Borrow &\nDeterministic Mono"]
         M47 --> M48
     end
 
-    subgraph W19["Wave 19 — Selfhost Frontend & Midend"]
-        M49["M49: selfhost/ Lexer,\nArena AST, Parser,\nSummary & Spec-Lock"]
-        M50["M50: Z3-Verified Types,\nSema, TIR, Borrow &\nDeterministic Mono"]
+    subgraph W19["Wave 19 — Pure Selfhost Backend & Bootstrap"]
+        M49["M49: Selfhost VCGen,\nZ3Pipe & Dual C11/QBE\n+ obj_cache"]
+        M50["M50: --forbid-unsafe Audit,\nstage2==stage3 Jail &\nRetire src/codegen.zig"]
         M49 --> M50
     end
 
-    subgraph W20["Wave 20 — Selfhost Backend & Bootstrap"]
-        M51["M51: Selfhost VCGen,\nZ3Pipe & c11/qbe/llvm\n+ obj_cache"]
-        M52["M52: stage2==stage3\nFixed Point & Retire\nsrc/codegen.zig"]
-        M51 --> M52
-    end
-
-    BASE --> M37
-    M38 --> M39
-    M40 --> M41
-    M42 --> M43
+    DONE --> M43
     M44 --> M45
-    M46 --> M47
-    M44 --> M49
-    M48 --> M51
-    M50 --> M51
+    M44 --> M47
+    M46 --> M49
+    M48 --> M49
 ```
 
 ---
 
-## 3. Milestone Cards (`M37–M52`)
+## 3. Milestone Cards (`M37–M50`)
 
-### M37 — Pluggable `Allocator`, Linear `Vec(T)` / `ByteBuf` & Resizing `DynMap(K, V)`
-- **Goal**: Lift the fixed-capacity ceiling with zero GC and zero lifetime annotations by introducing an explicit `Allocator` interface, linear growing containers, borrow-checked view slices, and quantifier-free ghost-capacity Z3 verification.
-- **Dependencies**: `f9265ac`.
-- **Core Files**: `src/types.zig`, `src/sema.zig`, `src/borrow_check.zig`, `src/smt/vcgen.zig`, `src/smt/tir_bridge.zig`, `src/backend/c11.zig`, `src/backend/qbe.zig`, `stdlib/alloc.jig` *(new)*, `stdlib/vec.jig` *(new)*, `stdlib/dyn_map.jig` *(new)*.
-- **Spec**: [docs/specs/16_linear_allocators_comptime_and_os_stdlib.md](specs/16_linear_allocators_comptime_and_os_stdlib.md) §1.
-- **Key Deliverables**:
-  - `pub interface Allocator` (`alloc_bytes`, `realloc_bytes`, `free_bytes`) with `SysAlloc` (`caps(alloc)`), `FixedBufAlloc` (`caps(pure)`, freestanding-safe), and `BumpAlloc`.
-  - `pub linear struct Vec(T: AnyVal)` and `pub linear struct ByteBuf` with `as_slice`/`as_mut_slice` (`@borrows(self)`) and Hylo `project fn vec_at(inout v, in idx) -> inout T`.
-  - Quantifier-free `SymVal.vec` ghost model `{ arr_smt, len_smt, cap_smt, col_vals }` (`0 <= len <= cap <= isize::MAX`, zero `forall`).
-  - Resizing open-addressed FNV-1a `linear struct DynMap(K, V)` growing `2x` at 75% load factor.
-- **Exit Criteria**: Traps `S51` (`E_UNCONSUMED_LINEAR_VALUE`) and `S52` (`E_MUT_ALIAS` on `push` during borrowed slice) pass; `stdlib/vec.jig` and `stdlib/dyn_map.jig` pass `jig verify --forbid-unsafe --lock-specs` with 0 refuted and 3-backend parity.
-
-### M38 — Bounded `comptime` Evaluation, `@cfg` Conditionals & Bit/Embed Builtins
-- **Goal**: Deliver deterministic, guaranteed-terminating compile-time pure computation, target conditional compilation, bit-manipulation intrinsics, and workspace-jailed asset embedding.
-- **Dependencies**: M37.
-- **Core Files**: `src/lexer.zig`, `src/parser.zig`, `src/ast.zig`, `src/sema.zig`, `src/comptime_eval.zig` *(new)*, `src/tir_lower.zig`, `src/smt/vcgen.zig`, `src/backend/c11.zig`, `src/backend/qbe.zig`.
-- **Spec**: [docs/specs/16_linear_allocators_comptime_and_os_stdlib.md](specs/16_linear_allocators_comptime_and_os_stdlib.md) §2.
-- **Key Deliverables**:
-  - Fuel-bounded `comptime { ... }` / `pub const` evaluator (`--comptime-max-steps=100000`, `E_COMPTIME_IMPURE_CALL`, `E_COMPTIME_STEP_LIMIT`).
-  - Static `@cfg(os == ...)`, `@cfg(arch == ...)`, `@cfg(backend == ...)` branch pruning prior to TIR lowering.
-  - `@byteSwap`, `@clz`, `@ctz`, `@popCount` lowered across `c11`, `qbe`, and `QF_BV` in `vcgen.zig`, plus `@embedFile("rel/path")` jailed inside package root (`E_EMBED_PATH_ESCAPE`).
-- **Exit Criteria**: Traps `S53` (`E_COMPTIME_STEP_LIMIT` in `< 200 ms`) and `S54` (`E_EMBED_PATH_ESCAPE`) pass; `comptime` lookup table and bit-intrinsic tests match across `zig`, `c11`, and `qbe`.
-
-### M39 — `CapBit.io_proc` & Linear Streaming OS Stdlib (`fs`, `process`, `env`, `args`)
-- **Goal**: Equip Jig to write real CLI tools, build drivers, and compiler frontends that stream files, traverse directories, inspect `argv`/env, and spawn/pipe child processes (such as `z3` and `cc`) without leaking descriptors or zombie PIDs.
-- **Dependencies**: M38.
-- **Core Files**: `src/types.zig`, `runtime/jig_os.c`, `stdlib/fs.jig`, `stdlib/process.jig` *(new)*, `stdlib/env.jig`, `stdlib/args.jig` *(new)*.
-- **Spec**: [docs/specs/16_linear_allocators_comptime_and_os_stdlib.md](specs/16_linear_allocators_comptime_and_os_stdlib.md) §3.
-- **Key Deliverables**:
-  - `CapBit.io_proc` (`"io.proc"`) enforced transitively by `Sema` and rejected under `--forbid-unsafe`.
-  - Linear `File` and `DirIter` streaming APIs (`open`, `read`, `write_all`, `seek`, `stat`, `mkdir`, `unlink`, `read_dir`, `close`, `dir_close`).
-  - Linear `ChildProcess` (`proc_spawn`, `proc_write_stdin`, `proc_close_stdin`, `proc_read_stdout`, `proc_read_stderr`, `proc_wait`, `proc_kill_and_wait`), `env_get` into `ByteBuf`, and `args_count`/`args_get`.
-- **Exit Criteria**: Traps `S55` (`E_UNCONSUMED_LINEAR_VALUE` on unwaited child) and `S56` (`E_CAP_MISSING` for `io.proc`) pass; pure `.jig` CLI pipeline (JSON file → SHA-256 → child `cat`/`echo` pipe → formatted report) exits 0 with 0 leaked FDs/memory.
-
-### M40 — Z3-Verified Pure Text, Sorting, JSON & SHA-256 Stdlib
-- **Goal**: Ship the core pure algorithmic standard library required by both industrial applications and the self-hosted Jig compiler, completely proved under Z3.
-- **Dependencies**: M39.
-- **Core Files**: `stdlib/fmt.jig` *(new)*, `stdlib/str.jig` *(new)*, `stdlib/sort.jig` *(new)*, `stdlib/json.jig` *(new)*, `stdlib/sha256.jig` *(new)*, plus corresponding `*.lock.json`.
-- **Spec**: [docs/specs/16_linear_allocators_comptime_and_os_stdlib.md](specs/16_linear_allocators_comptime_and_os_stdlib.md) §4.
-- **Key Deliverables**:
-  - Buffered integer/float/hex formatting & parsing (`fmt`), UTF-8-aware slice splitting/trimming/searching (`str`), length-preserving bounds-proved sorting (`sort`).
-  - Zero-copy `traversal_budget` JSON tokenizer + `Arena(JsonValue)` DOM (`json`) and FIPS 180-4 `sha256` proved via `assert(...) by(bv);`.
-- **Exit Criteria**: All five modules pass `jig verify --forbid-unsafe --lock-specs` with `0` refuted and `0` vacuous errors; `sha256("abc")` matches `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad` across `zig`, `c11`, and `qbe`.
-
-### M41 — `unsafe`-Fenced Raw Pointers, Exact Hardware/C Layouts & Inline Assembly
-- **Goal**: Close the low-level systems gap with Zig (kernels, drivers, allocators, binary wire registers, C structs) while keeping safe Jig code 100% free of raw pointers and aliasing bugs.
-- **Dependencies**: M40.
-- **Core Files**: `src/lexer.zig`, `src/parser.zig`, `src/ast.zig`, `src/types.zig`, `src/sema.zig`, `src/tir_lower.zig`, `src/smt/vcgen.zig`, `src/backend/c11.zig`, `src/backend/qbe.zig`.
-- **Spec**: [docs/specs/17_low_level_systems_c_interop_and_llvm_toolchain.md](specs/17_low_level_systems_c_interop_and_llvm_toolchain.md) §1.
-- **Key Deliverables**:
-  - `*T`, `*const T`, `[*]T`, `[*]const T`, `[*:0]const u8`, `*anyopaque`, `&place`, `p.*` strictly gated by `unsafe { ... }` (`E_UNSAFE_REQUIRED`) and forbidden by `--forbid-unsafe` (`E_FORBIDDEN_UNSAFE`).
-  - `extern struct`, `extern union`, `align(N)`, `@offsetOf`, and `packed struct(UInt)` lowered deterministically to bit-mask/shift operations verifiable in `QF_BV`.
-  - `@volatileLoad`, `@volatileStore`, `@bitCast`, `@ptrCast`, `@intFromPtr`, `@ptrFromInt`, and `asm volatile (...)`.
-- **Exit Criteria**: Traps `S57`–`S60` pass; `extern struct` offsets match real GCC `offsetof` 100%; `packed struct(u8)` bitfield overflow semantics are verified by Z3 `by(bv)`.
-
-### M42 — `jig translate-c`, C Mixed Compilation & Library/Header Emission
-- **Goal**: Eliminate manual FFI wrapper drudgery so Jig can directly consume existing C libraries and ship embeddable native static/shared libraries with auto-generated C headers.
-- **Dependencies**: M41.
-- **Core Files**: `src/c_translate.zig` *(new)*, `src/pkg.zig`, `src/main.zig`, `src/backend/c11.zig`, `src/backend/qbe.zig`.
-- **Spec**: [docs/specs/17_low_level_systems_c_interop_and_llvm_toolchain.md](specs/17_low_level_systems_c_interop_and_llvm_toolchain.md) §2.
-- **Key Deliverables**:
-  - `jig translate-c <header.h> [-I...] [-D...] -o <out.jig>` emitting `extern struct`/`extern union`/enums/constants and `pub extern "c" fn ... caps(unsafe_ffi)`.
-  - `jig.toml` `[build]` section (`artifact`, `c_sources`, `include_dirs`, `link_libs`, `c_flags`).
-  - `--emit=exe|static-lib|shared-lib|obj|c-header` emitting `.a`, `.so`/`.dylib`/`.dll`, and `<name>.h`.
-- **Exit Criteria**: Zero-hand-edit `translate-c` binding calls real system `<zlib.h>` or `<sqlite3.h>` successfully; external C caller links and calls a Jig-compiled `.so` via generated `.h`.
-
-### M43 — Production `LLVM-18+` Backend, Borrow-Driven `noalias` & 4-Backend Parity
-- **Goal**: Deliver Zig `-OReleaseFast`-class peak codegen performance by completing `src/backend/llvm.zig` with exact overflow intrinsics, borrow-checker `noalias` metadata, and DWARF debug info.
-- **Dependencies**: M42.
-- **Core Files**: `src/backend/llvm.zig`, `build.zig`, `src/main.zig`, `tools/diff_backends.py`, `tools/bench_vs_zig.py` *(new)*.
-- **Spec**: [docs/specs/17_low_level_systems_c_interop_and_llvm_toolchain.md](specs/17_low_level_systems_c_interop_and_llvm_toolchain.md) §3.
-- **Key Deliverables**:
-  - Real `MonoTirModule -> LLVMModuleRef` lowering under `-Denable-llvm=true` (`llvm.{s,u}{add,sub,mul}.with.overflow.i*`, div-zero/`INT_MIN / -1` traps, `Arena`/`Vec`, slices, structs, enums, `f32`/`f64`/`i128`/`u128`, `extern "c"`).
-  - Borrow-driven `noalias` + `nonnull` attributes on exclusive `inout`/mutable slice params; `LLVMDIBuilder` DWARF debug info (`--debug`); `--opt=debug|safe|fast|small`; SanitizerCoverage hook; mandatory `LLVMVerifyModule`.
-- **Exit Criteria**: Trap `S62` passes (narrow `i16` overflow traps at O2 with exact `.jig:line`); `diff_backends.py --backends=zig,c11,qbe,llvm` passes 100% (55+ fixtures); `bench_vs_zig.py` runs within `±5%` of `zig build-exe -OReleaseFast`.
-
-### M44 — Per-Module `.o` Incremental Cache & True Multi-Arch / WASI Cross-Compilation
-- **Goal**: Scale compile latency to large multi-module workspaces and replace macro-only target flags with real cross-compiled native and WebAssembly binaries.
-- **Dependencies**: M43.
-- **Core Files**: `src/driver/obj_cache.zig` *(new)*, `src/types.zig`, `src/mono.zig`, `src/backend/c11.zig`, `src/backend/qbe.zig`, `src/backend/llvm.zig`, `src/main.zig`.
-- **Spec**: [docs/specs/17_low_level_systems_c_interop_and_llvm_toolchain.md](specs/17_low_level_systems_c_interop_and_llvm_toolchain.md) §4.
-- **Key Deliverables**:
-  - `.jig-cache/obj/<target>/<sha256>.o` compilation units keyed on module Mono IR + target + opt + ABI version.
-  - Target-parameterized pointer/`usize`/`isize` width (`32`-bit for `wasm32-wasi`, `64`-bit for 64-bit triples) in `TypePool` & `mono.zig`.
-  - Cross-linker integration for `x86_64-linux-{gnu,musl}`, `aarch64-linux-{gnu,musl}`, `riscv64-linux-{gnu,musl}`, `x86_64/aarch64-macos`, `x86_64-windows-gnu`, `wasm32-wasi`, and `freestanding`.
-- **Exit Criteria**: Trap `S61` passes (editing 1 leaf `impl fn` in a 10-module project recompiles exactly 1 `.o`); `readelf -h`/`file` verify true target headers and `qemu-aarch64`/`wasmtime` execute real cross-compiled binaries.
-
-### M45 — Zero-Race Linear Ownership Concurrency (`caps(thread)`, `Sendable`, `Mutex`, `Channel`)
-- **Goal**: Add safe OS multithreading and message passing without introducing data races or needing Concurrent Separation Logic inside `vcgen.zig`.
-- **Dependencies**: M44.
-- **Core Files**: `src/types.zig`, `src/borrow_check.zig`, `src/sema.zig`, `src/backend/{c11,qbe,llvm}.zig`, `runtime/jig_os.c`, `stdlib/thread.jig` *(new)*, `stdlib/sync.jig` *(new)*.
-- **Spec**: [docs/specs/18_linear_concurrency_async_io_and_ecosystem.md](specs/18_linear_concurrency_async_io_and_ecosystem.md) §1.
-- **Key Deliverables**:
-  - `CapBit.thread` (`"thread"`) and `TypePool.isSendable(ty)` rejecting mutable/borrowed slices and view structs across thread boundaries (`E_THREAD_BORROW_ESCAPE`, `E_NOT_SENDABLE`).
-  - `unsafe` atomics (`@atomicLoad`, `@atomicStore`, `@atomicCas`, `@atomicRmw` with memory orderings).
-  - `stdlib/thread.jig` (`spawn` returning `linear struct JoinHandle(R)`, lexically scoped `scope`) and `stdlib/sync.jig` (`Mutex(T)` with Hylo `project fn lock` guard, linear bounded MPMC `Channel(T)`).
-- **Exit Criteria**: Traps `S63`–`S67` pass; 4-producer/4-consumer 100,000-message `Channel(ByteBuf)` pipeline passes ThreadSanitizer (`-fsanitize=thread`) with `0` data races and `0` leaks.
-
-### M46 — `epoll`/`kqueue` Non-Blocking Reactor, IPv6/UDP/Unix Sockets & `resp_kv` v4.0
-- **Goal**: Upgrade networking from single-client blocking IPv4 TCP to high-concurrency non-blocking I/O and full protocol family coverage.
-- **Dependencies**: M45.
-- **Core Files**: `runtime/jig_os.c`, `stdlib/aio.jig` *(new)*, `stdlib/net.jig`, `examples/resp_kv/{server,store,main}.jig`, `tools/test_resp_kv.py`.
-- **Spec**: [docs/specs/18_linear_concurrency_async_io_and_ecosystem.md](specs/18_linear_concurrency_async_io_and_ecosystem.md) §2.
-- **Key Deliverables**:
-  - Linux `epoll` / macOS `kqueue` (with POSIX `poll` fallback) exposed as `linear struct Poller`, plus IPv6, `UdpSocket`, and Unix Domain Sockets.
-  - `examples/resp_kv/` v4.0 backed by `Poller` + `Arena(ClientConn)` + resizing `DynMap(ByteBuf, ByteBuf)` with Z3-verified `protocol`/`store`/`router`.
-- **Exit Criteria**: 64 concurrent pipelined TCP clients executing 50,000 requests achieve `0` framing errors, `0` leaked FDs/PIDs, and `> 50,000 req/s` throughput.
-
-### M47 — `jig fmt`, `jig doc` (`llms.txt` + HTML), `jig bench` & Remote Content-Addressed `jig pkg`
-- **Goal**: Complete the developer experience and supply-chain-verified remote package ecosystem.
-- **Dependencies**: M46.
-- **Core Files**: `src/fmt.zig` *(new)*, `src/docgen.zig` *(new)*, `src/pkg.zig`, `src/main.zig`.
-- **Spec**: [docs/specs/18_linear_concurrency_async_io_and_ecosystem.md](specs/18_linear_concurrency_async_io_and_ecosystem.md) §3.
-- **Key Deliverables**:
-  - Comment-preserving idempotent `jig fmt [--check]` (`fmt(fmt(s)) == fmt(s)`).
-  - `jig doc -o docs_out/` generating offline HTML docs and LLM-ready `llms.txt` contract index from `///` comments, `spec fn`, `@example`, and `struct invariant`.
-  - Statistical `jig bench` runner (`p50`/`p99`/`ops/sec`, JSON + human output).
-  - Remote Git/HTTPS tarball deps in `jig.toml` cached in `~/.jig/pkg/cache/<sha256>/` enforcing `interface_hash` and `spec_lock_merkle`.
-- **Exit Criteria**: Trap `S68` passes (`E_PKG_LOCK_MISMATCH` on tampered cached package spec); running `jig fmt` twice on `stdlib/*.jig` and `examples/**/*.jig` leaves `git diff --exit-code` clean with identical AST/TIR semantic hashes.
-
-### M48 — Full Semantic LSP & Workspace-Wide MCP Refactoring
-- **Goal**: Bring IDE and coding-agent editing parity with `zls` / `rust-analyzer`, preserving contract-lock awareness during refactors.
-- **Dependencies**: M47.
-- **Core Files**: `src/lsp/server.zig`, `src/mcp/server.zig`, `src/driver/session.zig`, `tools/test_lsp.py`, `tools/test_mcp.py`.
-- **Spec**: [docs/specs/18_linear_concurrency_async_io_and_ecosystem.md](specs/18_linear_concurrency_async_io_and_ecosystem.md) §4.
-- **Key Deliverables**:
-  - `textDocument/completion` (struct fields, `Arena`/`Vec` methods, imports, caps/contracts), `textDocument/references`, and lock-guarded `textDocument/rename`.
-  - Workspace MCP tools `jig_find_references` and `jig_rename_symbol` (blocking silent edits to locked `spec fn` headers).
-- **Exit Criteria**: Extended `tools/test_lsp.py` and `tools/test_mcp.py` pass with `< 15 ms` p99 completion latency and `0` stray PIDs.
-
-### M49 — Self-Hosted Frontend Workspace (`selfhost/`) & Bit-Exact SHA-256 Parity
-- **Goal**: Bootstrap Phase 1 — rewrite the entire Jig frontend in pure `.jig` using zero-GC `Arena(AstNode)`/`Handle(AstNode)` graphs and prove exact SHA-256 parity with `stage0`.
-- **Dependencies**: M44.
-- **Core Files**: `selfhost/jig.toml` *(new)*, `selfhost/src/{lexer,ast,parser,diag,loader,pkg,interface_summary,spec_lock}.jig` *(new)*, `tools/diff_selfhost.py` *(new)*.
-- **Spec**: [docs/specs/19_verified_self_hosting_compiler_and_bootstrap.md](specs/19_verified_self_hosting_compiler_and_bootstrap.md) §1.
-- **Key Deliverables**:
-  - Zero-copy lexer (`@borrows(source)`), `Arena`-indexed AST, recursive-descent parser, JSON diagnostic formatter, cycle-safe loader, `jig.toml`/Merkle lock parser, and `std/sha256`-backed `interface_summary` + `spec_lock`.
-- **Exit Criteria**: Trap `S69` passes; `tools/diff_selfhost.py --phase=frontend` matches `stage0` `interface_hash` and `spec_lock` SHA-256 byte-for-byte across 200+ `.jig` files.
-
-### M50 — Z3-Verified Self-Hosted Middle-End & Deterministic IR Lowering
-- **Goal**: Bootstrap Phase 2 — rewrite `TypePool`, `comptime_eval`, `Sema`, `TIR`, `borrow_check`, `contract_instr`, and deterministic `mono` in `.jig`, and formally verify core compiler soundness passes with Z3.
-- **Dependencies**: M49.
-- **Core Files**: `selfhost/src/{types,comptime_eval,sema,tir,tir_lower,borrow_check,contract_instr,mono}.jig` *(new)* + core `*.lock.json`.
-- **Spec**: [docs/specs/19_verified_self_hosting_compiler_and_bootstrap.md](specs/19_verified_self_hosting_compiler_and_bootstrap.md) §2.
-- **Key Deliverables**:
-  - `CapSet` lattice laws, `TypePool` canonical invariants, and `classifyPlaceOverlap` / `checkSinkLinearity` specs proved via Z3 under `--forbid-unsafe --lock-specs`.
-  - Insertion-ordered deterministic symbol tables and monomorphization worklists (guaranteeing bit-reproducible output across bootstrap stages).
-- **Exit Criteria**: Trap `S70` passes (`selfhost/src/{types,borrow_check,spec_lock}.jig` verify with 0 refuted); `tools/diff_selfhost.py --phase=middle` achieves 100% error-code, span, and `--dump-mono` parity on `expect-error/*` and `S01`–`S68`.
-
-### M51 — Self-Hosted Quantifier-Free VCGen, Persistent `Z3Session` & Native Backends
-- **Goal**: Bootstrap Phase 3 — complete the pure `.jig` verification engine (`vcgen`, `tir_bridge`, `z3_pipe`, `model_parser`, `triage`) and native backends (`c11`, `qbe`, `llvm`, `obj_cache`).
-- **Dependencies**: M48, M50.
-- **Core Files**: `selfhost/src/smt/{vcgen,tir_bridge,z3_pipe,model_parser,triage}.jig` *(new)*, `selfhost/src/backend/{c11,qbe,llvm,obj_cache}.jig` *(new)*.
-- **Spec**: [docs/specs/19_verified_self_hosting_compiler_and_bootstrap.md](specs/19_verified_self_hosting_compiler_and_bootstrap.md) §3.
-- **Key Deliverables**:
-  - `Arena(SymNode)` quantifier-free VCGen (`S73`), persistent `z3 -smt2 -in` pipe via `stdlib/process.jig`, `.jig-cache/vc/` cache, ExVerus BMC triage, and `c11`/`qbe`/`llvm` (via LLVM-C FFI bindings) + `.o` cache backends.
-- **Exit Criteria**: `! rg -n "forall" selfhost/src/smt/` returns `0`; self-hosted compiler passes `verify-pass`, `verify-fail`, `stdlib` Z3 verify, `S01`–`S74`, and `diff_backends.py --backends=c11,qbe,llvm`.
-
-### M52 — Three-Stage Fixed-Point Bootstrap, Daemon Cutover & Retirement of `src/codegen.zig`
-- **Goal**: Complete the Endgame — migrate remaining CLI/daemon tools, pass PATH-jailed three-stage self-hosting (`sha256(stage2) == sha256(stage3)`), pass the entire test suite under `jig-stage2`, and retire `src/codegen.zig`.
-- **Dependencies**: M51.
-- **Core Files**: `selfhost/src/{test_runner,fmt,docgen,session,main}.jig` *(new)*, `selfhost/src/{agent,lsp,mcp}/server.jig` *(new)*, `tools/bootstrap_verify.py` *(new)*, retire `src/codegen.zig`, update `README.md`.
-- **Spec**: [docs/specs/19_verified_self_hosting_compiler_and_bootstrap.md](specs/19_verified_self_hosting_compiler_and_bootstrap.md) §4.
-- **Key Deliverables**:
-  - Full CLI, `jig test`, `fmt`, `doc`, `bench`, `translate-c`, `serve --agent`, `lsp`, and `serve --mcp` running natively from `jig-stage2`.
-  - PATH-jailed `tools/bootstrap_verify.py` proving `stage1 -> stage2 == stage3` without `zig` or `zig-out/`.
-  - Archive/remove `src/codegen.zig` prototype Zig transpiler and promote `build/jig-stage2` as default compiler binary.
-- **Exit Criteria**: Traps `S71`, `S72`, `S74` pass; Endgame Master Gate in [WAVE13_20_EXECUTION_PLAYBOOK.md](playbooks/WAVE13_20_EXECUTION_PLAYBOOK.md) §7.8 exits `0`.
+### Completed Milestones (`M37–M42`, Signed Off at `4c6d624`)
+- **`M37` [COMPLETED — `cf28c3e`]**: Pluggable `Allocator`, linear `Vec(T)`/`ByteBuf`/`DynMap(K, V)`, `QF_AUFLIA` ghost-capacity SMT, traps `S51–S52`.
+- **`M38` [COMPLETED — `cf28c3e`]**: Fuel-bounded pure `comptime`, `@cfg`, bit builtins, workspace-jailed `@embedFile`, traps `S53–S54`.
+- **`M39` [COMPLETED — `eda0f75`]**: `CapBit.io_proc`, streaming linear `fs`/`process`/`args`/`env`, CLI pipeline E2E (`0` FD/ASan leaks), traps `S55–S56`.
+- **`M40` [COMPLETED — `eda0f75`]**: Z3-verified `--forbid-unsafe --lock-specs` `fmt` (`107/107`), `str` (`64/64`), `sort` (`106/106`), `json` (`265/265`), `sha256` (`183/183`).
+- **`M41` [COMPLETED — `4c6d624`]**: `unsafe`-fenced raw pointers, `extern struct`/`extern union`/`align(N)`/`@offsetOf`, `packed struct(UInt)` (`QF_BV`), `volatile`/`@bitCast`/`asm volatile`, traps `S57–S60`.
+- **`M42` [COMPLETED — `4c6d624`]**: `jig translate-c`, `jig.toml` `[build]` mixed C compilation, `--link-zig` bridge (`examples/jig_pi/`), `--emit=exe|static-lib|shared-lib|obj|c-header`, `tools/test_c_interop.py`.
 
 ---
 
-## 4. Technical Risk Register & Anti-Fake / Anti-Shortcut Rules
+### Active Milestones (`M43–M50`, Waves 16–19)
 
-All seven **Iron Laws** from [AGENTS.md](../AGENTS.md) §4 remain mandatory across Waves 13–20, plus eight v4.0–v6.0 anti-fake prohibitions:
+#### M43 — Retire `llvm.zig` & Deliver Proof-Directed Codegen (`restrict` + Z3 Check Elision)
+- **Goal**: Remove the unused LLVM C++ stub completely and convert Jig's borrow & Z3 proofs directly into zero-overhead native code across `c11.zig` and `qbe.zig`.
+- **Dependencies**: `4c6d624` (Wave 15).
+- **Core Files**: delete `src/backend/llvm.zig`; update `build.zig`, `src/main.zig`, `src/smt/vcgen.zig`, `src/smt/tir_bridge.zig`, `src/tir_lower.zig`, `src/mono.zig`, `src/backend/c11.zig`, `src/backend/qbe.zig`, `tools/diff_backends.py`, `tools/bench_proof_elision.py` *(new)*.
+- **Spec**: [docs/specs/17_low_level_systems_c_interop_and_proof_directed_codegen.md](specs/17_low_level_systems_c_interop_and_proof_directed_codegen.md) §3.
+- **Key Deliverables**:
+  - Delete `src/backend/llvm.zig`, remove `-Denable-llvm` from `build.zig`, and emit clear `E_BACKEND_UNSUPPORTED` on `--backend=llvm`.
+  - Borrow-driven C99 `restrict` emission in `c11.zig` on exclusive `inout` pointers and non-aliasing `[]T` slice buffers (never on raw pointers or `unsafe` functions).
+  - `ProvedSiteSet` plumbed from `vcgen.zig` through `mono.zig` to `c11.zig` and `qbe.zig` behind `--opt=debug|safe|proven` (strict session gate: `0` refuted, `0` unknown/timeout, `0` vacuous, valid `spec-lock`, zero `unsafe` in function; unproved sites always retain runtime traps).
+  - JSON build telemetry: `elided_bounds_checks`, `elided_overflow_checks`, `elided_div_checks`, `retained_checks`, `proved_restrict_params`.
+- **Exit Criteria**: Traps `S61` (unverified site still traps under `--opt=proven`) and `S62` (`restrict` emission + parity across `zig`, `c11 --opt=safe|proven`, `qbe --opt=safe|proven`) pass; `! rg -n "enable-llvm|llvm_backend|backend/llvm" build.zig src/` returns `0`.
+
+#### M44 — Per-Module `.o` Incremental Cache & Zero-LLVM Cross-Compilation
+- **Goal**: Keep large workspace rebuilds sub-second via per-module object caching and produce genuine multi-architecture/WASI binaries using C11/QBE without LLVM C++ linkage.
+- **Dependencies**: M43.
+- **Core Files**: `src/driver/obj_cache.zig` *(new)*, `src/types.zig`, `src/mono.zig`, `src/backend/c11.zig`, `src/backend/qbe.zig`, `src/main.zig`, `tools/test_cross_targets.py` *(new)*.
+- **Spec**: [docs/specs/17_low_level_systems_c_interop_and_proof_directed_codegen.md](specs/17_low_level_systems_c_interop_and_proof_directed_codegen.md) §4.
+- **Key Deliverables**:
+  - `.jig-cache/obj/<target>-<backend>-<opt>/<ab>/<sha256>.o` keyed on canonical unit Mono IR + target + backend + opt + debug + embedded asset hashes.
+  - `TargetSpec` 32/64-bit pointer & `usize` layout parameterization (`wasm32-wasi` = 32-bit, Linux targets = 64-bit).
+  - Real cross-linker invocation (`x86_64-linux`, `aarch64-linux`, `riscv64-linux`, `wasm32-wasi`, `freestanding-c11`).
+- **Exit Criteria**: Trap `S63` passes (editing 1 leaf `impl fn` in a 10-module workspace yields `recompiled_units == 1`); `tools/test_cross_targets.py` validates genuine ELF/Wasm headers via `readelf -h`/`file` and `nm` (`0` libc symbols on `freestanding`).
+
+#### M45 — Share-Nothing FCIS `Poller` Reactor, IPv6/UDP/Unix & Concurrent `resp_kv` v4.0
+- **Goal**: Enable high-concurrency lock-free event-driven networking without introducing shared-memory data races, `Mutex`, or `@atomic*` hazards.
+- **Dependencies**: M44.
+- **Core Files**: `runtime/jig_os.c`, `stdlib/aio.jig` *(new)*, `stdlib/net.jig`, `examples/resp_kv/{store,server,main}.jig`, `tools/test_resp_kv.py`.
+- **Spec**: [docs/specs/18_fcis_async_io_and_ai_native_tooling.md](specs/18_fcis_async_io_and_ai_native_tooling.md) §1.
+- **Key Deliverables**:
+  - Linux `epoll` / macOS `kqueue` / POSIX `poll` fallback wrapped in `linear struct Poller` (`stdlib/aio.jig`).
+  - `O_NONBLOCK`, dual-stack IPv6 TCP, `UdpSocket`, and `AF_UNIX` listeners/streams in `stdlib/net.jig`.
+  - Event-driven `examples/resp_kv/` v4.0 (`Poller` + `Arena(ClientConn)` + resizing `DynMap(ByteBuf, ByteBuf)` with Z3-verified `protocol`/`store`/`router`).
+- **Exit Criteria**: Traps `S64` (`E_UNCONSUMED_LINEAR_VALUE` on dropped `Poller`) and `S65` (64 concurrent pipelined TCP clients, 50,000 requests, `0` errors, `0` leaked FDs/PIDs, `> 50,000 req/s`) pass.
+
+#### M46 — AI-First Minimal Tooling (`jig fmt`, `jig doc --llms-txt`, Offline Vendoring & Semantic LSP/MCP)
+- **Goal**: Ship the exact minimal developer and agent tooling that amplifies LLM coding accuracy without web/network bloat.
+- **Dependencies**: M45.
+- **Core Files**: `src/fmt.zig` *(new)*, `src/docgen.zig` *(new)*, `src/pkg.zig`, `src/lsp/server.zig`, `src/mcp/server.zig`, `src/driver/session.zig`, `src/main.zig`, `tools/test_lsp.py`, `tools/test_mcp.py`.
+- **Spec**: [docs/specs/18_fcis_async_io_and_ai_native_tooling.md](specs/18_fcis_async_io_and_ai_native_tooling.md) §2.
+- **Key Deliverables**:
+  - Comment-preserving idempotent `jig fmt [--check]` (`fmt(fmt(s)) == fmt(s)`, unchanged `interface_hash`).
+  - Token-minimal `jig doc [--llms-txt] [-o <file>]` stripping all `impl fn` bodies.
+  - Offline reproducible `jig pkg verify --frozen-lockfile` and `jig pkg vendor [out_dir]` (zero network fetchers).
+  - Semantic LSP (`completion`, `references`, lock-guarded `rename`) and MCP (`jig_find_references`, `jig_rename_symbol`).
+- **Exit Criteria**: Trap `S66` (`E_PKG_LOCK_MISMATCH` under `--frozen-lockfile` on tampered vendored spec) passes; double `jig fmt` is clean; extended `test_lsp.py`/`test_mcp.py` pass with `< 15 ms` p99 completion latency.
+
+#### M47 — Pure `--forbid-unsafe` Self-Hosted Frontend (`selfhost/`) & Bit-Exact Parity
+- **Goal**: Rewrite the entire Jig frontend in zero-GC, `--forbid-unsafe` `.jig` (`Arena`/`Handle` AST + `Vec`) and prove byte-exact SHA-256 parity with `stage0`.
+- **Dependencies**: M44.
+- **Core Files**: `selfhost/jig.toml` *(new)*, `selfhost/src/{diag,lexer,ast,parser,loader,pkg,interface_summary,spec_lock}.jig` *(new)*, `tools/diff_selfhost.py` *(new)*.
+- **Spec**: [docs/specs/19_verified_self_hosting_compiler_and_bootstrap.md](specs/19_verified_self_hosting_compiler_and_bootstrap.md) §1.
+- **Key Deliverables**:
+  - Zero-copy lexer, `AstArena` with `Handle(...)` indices and `SliceSpan` offsets, full v4 parser, DFS loader, offline `pkg`, and `std/sha256`-backed `interface_summary` + `spec_lock`.
+- **Exit Criteria**: Trap `S67` passes; `tools/diff_selfhost.py --phase=frontend` matches `stage0` `interface_hash` and `spec_lock` SHA-256 byte-for-byte across 220+ `.jig` files (including `examples/jig_pi/`).
+
+#### M48 — Z3-Verified Self-Hosted Middle-End & Deterministic IR Lowering
+- **Goal**: Rewrite `types`, `comptime_eval`, `sema`, `tir`, `tir_lower`, `borrow_check`, `contract_instr`, and deterministic insertion-ordered `mono` in safe `.jig`, formally proving core soundness passes with Z3.
+- **Dependencies**: M47.
+- **Core Files**: `selfhost/src/{types,comptime_eval,sema,tir,tir_lower,borrow_check,contract_instr,mono}.jig` *(new)* + core `*.lock.json`.
+- **Spec**: [docs/specs/19_verified_self_hosting_compiler_and_bootstrap.md](specs/19_verified_self_hosting_compiler_and_bootstrap.md) §2.
+- **Key Deliverables**:
+  - Z3-proved `CapSet`/`TypePool` (`types.jig`), `classifyPlaceOverlap`/`checkSinkLinearity` (`borrow_check.jig`), and tamper check (`spec_lock.jig`).
+  - Strictly deterministic insertion-ordered emission (zero hash randomness, zero timestamps).
+- **Exit Criteria**: Trap `S68` passes (`0` refuted on all 3 compiler core modules under `--forbid-unsafe --lock-specs`); `diff_selfhost.py --phase=middle` achieves 100% error-code, span, and `--dump-mono` parity.
+
+#### M49 — Self-Hosted Quantifier-Free VCGen & Dual Proof-Directed `C11`/`QBE` Backends
+- **Goal**: Complete the pure `.jig` verification engine (`vcgen`, `tir_bridge`, `z3_pipe`, `model_parser`, `triage`) and Proof-Directed `C11`/`QBE` backends + `.o` cache (zero `llvm.zig`).
+- **Dependencies**: M46, M48.
+- **Core Files**: `selfhost/src/smt/{vcgen,tir_bridge,z3_pipe,model_parser,triage}.jig` *(new)*, `selfhost/src/backend/{c11,qbe,obj_cache}.jig` *(new)*.
+- **Spec**: [docs/specs/19_verified_self_hosting_compiler_and_bootstrap.md](specs/19_verified_self_hosting_compiler_and_bootstrap.md) §3.
+- **Key Deliverables**:
+  - `Arena(SymNode)` quantifier-free VCGen emitting `ProvedSiteSet`, persistent `ChildProcess` Z3 session, VC cache, ExVerus BMC triage, Proof-Directed `c11.jig` (`restrict` + `--opt=proven`), `qbe.jig`, and `obj_cache.jig`.
+- **Exit Criteria**: Trap `S71` passes (`! rg -n "forall|exists" selfhost/src/smt/` returns `0`); self-hosted compiler passes `verify-pass`, `verify-fail`, `stdlib` Z3 verify, and `diff_backends.py --backends=c11,qbe` (`--opt=safe` & `--opt=proven`).
+
+#### M50 — `--forbid-unsafe` Audit, Three-Stage Fixed-Point Bootstrap & Retirement of `src/codegen.zig`
+- **Goal**: Complete the Endgame — migrate CLI/daemons, prove zero `unsafe` in compiler core, pass PATH-jailed `stage1 -> stage2 == stage3` across `qbe` and `c11`, and retire `src/codegen.zig`.
+- **Dependencies**: M49.
+- **Core Files**: `selfhost/src/{test_runner,fmt,docgen,c_translate,session,main}.jig` *(new)*, `selfhost/src/{agent,lsp,mcp}/server.jig` *(new)*, `tools/bootstrap_verify.py` *(new)*, retire `src/codegen.zig`, update `README.md`.
+- **Spec**: [docs/specs/19_verified_self_hosting_compiler_and_bootstrap.md](specs/19_verified_self_hosting_compiler_and_bootstrap.md) §4.
+- **Key Deliverables**:
+  - Full CLI & daemon parity under `jig-stage2` (`stress_daemon.py` 5,000 cycles, RSS `< 5 MB`, `p99 < 10 ms`, `0` zombies).
+  - PATH-jailed `tools/bootstrap_verify.py --backends=qbe,c11` proving `sha256(build/jig-stage2) == sha256(build/jig-stage3)`.
+  - Tag `v5.0-last-zig-host`, delete legacy `src/codegen.zig`, promote `build/jig-stage2`, update `README.md`.
+- **Exit Criteria**: Traps `S69`, `S70`, `S72` pass; Endgame Master Gate in [WAVE13_19_EXECUTION_PLAYBOOK.md](playbooks/WAVE13_19_EXECUTION_PLAYBOOK.md) §7.4 exits `0`.
+
+---
+
+## 4. Minimal-TCB Risk Register & Anti-Fake Rules
+
+All eight **Iron Laws** from [AGENTS.md](../AGENTS.md) §4 remain mandatory across Waves 16–19:
 
 | Risk | Severity | Milestones | Mandatory Mitigation / Ban |
 | :--- | :--- | :--- | :--- |
-| Re-introducing `forall` / `exists` in `Vec`, `DynMap`, or `selfhost` VCGen | Critical | M37, M51 | `! rg -n "forall\|exists" src/smt/vcgen.zig selfhost/src/smt/` must return **0 matches**. Use columnar arrays and ground capacity axioms only. |
-| Raw pointer or `volatile`/`asm` leaking outside `unsafe` or bypassing `--forbid-unsafe` | Critical | M41, M45 | `E_UNSAFE_REQUIRED` outside `unsafe {}` and `E_FORBIDDEN_UNSAFE` under `--forbid-unsafe` enforced strictly in `Sema` (`S57`–`S58`). |
-| Fake `llvm.zig` emitting C and shelling out to `clang` | Critical | M43, M51 | Must invoke real LLVM-C APIs + `LLVMVerifyModule` + `LLVMTargetMachineEmitToFile` directly producing `.o`. |
-| Fake cross-compilation (adding `-DJIG_TARGET` macro while emitting host ELF) | Critical | M44 | Automated gate validates `readelf -h` / `file` target machine headers and executes binaries under `qemu-<arch>` / `wasmtime`. |
-| Data races breaking single-threaded `vcgen.zig` soundness | Critical | M45 | Only `isSendable(ty)` values transferred by `PassMode.sink` (or read-only `[]const T` in `thread.scope`) may cross threads; verified under TSan (`S67`). |
-| Non-deterministic HashMap iteration breaking `stage2 == stage3` | High | M50–M52 | All compiler collections emitting symbols, types, IR, or `.o` sections must iterate in deterministic insertion order and omit timestamps (`S72`). |
-| Self-hosted compiler secretly calling `stage0` (`zig-out/bin/jig`) | Critical | M51–M52 | `tools/bootstrap_verify.py` removes `zig` from `PATH` and hides `zig-out/` before invoking `jig-stage1` and `jig-stage2` (`S71`). |
-| Weakening historical negative tests (`S01`–`S50`) or `.lock.json` | Critical | All | Zero edits to `tests/golden/expect-error/*`, `tests/golden/verify-fail/*`, `tests/golden/soundness/S01..S50*`, or existing locked manifests. |
+| Re-introducing `LLVM` C++ dependency or `unsafe_ffi` compiler bindings | High | M43, M49–M50 | `! rg -n "enable-llvm\|llvm_backend\|backend/llvm" build.zig src/ selfhost/` must return **0 matches**. |
+| Unsound check elision under `--opt=proven` | Critical | M43, M49 | Elide **only** sites explicitly proved `unsat` in current session `ProvedSiteSet` with `0` refuted/vacuous/timeout and valid `spec_lock` (`S61`). |
+| Unsafe raw pointers creeping into `stdlib/` or `selfhost/` core | Critical | All | Iron Law #8: `jig check --forbid-unsafe` must pass on all pure `stdlib/`, flagship cores, and `selfhost/src/` core (`S69`). |
+| Re-introducing `forall`/`exists` in VCGen | Critical | M43, M49 | `! rg -n "forall\|exists" src/smt/vcgen.zig selfhost/src/smt/` must return **0 matches** (`S71`). |
+| Fake cross-compilation (host ELF with target define) | Critical | M44 | Validate `readelf -h` / `file` / `nm` (`0` libc symbols on `freestanding`). |
+| Non-deterministic HashMap order or timestamps breaking `stage2 == stage3` | High | M48–M50 | Fixed FNV-1a seed + insertion-ordered `Vec` iteration + zero timestamps (`S70`). |
+| Self-hosted compiler secretly invoking `stage0` (`zig-out/bin/jig`) | Critical | M49–M50 | `bootstrap_verify.py` strips `zig` from `PATH` and hides `zig-out/` before running `jig-stage1`/`jig-stage2` (`S70`). |
+| Weakening historical traps (`S01`–`S60`) or `.lock.json` | Critical | All | Zero edits to `tests/golden/expect-error/*`, `tests/golden/verify-fail/*`, `tests/golden/soundness/S01..S60*`, or existing locked manifests. |

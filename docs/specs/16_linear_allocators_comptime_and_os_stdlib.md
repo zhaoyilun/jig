@@ -2,6 +2,8 @@
 
 This specification extends [05_memory_arena_and_stdlib.md](05_memory_arena_and_stdlib.md), [12_sound_modular_vcgen_and_fast_smt.md](12_sound_modular_vcgen_and_fast_smt.md), and [14_generics_projections_and_linear_capabilities.md](14_generics_projections_and_linear_capabilities.md) to remove Jig's fixed-capacity memory ceiling, add deterministic fuel-bounded compile-time evaluation, complete linear OS/process wrappers, and deliver the Z3-verified algorithmic stdlib required by real CLI tools and the self-hosted compiler.
 
+> **Status (`4c6d624`)**: **COMPLETED & VERIFIED** across Waves 13–14 (`cf28c3e`, `eda0f75`; `T37.1–T40.4`, traps `S51–S56`). Pure stdlib Z3 proofs under `--forbid-unsafe --lock-specs`: `fmt` (`107/107`), `str` (`64/64`), `sort` (`106/106`), `json` (`265/265`), and `sha256` (`183/183`).
+
 ---
 
 ## 1. Pluggable `Allocator`, Linear `Vec(T)` / `ByteBuf` & Resizing `DynMap(K, V)` (M37)
@@ -102,7 +104,7 @@ CfgPred ::= ("os" | "arch" | "backend") "==" STRING_LIT
 Supported predicates:
 - `os`: `"linux"`, `"macos"`, `"windows"`, `"wasi"`, `"freestanding"`
 - `arch`: `"x86_64"`, `"aarch64"`, `"riscv64"`, `"wasm32"`
-- `backend`: `"qbe"`, `"c11"`, `"llvm"` (and `"zig"` while oracle exists)
+- `backend`: `"qbe"`, `"c11"` (and `"zig"` while oracle exists prior to M50 retirement)
 - Evaluation occurs before `tir_lower.zig` and `mono.zig`: untaken `if (@cfg(...)) { ... } else { ... }` branches are pruned completely so platform-specific `extern "c"` calls or `unsafe` shims do not break builds on other targets.
 
 ### 2.3 Bit-Manipulation Builtins
@@ -111,7 +113,7 @@ Add to `src/lexer.zig`, `src/parser.zig`, `src/sema.zig`, `src/smt/vcgen.zig`, `
 - `@clz(x: UInt) -> usize` (count leading zeros; returns bit width when `x == 0`)
 - `@ctz(x: UInt) -> usize` (count trailing zeros; returns bit width when `x == 0`)
 - `@popCount(x: UInt) -> usize` (number of set bits)
-Lowered to GCC/Clang `__builtin_*` in `c11.zig`, exact branchless/helper sequences in `qbe.zig`, LLVM intrinsics in `llvm.zig` (M43), and bit-exact `QF_BV` expressions in `vcgen.zig`.
+Lowered to GCC/Clang `__builtin_*` in `c11.zig`, exact branchless/helper sequences in `qbe.zig`, and bit-exact `QF_BV` expressions in `vcgen.zig`.
 
 ### 2.4 Workspace-Jailed Language `@embedFile` (`S54`)
 - Syntax: `@embedFile("rel/path/to/asset.bin") -> []const u8` (returns a static read-only byte slice embedded into `.rodata`).
