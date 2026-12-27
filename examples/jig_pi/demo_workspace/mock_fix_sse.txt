@@ -1,0 +1,7 @@
+data: TOOL|read|calc.py
+data: TOOL|bash|python3 -B test_calc.py
+data: TOOL|edit|calc.py|total = total - (total * 20) // 100|total = total - (total * 10) // 100
+data: TOOL|bash|python3 -B test_calc.py
+data: TOOL|write|FIX_REPORT.md|# Fix Report: calc.py — Fixed tiered discount bug (20% -> 10% for orders >= 10000 cents). All 3 tests pass.
+data: FINAL|Fixed the tiered discount bug in calc.py (changed 20% to 10%), verified all 3 unit tests pass, and wrote FIX_REPORT.md.
+data: [DONE]

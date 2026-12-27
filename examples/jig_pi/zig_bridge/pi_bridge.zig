@@ -15,7 +15,31 @@ pub const JigSliceU8 = extern struct {
     len: usize,
 };
 
+const HistoryMsg = struct {
+    role: []const u8,
+    content: []u8,
+};
+
 var last_bash_exit_code: i64 = 0;
+var history_init: bool = false;
+var history_list: std.ArrayList(HistoryMsg) = undefined;
+
+fn ensureHistory() *std.ArrayList(HistoryMsg) {
+    if (!history_init) {
+        history_list = std.ArrayList(HistoryMsg).init(std.heap.c_allocator);
+        history_init = true;
+    }
+    return &history_list;
+}
+
+fn pushHistory(role: []const u8, content: []const u8) void {
+    const gpa = std.heap.c_allocator;
+    const h = ensureHistory();
+    const dup = gpa.dupe(u8, content) catch return;
+    h.append(.{ .role = role, .content = dup }) catch {
+        gpa.free(dup);
+    };
+}
 
 export fn pi_zig_last_exit_code() i64 {
     return last_bash_exit_code;
@@ -133,11 +157,12 @@ export fn pi_zig_emit_json_event(
     std.io.getStdOut().writeAll(buf.items) catch {};
 }
 
-/// Offline Mock SSE or Live OpenAI/DeepSeek SSE `/chat/completions` provider.
+/// Offline Mock SSE or Live OpenAI/DeepSeek/Local-LLM SSE `/chat/completions` provider.
 /// - If `JIG_PI_MOCK_SSE` env var is set to a fixture path, returns the `turn`-th (1-indexed)
 ///   `data: ...` SSE line from that file.
-/// - Otherwise calls OpenAI/DeepSeek compatible `/chat/completions` with `stream: true`
-///   via Zig's native `std.http.Client` (pure-Zig TLS 1.3, zero libcurl) and extracts delta content.
+/// - Otherwise maintains full multi-turn conversation history and calls OpenAI/DeepSeek/Ollama
+///   compatible `/chat/completions` with `stream: true` via Zig's native `std.http.Client`
+///   (pure-Zig TLS 1.3, zero libcurl).
 export fn pi_zig_provider_next_turn(
     turn: usize,
     prompt_sl: *const JigConstSliceU8,
@@ -168,31 +193,45 @@ export fn pi_zig_provider_next_turn(
         return -1;
     }
 
-    // 2. Live OpenAI / DeepSeek compatible SSE via Zig std.http.Client (pure-Zig TLS)
-    const api_key = std.posix.getenv("OPENAI_API_KEY") orelse std.posix.getenv("DEEPSEEK_API_KEY") orelse return -1;
+    // 2. Live OpenAI / DeepSeek / Local LLM SSE via Zig std.http.Client (pure-Zig TLS)
     const base_url = std.posix.getenv("OPENAI_BASE_URL") orelse "https://api.openai.com/v1/chat/completions";
+    const is_local = std.mem.indexOf(u8, base_url, "127.0.0.1") != null or std.mem.indexOf(u8, base_url, "localhost") != null;
+    const api_key = std.posix.getenv("OPENAI_API_KEY") orelse std.posix.getenv("DEEPSEEK_API_KEY") orelse (if (is_local) "local-no-key" else return -1);
     const model = std.posix.getenv("OPENAI_MODEL") orelse "gpt-4o-mini";
 
     const prompt = prompt_sl.ptr[0..prompt_sl.len];
     const obs = tool_obs_sl.ptr[0..tool_obs_sl.len];
 
-    const Msg = struct { role: []const u8, content: []const u8 };
+    const h = ensureHistory();
+    if (turn == 1) {
+        pushHistory(
+            "system",
+            "You are jig-pi, a minimal coding agent. On each turn, output EXACTLY ONE single line with no markdown fences:\n" ++
+                "  TOOL|read|<path>|<start_line>|<max_lines>\n" ++
+                "  TOOL|write|<path>|<content>\n" ++
+                "  TOOL|edit|<path>|<exact_old_text>|<new_text>\n" ++
+                "  TOOL|bash|<shell_command>\n" ++
+                "  FINAL|<concise_final_answer>\n" ++
+                "Always verify fixes by running tests via TOOL|bash before emitting FINAL|.",
+        );
+        pushHistory("user", prompt);
+    } else if (obs.len > 0) {
+        const obs_msg = std.fmt.allocPrint(gpa, "[tool_result exit={d}]\n{s}", .{ last_bash_exit_code, obs }) catch return -1;
+        defer gpa.free(obs_msg);
+        pushHistory("user", obs_msg);
+    }
+
+    const WireMsg = struct { role: []const u8, content: []const u8 };
     const ReqBody = struct {
         model: []const u8,
         stream: bool,
-        messages: []const Msg,
+        messages: []const WireMsg,
     };
 
-    var msgs_buf: [3]Msg = undefined;
-    var msg_cnt: usize = 2;
-    msgs_buf[0] = .{
-        .role = "system",
-        .content = "You are jig-pi. Reply with exactly one line: TOOL|read|<path> or TOOL|write|<path>|<content> or TOOL|edit|<path>|<old>|<new> or TOOL|bash|<cmd> or FINAL|<answer>.",
-    };
-    msgs_buf[1] = .{ .role = "user", .content = prompt };
-    if (obs.len > 0) {
-        msgs_buf[2] = .{ .role = "user", .content = obs };
-        msg_cnt = 3;
+    var wire_msgs = std.ArrayList(WireMsg).init(gpa);
+    defer wire_msgs.deinit();
+    for (h.items) |m| {
+        wire_msgs.append(.{ .role = m.role, .content = m.content }) catch return -1;
     }
 
     var body_list = std.ArrayList(u8).init(gpa);
@@ -200,7 +239,7 @@ export fn pi_zig_provider_next_turn(
     std.json.stringify(ReqBody{
         .model = model,
         .stream = true,
-        .messages = msgs_buf[0..msg_cnt],
+        .messages = wire_msgs.items,
     }, .{}, body_list.writer()) catch return -1;
 
     var client = std.http.Client{ .allocator = gpa };
@@ -232,10 +271,9 @@ export fn pi_zig_provider_next_turn(
     const resp_body = req.reader().readAllAlloc(gpa, 512 * 1024) catch return -1;
     defer gpa.free(resp_body);
 
-    // Assemble SSE delta.content tokens into a normalized `data: <content>` line
-    var assembled = std.ArrayList(u8).init(gpa);
-    defer assembled.deinit();
-    assembled.appendSlice("data: ") catch return -1;
+    // Assemble SSE delta.content tokens into a normalized single-line `data: <content>`
+    var content_acc = std.ArrayList(u8).init(gpa);
+    defer content_acc.deinit();
 
     var lines = std.mem.splitScalar(u8, resp_body, '\n');
     while (lines.next()) |raw| {
@@ -254,9 +292,20 @@ export fn pi_zig_provider_next_turn(
         if (delta != .object) continue;
         const content_val = delta.object.get("content") orelse continue;
         if (content_val == .string) {
-            assembled.appendSlice(content_val.string) catch break;
+            content_acc.appendSlice(content_val.string) catch break;
         }
     }
+
+    const trimmed = std.mem.trim(u8, content_acc.items, " \r\n\t");
+    if (trimmed.len == 0) return -1;
+    pushHistory("assistant", trimmed);
+
+    var assembled = std.ArrayList(u8).init(gpa);
+    defer assembled.deinit();
+    assembled.appendSlice("data: ") catch return -1;
+    // Take first non-empty directive line
+    const nl_pos = std.mem.indexOfScalar(u8, trimmed, '\n') orelse trimmed.len;
+    assembled.appendSlice(trimmed[0..nl_pos]) catch return -1;
 
     const n = @min(assembled.items.len, out_sl.len);
     @memcpy(out_sl.ptr[0..n], assembled.items[0..n]);
