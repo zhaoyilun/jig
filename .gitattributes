@@ -1,0 +1,14 @@
+# Enforce LF line endings across all text/source/script files so WSL/Windows edits never inject CRLF.
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.jig text eol=lf
+*.zig text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.ebnf text eol=lf
+*.txt text eol=lf
+*.lock text eol=lf

@@ -518,7 +518,7 @@ impl fn check_iface_satisfaction(
                 }
             }
             // Check Liskov capability subset: impl caps <= interface method caps
-            let mcaps: ty.CapSet = build_capset(null, src, cap_arena);
+            let mcaps: ty.CapSet = build_capset(m.cap_list, src, cap_arena);
             let icaps: ty.CapSet = build_capset(imp.cap_list, src, cap_arena);
             if (!ty.cap_is_subset(icaps, mcaps)) {
                 return DIAG_CAP_VIOLATION;

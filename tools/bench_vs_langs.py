@@ -78,7 +78,7 @@ impl fn main() -> i32 caps(io.stdout, env, unsafe_ffi) {
 
 W1_ZIG = """const std = @import("std");
 
-noinline fn scalarKernel(n: usize) u64 {
+fn scalarKernel(n: usize) u64 {
     var acc: u64 = 1;
     var i: usize = 0;
     while (i < n) : (i += 1) {
@@ -103,7 +103,6 @@ pub fn main() !void {
 
 W1_RUST = """use std::env;
 
-#[inline(never)]
 fn scalar_kernel(n: usize) -> u64 {
     let mut acc: u64 = 1;
     let mut i: usize = 0;
@@ -133,7 +132,6 @@ import (
 \t"strconv"
 )
 
-//go:noinline
 func scalarKernel(n uint64) uint64 {
 \tvar acc uint64 = 1
 \tfor i := uint64(0); i < n; i++ {
@@ -224,7 +222,7 @@ impl fn main() -> i32 caps(io.stdout, env, unsafe_ffi) {
 
 W2_ZIG = """const std = @import("std");
 
-noinline fn dotPass(a: []const i64, b: []const i64, n: usize) i64 {
+fn dotPass(a: []const i64, b: []const i64, n: usize) i64 {
     var acc: i64 = 0;
     var i: usize = 0;
     while (i < n) : (i += 1) {
@@ -259,7 +257,6 @@ pub fn main() !void {
 
 W2_RUST = """use std::env;
 
-#[inline(never)]
 fn dot_pass(a: &[i64], b: &[i64], n: usize) -> i64 {
     let mut acc: i64 = 0;
     let mut i: usize = 0;
@@ -298,7 +295,6 @@ import (
 \t"strconv"
 )
 
-//go:noinline
 func dotPass(a []int64, b []int64, n int) int64 {
 \tvar acc int64 = 0
 \tfor i := 0; i < n; i++ {
@@ -422,7 +418,7 @@ impl fn main() -> i32 caps(io.stdout, env, unsafe_ffi) {
 
 W3_ZIG = """const std = @import("std");
 
-noinline fn scanTokens(data: []const u8, n: usize, seed: u64) u64 {
+fn scanTokens(data: []const u8, n: usize, seed: u64) u64 {
     var h: u64 = seed;
     var in_tok: u64 = 0;
     var tok_cnt: u64 = 0;
@@ -484,7 +480,6 @@ pub fn main() !void {
 
 W3_RUST = """use std::env;
 
-#[inline(never)]
 fn scan_tokens(data: &[u8], n: usize, seed: u64) -> u64 {
     let mut h: u64 = seed;
     let mut in_tok: u64 = 0;
@@ -550,7 +545,6 @@ import (
 \t"strconv"
 )
 
-//go:noinline
 func scanTokens(data []byte, n int, seed uint64) uint64 {
 \th := seed
 \tvar inTok uint64 = 0

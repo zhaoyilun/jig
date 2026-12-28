@@ -926,16 +926,16 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 var sh_cmd2: [1024]u8 = [0; 1024];
                 var sh_s2: []u8 = sh_cmd2[0..1024];
                 var sh_len2: usize = 0;
-                let _d1b: bool = diag.append_slice(sh_s2, sh_len2, "cc -O1 -std=c11 -fno-ident -frandom-seed=jig -Wl,--build-id=none -Wno-unused-variable -Wno-unused-function -o ");
+                let _d1b: bool = diag.append_slice(sh_s2, sh_len2, "cc -O1 -std=c11 -fwrapv -fno-ident -frandom-seed=jig -Wl,--build-id=none -Wno-unused-variable -Wno-unused-function -o \"");
                 let _d2b: bool = diag.append_slice(sh_s2, sh_len2, op2);
-                let _d3b: bool = diag.append_slice(sh_s2, sh_len2, " -x c -");
+                let _d3b: bool = diag.append_slice(sh_s2, sh_len2, "\" -x c -");
                 if (!freestanding) {
-                    let _d5b: bool = diag.append_slice(sh_s2, sh_len2, " runtime/jig_os.c -lpthread -lm < ");
+                    let _d5b: bool = diag.append_slice(sh_s2, sh_len2, " runtime/jig_os.c -lpthread -lm < \"");
                 } else {
-                    let _d5c: bool = diag.append_slice(sh_s2, sh_len2, " < ");
+                    let _d5c: bool = diag.append_slice(sh_s2, sh_len2, " < \"");
                 }
                 let _d4b: bool = diag.append_slice(sh_s2, sh_len2, c_p[0..cp_len]);
-                let _d6b: bool = diag.append_slice(sh_s2, sh_len2, "\n");
+                let _d6b: bool = diag.append_slice(sh_s2, sh_len2, "\"\n");
                 var sh_p2: [560]u8 = [0; 560];
                 var sh_ps2: []u8 = sh_p2[0..560];
                 var shp_len2: usize = 0;

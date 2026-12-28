@@ -116,15 +116,29 @@ impl fn emit_runtime_header(inout o: ct.C11Out, in freestanding: bool) -> void c
     if (!freestanding) {
         ct.w_str(o, "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n");
     }
+    if (freestanding) {
+        ct.w_str(o, "\nstatic inline void jig_panic(const char* msg, const char* file, uint32_t line) { (void)msg; (void)file; (void)line; for (;;) {} }\n");
+    } else {
+        ct.w_str(o, "\nstatic inline void jig_panic(const char* msg, const char* file, uint32_t line) { fprintf(stderr, \"jig panic at %s:%u: %s\\n\", file, line, msg); exit(134); }\n");
+    }
+    ct.w_str(o, "static inline size_t jig_check_idx(size_t idx, size_t len, const char* f, uint32_t l) { if (idx >= len) jig_panic(\"slice index out of bounds\", f, l); return idx; }\n");
+    ct.w_str(o, "static inline int64_t jig_div_i64(int64_t a, int64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); if (a == INT64_MIN && b == -1) jig_panic(\"signed division overflow\", \"jig\", 0); return a / b; }\n");
+    ct.w_str(o, "static inline int64_t jig_rem_i64(int64_t a, int64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); if (a == INT64_MIN && b == -1) return 0; return a % b; }\n");
+    ct.w_str(o, "static inline uint64_t jig_div_u64(uint64_t a, uint64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); return a / b; }\n");
+    ct.w_str(o, "static inline uint64_t jig_rem_u64(uint64_t a, uint64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); return a % b; }\n");
+
     ct.w_str(o, "\n#define JIG_DEFINE_SLICE(SUF, T) \\\n");
     ct.w_str(o, "typedef struct { T* ptr; size_t len; } jig_slice_##SUF; \\\n");
     ct.w_str(o, "typedef struct { const T* ptr; size_t len; } jig_slice_##SUF##_const; \\\n");
     ct.w_str(o, "static inline jig_slice_##SUF jig_subslice_##SUF(jig_slice_##SUF s, size_t lo, size_t hi) { \\\n");
-    ct.w_str(o, "    if (lo > hi || hi > s.len) { jig_slice_##SUF z = { NULL, 0 }; return z; } \\\n");
+    ct.w_str(o, "    if (lo > hi || hi > s.len) jig_panic(\"subslice out of bounds\", \"jig\", 0); \\\n");
     ct.w_str(o, "    jig_slice_##SUF r = { s.ptr + lo, hi - lo }; return r; } \\\n");
     ct.w_str(o, "static inline jig_slice_##SUF##_const jig_subslice_##SUF##_const(jig_slice_##SUF##_const s, size_t lo, size_t hi) { \\\n");
-    ct.w_str(o, "    if (lo > hi || hi > s.len) { jig_slice_##SUF##_const z = { NULL, 0 }; return z; } \\\n");
-    ct.w_str(o, "    jig_slice_##SUF##_const r = { s.ptr + lo, hi - lo }; return r; }\n\n");
+    ct.w_str(o, "    if (lo > hi || hi > s.len) jig_panic(\"subslice out of bounds\", \"jig\", 0); \\\n");
+    ct.w_str(o, "    jig_slice_##SUF##_const r = { s.ptr + lo, hi - lo }; return r; } \\\n");
+    ct.w_str(o, "static inline jig_slice_##SUF jig_arr_subslice_##SUF(T* ptr, size_t arr_len, size_t lo, size_t hi) { \\\n");
+    ct.w_str(o, "    if (lo > hi || hi > arr_len) jig_panic(\"array subslice out of bounds\", \"jig\", 0); \\\n");
+    ct.w_str(o, "    jig_slice_##SUF r = { ptr + lo, hi - lo }; return r; }\n\n");
 
     ct.w_str(o, "JIG_DEFINE_SLICE(u8, uint8_t)\n");
     ct.w_str(o, "JIG_DEFINE_SLICE(u16, uint16_t)\n");
@@ -139,16 +153,13 @@ impl fn emit_runtime_header(inout o: ct.C11Out, in freestanding: bool) -> void c
     ct.w_str(o, "typedef struct { uint32_t index; uint32_t gen; } jig_handle_t;\n");
     ct.w_str(o, "typedef struct { uint16_t err; uint8_t _pad; } jig_res_void;\n\n");
 
-    if (freestanding) {
-        ct.w_str(o, "static inline void jig_panic(const char* msg, const char* file, uint32_t line) { (void)msg; (void)file; (void)line; for (;;) {} }\n");
-    } else {
-        ct.w_str(o, "static inline void jig_panic(const char* msg, const char* file, uint32_t line) { fprintf(stderr, \"jig panic at %s:%u: %s\\n\", file, line, msg); exit(134); }\n");
+    if (!freestanding) {
         ct.w_str(o, "static inline void jig_println_i64(int64_t v) { printf(\"%lld\\n\", (long long)v); }\n");
         ct.w_str(o, "static inline void jig_print_i64(int64_t v) { printf(\"%lld\", (long long)v); }\n");
         ct.w_str(o, "static inline void jig_println_str(jig_slice_u8_const s) { if (s.len > 0) fwrite(s.ptr, 1, s.len, stdout); fputc('\\n', stdout); }\n");
         ct.w_str(o, "static inline void jig_print_str(jig_slice_u8_const s) { if (s.len > 0) fwrite(s.ptr, 1, s.len, stdout); }\n");
     }
-    ct.w_str(o, "static inline size_t jig_check_idx(size_t idx, size_t len, const char* f, uint32_t l) { if (idx >= len) jig_panic(\"slice index out of bounds\", f, l); return idx; }\n\n");
+    ct.w_str(o, "\n");
 
     ct.w_str(o, "#define JIG_DEFINE_PRIM_OPT_RES(SUF, T) \\\n");
     ct.w_str(o, "typedef struct { bool is_some; T val; } jig_opt_##SUF; \\\n");
@@ -175,7 +186,7 @@ impl fn emit_runtime_header(inout o: ct.C11Out, in freestanding: bool) -> void c
     ct.w_str(o, "static inline void jig_arena_##T##_deinit(jig_arena_##T* a) { free(a->slots); free(a->free_list); a->slots = NULL; a->free_list = NULL; a->len = a->cap = a->free_len = a->free_cap = a->live = 0; } \\\n");
     ct.w_str(o, "static inline jig_res_handle jig_arena_##T##_alloc(jig_arena_##T* a, T v) { \\\n");
     ct.w_str(o, "    uint32_t idx; \\\n");
-    ct.w_str(o, "    if (a->free_len > 0) { idx = a->free_list[--a->free_len]; a->slots[idx].value = v; a->slots[idx].alive = true; } \\\n");
+    ct.w_str(o, "    if (a->free_len > 0) { idx = a->free_list[--a->free_len]; a->slots[idx].gen++; if (a->slots[idx].gen == 0) a->slots[idx].gen = 1; a->slots[idx].value = v; a->slots[idx].alive = true; } \\\n");
     ct.w_str(o, "    else { \\\n");
     ct.w_str(o, "        if (a->len == a->cap) { size_t nc = a->cap ? a->cap * 2 : 8; jig_arena_##T##_slot* ns = (jig_arena_##T##_slot*)realloc(a->slots, nc * sizeof(jig_arena_##T##_slot)); if (!ns) { jig_res_handle r = { 1, { 0, 0 } }; return r; } a->slots = ns; a->cap = nc; } \\\n");
     ct.w_str(o, "        idx = (uint32_t)a->len++; a->slots[idx].gen = 1; a->slots[idx].alive = true; a->slots[idx].value = v; } \\\n");
@@ -185,6 +196,13 @@ impl fn emit_runtime_header(inout o: ct.C11Out, in freestanding: bool) -> void c
     ct.w_str(o, "    jig_opt_##T none = { false, {0} }; return none; } \\\n");
     ct.w_str(o, "static inline bool jig_arena_##T##_set(jig_arena_##T* a, jig_handle_t h, T v) { \\\n");
     ct.w_str(o, "    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { a->slots[h.index].value = v; return true; } \\\n");
+    ct.w_str(o, "    return false; } \\\n");
+    ct.w_str(o, "static inline bool jig_arena_##T##_remove(jig_arena_##T* a, jig_handle_t h) { \\\n");
+    ct.w_str(o, "    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { \\\n");
+    ct.w_str(o, "        a->slots[h.index].alive = false; a->slots[h.index].gen++; if (a->slots[h.index].gen == 0) a->slots[h.index].gen = 1; \\\n");
+    ct.w_str(o, "        if (a->free_len == a->free_cap) { size_t nfc = a->free_cap ? a->free_cap * 2 : 8; uint32_t* nf = (uint32_t*)realloc(a->free_list, nfc * sizeof(uint32_t)); if (nf) { a->free_list = nf; a->free_cap = nfc; } } \\\n");
+    ct.w_str(o, "        if (a->free_len < a->free_cap) a->free_list[a->free_len++] = h.index; \\\n");
+    ct.w_str(o, "        if (a->live > 0) a->live--; return true; } \\\n");
     ct.w_str(o, "    return false; }\n\n");
 }
 
@@ -274,15 +292,32 @@ impl fn emit_const_decl(
         var rel_b: [512]u8 = [0; 512];
         var rel_s: []u8 = rel_b[0..512];
         var rel_ln: usize = 0;
+        var embed_escaped: bool = false;
         if (ptok.lexeme.len >= 2) {
             let raw_p: []const u8 = src[(ptok.lexeme.start + 1)..(ptok.lexeme.start + ptok.lexeme.len - 1)];
+            if (raw_p.len > 0 && raw_p[0] == 47) {
+                embed_escaped = true;
+            }
             rel_ln = mod_graph.resolve_import_path(cur_path, raw_p, rel_s);
+            if (rel_ln >= 2 && rel_b[0] == 46 && rel_b[1] == 46) {
+                embed_escaped = true;
+            }
         }
-        var eb: [65536]u8 = [0; 65536];
-        var es: []u8 = eb[0..65536];
+        if (embed_escaped) {
+            ct.w_str(o, "#error \"E_EMBED_PATH_ESCAPE: @embedFile path escapes workspace\"\n");
+            return;
+        }
+        var eb: [262144]u8 = [0; 262144];
+        var es: []u8 = eb[0..262144];
         let enr: i64 = fs.fs_read_into(rel_b[0..rel_ln], es);
         var elen: usize = 0;
-        if (enr > 0) { elen = @as(usize, enr); }
+        if (enr > 0) {
+            elen = @as(usize, enr);
+            if (elen >= 262144) {
+                ct.w_str(o, "#error \"E_EMBED_TOO_LARGE: @embedFile exceeds 256KB selfhost buffer\"\n");
+                return;
+            }
+        }
         ct.w_str(o, "static const uint8_t ");
         emit_mod_prefix_out(mg, cur_mod, o);
         ct.w_byte(o, 95);

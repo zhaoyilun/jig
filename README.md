@@ -10,7 +10,7 @@ Jig is a minimal, explicit, zero-GC systems programming language engineered for 
 | `zig build && zig build test --summary all` | PASS | Zero memory leaks; zero LLVM dependency |
 | `python3 tools/golden_runner.py` | PASS (`186/186`, `0` failed) | `S01`–`S74` soundness traps + live `S71`–`S74` zero-zig bootstrap E2E |
 | `python3 tools/bench_proof_elision.py` | PASS | `S61` c11/qbe unproved trap preserved + 5-way parity (`S62`, `resp_kv_core`, `stdlib_sha256`) |
-| `python3 tools/bootstrap_verify.py --backends=c11,qbe` | PASS (`stage2.c == stage3.c`, `stage2 == stage3`) | **True 3-stage self-hosting** inside zero-zig PATH jail (`zig-out/` renamed, `build/selfhost_main.c` permanently deleted): both `stage2.c` and `stage3.c` (`881,825` bytes, 38 modules) and binaries (`314,904` bytes) are bit-for-bit identical; `5/5` C11 golden exec + QBE exec (`hello jig`) + `5/5` stdio daemon requests |
+| `python3 tools/bootstrap_verify.py --backends=c11,qbe` | PASS (`stage2.c == stage3.c`, `stage2 == stage3`) | **True 3-stage self-hosting** inside zero-zig PATH jail (`zig-out/` renamed, `build/selfhost_main.c` permanently deleted): both `stage2.c` and `stage3.c` (`915,517` bytes, 38 modules) and binaries (`331,592` bytes) are bit-for-bit identical; `5/5` C11 golden exec + QBE exec (`hello jig`) + `5/5` stdio daemon requests |
 | `python3 tools/diff_backends.py --backends=zig,c11,qbe` | PASS (`56/56`, `0` failed) | Full runtime + trap parity across `zig`, `c11`, `qbe` |
 | `python3 tools/diff_selfhost.py --phase=frontend` | PASS | `corpus=260`, `interface_summary=255/255`, `spec_lock=194/194`, `syntax_parity=3/3` |
 | `python3 tools/diff_selfhost.py --phase=middle` | PASS | `expect_error_parity=65/65`, `dump_mono_parity=52/52` |
@@ -32,7 +32,7 @@ Jig is a minimal, explicit, zero-GC systems programming language engineered for 
 ```bash
 jig check             <file.jig> [--format=json] [--forbid-unsafe] [--lock-specs[=<manifest>]]
 jig verify            <file.jig> [--format=json] [--forbid-unsafe] [--lock-specs[=<manifest>]] [--timeout-ms=<N>]
-jig build             <file.jig> [-o <output>] [--backend=auto|qbe|c11|zig] [--opt=debug|safe|proven] [--target=<triple>] [--freestanding] [--dump-graph]
+jig build             <file.jig> [-o <output>] [--backend=auto|qbe|c11|zig] [--opt=debug|safe|proven] [--cpu=native] [--cc=gcc|clang] [--lto] [--target=<triple>] [--freestanding] [--dump-graph]
 jig run               <file.jig> [--backend=auto|qbe|c11|zig] [--forbid-unsafe] [--lock-specs[=<manifest>]]
 jig test              <file.jig> [--json] [--fuzz=N] [--seed=S] [--replay-ce=<diag.json>] [--filter=<pat>]
 jig bench             <file.jig> [--json]
@@ -46,10 +46,24 @@ jig serve --agent | --mcp
 jig lsp
 ```
 
+## Native Performance Benchmarks (`python3 tools/bench_vs_langs.py --runs 3`)
+
+Measured on Linux x86-64 (3-run median, dynamic `argv[1]` runtime inputs, symmetric inlining across all languages, 100% identical stdout across all compiled languages) with the P0–P3 global TIR/C11/QBE optimizer (`src/tir_opt.zig` sound loop versioning + induction-variable overflow proof + temp forwarding, borrow-safe C99 `restrict` slice hoisting, cold-noreturn traps, and `--cpu=native --lto`):
+
+| Compiler / Mode | W1 `scalar_lcg` (`200M`) | W2 `slice_dot` (`100K×4096`) | W3 `byte_scan` (`50K×4096`) | Strip Size (KB) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`jig c11 --opt=proven --cpu=native --lto`** | **622.09 ms** | **113.21 ms** | 388.78 ms | **14.2** (dyn libc) |
+| **`jig c11 --opt=safe` (`-O2`)** | 651.56 ms | 297.99 ms | **233.39 ms** | 34.8 (dyn libc) |
+| **`jig qbe --opt=safe`** | **510.19 ms** | 546.91 ms | 2066.30 ms | 46.8–158.8 (dyn libc) |
+| `zig -O ReleaseFast -mcpu=native` | 625.00 ms | 158.08 ms | 323.03 ms | 168.0–168.3 (static std) |
+| `zig -O ReleaseSafe -mcpu=native` | 626.22 ms | 158.57 ms | 317.19 ms | 187.8–188.4 (static std) |
+| `rustc -O -C target-cpu=native -C lto` | 603.96 ms | 131.78 ms | 338.02 ms | 287.0–288.6 (static std) |
+| `rustc -O` (`opt-level=3`) | 623.39 ms | 339.72 ms | 334.56 ms | 332.0–332.5 (static std) |
+
 ## Toolchains & Honest Engineering Boundaries
 
 - **Verified toolchains**: Zig `0.13.0` (Stage 0 host), QBE `1.2`, Z3 `4.8.12`, GCC (`cc`), Python `3.11+`.
 - **Zero-LLVM policy**: LLVM has been permanently retired; `zig build` has zero LLVM dependency and `--backend=llvm` deterministically emits `E_BACKEND_UNSUPPORTED`.
-- **True self-hosting status (Route B)**: The former Stage-0 `build/selfhost_main.c` bridge has been permanently deleted (`0` references in `selfhost/src/`). Inside the zero-zig PATH jail, `jig-stage1` and `jig-stage2` natively load, topologically sort, type-lower, and emit fresh ISO C11 (`881,825` bytes across 38 modules) from `selfhost/src/main.jig` and compile bit-for-bit identical `build/jig-stage2 == build/jig-stage3` binaries (`314,904` bytes).
+- **True self-hosting status (Route B)**: The former Stage-0 `build/selfhost_main.c` bridge has been permanently deleted (`0` references in `selfhost/src/`). Inside the zero-zig PATH jail, `jig-stage1` and `jig-stage2` natively load, topologically sort, type-lower, and emit fresh ISO C11 (`915,517` bytes across 38 modules, with checked subslice/array-subslice traps, checked div/rem traps, `-fwrapv`, Arena `gen++` ABA protection, and `@embedFile` workspace sandbox) from `selfhost/src/main.jig` and compile bit-for-bit identical `build/jig-stage2 == build/jig-stage3` binaries (`331,592` bytes).
 - **Self-hosted SMT verification boundary**: `selfhost/src/smt/vcgen.jig` uses quantifier-free `QF_NIA` SMT-LIB2 (`0` `forall`/`exists`) with struct-field flattening and `Bool`/`Int` sort inference, honestly failing (`ok: false`) whenever obligations remain unproved (currently `13/26` proved on `selfhost/src/types.jig`; full function-body WP and loop invariants are tracked as M-B4 Phase 2).
 - **Reference Zig backend**: `src/codegen.zig` is retained in Stage 0 as a differential parity oracle (`--backends=zig,c11,qbe`) alongside the frozen `v5.0-last-zig-host` tag.

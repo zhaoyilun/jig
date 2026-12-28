@@ -965,26 +965,27 @@ impl fn parse_primary_and_postfix(
                     ev_set(out, slb[0..slp]);
                     out.is_ptr = false;
                 } else {
-                    // Fixed array `[lo..hi]` -> `((jig_slice_<suf>){ base + lo, hi - lo })`
+                    // Fixed array `[lo..hi]` -> bounds-checked `jig_arr_subslice_<suf>(base, arr_len, lo, hi)`
                     var sname_b: [64]u8 = [0; 64];
                     var sname_s: []u8 = sname_b[0..64];
                     var sname_p: usize = 0;
                     let _sn1: bool = diag.append_slice(sname_s, sname_p, "jig_slice_");
                     let _sn2: bool = ct.prim_slice_suffix(out.td.inner_c_name[0..out.td.inner_c_name_len], sname_s, sname_p);
-                    let _a1: bool = diag.append_slice(sls, slp, "((");
-                    let _a2: bool = diag.append_slice(sls, slp, sname_b[0..sname_p]);
-                    let _a3: bool = diag.append_slice(sls, slp, "){ (");
+                    let _a1: bool = diag.append_slice(sls, slp, "jig_arr_subslice_");
+                    let _a2: bool = ct.prim_slice_suffix(out.td.inner_c_name[0..out.td.inner_c_name_len], sls, slp);
+                    let _a3: bool = diag.append_slice(sls, slp, "((");
                     let _a4: bool = diag.append_slice(sls, slp, out.buf[0..out.len]);
-                    let _a5: bool = diag.append_slice(sls, slp, ") + (size_t)(");
+                    let _a5: bool = diag.append_slice(sls, slp, "), (sizeof(");
+                    let _a5b: bool = diag.append_slice(sls, slp, out.buf[0..out.len]);
+                    let _a5b2: bool = diag.append_slice(sls, slp, ") / sizeof((");
+                    let _a5b3: bool = diag.append_slice(sls, slp, out.buf[0..out.len]);
+                    let _a5c: bool = diag.append_slice(sls, slp, ")[0])), (size_t)(");
                     if (idx1.is_ptr) { let _ap1: bool = diag.append_byte(sls, slp, 42); }
                     let _a6: bool = diag.append_slice(sls, slp, idx1.buf[0..idx1.len]);
                     let _a7: bool = diag.append_slice(sls, slp, "), (size_t)(");
                     if (idx2.is_ptr) { let _ap2: bool = diag.append_byte(sls, slp, 42); }
                     let _a8: bool = diag.append_slice(sls, slp, idx2.buf[0..idx2.len]);
-                    let _a9: bool = diag.append_slice(sls, slp, ") - (size_t)(");
-                    if (idx1.is_ptr) { let _ap3: bool = diag.append_byte(sls, slp, 42); }
-                    let _a10: bool = diag.append_slice(sls, slp, idx1.buf[0..idx1.len]);
-                    let _a11: bool = diag.append_slice(sls, slp, ") })");
+                    let _a11: bool = diag.append_slice(sls, slp, "))");
                     ev_set(out, slb[0..slp]);
                     out.is_ptr = false;
                     out.td.kind = CT_SLICE;
@@ -1082,6 +1083,33 @@ impl fn parse_expr_prec(
             ev_set(out, bb[0..bp]);
             out.is_ptr = false;
             out.td = ct.ctype_prim("bool");
+        } else if (op.kind == TK_SLASH || op.kind == TK_PERCENT) {
+            let is_unsigned_div: bool = (out.td.c_name_len > 0 && (out.td.c_name[0] == 117 || out.td.c_name[0] == 115));
+            if (op.kind == TK_SLASH) {
+                if (is_unsigned_div) {
+                    let _d1: bool = diag.append_slice(bs, bp, "jig_div_u64((uint64_t)(");
+                } else {
+                    let _d1b: bool = diag.append_slice(bs, bp, "jig_div_i64((int64_t)(");
+                }
+            } else {
+                if (is_unsigned_div) {
+                    let _d2: bool = diag.append_slice(bs, bp, "jig_rem_u64((uint64_t)(");
+                } else {
+                    let _d2b: bool = diag.append_slice(bs, bp, "jig_rem_i64((int64_t)(");
+                }
+            }
+            if (out.is_ptr) { let _st3: bool = diag.append_byte(bs, bp, 42); }
+            let _b2: bool = diag.append_slice(bs, bp, out.buf[0..out.len]);
+            if (is_unsigned_div) {
+                let _d3: bool = diag.append_slice(bs, bp, "), (uint64_t)(");
+            } else {
+                let _d3b: bool = diag.append_slice(bs, bp, "), (int64_t)(");
+            }
+            if (rhs.is_ptr) { let _st4: bool = diag.append_byte(bs, bp, 42); }
+            let _b3: bool = diag.append_slice(bs, bp, rhs.buf[0..rhs.len]);
+            let _b4: bool = diag.append_slice(bs, bp, "))");
+            ev_set(out, bb[0..bp]);
+            out.is_ptr = false;
         } else {
             let _b1: bool = diag.append_byte(bs, bp, 40);
             if (out.is_ptr) { let _st3: bool = diag.append_byte(bs, bp, 42); }

@@ -1035,12 +1035,13 @@ pub impl fn parse_module(
                     let _mbr: lex.Token = advance_tok(ps, src);
                     skip_balanced(ps, src, TK_LPAREN, TK_RPAREN);
                 }
+                var mclist: ?Handle(ast.CapNode) = null;
                 if (match_kind(ps, src, TK_KW_CAPS)) {
-                    skip_balanced(ps, src, TK_LPAREN, TK_RPAREN);
+                    mclist = try parse_caps_list(ps, src, cap_arena);
                 }
                 let _mctrs: ?Handle(ast.ContractNode) = try parse_contracts(ps, src, contract_arena);
                 let _msemi: lex.Token = expect_kind(ps, src, TK_SEMICOLON);
-                let mh: Handle(ast.MethodNode) = try method_arena.alloc(ast.method_node_make(mname.lexeme, mparams, mrty, null));
+                let mh: Handle(ast.MethodNode) = try method_arena.alloc(ast.method_node_make(mname.lexeme, mparams, mrty, mclist, null));
                 if (mhead == null) {
                     mhead = mh;
                     mtail = mh;
@@ -1049,7 +1050,7 @@ pub impl fn parse_module(
                     let mp_opt: ?ast.MethodNode = method_arena.get(mth);
                     if (mp_opt != null) {
                         let mpv: ast.MethodNode = mp_opt.?;
-                        let _ok: bool = method_arena.set(mth, ast.method_node_make(mpv.name, mpv.params, mpv.ret_ty, mh));
+                        let _ok: bool = method_arena.set(mth, ast.method_node_make(mpv.name, mpv.params, mpv.ret_ty, mpv.cap_list, mh));
                     }
                     mtail = mh;
                 }

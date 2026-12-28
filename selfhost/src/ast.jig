@@ -146,6 +146,7 @@ pub struct MethodNode {
     name: diag.SliceSpan,
     params: ?Handle(ParamNode),
     ret_ty: Handle(TypeNode),
+    cap_list: ?Handle(CapNode),
     next: ?Handle(MethodNode),
 }
 
@@ -368,9 +369,9 @@ pub impl fn variant_node_make(in name: diag.SliceSpan, in payload_ty: ?Handle(Ty
     return VariantNode { .name = name, .payload_ty = payload_ty, .has_discr = has_discr, .discr_val = discr_val, .next = next };
 }
 
-pub spec fn method_node_make(in name: diag.SliceSpan, in params: ?Handle(ParamNode), in ret_ty: Handle(TypeNode), in next: ?Handle(MethodNode)) -> MethodNode caps(pure);
-pub impl fn method_node_make(in name: diag.SliceSpan, in params: ?Handle(ParamNode), in ret_ty: Handle(TypeNode), in next: ?Handle(MethodNode)) -> MethodNode caps(pure) {
-    return MethodNode { .name = name, .params = params, .ret_ty = ret_ty, .next = next };
+pub spec fn method_node_make(in name: diag.SliceSpan, in params: ?Handle(ParamNode), in ret_ty: Handle(TypeNode), in cap_list: ?Handle(CapNode), in next: ?Handle(MethodNode)) -> MethodNode caps(pure);
+pub impl fn method_node_make(in name: diag.SliceSpan, in params: ?Handle(ParamNode), in ret_ty: Handle(TypeNode), in cap_list: ?Handle(CapNode), in next: ?Handle(MethodNode)) -> MethodNode caps(pure) {
+    return MethodNode { .name = name, .params = params, .ret_ty = ret_ty, .cap_list = cap_list, .next = next };
 }
 
 pub spec fn decl_node_make(
