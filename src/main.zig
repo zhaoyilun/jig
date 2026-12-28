@@ -876,7 +876,14 @@ pub fn main() !void {
                     // Per-unit fingerprint: root flag + owned monomorphized symbol names + unit proved sites.
                     var ufp_buf = std.ArrayList(u8).init(allocator);
                     const san_env = std.posix.getenv("JIG_SANITIZE") orelse "";
-                    try ufp_buf.writer().print("root={};san={s};", .{ uinfo.is_root, san_env });
+                    try ufp_buf.writer().print("root={};san={s};cpu={s};cc={s};lto={};dbg={};", .{
+                        uinfo.is_root,
+                        san_env,
+                        c11_backend.global_cpu orelse "",
+                        c11_backend.global_cc orelse "",
+                        c11_backend.global_lto,
+                        c11_backend.global_debug_info,
+                    });
                     for (mono_mod.functions) |*mf| {
                         const belongs = if (mf.span.file.len > 0) std.mem.eql(u8, mf.span.file, uinfo.file_path) else uinfo.is_root;
                         if (belongs) {
@@ -944,7 +951,14 @@ pub fn main() !void {
                 const os_c_src = @import("build_options").jig_os_c;
                 if (os_c_src.len > 0 and !c11_backend.global_wasm32) {
                     const rt_san = std.posix.getenv("JIG_SANITIZE") orelse "";
-                    const rt_key = try obj_cache.computeUnitKey(allocator, types.active_target.name, "c11", opt_level, "runtime/jig_os.c", os_c_src, &.{}, rt_san);
+                    const rt_fp = try std.fmt.allocPrint(allocator, "san={s};cpu={s};cc={s};lto={};dbg={};", .{
+                        rt_san,
+                        c11_backend.global_cpu orelse "",
+                        c11_backend.global_cc orelse "",
+                        c11_backend.global_lto,
+                        c11_backend.global_debug_info,
+                    });
+                    const rt_key = try obj_cache.computeUnitKey(allocator, types.active_target.name, "c11", opt_level, "runtime/jig_os.c", os_c_src, &.{}, rt_fp);
                     const rt_obj = try obj_cache.cachedObjPath(allocator, ".jig-cache", types.active_target.name, "c11", opt_level, &rt_key);
                     if (!obj_cache.hasCachedObj(rt_obj)) {
                         try obj_cache.ensureParentDir(rt_obj);

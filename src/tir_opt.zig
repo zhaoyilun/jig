@@ -94,7 +94,7 @@ fn blockHasAddrOfLocal(bb: *const tir.BasicBlock, loc_id: tir.LocalId) bool {
     return false;
 }
 
-fn retargetTerminator(term: *tir.Terminator, old_bb: tir.BlockId, new_bb: tir.BlockId) void {
+fn retargetTerminator(allocator: std.mem.Allocator, term: *tir.Terminator, old_bb: tir.BlockId, new_bb: tir.BlockId) !void {
     switch (term.*) {
         .goto => |*t| if (t.* == old_bb) {
             t.* = new_bb;
@@ -105,6 +105,23 @@ fn retargetTerminator(term: *tir.Terminator, old_bb: tir.BlockId, new_bb: tir.Bl
         },
         .switch_int => |*sw| {
             if (sw.otherwise_bb == old_bb) sw.otherwise_bb = new_bb;
+            var any_match = false;
+            for (sw.targets) |tg| {
+                if (tg.target_bb == old_bb) {
+                    any_match = true;
+                    break;
+                }
+            }
+            if (any_match) {
+                const new_targets = try allocator.alloc(tir.SwitchTarget, sw.targets.len);
+                for (sw.targets, 0..) |tg, ti| {
+                    new_targets[ti] = .{
+                        .value = tg.value,
+                        .target_bb = if (tg.target_bb == old_bb) new_bb else tg.target_bb,
+                    };
+                }
+                sw.targets = new_targets;
+            }
         },
         .call => |*c| {
             if (c.next_bb == old_bb) c.next_bb = new_bb;
@@ -439,8 +456,10 @@ fn optimizeFn(
             }
         }
 
+        const limit_local_ty = if (limit_local_opt) |ll| localType(f, ll) else types.void_ty;
+        const limit_is_u64 = (limit_local_ty == types.usize_ty or limit_local_ty == types.u64_ty);
         const can_version_limit = (limit_const != null and limit_const.? >= 0) or
-            (limit_local_opt != null and isUnsignedIntTy(pool, localType(f, limit_local_opt.?)));
+            (limit_local_opt != null and isUnsignedIntTy(pool, limit_local_ty));
 
         if (iv_is_nonneg and can_version_limit and version_slices.items.len > 0 and hdr_bb.id != f.entry_bb) {
             const fast_hdr_id = next_bb_id;
@@ -454,7 +473,7 @@ fn optimizeFn(
 
             for (blocks_list.items, 0..) |*bb, bi| {
                 if (bi == body_idx) continue;
-                retargetTerminator(&bb.terminator, hdr_bb.id, first_pre_id);
+                try retargetTerminator(allocator, &bb.terminator, hdr_bb.id, first_pre_id);
             }
 
             const lim_u64_op: tir.Operand = if (limit_const) |c|
@@ -490,23 +509,48 @@ fn optimizeFn(
                     .span = br.span,
                 });
 
-                const pre_stmts = try allocator.alloc(tir.TirStmt, 2);
-                pre_stmts[0] = .{ .assign = .{
+                const need_widen = (limit_const == null and limit_local_opt != null and !limit_is_u64);
+                var pre_stmts_list = std.ArrayList(tir.TirStmt).init(allocator);
+                try pre_stmts_list.append(.{ .assign = .{
                     .dst = .{ .local = len_loc },
                     .src = .{ .slice_len = .{ .local = s_loc } },
                     .span = br.span,
-                } };
-                pre_stmts[1] = .{ .assign = .{
+                } });
+                var cmp_lim_op = lim_u64_op;
+                if (need_widen) {
+                    const wide_loc = next_loc_id;
+                    next_loc_id += 1;
+                    try locals_list.append(.{
+                        .id = wide_loc,
+                        .name = "_hoist_lim_u64",
+                        .ty = types.usize_ty,
+                        .is_mutable = false,
+                        .pass_mode = .value,
+                        .kind = .temp,
+                        .span = br.span,
+                    });
+                    try pre_stmts_list.append(.{ .assign = .{
+                        .dst = .{ .local = wide_loc },
+                        .src = .{ .cast = .{
+                            .operand = lim_u64_op,
+                            .target_ty = types.usize_ty,
+                        } },
+                        .span = br.span,
+                    } });
+                    cmp_lim_op = .{ .copy = .{ .local = wide_loc } };
+                }
+                try pre_stmts_list.append(.{ .assign = .{
                     .dst = .{ .local = ok_loc },
                     .src = .{ .binary = .{
                         .op = .le,
-                        .left = lim_u64_op,
+                        .left = cmp_lim_op,
                         .right = .{ .copy = .{ .local = len_loc } },
                         .ty = types.bool_ty,
                         .span = br.span,
                     } },
                     .span = br.span,
-                } };
+                } });
+                const pre_stmts = try pre_stmts_list.toOwnedSlice();
 
                 try blocks_list.append(.{
                     .id = pre_id,

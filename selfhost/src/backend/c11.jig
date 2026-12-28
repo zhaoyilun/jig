@@ -240,29 +240,23 @@ impl fn emit_fn_body_c11(
             }
             prev_kind = TK_SEMICOLON;
         } else if (t.kind == TK_KW_ASSERT) {
-            // Skip assert(...) under --opt=proven; emit runtime check under safe
-            if (opt_proven) {
-                while (lx.idx < end_off) {
-                    let st2: lex.Token = lex.lexer_next(lx, src);
-                    if (st2.kind == TK_EOF || st2.kind == TK_SEMICOLON) { break; }
+            // Soundness invariant: never elide assert(...) without per-site Z3 proof
+            let _unused_proven: bool = opt_proven;
+            let _as1: bool = diag.append_slice(out, pos, "if (!(");
+            var paren_d: usize = 0;
+            while (lx.idx < end_off) {
+                let st3: lex.Token = lex.lexer_next(lx, src);
+                if (st3.kind == TK_EOF) { break; }
+                if (st3.kind == TK_LPAREN) { paren_d = paren_d + 1; }
+                else if (st3.kind == TK_RPAREN) {
+                    if (paren_d > 0) { paren_d = paren_d - 1; }
                 }
-            } else {
-                let _as1: bool = diag.append_slice(out, pos, "if (!(");
-                var paren_d: usize = 0;
-                while (lx.idx < end_off) {
-                    let st3: lex.Token = lex.lexer_next(lx, src);
-                    if (st3.kind == TK_EOF) { break; }
-                    if (st3.kind == TK_LPAREN) { paren_d = paren_d + 1; }
-                    else if (st3.kind == TK_RPAREN) {
-                        if (paren_d > 0) { paren_d = paren_d - 1; }
-                    }
-                    if (st3.kind == TK_SEMICOLON && paren_d == 0) { break; }
-                    let s3l: []const u8 = src[st3.lexeme.start..(st3.lexeme.start + st3.lexeme.len)];
-                    let _ap: bool = diag.append_slice(out, pos, s3l);
-                    let _sp3: bool = diag.append_byte(out, pos, 32);
-                }
-                let _as2: bool = diag.append_slice(out, pos, ")) abort();\n");
+                if (st3.kind == TK_SEMICOLON && paren_d == 0) { break; }
+                let s3l: []const u8 = src[st3.lexeme.start..(st3.lexeme.start + st3.lexeme.len)];
+                let _ap: bool = diag.append_slice(out, pos, s3l);
+                let _sp3: bool = diag.append_byte(out, pos, 32);
             }
+            let _as2: bool = diag.append_slice(out, pos, ")) abort();\n");
             prev_kind = TK_SEMICOLON;
         } else if (t.kind == TK_KW_RETURN) {
             var peek_r: lex.Lexer = lx;
@@ -486,8 +480,7 @@ pub impl fn emit_c11_module(
             let _sg2: bool = emit_fn_sig_c11(mod_id, d2, src, param_arena, out, pos, restrict_cnt);
             let _opb: bool = diag.append_slice(out, pos, " {\n");
             if (opt_proven) {
-                let _op: bool = diag.append_slice(out, pos, "    /* --opt=proven: Z3-proved sites elided */\n");
-                elided_cnt = elided_cnt + 1;
+                let _op: bool = diag.append_slice(out, pos, "    /* --opt=proven: runtime checks retained until per-site Z3 proof set is wired */\n");
             }
             let bsp: diag.SliceSpan = find_fn_body_span(src, d2.span.byte_start);
             let _eb: bool = emit_fn_body_c11(

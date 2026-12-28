@@ -709,6 +709,47 @@ pub const ProvedSiteSet = struct {
     sites: []const ProvedSite = &.{},
     module_verified_clean: bool = false,
 
+    fn fnNameMatches(mangled_or_plain: []const u8, plain_decl: []const u8) bool {
+        if (std.mem.eql(u8, mangled_or_plain, plain_decl)) return true;
+        if (plain_decl.len == 0) return false;
+        // Exact Jig Itanium-style mangling: _J<mod_len><mod><decl_len><decl>[I<type_args>E]
+        if (std.mem.startsWith(u8, mangled_or_plain, "_J")) {
+            var i: usize = 2;
+            var mod_len: usize = 0;
+            var has_mod_digits = false;
+            while (i < mangled_or_plain.len and mangled_or_plain[i] >= '0' and mangled_or_plain[i] <= '9') : (i += 1) {
+                has_mod_digits = true;
+                mod_len = mod_len * 10 + (mangled_or_plain[i] - '0');
+            }
+            if (has_mod_digits and i + mod_len <= mangled_or_plain.len) {
+                i += mod_len;
+                var decl_len: usize = 0;
+                var has_decl_digits = false;
+                while (i < mangled_or_plain.len and mangled_or_plain[i] >= '0' and mangled_or_plain[i] <= '9') : (i += 1) {
+                    has_decl_digits = true;
+                    decl_len = decl_len * 10 + (mangled_or_plain[i] - '0');
+                }
+                if (has_decl_digits and i + decl_len <= mangled_or_plain.len) {
+                    const parsed_decl = mangled_or_plain[i .. i + decl_len];
+                    const rem = mangled_or_plain[i + decl_len ..];
+                    if (std.mem.eql(u8, parsed_decl, plain_decl) and (rem.len == 0 or rem[0] == 'I')) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        // Fallback for qualified names separated by `.` or `::` or `__`.
+        if (mangled_or_plain.len > plain_decl.len and std.mem.endsWith(u8, mangled_or_plain, plain_decl)) {
+            const p = mangled_or_plain.len - plain_decl.len;
+            const sep = mangled_or_plain[p - 1];
+            if (sep == '.' or sep == ':' or (p >= 2 and mangled_or_plain[p - 1] == '_' and mangled_or_plain[p - 2] == '_')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     pub fn isProved(
         self: *const ProvedSiteSet,
         fn_name: []const u8,
@@ -722,9 +763,7 @@ pub const ProvedSiteSet = struct {
             if (st.kind != kind) continue;
             if (st.byte_start != byte_start) continue;
             if (file.len > 0 and st.file.len > 0 and !std.mem.eql(u8, st.file, file)) continue;
-            if (std.mem.eql(u8, st.fn_name, fn_name) or
-                (fn_name.len > st.fn_name.len and std.mem.endsWith(u8, fn_name, st.fn_name)))
-            {
+            if (fnNameMatches(fn_name, st.fn_name)) {
                 return true;
             }
         }

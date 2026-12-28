@@ -16,6 +16,7 @@ pub struct Z3BatchResult {
     unsat_count: usize,
     sat_count: usize,
     unknown_count: usize,
+    error_count: usize,
     cache_hit: bool,
 }
 
@@ -47,11 +48,15 @@ pub impl fn run_z3_batch(in smt_script: []const u8) -> !Z3BatchResult caps(io.pr
     var rbuf: [16384]u8 = [0; 16384];
     var rs: []u8 = rbuf[0..16384];
     let nread: usize = try proc.proc_read_stdout(child, rs);
-    let _rc: i32 = try proc.proc_wait(child);
+    let rc: i32 = try proc.proc_wait(child);
 
     var unsat_c: usize = 0;
     var sat_c: usize = 0;
     var unk_c: usize = 0;
+    var err_c: usize = 0;
+    if (rc != 0) {
+        err_c = err_c + 1;
+    }
     var i: usize = 0;
     while (i < nread) {
         let st: usize = i;
@@ -63,6 +68,8 @@ pub impl fn run_z3_batch(in smt_script: []const u8) -> !Z3BatchResult caps(io.pr
             sat_c = sat_c + 1;
         } else if (diag.slices_equal(line, "unknown")) {
             unk_c = unk_c + 1;
+        } else if (line.len >= 6 && diag.slices_equal(line[0..6], "(error")) {
+            err_c = err_c + 1;
         }
         while (i < nread && (rbuf[i] == 10 || rbuf[i] == 13)) { i = i + 1; }
     }
@@ -71,6 +78,7 @@ pub impl fn run_z3_batch(in smt_script: []const u8) -> !Z3BatchResult caps(io.pr
         .unsat_count = unsat_c,
         .sat_count = sat_c,
         .unknown_count = unk_c,
+        .error_count = err_c,
         .cache_hit = false,
     };
 }

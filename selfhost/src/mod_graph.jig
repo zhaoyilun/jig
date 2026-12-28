@@ -1,0 +1,304 @@
+// Self-Hosted Jig Compiler — Transitive Multi-File Module Graph & Topological Loader (Route B, M-B1)
+// Resolves relative (./, ../) and std/* imports transitively into deterministic DFS post-order.
+// Zero raw pointers, zero GC, single reusable I/O buffer (O(1) stack per recursion depth).
+
+import diag = "./diag.jig";
+import lex = "./lexer.jig";
+import loader = "./loader.jig";
+import fs = "std/fs";
+
+pub const MAX_MODS: usize = 64;
+pub const MAX_EDGES: usize = 512;
+
+const TK_EOF: u16 = 0;
+const TK_IDENT: u16 = 2;
+const TK_STRING_LIT: u16 = 5;
+const TK_KW_IMPORT: u16 = 32;
+const TK_LBRACE: u16 = 102;
+const TK_RBRACE: u16 = 103;
+const TK_EQ: u16 = 114;
+
+pub struct ModuleGraph {
+    path_buf: [16384]u8,
+    path_len: usize,
+    mod_path_st: [64]usize,
+    mod_path_ln: [64]usize,
+    mod_count: usize,
+    topo_order: [64]usize,
+    topo_count: usize,
+    visit_state: [64]u8,
+    has_cycle: bool,
+    io_error: bool,
+    imp_alias_buf: [8192]u8,
+    imp_alias_len: usize,
+    imp_start: [64]usize,
+    imp_count: [64]usize,
+    edge_alias_st: [512]usize,
+    edge_alias_ln: [512]usize,
+    edge_target: [512]usize,
+    edge_count: usize,
+}
+
+pub spec fn graph_init() -> ModuleGraph caps(pure);
+pub impl fn graph_init() -> ModuleGraph caps(pure) {
+    return ModuleGraph {
+        .path_buf = [0; 16384],
+        .path_len = 0,
+        .mod_path_st = [0; 64],
+        .mod_path_ln = [0; 64],
+        .mod_count = 0,
+        .topo_order = [0; 64],
+        .topo_count = 0,
+        .visit_state = [0; 64],
+        .has_cycle = false,
+        .io_error = false,
+        .imp_alias_buf = [0; 8192],
+        .imp_alias_len = 0,
+        .imp_start = [0; 64],
+        .imp_count = [0; 64],
+        .edge_alias_st = [0; 512],
+        .edge_alias_ln = [0; 512],
+        .edge_target = [0; 512],
+        .edge_count = 0,
+    };
+}
+
+pub spec fn normalize_path(in raw: []const u8, inout out: []u8) -> usize caps(pure);
+pub impl fn normalize_path(in raw: []const u8, inout out: []u8) -> usize caps(pure) {
+    var seg_starts: [32]usize = [0; 32];
+    var seg_lens: [32]usize = [0; 32];
+    var seg_cnt: usize = 0;
+    let is_abs: bool = (raw.len > 0 && raw[0] == 47);
+
+    var i: usize = 0;
+    while (i < raw.len) {
+        while (i < raw.len && raw[i] == 47) { i = i + 1; }
+        let st: usize = i;
+        while (i < raw.len && raw[i] != 47) { i = i + 1; }
+        let ln: usize = i - st;
+        if (ln == 0) { break; }
+        if (ln == 1 && raw[st] == 46) {
+            // skip "."
+        } else if (ln == 2 && raw[st] == 46 && raw[st + 1] == 46) {
+            if (seg_cnt > 0) {
+                let prev_st: usize = seg_starts[seg_cnt - 1];
+                let prev_ln: usize = seg_lens[seg_cnt - 1];
+                if (!(prev_ln == 2 && raw[prev_st] == 46 && raw[prev_st + 1] == 46)) {
+                    seg_cnt = seg_cnt - 1;
+                } else if (seg_cnt < 32) {
+                    seg_starts[seg_cnt] = st;
+                    seg_lens[seg_cnt] = ln;
+                    seg_cnt = seg_cnt + 1;
+                }
+            } else if (!is_abs && seg_cnt < 32) {
+                seg_starts[seg_cnt] = st;
+                seg_lens[seg_cnt] = ln;
+                seg_cnt = seg_cnt + 1;
+            }
+        } else if (seg_cnt < 32) {
+            seg_starts[seg_cnt] = st;
+            seg_lens[seg_cnt] = ln;
+            seg_cnt = seg_cnt + 1;
+        }
+    }
+
+    var pos: usize = 0;
+    if (is_abs) {
+        let _s: bool = diag.append_byte(out, pos, 47);
+    }
+    var k: usize = 0;
+    while (k < seg_cnt) {
+        if (k > 0) {
+            let _sl: bool = diag.append_byte(out, pos, 47);
+        }
+        let _cp: bool = diag.append_slice(out, pos, raw[seg_starts[k]..(seg_starts[k] + seg_lens[k])]);
+        k = k + 1;
+    }
+    return pos;
+}
+
+pub spec fn resolve_import_path(in base_file: []const u8, in imp: []const u8, inout out: []u8) -> usize caps(pure);
+pub impl fn resolve_import_path(in base_file: []const u8, in imp: []const u8, inout out: []u8) -> usize caps(pure) {
+    var tmp: [1024]u8 = [0; 1024];
+    var ts: []u8 = tmp[0..1024];
+    var tpos: usize = 0;
+
+    if (imp.len >= 4 && imp[0] == 115 && imp[1] == 116 && imp[2] == 100 && imp[3] == 47) {
+        let _a: bool = diag.append_slice(ts, tpos, "stdlib/");
+        let _b: bool = diag.append_slice(ts, tpos, imp[4..imp.len]);
+        let _c: bool = diag.append_slice(ts, tpos, ".jig");
+        return normalize_path(tmp[0..tpos], out);
+    }
+
+    var last_slash: usize = 0;
+    var has_slash: bool = false;
+    var i: usize = 0;
+    while (i < base_file.len) {
+        if (base_file[i] == 47) {
+            last_slash = i;
+            has_slash = true;
+        }
+        i = i + 1;
+    }
+    if (has_slash) {
+        let _d: bool = diag.append_slice(ts, tpos, base_file[0..(last_slash + 1)]);
+    }
+    let _e: bool = diag.append_slice(ts, tpos, imp);
+    return normalize_path(tmp[0..tpos], out);
+}
+
+pub spec fn graph_find_or_add(inout g: ModuleGraph, in norm_path: []const u8) -> usize caps(pure);
+pub impl fn graph_find_or_add(inout g: ModuleGraph, in norm_path: []const u8) -> usize caps(pure) {
+    var i: usize = 0;
+    while (i < g.mod_count) {
+        let st: usize = g.mod_path_st[i];
+        let ln: usize = g.mod_path_ln[i];
+        if (diag.slices_equal(g.path_buf[st..(st + ln)], norm_path)) {
+            return i;
+        }
+        i = i + 1;
+    }
+    if (g.mod_count >= MAX_MODS) {
+        return MAX_MODS;
+    }
+    let idx: usize = g.mod_count;
+    let st_new: usize = g.path_len;
+    var ps: []u8 = g.path_buf[0..16384];
+    let _ok: bool = diag.append_slice(ps, g.path_len, norm_path);
+    g.mod_path_st[idx] = st_new;
+    g.mod_path_ln[idx] = g.path_len - st_new;
+    g.visit_state[idx] = 0;
+    g.imp_start[idx] = 0;
+    g.imp_count[idx] = 0;
+    g.mod_count = g.mod_count + 1;
+    return idx;
+}
+
+spec fn dfs_visit(inout g: ModuleGraph, in mod_idx: usize, inout fbuf: []u8) -> bool caps(io.fs, unsafe_ffi);
+impl fn dfs_visit(inout g: ModuleGraph, in mod_idx: usize, inout fbuf: []u8) -> bool caps(io.fs, unsafe_ffi) {
+    if (mod_idx >= g.mod_count) { return false; }
+    if (g.visit_state[mod_idx] == 2) { return true; }
+    if (g.visit_state[mod_idx] == 1) {
+        g.has_cycle = true;
+        return false;
+    }
+    g.visit_state[mod_idx] = 1;
+
+    var cur_path_b: [512]u8 = [0; 512];
+    var cur_path_s: []u8 = cur_path_b[0..512];
+    var cur_path_ln: usize = 0;
+    let pst: usize = g.mod_path_st[mod_idx];
+    let pln: usize = g.mod_path_ln[mod_idx];
+    let _cp: bool = diag.append_slice(cur_path_s, cur_path_ln, g.path_buf[pst..(pst + pln)]);
+    let cur_path: []const u8 = cur_path_b[0..cur_path_ln];
+
+    let nr: i64 = fs.fs_read_into(cur_path, fbuf);
+    if (nr < 0) {
+        g.io_error = true;
+        return false;
+    }
+    let src: []const u8 = fbuf[0..@as(usize, nr)];
+
+    let e_start: usize = g.edge_count;
+    g.imp_start[mod_idx] = e_start;
+    var local_cnt: usize = 0;
+
+    var lx: lex.Lexer = lex.lexer_init();
+    var brace_depth: usize = 0;
+    while (lx.idx < src.len) {
+        let t: lex.Token = lex.lexer_next(lx, src);
+        if (t.kind == TK_EOF) { break; }
+        if (t.kind == TK_LBRACE) {
+            brace_depth = brace_depth + 1;
+        } else if (t.kind == TK_RBRACE) {
+            if (brace_depth > 0) { brace_depth = brace_depth - 1; }
+        } else if (brace_depth == 0 && t.kind == TK_KW_IMPORT) {
+            let alias_tok: lex.Token = lex.lexer_next(lx, src);
+            let eq_tok: lex.Token = lex.lexer_next(lx, src);
+            let path_tok: lex.Token = lex.lexer_next(lx, src);
+            if (alias_tok.kind == TK_IDENT && eq_tok.kind == TK_EQ && path_tok.kind == TK_STRING_LIT && path_tok.lexeme.len >= 2) {
+                let alias_s: []const u8 = src[alias_tok.lexeme.start..(alias_tok.lexeme.start + alias_tok.lexeme.len)];
+                let raw_imp: []const u8 = src[(path_tok.lexeme.start + 1)..(path_tok.lexeme.start + path_tok.lexeme.len - 1)];
+                var child_b: [512]u8 = [0; 512];
+                var child_s: []u8 = child_b[0..512];
+                let clen: usize = resolve_import_path(cur_path, raw_imp, child_s);
+                if (clen > 0 && g.edge_count < MAX_EDGES) {
+                    let target_idx: usize = graph_find_or_add(g, child_b[0..clen]);
+                    if (target_idx < MAX_MODS) {
+                        let ast_pos: usize = g.imp_alias_len;
+                        var ab_s: []u8 = g.imp_alias_buf[0..8192];
+                        let _aa: bool = diag.append_slice(ab_s, g.imp_alias_len, alias_s);
+                        let ei: usize = g.edge_count;
+                        g.edge_alias_st[ei] = ast_pos;
+                        g.edge_alias_ln[ei] = g.imp_alias_len - ast_pos;
+                        g.edge_target[ei] = target_idx;
+                        g.edge_count = g.edge_count + 1;
+                        local_cnt = local_cnt + 1;
+                    }
+                }
+            }
+        }
+    }
+    g.imp_count[mod_idx] = local_cnt;
+
+    var k: usize = 0;
+    while (k < local_cnt) {
+        let tgt: usize = g.edge_target[e_start + k];
+        if (!dfs_visit(g, tgt, fbuf)) {
+            return false;
+        }
+        k = k + 1;
+    }
+
+    g.visit_state[mod_idx] = 2;
+    if (g.topo_count < MAX_MODS) {
+        g.topo_order[g.topo_count] = mod_idx;
+        g.topo_count = g.topo_count + 1;
+    }
+    return true;
+}
+
+pub spec fn load_module_graph(inout g: ModuleGraph, in root_path: []const u8) -> bool caps(io.fs, unsafe_ffi);
+pub impl fn load_module_graph(inout g: ModuleGraph, in root_path: []const u8) -> bool caps(io.fs, unsafe_ffi) {
+    var norm_b: [512]u8 = [0; 512];
+    var norm_s: []u8 = norm_b[0..512];
+    let nlen: usize = normalize_path(root_path, norm_s);
+    if (nlen == 0) { return false; }
+    let root_idx: usize = graph_find_or_add(g, norm_b[0..nlen]);
+    if (root_idx >= MAX_MODS) { return false; }
+    var fbuf: [131072]u8 = [0; 131072];
+    var fs_s: []u8 = fbuf[0..131072];
+    return dfs_visit(g, root_idx, fs_s);
+}
+
+pub spec fn find_import_target(in g: ModuleGraph, in mod_idx: usize, in alias: []const u8) -> i64 caps(pure);
+pub impl fn find_import_target(in g: ModuleGraph, in mod_idx: usize, in alias: []const u8) -> i64 caps(pure) {
+    if (mod_idx >= g.mod_count) { return -1; }
+    let st: usize = g.imp_start[mod_idx];
+    let cnt: usize = g.imp_count[mod_idx];
+    var i: usize = 0;
+    while (i < cnt) {
+        let ei: usize = st + i;
+        let ast_s: usize = g.edge_alias_st[ei];
+        let ast_l: usize = g.edge_alias_ln[ei];
+        if (diag.slices_equal(g.imp_alias_buf[ast_s..(ast_s + ast_l)], alias)) {
+            return @as(i64, g.edge_target[ei]);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+pub spec fn append_mod_prefix(in g: ModuleGraph, in mod_idx: usize, inout out: []u8, inout pos: usize) -> bool caps(pure);
+pub impl fn append_mod_prefix(in g: ModuleGraph, in mod_idx: usize, inout out: []u8, inout pos: usize) -> bool caps(pure) {
+    if (mod_idx >= g.mod_count) { return false; }
+    let pst: usize = g.mod_path_st[mod_idx];
+    let pln: usize = g.mod_path_ln[mod_idx];
+    let path: []const u8 = g.path_buf[pst..(pst + pln)];
+    let stem_sp: diag.SliceSpan = loader.path_stem_span(path);
+    let stem: []const u8 = path[stem_sp.start..(stem_sp.start + stem_sp.len)];
+    if (!diag.append_byte(out, pos, 109)) { return false; } // 'm'
+    if (!diag.append_usize(out, pos, mod_idx)) { return false; }
+    if (!diag.append_byte(out, pos, 95)) { return false; } // '_'
+    return diag.append_slice(out, pos, stem);
+}

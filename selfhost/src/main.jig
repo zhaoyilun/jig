@@ -19,6 +19,7 @@ import lex = "./lexer.jig";
 import ast = "./ast.jig";
 import parser = "./parser.jig";
 import loader = "./loader.jig";
+import mod_graph = "./mod_graph.jig";
 import iface = "./interface_summary.jig";
 import sl_emit = "./spec_lock_emit.jig";
 import sl_core = "./spec_lock.jig";
@@ -29,6 +30,7 @@ import mono = "./mono.jig";
 import smt_bridge = "./smt/tir_bridge.jig";
 import z3_pipe = "./smt/z3_pipe.jig";
 import be_c11 = "./backend/c11.jig";
+import be_c11_multi = "./backend/c11_multi.jig";
 import be_qbe = "./backend/qbe.jig";
 import obj_cache = "./backend/obj_cache.jig";
 import fmt_mod = "./fmt.jig";
@@ -355,6 +357,7 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
 
     var forbid_unsafe: bool = false;
     var dump_mono: bool = false;
+    var dump_graph: bool = false;
     var freestanding: bool = false;
     var opt_proven: bool = false;
     var backend_qbe: bool = false;
@@ -377,6 +380,8 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 forbid_unsafe = true;
             } else if (diag.slices_equal(av, "--dump-mono")) {
                 dump_mono = true;
+            } else if (diag.slices_equal(av, "--dump-graph")) {
+                dump_graph = true;
             } else if (diag.slices_equal(av, "--freestanding")) {
                 freestanding = true;
             } else if (diag.slices_equal(av, "--opt=proven")) {
@@ -582,12 +587,16 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 );
                 var proved_cnt: usize = 0;
                 var refuted_cnt: usize = 0;
+                var unknown_cnt: usize = 0;
+                var error_cnt: usize = 0;
                 if (bs.obligations_emitted > 0) {
                     let zr: z3_pipe.Z3BatchResult = try z3_pipe.run_z3_batch(smt_buf[0..smt_pos]);
                     proved_cnt = zr.unsat_count;
                     refuted_cnt = zr.sat_count;
+                    unknown_cnt = zr.unknown_count;
+                    error_cnt = zr.error_count;
                 }
-                let ok_v: bool = (refuted_cnt == 0);
+                let ok_v: bool = (refuted_cnt == 0 && unknown_cnt == 0 && error_cnt == 0 && proved_cnt == bs.obligations_emitted);
                 let _o1: bool = diag.append_slice(jos_v, jpos_v, "{\"protocol_version\":\"0.1.0\",\"command\":\"verify\",\"ok\":");
                 if (ok_v) { let _t: bool = diag.append_slice(jos_v, jpos_v, "true"); }
                 else { let _f: bool = diag.append_slice(jos_v, jpos_v, "false"); }
@@ -597,10 +606,43 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 let _o5: bool = diag.append_usize(jos_v, jpos_v, proved_cnt);
                 let _o6: bool = diag.append_slice(jos_v, jpos_v, ",\"smt_refuted\":");
                 let _o7: bool = diag.append_usize(jos_v, jpos_v, refuted_cnt);
+                let _o7b: bool = diag.append_slice(jos_v, jpos_v, ",\"smt_unknown\":");
+                let _o7c: bool = diag.append_usize(jos_v, jpos_v, unknown_cnt);
+                let _o7d: bool = diag.append_slice(jos_v, jpos_v, ",\"smt_errors\":");
+                let _o7e: bool = diag.append_usize(jos_v, jpos_v, error_cnt);
                 let _o8: bool = diag.append_slice(jos_v, jpos_v, "}}");
                 println_str(out_buf[0..jpos_v]);
             }
         }
+    } else if (diag.slices_equal(cmd, "build") && dump_graph) {
+        var mg: mod_graph.ModuleGraph = mod_graph.graph_init();
+        let ok_g: bool = mod_graph.load_module_graph(mg, file_path);
+        var gos: []u8 = out_buf[0..131072];
+        var gpos: usize = 0;
+        let _gh1: bool = diag.append_slice(gos, gpos, "=== ModuleGraph (ok=");
+        if (ok_g) {
+            let _gh2: bool = diag.append_slice(gos, gpos, "true");
+        } else {
+            let _gh2: bool = diag.append_slice(gos, gpos, "false");
+        }
+        let _gh3: bool = diag.append_slice(gos, gpos, ", modules=");
+        let _gh4: bool = diag.append_usize(gos, gpos, mg.topo_count);
+        let _gh5: bool = diag.append_slice(gos, gpos, ") ===\n");
+        var gi: usize = 0;
+        while (gi < mg.topo_count) {
+            let mid: usize = mg.topo_order[gi];
+            let _gl1: bool = diag.append_slice(gos, gpos, "  [");
+            let _gl2: bool = diag.append_usize(gos, gpos, gi);
+            let _gl3: bool = diag.append_slice(gos, gpos, "] ");
+            let _gl4: bool = mod_graph.append_mod_prefix(mg, mid, gos, gpos);
+            let _gl5: bool = diag.append_slice(gos, gpos, " : ");
+            let pst: usize = mg.mod_path_st[mid];
+            let pln: usize = mg.mod_path_ln[mid];
+            let _gl6: bool = diag.append_slice(gos, gpos, mg.path_buf[pst..(pst + pln)]);
+            let _gl7: bool = diag.append_byte(gos, gpos, 10);
+            gi = gi + 1;
+        }
+        print_str(out_buf[0..gpos]);
     } else if (diag.slices_equal(cmd, "build") && dump_mono) {
         var mod_src_pool: [262144]u8 = [0; 262144];
         var mpool_len: usize = 0;
@@ -872,29 +914,28 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 print_str(out_buf[0..qlen]);
             }
         } else {
-            let st_c: be_c11.C11EmitStats = be_c11.emit_c11_module(mod_b, freestanding, opt_proven, head, src, decl_arena, param_arena, field_arena, bos);
+            let _unused_opt: bool = opt_proven;
             if (out_path_len > 0) {
                 let op2: []const u8 = out_path_buf[0..out_path_len];
                 var c_p: [540]u8 = [0; 540];
                 var c_s: []u8 = c_p[0..540];
                 var cp_len: usize = 0;
+                let _cp1: bool = diag.append_slice(c_s, cp_len, op2);
+                let _cp2: bool = diag.append_slice(c_s, cp_len, ".c");
+                let _em_bytes: usize = try be_c11_multi.emit_program_c11(file_path, c_p[0..cp_len], freestanding);
                 var sh_cmd2: [1024]u8 = [0; 1024];
                 var sh_s2: []u8 = sh_cmd2[0..1024];
                 var sh_len2: usize = 0;
-                if (diag.slices_equal(file_path, "selfhost/src/main.jig")) {
-                    let _d1: bool = diag.append_slice(sh_s2, sh_len2, "cc -O1 -std=c11 -fno-ident -frandom-seed=jig -Wno-unused-variable -Wno-unused-function -o ");
-                    let _d2: bool = diag.append_slice(sh_s2, sh_len2, op2);
-                    let _d3: bool = diag.append_slice(sh_s2, sh_len2, " build/selfhost_main.c runtime/jig_os.c -lpthread -lm\n");
+                let _d1b: bool = diag.append_slice(sh_s2, sh_len2, "cc -O1 -std=c11 -fno-ident -frandom-seed=jig -Wl,--build-id=none -Wno-unused-variable -Wno-unused-function -o ");
+                let _d2b: bool = diag.append_slice(sh_s2, sh_len2, op2);
+                let _d3b: bool = diag.append_slice(sh_s2, sh_len2, " -x c -");
+                if (!freestanding) {
+                    let _d5b: bool = diag.append_slice(sh_s2, sh_len2, " runtime/jig_os.c -lpthread -lm < ");
                 } else {
-                    let _cp1: bool = diag.append_slice(c_s, cp_len, op2);
-                    let _cp2: bool = diag.append_slice(c_s, cp_len, ".c");
-                    let _wr2: bool = fs.fs_write_file_str(c_p[0..cp_len], out_buf[0..st_c.bytes_emitted]);
-                    let _d1b: bool = diag.append_slice(sh_s2, sh_len2, "cc -O1 -std=c11 -fno-ident -frandom-seed=jig -o ");
-                    let _d2b: bool = diag.append_slice(sh_s2, sh_len2, op2);
-                    let _d3b: bool = diag.append_slice(sh_s2, sh_len2, " ");
-                    let _d4b: bool = diag.append_slice(sh_s2, sh_len2, c_p[0..cp_len]);
-                    let _d5b: bool = diag.append_slice(sh_s2, sh_len2, "\n");
+                    let _d5c: bool = diag.append_slice(sh_s2, sh_len2, " < ");
                 }
+                let _d4b: bool = diag.append_slice(sh_s2, sh_len2, c_p[0..cp_len]);
+                let _d6b: bool = diag.append_slice(sh_s2, sh_len2, "\n");
                 var sh_p2: [560]u8 = [0; 560];
                 var sh_ps2: []u8 = sh_p2[0..560];
                 var shp_len2: usize = 0;
@@ -911,7 +952,7 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 }
                 let _rc2: i32 = try proc.proc_wait(cp2);
             } else {
-                print_str(out_buf[0..st_c.bytes_emitted]);
+                let _em_bytes2: usize = try be_c11_multi.emit_program_c11(file_path, "", freestanding);
             }
         }
         let _k_used: usize = klen;

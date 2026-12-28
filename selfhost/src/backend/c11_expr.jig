@@ -1,0 +1,1100 @@
+// Self-Hosted Jig Compiler — Typed Expression & Statement Lowerer to ISO C11 (Route B, M-B2)
+// Uses precedence climbing + ExprVal (value text + CTypeDesc + is_ptr) for exact C11 lowering:
+//   - Fat slices []T / []const T, subslicing [lo..hi], bounds-checked indexing [i], .len
+//   - Optionals ?T, null, .? unwrap, implicit T -> ?T wrapping
+//   - Error unions !T, try, catch, return error.Tag
+//   - Arena(T).init(), .alloc(v), .get(h), .deinit()
+//   - inout pointer params & call-site address-taking (&)
+//   - extern fn slice-to-const-void* compound literal ABI matching runtime/jig_os.c
+//   - Struct literals, array repeat literals [v; N], @as(T, e), wrapping ops +% -% *%
+
+import diag = "../diag.jig";
+import lex = "../lexer.jig";
+import mod_graph = "../mod_graph.jig";
+import ct = "./c11_types.jig";
+
+const TK_EOF: u16 = 0;
+const TK_IDENT: u16 = 2;
+const TK_INT_LIT: u16 = 3;
+const TK_STRING_LIT: u16 = 5;
+const TK_KW_INVARIANT: u16 = 17;
+const TK_KW_CATCH: u16 = 25;
+const TK_KW_NULL: u16 = 26;
+const TK_KW_CONST: u16 = 28;
+const TK_KW_LET: u16 = 29;
+const TK_KW_VAR: u16 = 30;
+const TK_KW_IF: u16 = 34;
+const TK_KW_ELSE: u16 = 35;
+const TK_KW_WHILE: u16 = 36;
+const TK_KW_RETURN: u16 = 37;
+const TK_KW_BREAK: u16 = 38;
+const TK_KW_CONTINUE: u16 = 39;
+const TK_KW_TRUE: u16 = 40;
+const TK_KW_FALSE: u16 = 41;
+const TK_KW_ASSERT: u16 = 42;
+const TK_KW_ERROR: u16 = 46;
+const TK_KW_TRY: u16 = 47;
+const TK_BUILTIN: u16 = 70;
+const TK_LPAREN: u16 = 100;
+const TK_RPAREN: u16 = 101;
+const TK_LBRACE: u16 = 102;
+const TK_RBRACE: u16 = 103;
+const TK_LBRACKET: u16 = 104;
+const TK_RBRACKET: u16 = 105;
+const TK_COMMA: u16 = 106;
+const TK_COLON: u16 = 107;
+const TK_SEMICOLON: u16 = 108;
+const TK_DOT: u16 = 109;
+const TK_DOT_DOT: u16 = 110;
+const TK_EQ: u16 = 114;
+const TK_EQ_EQ: u16 = 115;
+const TK_BANG: u16 = 116;
+const TK_BANG_EQ: u16 = 117;
+const TK_LT: u16 = 118;
+const TK_LT_EQ: u16 = 119;
+const TK_GT: u16 = 120;
+const TK_GT_EQ: u16 = 121;
+const TK_PLUS: u16 = 122;
+const TK_MINUS: u16 = 124;
+const TK_STAR: u16 = 126;
+const TK_SLASH: u16 = 128;
+const TK_PERCENT: u16 = 130;
+const TK_AMP: u16 = 131;
+const TK_AMP_AMP: u16 = 132;
+const TK_PIPE: u16 = 133;
+const TK_PIPE_PIPE: u16 = 134;
+const TK_CARET: u16 = 135;
+const TK_TILDE: u16 = 136;
+const TK_LT_LT: u16 = 137;
+const TK_GT_GT: u16 = 138;
+const TK_PLUS_PCT: u16 = 139;
+const TK_MINUS_PCT: u16 = 140;
+const TK_STAR_PCT: u16 = 141;
+const TK_QUESTION: u16 = 142;
+const CT_VOID: u8 = 0;
+const CT_PRIM: u8 = 1;
+const CT_STRUCT: u8 = 2;
+const CT_SLICE: u8 = 3;
+const CT_OPT: u8 = 4;
+const CT_RES: u8 = 5;
+const CT_ARRAY: u8 = 6;
+const CT_ARENA: u8 = 7;
+const CT_HANDLE: u8 = 8;
+const CT_ENUM: u8 = 9;
+const CT_NULL: u8 = 10;
+const MAX_FNS: usize = 512;
+const MAX_FN_PARAMS: usize = 2048;
+const MAX_FIELDS: usize = 1024;
+const MAX_CONSTS: usize = 1024;
+
+
+pub struct ExprVal {
+    buf: [1536]u8,
+    len: usize,
+    td: ct.CTypeDesc,
+    is_ptr: bool,
+}
+
+pub spec fn expr_empty() -> ExprVal caps(pure);
+pub impl fn expr_empty() -> ExprVal caps(pure) {
+    return ExprVal {
+        .buf = [0; 1536],
+        .len = 0,
+        .td = ct.ctype_void(),
+        .is_ptr = false,
+    };
+}
+
+spec fn ev_str(inout ev: ExprVal, in s: []const u8) -> void caps(pure);
+impl fn ev_str(inout ev: ExprVal, in s: []const u8) -> void caps(pure) {
+    var bs: []u8 = ev.buf[0..1536];
+    let _ok: bool = diag.append_slice(bs, ev.len, s);
+}
+
+spec fn ev_byte(inout ev: ExprVal, in b: u8) -> void caps(pure);
+impl fn ev_byte(inout ev: ExprVal, in b: u8) -> void caps(pure) {
+    var bs: []u8 = ev.buf[0..1536];
+    let _ok: bool = diag.append_byte(bs, ev.len, b);
+}
+
+spec fn ev_set(inout ev: ExprVal, in s: []const u8) -> void caps(pure);
+impl fn ev_set(inout ev: ExprVal, in s: []const u8) -> void caps(pure) {
+    ev.len = 0;
+    ev_str(ev, s);
+}
+
+// Wrap `ev` into `out_buf` to match expected type (null -> ?T, T -> ?T, []T -> []const T).
+pub spec fn coerce_expr(
+    in ev: ExprVal,
+    in exp_kind: u8,
+    in exp_c: []const u8,
+    in exp_is_const_slice: bool,
+    inout out: []u8,
+    inout pos: usize,
+) -> void caps(pure);
+
+pub impl fn coerce_expr(
+    in ev: ExprVal,
+    in exp_kind: u8,
+    in exp_c: []const u8,
+    in exp_is_const_slice: bool,
+    inout out: []u8,
+    inout pos: usize,
+) -> void caps(pure) {
+    var deref_b: [1536]u8 = [0; 1536];
+    var deref_s: []u8 = deref_b[0..1536];
+    var deref_p: usize = 0;
+    if (ev.is_ptr) {
+        let _dp1: bool = diag.append_slice(deref_s, deref_p, "(*");
+        let _dp2: bool = diag.append_slice(deref_s, deref_p, ev.buf[0..ev.len]);
+        let _dp3: bool = diag.append_byte(deref_s, deref_p, 41);
+    } else {
+        let _dp4: bool = diag.append_slice(deref_s, deref_p, ev.buf[0..ev.len]);
+    }
+    let raw: []const u8 = deref_b[0..deref_p];
+    if (exp_kind == CT_OPT) {
+        if (ev.td.kind == CT_NULL) {
+            let _a: bool = diag.append_slice(out, pos, "((");
+            let _b: bool = diag.append_slice(out, pos, exp_c);
+            let _c: bool = diag.append_slice(out, pos, "){ .is_some = false })");
+            return;
+        }
+        if (ev.td.kind != CT_OPT) {
+            let _a2: bool = diag.append_slice(out, pos, "((");
+            let _b2: bool = diag.append_slice(out, pos, exp_c);
+            let _c2: bool = diag.append_slice(out, pos, "){ .is_some = true, .val = (");
+            let _d2: bool = diag.append_slice(out, pos, raw);
+            let _e2: bool = diag.append_slice(out, pos, ") })");
+            return;
+        }
+    }
+    if (exp_kind == CT_SLICE && exp_is_const_slice && ev.td.kind == CT_SLICE && !ev.td.is_const) {
+        let _s1: bool = diag.append_slice(out, pos, "((");
+        let _s2: bool = diag.append_slice(out, pos, exp_c);
+        let _s3: bool = diag.append_slice(out, pos, "){ (");
+        let _s4: bool = diag.append_slice(out, pos, raw);
+        let _s5: bool = diag.append_slice(out, pos, ").ptr, (");
+        let _s6: bool = diag.append_slice(out, pos, raw);
+        let _s7: bool = diag.append_slice(out, pos, ").len })");
+        return;
+    }
+    let _cp: bool = diag.append_slice(out, pos, raw);
+}
+
+spec fn binop_prec(in kind: u16) -> u8 caps(pure);
+impl fn binop_prec(in kind: u16) -> u8 caps(pure) {
+    if (kind == TK_PIPE_PIPE) { return 1; }
+    if (kind == TK_AMP_AMP) { return 2; }
+    if (kind == TK_PIPE) { return 3; }
+    if (kind == TK_CARET) { return 4; }
+    if (kind == TK_AMP) { return 5; }
+    if (kind == TK_EQ_EQ || kind == TK_BANG_EQ) { return 6; }
+    if (kind == TK_LT || kind == TK_LT_EQ || kind == TK_GT || kind == TK_GT_EQ) { return 7; }
+    if (kind == TK_LT_LT || kind == TK_GT_GT) { return 8; }
+    if (kind == TK_PLUS || kind == TK_MINUS || kind == TK_PLUS_PCT || kind == TK_MINUS_PCT) { return 9; }
+    if (kind == TK_STAR || kind == TK_SLASH || kind == TK_PERCENT || kind == TK_STAR_PCT) { return 10; }
+    return 0;
+}
+
+spec fn append_binop_c(in kind: u16, inout out: []u8, inout pos: usize) -> void caps(pure);
+impl fn append_binop_c(in kind: u16, inout out: []u8, inout pos: usize) -> void caps(pure) {
+    if (kind == TK_PIPE_PIPE) { let _x: bool = diag.append_slice(out, pos, " || "); return; }
+    if (kind == TK_AMP_AMP) { let _x: bool = diag.append_slice(out, pos, " && "); return; }
+    if (kind == TK_PIPE) { let _x: bool = diag.append_slice(out, pos, " | "); return; }
+    if (kind == TK_CARET) { let _x: bool = diag.append_slice(out, pos, " ^ "); return; }
+    if (kind == TK_AMP) { let _x: bool = diag.append_slice(out, pos, " & "); return; }
+    if (kind == TK_EQ_EQ) { let _x: bool = diag.append_slice(out, pos, " == "); return; }
+    if (kind == TK_BANG_EQ) { let _x: bool = diag.append_slice(out, pos, " != "); return; }
+    if (kind == TK_LT) { let _x: bool = diag.append_slice(out, pos, " < "); return; }
+    if (kind == TK_LT_EQ) { let _x: bool = diag.append_slice(out, pos, " <= "); return; }
+    if (kind == TK_GT) { let _x: bool = diag.append_slice(out, pos, " > "); return; }
+    if (kind == TK_GT_EQ) { let _x: bool = diag.append_slice(out, pos, " >= "); return; }
+    if (kind == TK_LT_LT) { let _x: bool = diag.append_slice(out, pos, " << "); return; }
+    if (kind == TK_GT_GT) { let _x: bool = diag.append_slice(out, pos, " >> "); return; }
+    if (kind == TK_PLUS || kind == TK_PLUS_PCT) { let _x: bool = diag.append_slice(out, pos, " + "); return; }
+    if (kind == TK_MINUS || kind == TK_MINUS_PCT) { let _x: bool = diag.append_slice(out, pos, " - "); return; }
+    if (kind == TK_STAR || kind == TK_STAR_PCT) { let _x: bool = diag.append_slice(out, pos, " * "); return; }
+    if (kind == TK_SLASH) { let _x: bool = diag.append_slice(out, pos, " / "); return; }
+    if (kind == TK_PERCENT) { let _x: bool = diag.append_slice(out, pos, " % "); return; }
+}
+
+spec fn parse_call_args_and_emit(
+    inout mg: mod_graph.ModuleGraph,
+    inout st: ct.GlobalSymTable,
+    inout lt: ct.LocalSymTable,
+    in cur_mod: usize,
+    in fn_idx: i64,
+    in callee_name: []const u8,
+    inout lx: lex.Lexer,
+    in src: []const u8,
+    inout out: ExprVal,
+) -> void caps(pure);
+
+spec fn parse_primary_and_postfix(
+    inout mg: mod_graph.ModuleGraph,
+    inout st: ct.GlobalSymTable,
+    inout lt: ct.LocalSymTable,
+    in cur_mod: usize,
+    inout lx: lex.Lexer,
+    in src: []const u8,
+    inout out: ExprVal,
+) -> void caps(pure);
+
+pub spec fn parse_expr_prec(
+    inout mg: mod_graph.ModuleGraph,
+    inout st: ct.GlobalSymTable,
+    inout lt: ct.LocalSymTable,
+    in cur_mod: usize,
+    inout lx: lex.Lexer,
+    in src: []const u8,
+    in min_prec: u8,
+    inout out: ExprVal,
+) -> void caps(pure);
+
+impl fn parse_call_args_and_emit(
+    inout mg: mod_graph.ModuleGraph,
+    inout st: ct.GlobalSymTable,
+    inout lt: ct.LocalSymTable,
+    in cur_mod: usize,
+    in fn_idx: i64,
+    in callee_name: []const u8,
+    inout lx: lex.Lexer,
+    in src: []const u8,
+    inout out: ExprVal,
+) -> void caps(pure) {
+    var call_buf: [1536]u8 = [0; 1536];
+    var cs: []u8 = call_buf[0..1536];
+    var cpos: usize = 0;
+
+    let is_println_str: bool = diag.slices_equal(callee_name, "println_str");
+    let is_print_str: bool = diag.slices_equal(callee_name, "print_str");
+    let is_println_i64: bool = diag.slices_equal(callee_name, "println_i64");
+    let is_print_i64: bool = diag.slices_equal(callee_name, "print_i64");
+
+    var is_extern: bool = false;
+    var inout_mask: u64 = 0;
+    var slice_mask: u64 = 0;
+    var const_slice_mask: u64 = 0;
+    var opt_mask: u64 = 0;
+    var param_st: usize = 0;
+    var param_cnt: usize = 0;
+
+    if (is_println_str) {
+        let _x: bool = diag.append_slice(cs, cpos, "jig_println_str(");
+        const_slice_mask = 1;
+    } else if (is_print_str) {
+        let _x: bool = diag.append_slice(cs, cpos, "jig_print_str(");
+        const_slice_mask = 1;
+    } else if (is_println_i64) {
+        let _x: bool = diag.append_slice(cs, cpos, "jig_println_i64(");
+    } else if (is_print_i64) {
+        let _x: bool = diag.append_slice(cs, cpos, "jig_print_i64(");
+    } else if (fn_idx >= 0) {
+        let fi: usize = @as(usize, fn_idx);
+        is_extern = st.fn_is_extern[fi];
+        inout_mask = st.fn_inout_mask[fi];
+        slice_mask = st.fn_slice_mask[fi];
+        const_slice_mask = st.fn_const_slice_mask[fi];
+        opt_mask = st.fn_opt_mask[fi];
+        param_st = st.fn_param_st[fi];
+        param_cnt = st.fn_param_cnt[fi];
+        if (is_extern) {
+            let ns: usize = st.fn_name_st[fi];
+            let nl: usize = st.fn_name_ln[fi];
+            let _x: bool = diag.append_slice(cs, cpos, st.str_pool[ns..(ns + nl)]);
+        } else {
+            let _p1: bool = mod_graph.append_mod_prefix(mg, st.fn_mod[fi], cs, cpos);
+            let _p2: bool = diag.append_byte(cs, cpos, 95);
+            let ns2: usize = st.fn_name_st[fi];
+            let nl2: usize = st.fn_name_ln[fi];
+            let _p3: bool = diag.append_slice(cs, cpos, st.str_pool[ns2..(ns2 + nl2)]);
+        }
+        let _lp: bool = diag.append_byte(cs, cpos, 40);
+    } else {
+        let _u: bool = diag.append_slice(cs, cpos, callee_name);
+        let _lp2: bool = diag.append_byte(cs, cpos, 40);
+    }
+
+    var arg_i: usize = 0;
+    while (lx.idx < src.len) {
+        var pk: lex.Lexer = lx;
+        let pt: lex.Token = lex.lexer_next(pk, src);
+        if (pt.kind == TK_EOF || pt.kind == TK_RPAREN) {
+            lx = pk;
+            break;
+        }
+        if (arg_i > 0) {
+            let _cm: bool = diag.append_slice(cs, cpos, ", ");
+        }
+        var arg_ev: ExprVal = expr_empty();
+        parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, arg_ev);
+
+        let bit: u64 = (@as(u64, 1) << @as(u64, arg_i));
+        let is_io: bool = ((inout_mask & bit) != 0);
+        let is_sl: bool = ((slice_mask & bit) != 0);
+        let is_csl: bool = ((const_slice_mask & bit) != 0);
+        let is_op: bool = ((opt_mask & bit) != 0);
+
+        if (is_println_str || is_print_str) {
+            coerce_expr(arg_ev, CT_SLICE, "jig_slice_u8_const", true, cs, cpos);
+        } else if (is_extern && is_sl) {
+            let _e1: bool = diag.append_slice(cs, cpos, "&(");
+            if (arg_i < param_cnt) {
+                let pcs: usize = st.param_c_st[param_st + arg_i];
+                let pcl: usize = st.param_c_ln[param_st + arg_i];
+                let _e2: bool = diag.append_slice(cs, cpos, st.str_pool[pcs..(pcs + pcl)]);
+            } else {
+                let _e2b: bool = diag.append_slice(cs, cpos, "jig_slice_u8_const");
+            }
+            let _e3: bool = diag.append_slice(cs, cpos, "){ (");
+            if (arg_ev.is_ptr) { let _ep1: bool = diag.append_byte(cs, cpos, 42); }
+            let _e4: bool = diag.append_slice(cs, cpos, arg_ev.buf[0..arg_ev.len]);
+            let _e5: bool = diag.append_slice(cs, cpos, ").ptr, (");
+            if (arg_ev.is_ptr) { let _ep2: bool = diag.append_byte(cs, cpos, 42); }
+            let _e6: bool = diag.append_slice(cs, cpos, arg_ev.buf[0..arg_ev.len]);
+            let _e7: bool = diag.append_slice(cs, cpos, ").len }");
+        } else if (is_io) {
+            if (arg_ev.is_ptr) {
+                let _a1: bool = diag.append_slice(cs, cpos, arg_ev.buf[0..arg_ev.len]);
+            } else {
+                let _a2: bool = diag.append_slice(cs, cpos, "&(");
+                let _a3: bool = diag.append_slice(cs, cpos, arg_ev.buf[0..arg_ev.len]);
+                let _a4: bool = diag.append_byte(cs, cpos, 41);
+            }
+        } else if (is_op && arg_i < param_cnt) {
+            let pcs2: usize = st.param_c_st[param_st + arg_i];
+            let pcl2: usize = st.param_c_ln[param_st + arg_i];
+            coerce_expr(arg_ev, CT_OPT, st.str_pool[pcs2..(pcs2 + pcl2)], false, cs, cpos);
+        } else if (is_csl && arg_i < param_cnt) {
+            let pcs3: usize = st.param_c_st[param_st + arg_i];
+            let pcl3: usize = st.param_c_ln[param_st + arg_i];
+            coerce_expr(arg_ev, CT_SLICE, st.str_pool[pcs3..(pcs3 + pcl3)], true, cs, cpos);
+        } else {
+            if (arg_ev.is_ptr) {
+                let _a5p1: bool = diag.append_slice(cs, cpos, "(*");
+                let _a5p2: bool = diag.append_slice(cs, cpos, arg_ev.buf[0..arg_ev.len]);
+                let _a5p3: bool = diag.append_byte(cs, cpos, 41);
+            } else {
+                let _a5: bool = diag.append_slice(cs, cpos, arg_ev.buf[0..arg_ev.len]);
+            }
+        }
+
+        arg_i = arg_i + 1;
+        var pk2: lex.Lexer = lx;
+        let pt2: lex.Token = lex.lexer_next(pk2, src);
+        if (pt2.kind == TK_COMMA) {
+            lx = pk2;
+        }
+    }
+    let _rp: bool = diag.append_byte(cs, cpos, 41);
+
+    out = expr_empty();
+    ev_set(out, call_buf[0..cpos]);
+    out.is_ptr = false;
+    if (fn_idx >= 0) {
+        let fi2: usize = @as(usize, fn_idx);
+        out.td.kind = st.fn_ret_kind[fi2];
+        out.td.c_name_len = 0;
+        var rcs: []u8 = out.td.c_name[0..96];
+        let rs0: usize = st.fn_ret_c_st[fi2];
+        let rl0: usize = st.fn_ret_c_ln[fi2];
+        let _r1: bool = diag.append_slice(rcs, out.td.c_name_len, st.str_pool[rs0..(rs0 + rl0)]);
+        out.td.inner_kind = st.fn_ret_inn_kind[fi2];
+        out.td.inner_c_name_len = 0;
+        var rics: []u8 = out.td.inner_c_name[0..96];
+        let ris0: usize = st.fn_ret_inn_st[fi2];
+        let ril0: usize = st.fn_ret_inn_ln[fi2];
+        let _r2: bool = diag.append_slice(rics, out.td.inner_c_name_len, st.str_pool[ris0..(ris0 + ril0)]);
+    } else {
+        out.td = ct.ctype_void();
+    }
+}
+
+spec fn emit_struct_lit(
+    inout mg: mod_graph.ModuleGraph,
+    inout st: ct.GlobalSymTable,
+    inout lt: ct.LocalSymTable,
+    in cur_mod: usize,
+    in struct_c: []const u8,
+    inout lx: lex.Lexer,
+    in src: []const u8,
+    inout out: ExprVal,
+) -> void caps(pure);
+
+impl fn emit_struct_lit(
+    inout mg: mod_graph.ModuleGraph,
+    inout st: ct.GlobalSymTable,
+    inout lt: ct.LocalSymTable,
+    in cur_mod: usize,
+    in struct_c: []const u8,
+    inout lx: lex.Lexer,
+    in src: []const u8,
+    inout out: ExprVal,
+) -> void caps(pure) {
+    var sb: [1536]u8 = [0; 1536];
+    var ss: []u8 = sb[0..1536];
+    var sp: usize = 0;
+    var arr_fnm: [64]u8 = [0; 64];
+    var arr_fnm_ln: usize = 0;
+    var arr_val: [256]u8 = [0; 256];
+    var arr_val_ln: usize = 0;
+    let _a: bool = diag.append_slice(ss, sp, "((");
+    let _b: bool = diag.append_slice(ss, sp, struct_c);
+    let _c: bool = diag.append_slice(ss, sp, "){ ");
+    var first: bool = true;
+    while (lx.idx < src.len) {
+        let t: lex.Token = lex.lexer_next(lx, src);
+        if (t.kind == TK_EOF || t.kind == TK_RBRACE) { break; }
+        if (t.kind == TK_DOT) {
+            let fn_tok: lex.Token = lex.lexer_next(lx, src);
+            let fnm: []const u8 = src[fn_tok.lexeme.start..(fn_tok.lexeme.start + fn_tok.lexeme.len)];
+            let _eq: lex.Token = lex.lexer_next(lx, src);
+            if (!first) { let _cm: bool = diag.append_slice(ss, sp, ", "); }
+            first = false;
+            let _d1: bool = diag.append_byte(ss, sp, 46);
+            let _d2: bool = diag.append_slice(ss, sp, fnm);
+            let _d3: bool = diag.append_slice(ss, sp, " = ");
+            // Check for `[0; N]` or `[false; N]` array repeat initializer inside struct literal
+            var pk: lex.Lexer = lx;
+            let pt: lex.Token = lex.lexer_next(pk, src);
+            if (pt.kind == TK_LBRACKET) {
+                let _v0: lex.Token = lex.lexer_next(pk, src);
+                let sep: lex.Token = lex.lexer_next(pk, src);
+                if (sep.kind == TK_SEMICOLON) {
+                    let _cnt: lex.Token = lex.lexer_next(pk, src);
+                    let _rb: lex.Token = lex.lexer_next(pk, src);
+                    lx = pk;
+                    let _z: bool = diag.append_slice(ss, sp, "{0}");
+                } else {
+                    let _lb_s: lex.Token = lex.lexer_next(lx, src);
+                    let _ob: bool = diag.append_slice(ss, sp, "{ ");
+                    var afirst: bool = true;
+                    while (lx.idx < src.len) {
+                        var pk_a: lex.Lexer = lx;
+                        let pt_a: lex.Token = lex.lexer_next(pk_a, src);
+                        if (pt_a.kind == TK_EOF || pt_a.kind == TK_RBRACKET) { lx = pk_a; break; }
+                        if (!afirst) { let _ac: bool = diag.append_slice(ss, sp, ", "); }
+                        afirst = false;
+                        var aev: ExprVal = expr_empty();
+                        parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, aev);
+                        let _acp: bool = diag.append_slice(ss, sp, aev.buf[0..aev.len]);
+                        var pk_ac: lex.Lexer = lx;
+                        let pt_ac: lex.Token = lex.lexer_next(pk_ac, src);
+                        if (pt_ac.kind == TK_COMMA) { lx = pk_ac; }
+                    }
+                    let _cb: bool = diag.append_slice(ss, sp, " }");
+                }
+            } else {
+                var fev2: ExprVal = expr_empty();
+                parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, fev2);
+                let fi_fld: i64 = ct.sym_find_field(st, struct_c, fnm);
+                if (fi_fld >= 0) {
+                    let ffi: usize = @as(usize, fi_fld);
+                    if (st.fld_kind[ffi] == CT_ARRAY) {
+                        let _za: bool = diag.append_slice(ss, sp, "{0}");
+                        var afs: []u8 = arr_fnm[0..64];
+                        arr_fnm_ln = 0;
+                        let _af1: bool = diag.append_slice(afs, arr_fnm_ln, fnm);
+                        var avs: []u8 = arr_val[0..256];
+                        arr_val_ln = 0;
+                        let _av1: bool = diag.append_slice(avs, arr_val_ln, fev2.buf[0..fev2.len]);
+                    } else {
+                        let fcs: usize = st.fld_c_st[ffi];
+                        let fcl: usize = st.fld_c_ln[ffi];
+                        coerce_expr(fev2, st.fld_kind[ffi], st.str_pool[fcs..(fcs + fcl)], st.fld_is_const[ffi], ss, sp);
+                    }
+                } else {
+                    let _fcp2: bool = diag.append_slice(ss, sp, fev2.buf[0..fev2.len]);
+                }
+            }
+            var pk_c: lex.Lexer = lx;
+            let pt_c: lex.Token = lex.lexer_next(pk_c, src);
+            if (pt_c.kind == TK_COMMA) { lx = pk_c; }
+        }
+    }
+    let _e: bool = diag.append_slice(ss, sp, " })");
+    out = expr_empty();
+    if (arr_fnm_ln > 0) {
+        var wb_a: [1536]u8 = [0; 1536];
+        var ws_a: []u8 = wb_a[0..1536];
+        var wp_a: usize = 0;
+        let _w1: bool = diag.append_slice(ws_a, wp_a, struct_c);
+        let _w2: bool = diag.append_slice(ws_a, wp_a, "_with_");
+        let _w3: bool = diag.append_slice(ws_a, wp_a, arr_fnm[0..arr_fnm_ln]);
+        let _w4: bool = diag.append_byte(ws_a, wp_a, 40);
+        let _w5: bool = diag.append_slice(ws_a, wp_a, sb[0..sp]);
+        let _w6: bool = diag.append_slice(ws_a, wp_a, ", ");
+        let _w7: bool = diag.append_slice(ws_a, wp_a, arr_val[0..arr_val_ln]);
+        let _w8: bool = diag.append_byte(ws_a, wp_a, 41);
+        ev_set(out, wb_a[0..wp_a]);
+    } else {
+        ev_set(out, sb[0..sp]);
+    }
+    out.td.kind = CT_STRUCT;
+    out.td.c_name_len = 0;
+    var ocs: []u8 = out.td.c_name[0..96];
+    let _oc: bool = diag.append_slice(ocs, out.td.c_name_len, struct_c);
+}
+
+impl fn parse_primary_and_postfix(
+    inout mg: mod_graph.ModuleGraph,
+    inout st: ct.GlobalSymTable,
+    inout lt: ct.LocalSymTable,
+    in cur_mod: usize,
+    inout lx: lex.Lexer,
+    in src: []const u8,
+    inout out: ExprVal,
+) -> void caps(pure) {
+    out = expr_empty();
+    let t: lex.Token = lex.lexer_next(lx, src);
+    let tlex: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
+
+    // Unary operators: !, -, ~
+    if (t.kind == TK_BANG || t.kind == TK_MINUS || t.kind == TK_TILDE) {
+        var sub: ExprVal = expr_empty();
+        parse_primary_and_postfix(mg, st, lt, cur_mod, lx, src, sub);
+        var ub: [1536]u8 = [0; 1536];
+        var us: []u8 = ub[0..1536];
+        var up: usize = 0;
+        let _u1: bool = diag.append_byte(us, up, 40);
+        let _u2: bool = diag.append_slice(us, up, tlex);
+        if (sub.is_ptr) {
+            let _u3: bool = diag.append_slice(us, up, "(*");
+            let _u4: bool = diag.append_slice(us, up, sub.buf[0..sub.len]);
+            let _u5: bool = diag.append_byte(us, up, 41);
+        } else {
+            let _u6: bool = diag.append_slice(us, up, sub.buf[0..sub.len]);
+        }
+        let _u7: bool = diag.append_byte(us, up, 41);
+        out.td = sub.td;
+        if (t.kind == TK_BANG) { out.td = ct.ctype_prim("bool"); }
+        ev_set(out, ub[0..up]);
+        return;
+    }
+
+    // Parenthesized expression
+    if (t.kind == TK_LPAREN) {
+        var inner: ExprVal = expr_empty();
+        parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, inner);
+        let _rp: lex.Token = lex.lexer_next(lx, src);
+        var pb: [1536]u8 = [0; 1536];
+        var ps: []u8 = pb[0..1536];
+        var pp: usize = 0;
+        let _p1: bool = diag.append_byte(ps, pp, 40);
+        let _p2: bool = diag.append_slice(ps, pp, inner.buf[0..inner.len]);
+        let _p3: bool = diag.append_byte(ps, pp, 41);
+        out.td = inner.td;
+        ev_set(out, pb[0..pp]);
+    } else if (t.kind == TK_INT_LIT) {
+        if (tlex.len >= 19) {
+            var ib_u: [64]u8 = [0; 64];
+            var is_u: []u8 = ib_u[0..64];
+            var ip_u: usize = 0;
+            let _iu1: bool = diag.append_slice(is_u, ip_u, tlex);
+            let _iu2: bool = diag.append_slice(is_u, ip_u, "ULL");
+            ev_set(out, ib_u[0..ip_u]);
+            out.td = ct.ctype_prim("uint64_t");
+        } else {
+            ev_set(out, tlex);
+            out.td = ct.ctype_prim("int64_t");
+        }
+    } else if (t.kind == TK_KW_TRUE) {
+        ev_set(out, "true");
+        out.td = ct.ctype_prim("bool");
+    } else if (t.kind == TK_KW_FALSE) {
+        ev_set(out, "false");
+        out.td = ct.ctype_prim("bool");
+    } else if (t.kind == TK_KW_NULL) {
+        ev_set(out, "NULL");
+        out.td.kind = CT_NULL;
+    } else if (t.kind == TK_STRING_LIT) {
+        var sb: [1536]u8 = [0; 1536];
+        var ss: []u8 = sb[0..1536];
+        var sp: usize = 0;
+        let _s1: bool = diag.append_slice(ss, sp, "((jig_slice_u8_const){ (const uint8_t*)");
+        let _s2: bool = diag.append_slice(ss, sp, tlex);
+        let _s3: bool = diag.append_slice(ss, sp, ", sizeof(");
+        let _s4: bool = diag.append_slice(ss, sp, tlex);
+        let _s5: bool = diag.append_slice(ss, sp, ") - 1 })");
+        ev_set(out, sb[0..sp]);
+        out.td.kind = CT_SLICE;
+        out.td.is_const = true;
+        out.td.c_name_len = 0;
+        var scs: []u8 = out.td.c_name[0..96];
+        let _sc: bool = diag.append_slice(scs, out.td.c_name_len, "jig_slice_u8_const");
+        out.td.inner_c_name_len = 0;
+        var sics: []u8 = out.td.inner_c_name[0..96];
+        let _sic: bool = diag.append_slice(sics, out.td.inner_c_name_len, "uint8_t");
+    } else if (t.kind == TK_BUILTIN && diag.slices_equal(tlex, "@as")) {
+        let _lp: lex.Token = lex.lexer_next(lx, src);
+        let dst_td: ct.CTypeDesc = ct.resolve_type_from_lexer(mg, cur_mod, lx, src);
+        let _cm: lex.Token = lex.lexer_next(lx, src);
+        var val_ev: ExprVal = expr_empty();
+        parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, val_ev);
+        let _rp2: lex.Token = lex.lexer_next(lx, src);
+        var ab: [1536]u8 = [0; 1536];
+        var as_s: []u8 = ab[0..1536];
+        var ap: usize = 0;
+        let _a1: bool = diag.append_slice(as_s, ap, "((");
+        let _a2: bool = diag.append_slice(as_s, ap, dst_td.c_name[0..dst_td.c_name_len]);
+        let _a3: bool = diag.append_slice(as_s, ap, ")(");
+        if (val_ev.is_ptr) { let _ap_ptr: bool = diag.append_byte(as_s, ap, 42); }
+        let _a4: bool = diag.append_slice(as_s, ap, val_ev.buf[0..val_ev.len]);
+        let _a5: bool = diag.append_slice(as_s, ap, "))");
+        out.td = dst_td;
+        ev_set(out, ab[0..ap]);
+    } else if (t.kind == TK_KW_ERROR) {
+        let _dt: lex.Token = lex.lexer_next(lx, src);
+        let et: lex.Token = lex.lexer_next(lx, src);
+        let ename: []const u8 = src[et.lexeme.start..(et.lexeme.start + et.lexeme.len)];
+        let _eid: usize = ct.sym_add_error(st, ename);
+        var eb: [128]u8 = [0; 128];
+        var es: []u8 = eb[0..128];
+        var ep: usize = 0;
+        let _e1: bool = diag.append_slice(es, ep, "JIG_ERR_");
+        let _e2: bool = diag.append_slice(es, ep, ename);
+        ev_set(out, eb[0..ep]);
+        out.td = ct.ctype_prim("uint16_t");
+    } else if (t.kind == TK_IDENT && diag.slices_equal(tlex, "Arena")) {
+        // `Arena(T).init()`
+        let _lp3: lex.Token = lex.lexer_next(lx, src);
+        let elem_td: ct.CTypeDesc = ct.resolve_type_from_lexer(mg, cur_mod, lx, src);
+        let _rp3: lex.Token = lex.lexer_next(lx, src);
+        let _dt3: lex.Token = lex.lexer_next(lx, src);
+        let _in3: lex.Token = lex.lexer_next(lx, src);
+        let _lp4: lex.Token = lex.lexer_next(lx, src);
+        let _rp4: lex.Token = lex.lexer_next(lx, src);
+        var arb: [128]u8 = [0; 128];
+        var ars: []u8 = arb[0..128];
+        var arp: usize = 0;
+        let _ar1: bool = diag.append_slice(ars, arp, "jig_arena_");
+        let _ar2: bool = diag.append_slice(ars, arp, elem_td.c_name[0..elem_td.c_name_len]);
+        let _ar3: bool = diag.append_slice(ars, arp, "_init()");
+        ev_set(out, arb[0..arp]);
+        out.td.kind = CT_ARENA;
+        out.td.c_name_len = 0;
+        var acs: []u8 = out.td.c_name[0..96];
+        let _ac1: bool = diag.append_slice(acs, out.td.c_name_len, "jig_arena_");
+        let _ac2: bool = diag.append_slice(acs, out.td.c_name_len, elem_td.c_name[0..elem_td.c_name_len]);
+        return;
+    } else if (t.kind == TK_IDENT) {
+        // 1. Check local variable / param
+        let loc_i: i64 = ct.locals_find(lt, tlex);
+        if (loc_i >= 0) {
+            let li: usize = @as(usize, loc_i);
+            ev_set(out, tlex);
+            out.is_ptr = lt.is_ptr[li];
+            out.td.kind = lt.kind[li];
+            out.td.is_const = lt.is_const[li];
+            out.td.c_name_len = 0;
+            var lcs: []u8 = out.td.c_name[0..96];
+            let _lc1: bool = diag.append_slice(lcs, out.td.c_name_len, lt.pool[lt.c_st[li]..(lt.c_st[li] + lt.c_ln[li])]);
+            out.td.inner_kind = lt.inn_kind[li];
+            out.td.inner_c_name_len = 0;
+            var lics: []u8 = out.td.inner_c_name[0..96];
+            let _lc2: bool = diag.append_slice(lics, out.td.inner_c_name_len, lt.pool[lt.inn_c_st[li]..(lt.inn_c_st[li] + lt.inn_c_ln[li])]);
+        } else {
+            // 2. Check imported module alias: `alias.sym`
+            let imp_tgt: i64 = mod_graph.find_import_target(mg, cur_mod, tlex);
+            var pk_dot: lex.Lexer = lx;
+            let td_tok: lex.Token = lex.lexer_next(pk_dot, src);
+            if (imp_tgt >= 0 && td_tok.kind == TK_DOT) {
+                lx = pk_dot;
+                let sym_tok: lex.Token = lex.lexer_next(lx, src);
+                let sym_nm: []const u8 = src[sym_tok.lexeme.start..(sym_tok.lexeme.start + sym_tok.lexeme.len)];
+                let tmod: usize = @as(usize, imp_tgt);
+
+                var pk_n: lex.Lexer = lx;
+                let tn_tok: lex.Token = lex.lexer_next(pk_n, src);
+                if (tn_tok.kind == TK_LPAREN) {
+                    lx = pk_n;
+                    let fi_imp: i64 = ct.sym_find_fn(st, tmod, sym_nm);
+                    parse_call_args_and_emit(mg, st, lt, cur_mod, fi_imp, sym_nm, lx, src, out);
+                } else if (tn_tok.kind == TK_LBRACE) {
+                    lx = pk_n;
+                    var sc_b: [128]u8 = [0; 128];
+                    var sc_s: []u8 = sc_b[0..128];
+                    var sc_p: usize = 0;
+                    let _s1: bool = mod_graph.append_mod_prefix(mg, tmod, sc_s, sc_p);
+                    let _s2: bool = diag.append_byte(sc_s, sc_p, 95);
+                    let _s3: bool = diag.append_slice(sc_s, sc_p, sym_nm);
+                    emit_struct_lit(mg, st, lt, cur_mod, sc_b[0..sc_p], lx, src, out);
+                } else if (tn_tok.kind == TK_DOT) {
+                    // `alias.Enum.Variant`
+                    lx = pk_n;
+                    let var_tok: lex.Token = lex.lexer_next(lx, src);
+                    let var_nm: []const u8 = src[var_tok.lexeme.start..(var_tok.lexeme.start + var_tok.lexeme.len)];
+                    var evb: [128]u8 = [0; 128];
+                    var evs: []u8 = evb[0..128];
+                    var evp: usize = 0;
+                    let _e1: bool = mod_graph.append_mod_prefix(mg, tmod, evs, evp);
+                    let _e2: bool = diag.append_byte(evs, evp, 95);
+                    let _e3: bool = diag.append_slice(evs, evp, sym_nm);
+                    let _e4: bool = diag.append_byte(evs, evp, 95);
+                    let _e5: bool = diag.append_slice(evs, evp, var_nm);
+                    ev_set(out, evb[0..evp]);
+                    out.td = ct.ctype_prim("int64_t");
+                } else {
+                    // Module const `alias.CONST`
+                    var cb: [128]u8 = [0; 128];
+                    var cs2: []u8 = cb[0..128];
+                    var cp2: usize = 0;
+                    let _c1: bool = mod_graph.append_mod_prefix(mg, tmod, cs2, cp2);
+                    let _c2: bool = diag.append_byte(cs2, cp2, 95);
+                    let _c3: bool = diag.append_slice(cs2, cp2, sym_nm);
+                    ev_set(out, cb[0..cp2]);
+                    let ci: i64 = ct.sym_find_const(st, tmod, sym_nm);
+                    if (ci >= 0) {
+                        out.td.kind = st.const_kind[@as(usize, ci)];
+                    } else {
+                        out.td = ct.ctype_prim("int64_t");
+                    }
+                }
+            } else {
+                // 3. Same-module function call, struct literal, enum variant, builtin, or const
+                if (td_tok.kind == TK_LPAREN) {
+                    lx = pk_dot;
+                    let fi_loc: i64 = ct.sym_find_fn(st, cur_mod, tlex);
+                    parse_call_args_and_emit(mg, st, lt, cur_mod, fi_loc, tlex, lx, src, out);
+                } else if (td_tok.kind == TK_LBRACE) {
+                    lx = pk_dot;
+                    var sc_b2: [128]u8 = [0; 128];
+                    var sc_s2: []u8 = sc_b2[0..128];
+                    var sc_p2: usize = 0;
+                    let _s1b: bool = mod_graph.append_mod_prefix(mg, cur_mod, sc_s2, sc_p2);
+                    let _s2b: bool = diag.append_byte(sc_s2, sc_p2, 95);
+                    let _s3b: bool = diag.append_slice(sc_s2, sc_p2, tlex);
+                    emit_struct_lit(mg, st, lt, cur_mod, sc_b2[0..sc_p2], lx, src, out);
+                } else {
+                    let ci_loc: i64 = ct.sym_find_const(st, cur_mod, tlex);
+                    if (ci_loc >= 0) {
+                        var cb2: [128]u8 = [0; 128];
+                        var cs3: []u8 = cb2[0..128];
+                        var cp3: usize = 0;
+                        let _c1b: bool = mod_graph.append_mod_prefix(mg, cur_mod, cs3, cp3);
+                        let _c2b: bool = diag.append_byte(cs3, cp3, 95);
+                        let _c3b: bool = diag.append_slice(cs3, cp3, tlex);
+                        ev_set(out, cb2[0..cp3]);
+                        out.td.kind = st.const_kind[@as(usize, ci_loc)];
+                    } else if (td_tok.kind == TK_DOT) {
+                        // Same-module `Enum.Variant`
+                        lx = pk_dot;
+                        let vt2: lex.Token = lex.lexer_next(lx, src);
+                        let vnm2: []const u8 = src[vt2.lexeme.start..(vt2.lexeme.start + vt2.lexeme.len)];
+                        var evb2: [128]u8 = [0; 128];
+                        var evs2: []u8 = evb2[0..128];
+                        var evp2: usize = 0;
+                        let _e1b: bool = mod_graph.append_mod_prefix(mg, cur_mod, evs2, evp2);
+                        let _e2b: bool = diag.append_byte(evs2, evp2, 95);
+                        let _e3b: bool = diag.append_slice(evs2, evp2, tlex);
+                        let _e4b: bool = diag.append_byte(evs2, evp2, 95);
+                        let _e5b: bool = diag.append_slice(evs2, evp2, vnm2);
+                        ev_set(out, evb2[0..evp2]);
+                        out.td = ct.ctype_prim("int64_t");
+                    } else {
+                        ev_set(out, tlex);
+                        out.td = ct.ctype_prim("int64_t");
+                    }
+                }
+            }
+        }
+    }
+
+    // Postfix chain: `.?`, `.field`, `.method(...)`, `[idx]`, `[lo..hi]`
+    while (lx.idx < src.len) {
+        var pk: lex.Lexer = lx;
+        let pt: lex.Token = lex.lexer_next(pk, src);
+        if (pt.kind == TK_DOT) {
+            let nxt: lex.Token = lex.lexer_next(pk, src);
+            if (nxt.kind == TK_QUESTION) {
+                // `.?` optional unwrap
+                lx = pk;
+                var wb: [1536]u8 = [0; 1536];
+                var ws: []u8 = wb[0..1536];
+                var wp: usize = 0;
+                let _w1: bool = diag.append_slice(ws, wp, out.td.c_name[0..out.td.c_name_len]);
+                let _w2: bool = diag.append_slice(ws, wp, "_unwrap(");
+                if (out.is_ptr) { let _st: bool = diag.append_byte(ws, wp, 42); }
+                let _w3: bool = diag.append_slice(ws, wp, out.buf[0..out.len]);
+                let _w4: bool = diag.append_byte(ws, wp, 41);
+                ev_set(out, wb[0..wp]);
+                out.is_ptr = false;
+                out.td.kind = out.td.inner_kind;
+                out.td.c_name_len = 0;
+                var ncs: []u8 = out.td.c_name[0..96];
+                let _nc: bool = diag.append_slice(ncs, out.td.c_name_len, out.td.inner_c_name[0..out.td.inner_c_name_len]);
+            } else if (nxt.kind == TK_IDENT) {
+                lx = pk;
+                let mnm: []const u8 = src[nxt.lexeme.start..(nxt.lexeme.start + nxt.lexeme.len)];
+                // Arena methods: `.alloc(v)`, `.get(h)`, `.deinit()`
+                if (out.td.kind == CT_ARENA) {
+                    let _lp_a: lex.Token = lex.lexer_next(lx, src);
+                    var ab2: [1536]u8 = [0; 1536];
+                    var as2: []u8 = ab2[0..1536];
+                    var ap2: usize = 0;
+                    let _a1: bool = diag.append_slice(as2, ap2, out.td.c_name[0..out.td.c_name_len]);
+                    let _a2: bool = diag.append_byte(as2, ap2, 95);
+                    let _a3: bool = diag.append_slice(as2, ap2, mnm);
+                    let _a4: bool = diag.append_byte(as2, ap2, 40);
+                    if (!out.is_ptr) { let _am: bool = diag.append_byte(as2, ap2, 38); }
+                    let _a5: bool = diag.append_slice(as2, ap2, out.buf[0..out.len]);
+                    while (lx.idx < src.len) {
+                        var pk_r: lex.Lexer = lx;
+                        let pt_r: lex.Token = lex.lexer_next(pk_r, src);
+                        if (pt_r.kind == TK_EOF || pt_r.kind == TK_RPAREN) {
+                            lx = pk_r;
+                            break;
+                        }
+                        let _cm2: bool = diag.append_slice(as2, ap2, ", ");
+                        var aarg: ExprVal = expr_empty();
+                        parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, aarg);
+                        if (aarg.is_ptr) { let _st_a: bool = diag.append_byte(as2, ap2, 42); }
+                        let _a6: bool = diag.append_slice(as2, ap2, aarg.buf[0..aarg.len]);
+                        var pk_cm: lex.Lexer = lx;
+                        let pt_cm: lex.Token = lex.lexer_next(pk_cm, src);
+                        if (pt_cm.kind == TK_COMMA) { lx = pk_cm; }
+                    }
+                    let _a7: bool = diag.append_byte(as2, ap2, 41);
+                    ev_set(out, ab2[0..ap2]);
+                    out.is_ptr = false;
+                    if (diag.slices_equal(mnm, "alloc")) {
+                        out.td.kind = CT_RES;
+                        out.td.inner_kind = CT_HANDLE;
+                        out.td.c_name_len = 0;
+                        var rcs2: []u8 = out.td.c_name[0..96];
+                        let _r1: bool = diag.append_slice(rcs2, out.td.c_name_len, "jig_res_handle");
+                        out.td.inner_c_name_len = 0;
+                        var rics2: []u8 = out.td.inner_c_name[0..96];
+                        let _r2: bool = diag.append_slice(rics2, out.td.inner_c_name_len, "jig_handle_t");
+                    } else if (diag.slices_equal(mnm, "get")) {
+                        var inn_copy: [96]u8 = [0; 96];
+                        var ics_c: []u8 = inn_copy[0..96];
+                        var ic_len: usize = 0;
+                        let _ic: bool = diag.append_slice(ics_c, ic_len, out.td.inner_c_name[0..out.td.inner_c_name_len]);
+                        out.td.kind = CT_OPT;
+                        out.td.inner_kind = CT_STRUCT;
+                        out.td.c_name_len = 0;
+                        var ocs2: []u8 = out.td.c_name[0..96];
+                        let _o1: bool = diag.append_slice(ocs2, out.td.c_name_len, "jig_opt_");
+                        let _o2: bool = diag.append_slice(ocs2, out.td.c_name_len, inn_copy[0..ic_len]);
+                    } else if (diag.slices_equal(mnm, "set")) {
+                        out.td = ct.ctype_prim("bool");
+                    } else {
+                        out.td = ct.ctype_void();
+                    }
+                } else if (out.td.kind == CT_SLICE && diag.slices_equal(mnm, "len")) {
+                    var lb: [1536]u8 = [0; 1536];
+                    var ls: []u8 = lb[0..1536];
+                    var lp: usize = 0;
+                    if (out.is_ptr) {
+                        let _l1: bool = diag.append_slice(ls, lp, out.buf[0..out.len]);
+                        let _l2: bool = diag.append_slice(ls, lp, "->len");
+                    } else {
+                        let _l1b: bool = diag.append_byte(ls, lp, 40);
+                        let _l2b: bool = diag.append_slice(ls, lp, out.buf[0..out.len]);
+                        let _l3b: bool = diag.append_slice(ls, lp, ").len");
+                    }
+                    ev_set(out, lb[0..lp]);
+                    out.is_ptr = false;
+                    out.td = ct.ctype_prim("size_t");
+                } else {
+                    // Struct field access
+                    var fb: [1536]u8 = [0; 1536];
+                    var fs_b: []u8 = fb[0..1536];
+                    var fp: usize = 0;
+                    if (out.is_ptr) {
+                        let _f1: bool = diag.append_slice(fs_b, fp, out.buf[0..out.len]);
+                        let _f2: bool = diag.append_slice(fs_b, fp, "->");
+                        let _f3: bool = diag.append_slice(fs_b, fp, mnm);
+                    } else {
+                        let _f1b: bool = diag.append_byte(fs_b, fp, 40);
+                        let _f2b: bool = diag.append_slice(fs_b, fp, out.buf[0..out.len]);
+                        let _f3b: bool = diag.append_slice(fs_b, fp, ").");
+                        let _f4b: bool = diag.append_slice(fs_b, fp, mnm);
+                    }
+                    let fi_f: i64 = ct.sym_find_field(st, out.td.c_name[0..out.td.c_name_len], mnm);
+                    ev_set(out, fb[0..fp]);
+                    out.is_ptr = false;
+                    if (fi_f >= 0) {
+                        let ffi2: usize = @as(usize, fi_f);
+                        out.td.kind = st.fld_kind[ffi2];
+                        out.td.is_const = st.fld_is_const[ffi2];
+                        out.td.c_name_len = 0;
+                        var fcs2: []u8 = out.td.c_name[0..96];
+                        let _fc1: bool = diag.append_slice(fcs2, out.td.c_name_len, st.str_pool[st.fld_c_st[ffi2]..(st.fld_c_st[ffi2] + st.fld_c_ln[ffi2])]);
+                        out.td.inner_c_name_len = 0;
+                        var fics2: []u8 = out.td.inner_c_name[0..96];
+                        let _fc2: bool = diag.append_slice(fics2, out.td.inner_c_name_len, st.str_pool[st.fld_inn_c_st[ffi2]..(st.fld_inn_c_st[ffi2] + st.fld_inn_c_ln[ffi2])]);
+                    } else {
+                        out.td = ct.ctype_prim("int64_t");
+                    }
+                }
+            } else {
+                break;
+            }
+        } else if (pt.kind == TK_LBRACKET) {
+            lx = pk;
+            var idx1: ExprVal = expr_empty();
+            parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, idx1);
+            var pk_b: lex.Lexer = lx;
+            let pt_b: lex.Token = lex.lexer_next(pk_b, src);
+            if (pt_b.kind == TK_DOT_DOT) {
+                // Subslice `[lo..hi]`
+                lx = pk_b;
+                var idx2: ExprVal = expr_empty();
+                parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, idx2);
+                let _rb: lex.Token = lex.lexer_next(lx, src);
+                var slb: [1536]u8 = [0; 1536];
+                var sls: []u8 = slb[0..1536];
+                var slp: usize = 0;
+                if (out.td.kind == CT_SLICE) {
+                    // `jig_subslice_<suf>[_const](base, lo, hi)`
+                    let _s1: bool = diag.append_slice(sls, slp, "jig_subslice_");
+                    let _s2: bool = ct.prim_slice_suffix(out.td.inner_c_name[0..out.td.inner_c_name_len], sls, slp);
+                    if (out.td.is_const) { let _sc: bool = diag.append_slice(sls, slp, "_const"); }
+                    let _s3: bool = diag.append_byte(sls, slp, 40);
+                    if (out.is_ptr) { let _st: bool = diag.append_byte(sls, slp, 42); }
+                    let _s4: bool = diag.append_slice(sls, slp, out.buf[0..out.len]);
+                    let _s5: bool = diag.append_slice(sls, slp, ", (size_t)(");
+                    if (idx1.is_ptr) { let _sp1: bool = diag.append_byte(sls, slp, 42); }
+                    let _s6: bool = diag.append_slice(sls, slp, idx1.buf[0..idx1.len]);
+                    let _s7: bool = diag.append_slice(sls, slp, "), (size_t)(");
+                    if (idx2.is_ptr) { let _sp2: bool = diag.append_byte(sls, slp, 42); }
+                    let _s8: bool = diag.append_slice(sls, slp, idx2.buf[0..idx2.len]);
+                    let _s9: bool = diag.append_slice(sls, slp, "))");
+                    ev_set(out, slb[0..slp]);
+                    out.is_ptr = false;
+                } else {
+                    // Fixed array `[lo..hi]` -> `((jig_slice_<suf>){ base + lo, hi - lo })`
+                    var sname_b: [64]u8 = [0; 64];
+                    var sname_s: []u8 = sname_b[0..64];
+                    var sname_p: usize = 0;
+                    let _sn1: bool = diag.append_slice(sname_s, sname_p, "jig_slice_");
+                    let _sn2: bool = ct.prim_slice_suffix(out.td.inner_c_name[0..out.td.inner_c_name_len], sname_s, sname_p);
+                    let _a1: bool = diag.append_slice(sls, slp, "((");
+                    let _a2: bool = diag.append_slice(sls, slp, sname_b[0..sname_p]);
+                    let _a3: bool = diag.append_slice(sls, slp, "){ (");
+                    let _a4: bool = diag.append_slice(sls, slp, out.buf[0..out.len]);
+                    let _a5: bool = diag.append_slice(sls, slp, ") + (size_t)(");
+                    if (idx1.is_ptr) { let _ap1: bool = diag.append_byte(sls, slp, 42); }
+                    let _a6: bool = diag.append_slice(sls, slp, idx1.buf[0..idx1.len]);
+                    let _a7: bool = diag.append_slice(sls, slp, "), (size_t)(");
+                    if (idx2.is_ptr) { let _ap2: bool = diag.append_byte(sls, slp, 42); }
+                    let _a8: bool = diag.append_slice(sls, slp, idx2.buf[0..idx2.len]);
+                    let _a9: bool = diag.append_slice(sls, slp, ") - (size_t)(");
+                    if (idx1.is_ptr) { let _ap3: bool = diag.append_byte(sls, slp, 42); }
+                    let _a10: bool = diag.append_slice(sls, slp, idx1.buf[0..idx1.len]);
+                    let _a11: bool = diag.append_slice(sls, slp, ") })");
+                    ev_set(out, slb[0..slp]);
+                    out.is_ptr = false;
+                    out.td.kind = CT_SLICE;
+                    out.td.is_const = false;
+                    out.td.c_name_len = 0;
+                    var ncs2: []u8 = out.td.c_name[0..96];
+                    let _nc2: bool = diag.append_slice(ncs2, out.td.c_name_len, sname_b[0..sname_p]);
+                }
+            } else {
+                // Element indexing `[idx]`
+                let _rb2: lex.Token = lex.lexer_next(lx, src);
+                var ib: [1536]u8 = [0; 1536];
+                var is_b: []u8 = ib[0..1536];
+                var ip: usize = 0;
+                if (out.td.kind == CT_SLICE) {
+                    if (out.is_ptr) {
+                        let _i1: bool = diag.append_slice(is_b, ip, out.buf[0..out.len]);
+                        let _i2: bool = diag.append_slice(is_b, ip, "->ptr[jig_check_idx((size_t)(");
+                        if (idx1.is_ptr) { let _ip1: bool = diag.append_byte(is_b, ip, 42); }
+                        let _i3: bool = diag.append_slice(is_b, ip, idx1.buf[0..idx1.len]);
+                        let _i4: bool = diag.append_slice(is_b, ip, "), ");
+                        let _i5: bool = diag.append_slice(is_b, ip, out.buf[0..out.len]);
+                        let _i6: bool = diag.append_slice(is_b, ip, "->len, \"jig\", __LINE__)]");
+                    } else {
+                        let _i1b: bool = diag.append_byte(is_b, ip, 40);
+                        let _i2b: bool = diag.append_slice(is_b, ip, out.buf[0..out.len]);
+                        let _i3b: bool = diag.append_slice(is_b, ip, ").ptr[jig_check_idx((size_t)(");
+                        if (idx1.is_ptr) { let _ip2: bool = diag.append_byte(is_b, ip, 42); }
+                        let _i4b: bool = diag.append_slice(is_b, ip, idx1.buf[0..idx1.len]);
+                        let _i5b: bool = diag.append_slice(is_b, ip, "), (");
+                        let _i6b: bool = diag.append_slice(is_b, ip, out.buf[0..out.len]);
+                        let _i7b: bool = diag.append_slice(is_b, ip, ").len, \"jig\", __LINE__)]");
+                    }
+                } else {
+                    let _i1c: bool = diag.append_slice(is_b, ip, out.buf[0..out.len]);
+                    let _i2c: bool = diag.append_slice(is_b, ip, "[(size_t)(");
+                    if (idx1.is_ptr) { let _ip3: bool = diag.append_byte(is_b, ip, 42); }
+                    let _i3c: bool = diag.append_slice(is_b, ip, idx1.buf[0..idx1.len]);
+                    let _i4c: bool = diag.append_slice(is_b, ip, ")]");
+                }
+                ev_set(out, ib[0..ip]);
+                out.is_ptr = false;
+                out.td.kind = out.td.inner_kind;
+                out.td.c_name_len = 0;
+                var ecs: []u8 = out.td.c_name[0..96];
+                let _ec: bool = diag.append_slice(ecs, out.td.c_name_len, out.td.inner_c_name[0..out.td.inner_c_name_len]);
+            }
+        } else {
+            break;
+        }
+    }
+}
+
+impl fn parse_expr_prec(
+    inout mg: mod_graph.ModuleGraph,
+    inout st: ct.GlobalSymTable,
+    inout lt: ct.LocalSymTable,
+    in cur_mod: usize,
+    inout lx: lex.Lexer,
+    in src: []const u8,
+    in min_prec: u8,
+    inout out: ExprVal,
+) -> void caps(pure) {
+    parse_primary_and_postfix(mg, st, lt, cur_mod, lx, src, out);
+
+    while (lx.idx < src.len) {
+        var pk: lex.Lexer = lx;
+        let op: lex.Token = lex.lexer_next(pk, src);
+        let prec: u8 = binop_prec(op.kind);
+        if (prec == 0 || prec < min_prec) { break; }
+        lx = pk;
+
+        var rhs: ExprVal = expr_empty();
+        parse_expr_prec(mg, st, lt, cur_mod, lx, src, prec + 1, rhs);
+
+        var bb: [1536]u8 = [0; 1536];
+        var bs: []u8 = bb[0..1536];
+        var bp: usize = 0;
+
+        // Special-case optional comparison against `null`
+        if ((op.kind == TK_EQ_EQ || op.kind == TK_BANG_EQ) && (out.td.kind == CT_NULL || rhs.td.kind == CT_NULL)) {
+            if (op.kind == TK_EQ_EQ) {
+                let _n1: bool = diag.append_slice(bs, bp, "(!(");
+            } else {
+                let _n1b: bool = diag.append_slice(bs, bp, "((");
+            }
+            if (rhs.td.kind == CT_NULL) {
+                if (out.is_ptr) { let _st: bool = diag.append_byte(bs, bp, 42); }
+                let _n2: bool = diag.append_slice(bs, bp, out.buf[0..out.len]);
+            } else {
+                if (rhs.is_ptr) { let _st2: bool = diag.append_byte(bs, bp, 42); }
+                let _n2b: bool = diag.append_slice(bs, bp, rhs.buf[0..rhs.len]);
+            }
+            let _n3: bool = diag.append_slice(bs, bp, ").is_some)");
+            ev_set(out, bb[0..bp]);
+            out.is_ptr = false;
+            out.td = ct.ctype_prim("bool");
+        } else {
+            let _b1: bool = diag.append_byte(bs, bp, 40);
+            if (out.is_ptr) { let _st3: bool = diag.append_byte(bs, bp, 42); }
+            let _b2: bool = diag.append_slice(bs, bp, out.buf[0..out.len]);
+            append_binop_c(op.kind, bs, bp);
+            if (rhs.is_ptr) { let _st4: bool = diag.append_byte(bs, bp, 42); }
+            let _b3: bool = diag.append_slice(bs, bp, rhs.buf[0..rhs.len]);
+            let _b4: bool = diag.append_byte(bs, bp, 41);
+            ev_set(out, bb[0..bp]);
+            out.is_ptr = false;
+            if (prec <= 7 && (prec == 1 || prec == 2 || prec == 6 || prec == 7)) {
+                out.td = ct.ctype_prim("bool");
+            }
+        }
+    }
+}

@@ -589,34 +589,86 @@ fn operandMatchesLocalBase(op: tir.Operand, loc_id: tir.LocalId) bool {
     };
 }
 
-fn isSliceHeaderImmutable(f: *const tir.TirFn, loc_id: tir.LocalId) bool {
+/// Returns true if `op` reads or escapes the slice header `{ptr, len}` of `loc_id`
+/// directly (rather than indexing an element via `_sdN[idx]`).
+fn operandEscapesSlice(op: tir.Operand, loc_id: tir.LocalId) bool {
+    return switch (op) {
+        .copy, .move_sink => |p| p.local == loc_id and (p.projections.len == 0 or p.projections[0] != .index),
+        else => false,
+    };
+}
+
+/// Returns true iff `loc_id` is never overwritten, address-taken, subsliced, copied,
+/// passed to a call, or otherwise escaped via `_sN` inside `f`, so every element access
+/// in `f` goes strictly through hoisted `_sdN[idx]` (preserving ISO C11 §6.7.3.1 `restrict`).
+fn isSliceSafeForRestrictHoist(f: *const tir.TirFn, loc_id: tir.LocalId) bool {
     for (f.blocks) |bb| {
         for (bb.stmts) |st| {
             switch (st) {
                 .assign => |a| {
-                    if (a.dst.local == loc_id and a.dst.projections.len == 0) return false;
+                    if (a.dst.local == loc_id and (a.dst.projections.len == 0 or a.dst.projections[0] != .index)) return false;
                     switch (a.src) {
-                        .addr_of => |ao| {
-                            if (ao.place.local == loc_id and ao.place.projections.len == 0) return false;
+                        .use => |op| if (operandEscapesSlice(op, loc_id)) return false,
+                        .unary => |u| if (operandEscapesSlice(u.operand, loc_id)) return false,
+                        .binary => |b| if (operandEscapesSlice(b.left, loc_id) or operandEscapesSlice(b.right, loc_id)) return false,
+                        .cast => |c| if (operandEscapesSlice(c.operand, loc_id)) return false,
+                        .slice_len => |pl| if (pl.local == loc_id and pl.projections.len != 0) return false,
+                        .subslice => |ss| if (operandEscapesSlice(ss.base, loc_id) or operandEscapesSlice(ss.start, loc_id) or operandEscapesSlice(ss.end, loc_id)) return false,
+                        .aggregate_struct => |ag| for (ag.fields) |fld| {
+                            if (operandEscapesSlice(fld, loc_id)) return false;
                         },
-                        else => {},
+                        .aggregate_array => |ag| for (ag.elems) |el| {
+                            if (operandEscapesSlice(el, loc_id)) return false;
+                        },
+                        .aggregate_enum => |ag| if (ag.payload) |pl| {
+                            if (operandEscapesSlice(pl, loc_id)) return false;
+                        },
+                        .opt_some => |os| if (operandEscapesSlice(os.val, loc_id)) return false,
+                        .opt_is_some => |op| if (operandEscapesSlice(op, loc_id)) return false,
+                        .opt_unwrap => |ou| if (operandEscapesSlice(ou.opt, loc_id)) return false,
+                        .err_ok => |eo| if (operandEscapesSlice(eo.val, loc_id)) return false,
+                        .err_is_ok => |op| if (operandEscapesSlice(op, loc_id)) return false,
+                        .err_unwrap_val => |eu| if (operandEscapesSlice(eu.union_val, loc_id)) return false,
+                        .err_unwrap_tag => |op| if (operandEscapesSlice(op, loc_id)) return false,
+                        .err_wrap_tag => |ew| if (operandEscapesSlice(ew.tag_op, loc_id)) return false,
+                        .enum_tag => |op| if (operandEscapesSlice(op, loc_id)) return false,
+                        .enum_payload => |ep| if (operandEscapesSlice(ep.val, loc_id)) return false,
+                        .bit_builtin => |bbu| if (operandEscapesSlice(bbu.operand, loc_id)) return false,
+                        .addr_of => |ao| if (ao.place.local == loc_id) return false,
+                        .ptr_deref => |pd| if (operandEscapesSlice(pd.ptr, loc_id)) return false,
+                        .ptr_arith => |pa| if (operandEscapesSlice(pa.ptr, loc_id) or operandEscapesSlice(pa.offset, loc_id)) return false,
+                        .ptr_cast => |pc| if (operandEscapesSlice(pc.val, loc_id)) return false,
+                        .int_from_ptr => |ip| if (operandEscapesSlice(ip.val, loc_id)) return false,
+                        .ptr_from_int => |pi| if (operandEscapesSlice(pi.val, loc_id)) return false,
+                        .slice_from_raw_parts => |sf| if (operandEscapesSlice(sf.ptr, loc_id) or operandEscapesSlice(sf.len, loc_id)) return false,
+                        .slice_ptr => |sp| if (operandEscapesSlice(sp.slice, loc_id)) return false,
+                        .bit_cast => |bc| if (operandEscapesSlice(bc.operand, loc_id)) return false,
+                        .fn_addr => {},
                     }
                 },
-                else => {},
+                .assert_stmt => |as| if (operandEscapesSlice(as.cond, loc_id)) return false,
+                .ptr_store => |ps| if (operandEscapesSlice(ps.ptr, loc_id) or operandEscapesSlice(ps.val, loc_id)) return false,
+                .asm_stmt => return false,
             }
         }
         switch (bb.terminator) {
             .call => |c| {
                 if (c.dst) |d| {
-                    if (d.local == loc_id and d.projections.len == 0) return false;
+                    if (d.local == loc_id and (d.projections.len == 0 or d.projections[0] != .index)) return false;
                 }
                 for (c.args, 0..) |arg, ai| {
+                    if (operandEscapesSlice(arg, loc_id)) return false;
                     if (ai < c.param_modes.len and c.param_modes[ai] == .inout) {
                         if (operandMatchesLocalBase(arg, loc_id)) return false;
                     }
                 }
             },
-            else => {},
+            .branch => |br| if (operandEscapesSlice(br.cond, loc_id)) return false,
+            .switch_int => |sw| if (operandEscapesSlice(sw.discr, loc_id)) return false,
+            .ret => |r| if (r.value) |rv| {
+                if (operandEscapesSlice(rv, loc_id)) return false;
+            },
+            .goto, .unreachable_term => {},
         }
     }
     return true;
@@ -754,7 +806,7 @@ pub fn emitC11UnitFromMono(
             if (loc.kind == .param) {
                 switch (pool.get(loc.ty)) {
                     .slice => |sl| {
-                        if (isSliceHeaderImmutable(f, loc.id)) {
+                        if (isSliceSafeForRestrictHoist(f, loc.id)) {
                             const use_restrict = borrow_check.isParamProvablyDisjoint(f, loc, pool);
                             const elem_info = pool.get(sl.elem);
                             const is_scalar = !isAggType(sl.elem, pool) and elem_info != .void_type and elem_info != .never_type;

@@ -1,0 +1,849 @@
+// Self-Hosted Jig Compiler — Typed C11 Backend Support Structures (Route B, M-B2)
+// Provides:
+//   1. Streaming C11Out writer (16 KB buffer flushing to file or stdout; zero output size cap)
+//   2. CTypeDesc representation & type-expression resolvers (AST + token-stream)
+//   3. GlobalSymTable (functions, structs, fields, enums, consts, error tags)
+//   4. LocalSymTable (per-function params & locals with exact C types and ptr/slice flags)
+// Zero raw pointers, zero GC, strict ISO C11 output.
+
+import diag = "../diag.jig";
+import lex = "../lexer.jig";
+import ast = "../ast.jig";
+import mod_graph = "../mod_graph.jig";
+import fs = "std/fs";
+
+const TK_EOF: u16 = 0;
+const TK_IDENT: u16 = 2;
+const TK_INT_LIT: u16 = 3;
+const TK_STRING_LIT: u16 = 5;
+const TK_KW_INVARIANT: u16 = 17;
+const TK_KW_CATCH: u16 = 25;
+const TK_KW_NULL: u16 = 26;
+const TK_KW_CONST: u16 = 28;
+const TK_KW_LET: u16 = 29;
+const TK_KW_VAR: u16 = 30;
+const TK_KW_IF: u16 = 34;
+const TK_KW_ELSE: u16 = 35;
+const TK_KW_WHILE: u16 = 36;
+const TK_KW_RETURN: u16 = 37;
+const TK_KW_BREAK: u16 = 38;
+const TK_KW_CONTINUE: u16 = 39;
+const TK_KW_TRUE: u16 = 40;
+const TK_KW_FALSE: u16 = 41;
+const TK_KW_ASSERT: u16 = 42;
+const TK_KW_ERROR: u16 = 46;
+const TK_KW_TRY: u16 = 47;
+const TK_BUILTIN: u16 = 70;
+const TK_LPAREN: u16 = 100;
+const TK_RPAREN: u16 = 101;
+const TK_LBRACE: u16 = 102;
+const TK_RBRACE: u16 = 103;
+const TK_LBRACKET: u16 = 104;
+const TK_RBRACKET: u16 = 105;
+const TK_COMMA: u16 = 106;
+const TK_COLON: u16 = 107;
+const TK_SEMICOLON: u16 = 108;
+const TK_DOT: u16 = 109;
+const TK_DOT_DOT: u16 = 110;
+const TK_EQ: u16 = 114;
+const TK_EQ_EQ: u16 = 115;
+const TK_BANG: u16 = 116;
+const TK_BANG_EQ: u16 = 117;
+const TK_LT: u16 = 118;
+const TK_LT_EQ: u16 = 119;
+const TK_GT: u16 = 120;
+const TK_GT_EQ: u16 = 121;
+const TK_PLUS: u16 = 122;
+const TK_MINUS: u16 = 124;
+const TK_STAR: u16 = 126;
+const TK_SLASH: u16 = 128;
+const TK_PERCENT: u16 = 130;
+const TK_AMP: u16 = 131;
+const TK_AMP_AMP: u16 = 132;
+const TK_PIPE: u16 = 133;
+const TK_PIPE_PIPE: u16 = 134;
+const TK_CARET: u16 = 135;
+const TK_TILDE: u16 = 136;
+const TK_LT_LT: u16 = 137;
+const TK_GT_GT: u16 = 138;
+const TK_PLUS_PCT: u16 = 139;
+const TK_MINUS_PCT: u16 = 140;
+const TK_STAR_PCT: u16 = 141;
+const TK_QUESTION: u16 = 142;
+const PASS_INOUT: u8 = 1;
+const TY_PRIMITIVE: u8 = 0;
+const TY_NAMED: u8 = 1;
+const TY_SLICE: u8 = 2;
+const TY_OPTIONAL: u8 = 3;
+const TY_ERROR_UNION: u8 = 4;
+const TY_ARRAY: u8 = 5;
+const TY_ARENA: u8 = 6;
+const TY_HANDLE: u8 = 7;
+const DECL_IMPL_FN: u8 = 1;
+const DECL_EXTERN_FN: u8 = 2;
+const DECL_STRUCT: u8 = 3;
+const DECL_ENUM: u8 = 4;
+const DECL_ERROR_SET: u8 = 5;
+const DECL_CONST: u8 = 7;
+
+
+// CTypeDesc kind constants
+pub const CT_VOID: u8 = 0;
+pub const CT_PRIM: u8 = 1;
+pub const CT_STRUCT: u8 = 2;
+pub const CT_SLICE: u8 = 3;
+pub const CT_OPT: u8 = 4;
+pub const CT_RES: u8 = 5;
+pub const CT_ARRAY: u8 = 6;
+pub const CT_ARENA: u8 = 7;
+pub const CT_HANDLE: u8 = 8;
+pub const CT_ENUM: u8 = 9;
+pub const CT_NULL: u8 = 10;
+
+pub const MAX_FNS: usize = 512;
+pub const MAX_FN_PARAMS: usize = 2048;
+pub const MAX_STRUCTS: usize = 128;
+pub const MAX_FIELDS: usize = 1024;
+pub const MAX_CONSTS: usize = 1024;
+pub const MAX_ERRORS: usize = 64;
+pub const MAX_LOCALS: usize = 192;
+
+pub struct C11Out {
+    path_buf: [512]u8,
+    path_len: usize,
+    to_file: bool,
+    buf: [16384]u8,
+    pos: usize,
+    total_bytes: usize,
+}
+
+pub spec fn out_init(in path: []const u8) -> C11Out caps(io.fs, unsafe_ffi);
+pub impl fn out_init(in path: []const u8) -> C11Out caps(io.fs, unsafe_ffi) {
+    var o: C11Out = C11Out {
+        .path_buf = [0; 512],
+        .path_len = 0,
+        .to_file = (path.len > 0),
+        .buf = [0; 16384],
+        .pos = 0,
+        .total_bytes = 0,
+    };
+    if (path.len > 0) {
+        var ps: []u8 = o.path_buf[0..512];
+        let _cp: bool = diag.append_slice(ps, o.path_len, path);
+        let _tr: bool = fs.fs_write_file_str(o.path_buf[0..o.path_len], "");
+    }
+    return o;
+}
+
+pub spec fn out_flush(inout o: C11Out) -> void caps(io.fs, io.stdout, unsafe_ffi);
+pub impl fn out_flush(inout o: C11Out) -> void caps(io.fs, io.stdout, unsafe_ffi) {
+    if (o.pos == 0) { return; }
+    if (o.to_file) {
+        let _ap: bool = fs.fs_append_str(o.path_buf[0..o.path_len], o.buf[0..o.pos]);
+    } else {
+        print_str(o.buf[0..o.pos]);
+    }
+    o.pos = 0;
+}
+
+pub spec fn w_str(inout o: C11Out, in s: []const u8) -> void caps(io.fs, io.stdout, unsafe_ffi);
+pub impl fn w_str(inout o: C11Out, in s: []const u8) -> void caps(io.fs, io.stdout, unsafe_ffi) {
+    if (s.len == 0) { return; }
+    o.total_bytes = o.total_bytes + s.len;
+    if (o.pos + s.len > 16384) {
+        out_flush(o);
+    }
+    if (s.len > 16384) {
+        if (o.to_file) {
+            let _ap: bool = fs.fs_append_str(o.path_buf[0..o.path_len], s);
+        } else {
+            print_str(s);
+        }
+        return;
+    }
+    var bs: []u8 = o.buf[0..16384];
+    let _cp: bool = diag.append_slice(bs, o.pos, s);
+}
+
+pub spec fn w_byte(inout o: C11Out, in b: u8) -> void caps(io.fs, io.stdout, unsafe_ffi);
+pub impl fn w_byte(inout o: C11Out, in b: u8) -> void caps(io.fs, io.stdout, unsafe_ffi) {
+    o.total_bytes = o.total_bytes + 1;
+    if (o.pos + 1 > 16384) {
+        out_flush(o);
+    }
+    o.buf[o.pos] = b;
+    o.pos = o.pos + 1;
+}
+
+pub spec fn w_usize(inout o: C11Out, in v: usize) -> void caps(io.fs, io.stdout, unsafe_ffi);
+pub impl fn w_usize(inout o: C11Out, in v: usize) -> void caps(io.fs, io.stdout, unsafe_ffi) {
+    var tmp: [32]u8 = [0; 32];
+    var ts: []u8 = tmp[0..32];
+    var tpos: usize = 0;
+    let _ok: bool = diag.append_usize(ts, tpos, v);
+    w_str(o, tmp[0..tpos]);
+}
+
+pub struct CTypeDesc {
+    kind: u8,
+    is_const: bool,
+    arr_len: usize,
+    mod_idx: usize,
+    c_name: [96]u8,
+    c_name_len: usize,
+    inner_kind: u8,
+    inner_c_name: [96]u8,
+    inner_c_name_len: usize,
+}
+
+pub spec fn ctype_void() -> CTypeDesc caps(pure);
+pub impl fn ctype_void() -> CTypeDesc caps(pure) {
+    var d: CTypeDesc = CTypeDesc {
+        .kind = CT_VOID,
+        .is_const = false,
+        .arr_len = 0,
+        .mod_idx = 0,
+        .c_name = [0; 96],
+        .c_name_len = 0,
+        .inner_kind = CT_VOID,
+        .inner_c_name = [0; 96],
+        .inner_c_name_len = 0,
+    };
+    var cs: []u8 = d.c_name[0..96];
+    let _ok: bool = diag.append_slice(cs, d.c_name_len, "void");
+    return d;
+}
+
+pub spec fn ctype_prim(in cname: []const u8) -> CTypeDesc caps(pure);
+pub impl fn ctype_prim(in cname: []const u8) -> CTypeDesc caps(pure) {
+    var d: CTypeDesc = ctype_void();
+    d.kind = CT_PRIM;
+    d.c_name_len = 0;
+    var cs: []u8 = d.c_name[0..96];
+    let _ok: bool = diag.append_slice(cs, d.c_name_len, cname);
+    return d;
+}
+
+pub spec fn prim_to_c(in jname: []const u8, inout out: []u8, inout pos: usize) -> bool caps(pure);
+pub impl fn prim_to_c(in jname: []const u8, inout out: []u8, inout pos: usize) -> bool caps(pure) {
+    if (diag.slices_equal(jname, "u8")) { return diag.append_slice(out, pos, "uint8_t"); }
+    if (diag.slices_equal(jname, "u16")) { return diag.append_slice(out, pos, "uint16_t"); }
+    if (diag.slices_equal(jname, "u32")) { return diag.append_slice(out, pos, "uint32_t"); }
+    if (diag.slices_equal(jname, "u64")) { return diag.append_slice(out, pos, "uint64_t"); }
+    if (diag.slices_equal(jname, "i8")) { return diag.append_slice(out, pos, "int8_t"); }
+    if (diag.slices_equal(jname, "i16")) { return diag.append_slice(out, pos, "int16_t"); }
+    if (diag.slices_equal(jname, "i32")) { return diag.append_slice(out, pos, "int32_t"); }
+    if (diag.slices_equal(jname, "i64")) { return diag.append_slice(out, pos, "int64_t"); }
+    if (diag.slices_equal(jname, "usize")) { return diag.append_slice(out, pos, "size_t"); }
+    if (diag.slices_equal(jname, "isize")) { return diag.append_slice(out, pos, "ptrdiff_t"); }
+    if (diag.slices_equal(jname, "bool")) { return diag.append_slice(out, pos, "bool"); }
+    if (diag.slices_equal(jname, "f32")) { return diag.append_slice(out, pos, "float"); }
+    if (diag.slices_equal(jname, "f64")) { return diag.append_slice(out, pos, "double"); }
+    if (diag.slices_equal(jname, "void")) { return diag.append_slice(out, pos, "void"); }
+    return false;
+}
+
+pub spec fn prim_slice_suffix(in jname: []const u8, inout out: []u8, inout pos: usize) -> bool caps(pure);
+pub impl fn prim_slice_suffix(in jname: []const u8, inout out: []u8, inout pos: usize) -> bool caps(pure) {
+    if (diag.slices_equal(jname, "uint8_t")) { return diag.append_slice(out, pos, "u8"); }
+    if (diag.slices_equal(jname, "uint16_t")) { return diag.append_slice(out, pos, "u16"); }
+    if (diag.slices_equal(jname, "uint32_t")) { return diag.append_slice(out, pos, "u32"); }
+    if (diag.slices_equal(jname, "uint64_t")) { return diag.append_slice(out, pos, "u64"); }
+    if (diag.slices_equal(jname, "int32_t")) { return diag.append_slice(out, pos, "i32"); }
+    if (diag.slices_equal(jname, "int64_t")) { return diag.append_slice(out, pos, "i64"); }
+    if (diag.slices_equal(jname, "size_t")) { return diag.append_slice(out, pos, "usize"); }
+    if (diag.slices_equal(jname, "bool")) { return diag.append_slice(out, pos, "bool"); }
+    if (diag.slices_equal(jname, "jig_handle_t")) { return diag.append_slice(out, pos, "handle"); }
+    if (diag.slices_equal(jname, "void")) { return diag.append_slice(out, pos, "void"); }
+    if (diag.slices_equal(jname, "jig_slice_u8_const")) { return diag.append_slice(out, pos, "slice_u8"); }
+    return diag.append_slice(out, pos, jname);
+}
+
+pub spec fn is_prim_name(in jname: []const u8) -> bool caps(pure);
+pub impl fn is_prim_name(in jname: []const u8) -> bool caps(pure) {
+    var tmp: [32]u8 = [0; 32];
+    var ts: []u8 = tmp[0..32];
+    var pos: usize = 0;
+    return prim_to_c(jname, ts, pos);
+}
+
+// Resolve a named type (possibly qualified as `alias.TypeName`) to `m<idx>_<TypeName>`.
+pub spec fn resolve_named_c_type(
+    inout g: mod_graph.ModuleGraph,
+    in cur_mod: usize,
+    in raw_name: []const u8,
+    inout out: []u8,
+    inout pos: usize,
+) -> usize caps(pure);
+
+pub impl fn resolve_named_c_type(
+    inout g: mod_graph.ModuleGraph,
+    in cur_mod: usize,
+    in raw_name: []const u8,
+    inout out: []u8,
+    inout pos: usize,
+) -> usize caps(pure) {
+    var dot_pos: usize = raw_name.len;
+    var i: usize = 0;
+    while (i < raw_name.len) {
+        if (raw_name[i] == 46) {
+            dot_pos = i;
+            break;
+        }
+        i = i + 1;
+    }
+    if (dot_pos < raw_name.len) {
+        let alias: []const u8 = raw_name[0..dot_pos];
+        let tname: []const u8 = raw_name[(dot_pos + 1)..raw_name.len];
+        let tgt_i: i64 = mod_graph.find_import_target(g, cur_mod, alias);
+        var tgt_mod: usize = cur_mod;
+        if (tgt_i >= 0) {
+            tgt_mod = @as(usize, tgt_i);
+        }
+        let _p1: bool = mod_graph.append_mod_prefix(g, tgt_mod, out, pos);
+        let _p2: bool = diag.append_byte(out, pos, 95);
+        let _p3: bool = diag.append_slice(out, pos, tname);
+        return tgt_mod;
+    }
+    let _p1b: bool = mod_graph.append_mod_prefix(g, cur_mod, out, pos);
+    let _p2b: bool = diag.append_byte(out, pos, 95);
+    let _p3b: bool = diag.append_slice(out, pos, raw_name);
+    return cur_mod;
+}
+
+pub spec fn resolve_ast_type(
+    inout g: mod_graph.ModuleGraph,
+    in cur_mod: usize,
+    in types_arena: Arena(ast.TypeNode),
+    in th: Handle(ast.TypeNode),
+    in src: []const u8,
+) -> CTypeDesc caps(pure);
+
+pub impl fn resolve_ast_type(
+    inout g: mod_graph.ModuleGraph,
+    in cur_mod: usize,
+    in types_arena: Arena(ast.TypeNode),
+    in th: Handle(ast.TypeNode),
+    in src: []const u8,
+) -> CTypeDesc caps(pure) {
+    let tn_o: ?ast.TypeNode = types_arena.get(th);
+    if (tn_o == null) { return ctype_void(); }
+    let tn: ast.TypeNode = tn_o.?;
+    var res: CTypeDesc = ctype_void();
+    var cs: []u8 = res.c_name[0..96];
+    var is_buf: []u8 = res.inner_c_name[0..96];
+
+    if (tn.kind == TY_PRIMITIVE || tn.kind == TY_NAMED) {
+        let nm: []const u8 = src[tn.name.start..(tn.name.start + tn.name.len)];
+        if (diag.slices_equal(nm, "void")) {
+            return ctype_void();
+        }
+        res.c_name_len = 0;
+        if (prim_to_c(nm, cs, res.c_name_len)) {
+            res.kind = CT_PRIM;
+            return res;
+        }
+        res.kind = CT_STRUCT;
+        res.mod_idx = resolve_named_c_type(g, cur_mod, nm, cs, res.c_name_len);
+        return res;
+    }
+    if (tn.kind == TY_HANDLE) {
+        res.kind = CT_HANDLE;
+        res.c_name_len = 0;
+        let _ok: bool = diag.append_slice(cs, res.c_name_len, "jig_handle_t");
+        if (tn.inner != null) {
+            let inn: CTypeDesc = resolve_ast_type(g, cur_mod, types_arena, tn.inner.?, src);
+            res.inner_kind = inn.kind;
+            let _ok2: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn.c_name[0..inn.c_name_len]);
+        }
+        return res;
+    }
+    if (tn.kind == TY_ARENA) {
+        res.kind = CT_ARENA;
+        res.c_name_len = 0;
+        let _a1: bool = diag.append_slice(cs, res.c_name_len, "jig_arena_");
+        if (tn.inner != null) {
+            let inn2: CTypeDesc = resolve_ast_type(g, cur_mod, types_arena, tn.inner.?, src);
+            res.inner_kind = inn2.kind;
+            res.mod_idx = inn2.mod_idx;
+            let _a2: bool = diag.append_slice(cs, res.c_name_len, inn2.c_name[0..inn2.c_name_len]);
+            let _a3: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn2.c_name[0..inn2.c_name_len]);
+        }
+        return res;
+    }
+    if (tn.kind == TY_SLICE) {
+        res.kind = CT_SLICE;
+        res.is_const = tn.is_const;
+        res.c_name_len = 0;
+        let _s1: bool = diag.append_slice(cs, res.c_name_len, "jig_slice_");
+        if (tn.inner != null) {
+            let inn3: CTypeDesc = resolve_ast_type(g, cur_mod, types_arena, tn.inner.?, src);
+            res.inner_kind = inn3.kind;
+            let _s2: bool = prim_slice_suffix(inn3.c_name[0..inn3.c_name_len], cs, res.c_name_len);
+            let _s3: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn3.c_name[0..inn3.c_name_len]);
+        }
+        if (tn.is_const) {
+            let _s4: bool = diag.append_slice(cs, res.c_name_len, "_const");
+        }
+        return res;
+    }
+    if (tn.kind == TY_OPTIONAL) {
+        res.kind = CT_OPT;
+        res.c_name_len = 0;
+        let _o1: bool = diag.append_slice(cs, res.c_name_len, "jig_opt_");
+        if (tn.inner != null) {
+            let inn4: CTypeDesc = resolve_ast_type(g, cur_mod, types_arena, tn.inner.?, src);
+            res.inner_kind = inn4.kind;
+            let _o2: bool = prim_slice_suffix(inn4.c_name[0..inn4.c_name_len], cs, res.c_name_len);
+            let _o3: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn4.c_name[0..inn4.c_name_len]);
+        }
+        return res;
+    }
+    if (tn.kind == TY_ERROR_UNION) {
+        res.kind = CT_RES;
+        res.c_name_len = 0;
+        let _r1: bool = diag.append_slice(cs, res.c_name_len, "jig_res_");
+        if (tn.inner != null) {
+            let inn5: CTypeDesc = resolve_ast_type(g, cur_mod, types_arena, tn.inner.?, src);
+            res.inner_kind = inn5.kind;
+            let _r2: bool = prim_slice_suffix(inn5.c_name[0..inn5.c_name_len], cs, res.c_name_len);
+            let _r3: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn5.c_name[0..inn5.c_name_len]);
+        }
+        return res;
+    }
+    if (tn.kind == TY_ARRAY) {
+        res.kind = CT_ARRAY;
+        res.arr_len = tn.array_len;
+        res.c_name_len = 0;
+        if (tn.inner != null) {
+            let inn6: CTypeDesc = resolve_ast_type(g, cur_mod, types_arena, tn.inner.?, src);
+            res.inner_kind = inn6.kind;
+            let _ar1: bool = diag.append_slice(cs, res.c_name_len, inn6.c_name[0..inn6.c_name_len]);
+            let _ar2: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn6.c_name[0..inn6.c_name_len]);
+        }
+        return res;
+    }
+    return res;
+}
+
+pub spec fn parse_usize_lit(in s: []const u8) -> usize caps(pure);
+pub impl fn parse_usize_lit(in s: []const u8) -> usize caps(pure) {
+    var acc: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        let ch: u8 = s[i];
+        if (ch >= 48 && ch <= 57) {
+            acc = acc * 10 + @as(usize, ch - 48);
+        }
+        i = i + 1;
+    }
+    return acc;
+}
+
+// Parse a Jig type expression directly from the lexer stream (for let/var, @as, Arena(T).init()).
+pub spec fn resolve_type_from_lexer(
+    inout g: mod_graph.ModuleGraph,
+    in cur_mod: usize,
+    inout lx: lex.Lexer,
+    in src: []const u8,
+) -> CTypeDesc caps(pure);
+
+pub impl fn resolve_type_from_lexer(
+    inout g: mod_graph.ModuleGraph,
+    in cur_mod: usize,
+    inout lx: lex.Lexer,
+    in src: []const u8,
+) -> CTypeDesc caps(pure) {
+    let t: lex.Token = lex.lexer_next(lx, src);
+    var res: CTypeDesc = ctype_void();
+    var cs: []u8 = res.c_name[0..96];
+    var is_buf: []u8 = res.inner_c_name[0..96];
+
+    if (t.kind == TK_QUESTION) {
+        let inn: CTypeDesc = resolve_type_from_lexer(g, cur_mod, lx, src);
+        res.kind = CT_OPT;
+        res.inner_kind = inn.kind;
+        res.c_name_len = 0;
+        let _o1: bool = diag.append_slice(cs, res.c_name_len, "jig_opt_");
+        let _o2: bool = prim_slice_suffix(inn.c_name[0..inn.c_name_len], cs, res.c_name_len);
+        let _o3: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn.c_name[0..inn.c_name_len]);
+        return res;
+    }
+    if (t.kind == TK_BANG) {
+        let inn_e: CTypeDesc = resolve_type_from_lexer(g, cur_mod, lx, src);
+        res.kind = CT_RES;
+        res.inner_kind = inn_e.kind;
+        res.c_name_len = 0;
+        let _r1: bool = diag.append_slice(cs, res.c_name_len, "jig_res_");
+        let _r2: bool = prim_slice_suffix(inn_e.c_name[0..inn_e.c_name_len], cs, res.c_name_len);
+        let _r3: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn_e.c_name[0..inn_e.c_name_len]);
+        return res;
+    }
+    if (t.kind == TK_LBRACKET) {
+        var peek_lx: lex.Lexer = lx;
+        let nxt: lex.Token = lex.lexer_next(peek_lx, src);
+        if (nxt.kind == TK_RBRACKET) {
+            lx = peek_lx;
+            var is_c: bool = false;
+            var peek2: lex.Lexer = lx;
+            let nxt2: lex.Token = lex.lexer_next(peek2, src);
+            if (nxt2.kind == TK_KW_CONST) {
+                lx = peek2;
+                is_c = true;
+            }
+            let inn_s: CTypeDesc = resolve_type_from_lexer(g, cur_mod, lx, src);
+            res.kind = CT_SLICE;
+            res.is_const = is_c;
+            res.inner_kind = inn_s.kind;
+            res.c_name_len = 0;
+            let _s1: bool = diag.append_slice(cs, res.c_name_len, "jig_slice_");
+            let _s2: bool = prim_slice_suffix(inn_s.c_name[0..inn_s.c_name_len], cs, res.c_name_len);
+            let _s3: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn_s.c_name[0..inn_s.c_name_len]);
+            if (is_c) {
+                let _s4: bool = diag.append_slice(cs, res.c_name_len, "_const");
+            }
+            return res;
+        }
+        // Fixed array `[N]T`
+        let n_tok: lex.Token = lex.lexer_next(lx, src);
+        let n_lex: []const u8 = src[n_tok.lexeme.start..(n_tok.lexeme.start + n_tok.lexeme.len)];
+        let _rb: lex.Token = lex.lexer_next(lx, src);
+        let inn_a: CTypeDesc = resolve_type_from_lexer(g, cur_mod, lx, src);
+        res.kind = CT_ARRAY;
+        res.arr_len = parse_usize_lit(n_lex);
+        res.inner_kind = inn_a.kind;
+        res.c_name_len = 0;
+        let _a1: bool = diag.append_slice(cs, res.c_name_len, inn_a.c_name[0..inn_a.c_name_len]);
+        let _a2: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn_a.c_name[0..inn_a.c_name_len]);
+        return res;
+    }
+
+    // Ident: primitive, Arena(T), Handle(T), ErrorSet!T, or [alias.]StructName
+    let nm: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
+    if (diag.slices_equal(nm, "Arena")) {
+        let _lp: lex.Token = lex.lexer_next(lx, src);
+        let inn_ar: CTypeDesc = resolve_type_from_lexer(g, cur_mod, lx, src);
+        let _rp: lex.Token = lex.lexer_next(lx, src);
+        res.kind = CT_ARENA;
+        res.inner_kind = inn_ar.kind;
+        res.c_name_len = 0;
+        let _ar1: bool = diag.append_slice(cs, res.c_name_len, "jig_arena_");
+        let _ar2: bool = diag.append_slice(cs, res.c_name_len, inn_ar.c_name[0..inn_ar.c_name_len]);
+        let _ar3: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn_ar.c_name[0..inn_ar.c_name_len]);
+        return res;
+    }
+    if (diag.slices_equal(nm, "Handle")) {
+        let _lp2: lex.Token = lex.lexer_next(lx, src);
+        let inn_h: CTypeDesc = resolve_type_from_lexer(g, cur_mod, lx, src);
+        let _rp2: lex.Token = lex.lexer_next(lx, src);
+        res.kind = CT_HANDLE;
+        res.inner_kind = inn_h.kind;
+        res.c_name_len = 0;
+        let _h1: bool = diag.append_slice(cs, res.c_name_len, "jig_handle_t");
+        let _h2: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn_h.c_name[0..inn_h.c_name_len]);
+        return res;
+    }
+
+    // Check for `alias.Name` or `ErrSet!T`
+    var full_b: [128]u8 = [0; 128];
+    var full_s: []u8 = full_b[0..128];
+    var full_len: usize = 0;
+    let _f1: bool = diag.append_slice(full_s, full_len, nm);
+
+    var peek_d: lex.Lexer = lx;
+    let tok_d: lex.Token = lex.lexer_next(peek_d, src);
+    if (tok_d.kind == TK_DOT) {
+        lx = peek_d;
+        let tok_n2: lex.Token = lex.lexer_next(lx, src);
+        let _fd: bool = diag.append_byte(full_s, full_len, 46);
+        let _fn2: bool = diag.append_slice(full_s, full_len, src[tok_n2.lexeme.start..(tok_n2.lexeme.start + tok_n2.lexeme.len)]);
+        peek_d = lx;
+        let tok_bang: lex.Token = lex.lexer_next(peek_d, src);
+        if (tok_bang.kind == TK_BANG) {
+            lx = peek_d;
+            let inn_eu: CTypeDesc = resolve_type_from_lexer(g, cur_mod, lx, src);
+            res.kind = CT_RES;
+            res.inner_kind = inn_eu.kind;
+            res.c_name_len = 0;
+            let _eu1: bool = diag.append_slice(cs, res.c_name_len, "jig_res_");
+            let _eu2: bool = prim_slice_suffix(inn_eu.c_name[0..inn_eu.c_name_len], cs, res.c_name_len);
+            let _eu3: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn_eu.c_name[0..inn_eu.c_name_len]);
+            return res;
+        }
+    } else if (tok_d.kind == TK_BANG) {
+        lx = peek_d;
+        let inn_eu2: CTypeDesc = resolve_type_from_lexer(g, cur_mod, lx, src);
+        res.kind = CT_RES;
+        res.inner_kind = inn_eu2.kind;
+        res.c_name_len = 0;
+        let _eu1b: bool = diag.append_slice(cs, res.c_name_len, "jig_res_");
+        let _eu2b: bool = prim_slice_suffix(inn_eu2.c_name[0..inn_eu2.c_name_len], cs, res.c_name_len);
+        let _eu3b: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn_eu2.c_name[0..inn_eu2.c_name_len]);
+        return res;
+    }
+
+    let full_nm: []const u8 = full_b[0..full_len];
+    if (diag.slices_equal(full_nm, "void")) {
+        return ctype_void();
+    }
+    res.c_name_len = 0;
+    if (prim_to_c(full_nm, cs, res.c_name_len)) {
+        res.kind = CT_PRIM;
+        return res;
+    }
+    res.kind = CT_STRUCT;
+    res.mod_idx = resolve_named_c_type(g, cur_mod, full_nm, cs, res.c_name_len);
+    return res;
+}
+
+pub struct GlobalSymTable {
+    str_pool: [65536]u8,
+    str_len: usize,
+
+    fn_mod: [512]usize,
+    fn_name_st: [512]usize,
+    fn_name_ln: [512]usize,
+    fn_is_extern: [512]bool,
+    fn_ret_kind: [512]u8,
+    fn_ret_c_st: [512]usize,
+    fn_ret_c_ln: [512]usize,
+    fn_ret_inn_kind: [512]u8,
+    fn_ret_inn_st: [512]usize,
+    fn_ret_inn_ln: [512]usize,
+    fn_param_st: [512]usize,
+    fn_param_cnt: [512]usize,
+    fn_inout_mask: [512]u64,
+    fn_slice_mask: [512]u64,
+    fn_const_slice_mask: [512]u64,
+    fn_opt_mask: [512]u64,
+    fn_count: usize,
+
+    param_c_st: [2048]usize,
+    param_c_ln: [2048]usize,
+    param_kind: [2048]u8,
+    param_total: usize,
+
+    fld_struct_st: [1024]usize,
+    fld_struct_ln: [1024]usize,
+    fld_name_st: [1024]usize,
+    fld_name_ln: [1024]usize,
+    fld_kind: [1024]u8,
+    fld_is_const: [1024]bool,
+    fld_c_st: [1024]usize,
+    fld_c_ln: [1024]usize,
+    fld_inn_c_st: [1024]usize,
+    fld_inn_c_ln: [1024]usize,
+    fld_count: usize,
+
+    const_mod: [1024]usize,
+    const_name_st: [1024]usize,
+    const_name_ln: [1024]usize,
+    const_kind: [1024]u8,
+    const_count: usize,
+
+    err_name_st: [64]usize,
+    err_name_ln: [64]usize,
+    err_count: usize,
+}
+
+pub spec fn sym_table_init() -> GlobalSymTable caps(pure);
+pub impl fn sym_table_init() -> GlobalSymTable caps(pure) {
+    return GlobalSymTable {
+        .str_pool = [0; 65536],
+        .str_len = 0,
+        .fn_mod = [0; 512],
+        .fn_name_st = [0; 512],
+        .fn_name_ln = [0; 512],
+        .fn_is_extern = [false; 512],
+        .fn_ret_kind = [0; 512],
+        .fn_ret_c_st = [0; 512],
+        .fn_ret_c_ln = [0; 512],
+        .fn_ret_inn_kind = [0; 512],
+        .fn_ret_inn_st = [0; 512],
+        .fn_ret_inn_ln = [0; 512],
+        .fn_param_st = [0; 512],
+        .fn_param_cnt = [0; 512],
+        .fn_inout_mask = [0; 512],
+        .fn_slice_mask = [0; 512],
+        .fn_const_slice_mask = [0; 512],
+        .fn_opt_mask = [0; 512],
+        .fn_count = 0,
+        .param_c_st = [0; 2048],
+        .param_c_ln = [0; 2048],
+        .param_kind = [0; 2048],
+        .param_total = 0,
+        .fld_struct_st = [0; 1024],
+        .fld_struct_ln = [0; 1024],
+        .fld_name_st = [0; 1024],
+        .fld_name_ln = [0; 1024],
+        .fld_kind = [0; 1024],
+        .fld_is_const = [false; 1024],
+        .fld_c_st = [0; 1024],
+        .fld_c_ln = [0; 1024],
+        .fld_inn_c_st = [0; 1024],
+        .fld_inn_c_ln = [0; 1024],
+        .fld_count = 0,
+        .const_mod = [0; 1024],
+        .const_name_st = [0; 1024],
+        .const_name_ln = [0; 1024],
+        .const_kind = [0; 1024],
+        .const_count = 0,
+        .err_name_st = [0; 64],
+        .err_name_ln = [0; 64],
+        .err_count = 0,
+    };
+}
+
+pub spec fn sym_intern(inout st: GlobalSymTable, in s: []const u8) -> diag.SliceSpan caps(pure);
+pub impl fn sym_intern(inout st: GlobalSymTable, in s: []const u8) -> diag.SliceSpan caps(pure) {
+    let start: usize = st.str_len;
+    var ps: []u8 = st.str_pool[0..65536];
+    let _ok: bool = diag.append_slice(ps, st.str_len, s);
+    return diag.slice_span_new(start, st.str_len - start);
+}
+
+pub spec fn sym_find_fn(inout st: GlobalSymTable, in mod_idx: usize, in name: []const u8) -> i64 caps(pure);
+pub impl fn sym_find_fn(inout st: GlobalSymTable, in mod_idx: usize, in name: []const u8) -> i64 caps(pure) {
+    var i: usize = 0;
+    while (i < st.fn_count) {
+        if (st.fn_mod[i] == mod_idx) {
+            let s0: usize = st.fn_name_st[i];
+            let l0: usize = st.fn_name_ln[i];
+            if (diag.slices_equal(st.str_pool[s0..(s0 + l0)], name)) {
+                return @as(i64, i);
+            }
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+pub spec fn sym_find_const(inout st: GlobalSymTable, in mod_idx: usize, in name: []const u8) -> i64 caps(pure);
+pub impl fn sym_find_const(inout st: GlobalSymTable, in mod_idx: usize, in name: []const u8) -> i64 caps(pure) {
+    var i: usize = 0;
+    while (i < st.const_count) {
+        if (st.const_mod[i] == mod_idx) {
+            let s0: usize = st.const_name_st[i];
+            let l0: usize = st.const_name_ln[i];
+            if (diag.slices_equal(st.str_pool[s0..(s0 + l0)], name)) {
+                return @as(i64, i);
+            }
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+pub spec fn sym_find_field(inout st: GlobalSymTable, in struct_c: []const u8, in fname: []const u8) -> i64 caps(pure);
+pub impl fn sym_find_field(inout st: GlobalSymTable, in struct_c: []const u8, in fname: []const u8) -> i64 caps(pure) {
+    var i: usize = 0;
+    while (i < st.fld_count) {
+        let ss: usize = st.fld_struct_st[i];
+        let sl: usize = st.fld_struct_ln[i];
+        if (diag.slices_equal(st.str_pool[ss..(ss + sl)], struct_c)) {
+            let fs0: usize = st.fld_name_st[i];
+            let fl0: usize = st.fld_name_ln[i];
+            if (diag.slices_equal(st.str_pool[fs0..(fs0 + fl0)], fname)) {
+                return @as(i64, i);
+            }
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+pub spec fn sym_add_error(inout st: GlobalSymTable, in ename: []const u8) -> usize caps(pure);
+pub impl fn sym_add_error(inout st: GlobalSymTable, in ename: []const u8) -> usize caps(pure) {
+    var i: usize = 0;
+    while (i < st.err_count) {
+        let s0: usize = st.err_name_st[i];
+        let l0: usize = st.err_name_ln[i];
+        if (diag.slices_equal(st.str_pool[s0..(s0 + l0)], ename)) {
+            return i + 1;
+        }
+        i = i + 1;
+    }
+    if (st.err_count >= MAX_ERRORS) { return 1; }
+    let sp: diag.SliceSpan = sym_intern(st, ename);
+    let idx: usize = st.err_count;
+    st.err_name_st[idx] = sp.start;
+    st.err_name_ln[idx] = sp.len;
+    st.err_count = st.err_count + 1;
+    return idx + 1;
+}
+
+pub struct LocalSymTable {
+    pool: [16384]u8,
+    pool_len: usize,
+    name_st: [192]usize,
+    name_ln: [192]usize,
+    is_ptr: [192]bool,
+    kind: [192]u8,
+    is_const: [192]bool,
+    c_st: [192]usize,
+    c_ln: [192]usize,
+    inn_kind: [192]u8,
+    inn_c_st: [192]usize,
+    inn_c_ln: [192]usize,
+    count: usize,
+}
+
+pub spec fn locals_init() -> LocalSymTable caps(pure);
+pub impl fn locals_init() -> LocalSymTable caps(pure) {
+    return LocalSymTable {
+        .pool = [0; 16384],
+        .pool_len = 0,
+        .name_st = [0; 192],
+        .name_ln = [0; 192],
+        .is_ptr = [false; 192],
+        .kind = [0; 192],
+        .is_const = [false; 192],
+        .c_st = [0; 192],
+        .c_ln = [0; 192],
+        .inn_kind = [0; 192],
+        .inn_c_st = [0; 192],
+        .inn_c_ln = [0; 192],
+        .count = 0,
+    };
+}
+
+pub spec fn locals_add(inout lt: LocalSymTable, in name: []const u8, in is_ptr: bool, in td: CTypeDesc) -> void caps(pure);
+pub impl fn locals_add(inout lt: LocalSymTable, in name: []const u8, in is_ptr: bool, in td: CTypeDesc) -> void caps(pure) {
+    if (lt.count >= MAX_LOCALS) { return; }
+    let idx: usize = lt.count;
+    var ps: []u8 = lt.pool[0..16384];
+    let nst: usize = lt.pool_len;
+    let _a1: bool = diag.append_slice(ps, lt.pool_len, name);
+    lt.name_st[idx] = nst;
+    lt.name_ln[idx] = lt.pool_len - nst;
+
+    let cst: usize = lt.pool_len;
+    let _a2: bool = diag.append_slice(ps, lt.pool_len, td.c_name[0..td.c_name_len]);
+    lt.c_st[idx] = cst;
+    lt.c_ln[idx] = lt.pool_len - cst;
+
+    let ist: usize = lt.pool_len;
+    let _a3: bool = diag.append_slice(ps, lt.pool_len, td.inner_c_name[0..td.inner_c_name_len]);
+    lt.inn_c_st[idx] = ist;
+    lt.inn_c_ln[idx] = lt.pool_len - ist;
+
+    lt.is_ptr[idx] = is_ptr;
+    lt.kind[idx] = td.kind;
+    lt.is_const[idx] = td.is_const;
+    lt.inn_kind[idx] = td.inner_kind;
+    lt.count = lt.count + 1;
+}
+
+pub spec fn locals_find(inout lt: LocalSymTable, in name: []const u8) -> i64 caps(pure);
+pub impl fn locals_find(inout lt: LocalSymTable, in name: []const u8) -> i64 caps(pure) {
+    var i: usize = lt.count;
+    while (i > 0) {
+        i = i - 1;
+        let s0: usize = lt.name_st[i];
+        let l0: usize = lt.name_ln[i];
+        if (diag.slices_equal(lt.pool[s0..(s0 + l0)], name)) {
+            return @as(i64, i);
+        }
+    }
+    return -1;
+}
