@@ -135,7 +135,7 @@ pub fn pruneCfgInModule(module: *const ast.Module, cfg: CfgTarget) void {
             .impl_fn => |f| {
                 for (f.body) |st| pruneCfgStmt(st, cfg);
             },
-            .test_decl => |td| {
+            .test_decl, .bench_decl => |td| {
                 for (td.body) |st| pruneCfgStmt(st, cfg);
             },
             else => {},
@@ -292,7 +292,7 @@ pub fn resolveEmbedFiles(
             .impl_fn => |f| {
                 for (f.body) |st| try resolveEmbedStmt(allocator, f.name, st, decl_dir, ws_real, max_embed_bytes, diags);
             },
-            .test_decl => |td| {
+            .test_decl, .bench_decl => |td| {
                 for (td.body) |st| try resolveEmbedStmt(allocator, td.name, st, decl_dir, ws_real, max_embed_bytes, diags);
             },
             else => {},

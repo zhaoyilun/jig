@@ -417,7 +417,7 @@ pub fn run(gpa: std.mem.Allocator, opts: ServerOptions) !void {
             try stdout.writeAll("}]}}\n");
         } else if (std.mem.eql(u8, method, "tools/list")) {
             try writeRpcId(stdout, id_val);
-            try stdout.writeAll(",\"result\":{\"tools\":[{\"name\":\"jig_check\",\"description\":\"Type, capability, borrow, and lock check\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"}},\"required\":[\"file\"]}},{\"name\":\"jig_verify\",\"description\":\"Z3 contract verification with ExVerus BMC triage and vacuity gate\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"}},\"required\":[\"file\"]}},{\"name\":\"jig_test\",\"description\":\"Run native Jig tests, fuzzing, or counterexample replay\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"fuzz\":{\"type\":\"integer\"}},\"required\":[\"file\"]}},{\"name\":\"jig_get_spec\",\"description\":\"Get canonical spec fn and SHA-256 spec_hash\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"decl_id\":{\"type\":\"string\"}},\"required\":[\"file\",\"decl_id\"]}},{\"name\":\"jig_get_repair_sketch\",\"description\":\"Return Laurel repair placeholder sketch without modifying disk\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"decl_id\":{\"type\":\"string\"}},\"required\":[\"file\"]}},{\"name\":\"jig_patch_impl\",\"description\":\"Atomically patch an impl fn while locking spec fn hashes\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"decl_id\":{\"type\":\"string\"},\"expected_spec_hash\":{\"type\":\"string\"},\"new_impl\":{\"type\":\"string\"}},\"required\":[\"file\",\"decl_id\",\"new_impl\"]}},{\"name\":\"jig_try_candidates\",\"description\":\"Zero-disk-write parallel candidate evaluation (K <= 8)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"decl_id\":{\"type\":\"string\"},\"expected_spec_hash\":{\"type\":\"string\"},\"candidates\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"apply_best\":{\"type\":\"boolean\"}},\"required\":[\"file\",\"decl_id\",\"candidates\"]}},{\"name\":\"jig_pkg_verify\",\"description\":\"Verify jig.toml and jig.lock Merkle hashes\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"manifest\":{\"type\":\"string\"}}}}]}}\n");
+            try stdout.writeAll(",\"result\":{\"tools\":[{\"name\":\"jig_check\",\"description\":\"Type, capability, borrow, and lock check\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"}},\"required\":[\"file\"]}},{\"name\":\"jig_verify\",\"description\":\"Z3 contract verification with ExVerus BMC triage and vacuity gate\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"}},\"required\":[\"file\"]}},{\"name\":\"jig_test\",\"description\":\"Run native Jig tests, fuzzing, or counterexample replay\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"fuzz\":{\"type\":\"integer\"}},\"required\":[\"file\"]}},{\"name\":\"jig_get_spec\",\"description\":\"Get canonical spec fn and SHA-256 spec_hash\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"decl_id\":{\"type\":\"string\"}},\"required\":[\"file\",\"decl_id\"]}},{\"name\":\"jig_get_repair_sketch\",\"description\":\"Return Laurel repair placeholder sketch without modifying disk\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"decl_id\":{\"type\":\"string\"}},\"required\":[\"file\"]}},{\"name\":\"jig_patch_impl\",\"description\":\"Atomically patch an impl fn while locking spec fn hashes\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"decl_id\":{\"type\":\"string\"},\"expected_spec_hash\":{\"type\":\"string\"},\"new_impl\":{\"type\":\"string\"}},\"required\":[\"file\",\"decl_id\",\"new_impl\"]}},{\"name\":\"jig_try_candidates\",\"description\":\"Zero-disk-write parallel candidate evaluation (K <= 8)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"decl_id\":{\"type\":\"string\"},\"expected_spec_hash\":{\"type\":\"string\"},\"candidates\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"apply_best\":{\"type\":\"boolean\"}},\"required\":[\"file\",\"decl_id\",\"candidates\"]}},{\"name\":\"jig_pkg_verify\",\"description\":\"Verify jig.toml and jig.lock Merkle hashes\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"manifest\":{\"type\":\"string\"}}}},{\"name\":\"jig_find_references\",\"description\":\"Find cross-module symbol references across workspace\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"symbol\":{\"type\":\"string\"}},\"required\":[\"file\",\"symbol\"]}},{\"name\":\"jig_rename_symbol\",\"description\":\"Transactional workspace symbol rename with spec lock guard\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"symbol\":{\"type\":\"string\"},\"new_name\":{\"type\":\"string\"},\"dry_run\":{\"type\":\"boolean\"},\"allow_relock\":{\"type\":\"boolean\"}},\"required\":[\"file\",\"symbol\",\"new_name\"]}}]}}\n");
         } else if (std.mem.eql(u8, method, "tools/call")) {
             const tool_name = getStr(params_obj, "name") orelse "";
             const args_obj: ?std.json.ObjectMap = if (params_obj) |po| (if (po.get("arguments")) |av| (if (av == .object) av.object else null) else null) else null;
@@ -564,6 +564,136 @@ pub fn run(gpa: std.mem.Allocator, opts: ServerOptions) !void {
                 };
                 const res_json = try evalCandidatesInMemory(ralloc, raw_file, src, decl_id, exp_hash, cands.items, apply_best, opts.forbid_unsafe);
                 try writeToolTextResult(stdout, id_val, res_json, false);
+            } else if (std.mem.eql(u8, tool_name, "jig_find_references")) {
+                const sym = getStr(args_obj, "symbol") orelse "";
+                if (sym.len == 0) {
+                    try writeToolTextResult(stdout, id_val, "{\"ok\":false,\"error\":\"symbol required\"}", true);
+                    continue;
+                }
+                const lexer = @import("../lexer.zig");
+                var jbuf = std.ArrayList(u8).init(ralloc);
+                const jw = jbuf.writer();
+                try jw.writeAll("{\"ok\":true,\"symbol\":");
+                try diag.writeJsonString(jw, sym);
+                try jw.writeAll(",\"references\":[");
+                var first_ref = true;
+                var dir = std.fs.cwd().openDir(root_abs, .{ .iterate = true }) catch null;
+                if (dir) |*d| {
+                    defer d.close();
+                    var walker = try d.walk(ralloc);
+                    defer walker.deinit();
+                    while (try walker.next()) |ent| {
+                        if (ent.kind == .file and std.mem.endsWith(u8, ent.path, ".jig")) {
+                            const full = try std.fs.path.join(ralloc, &.{ root_abs, ent.path });
+                            const fsrc = sess.getOrLoadSource(full) catch continue;
+                            var lex = lexer.Lexer.init(full, fsrc);
+                            var prev_kind: lexer.TokenKind = .eof;
+                            while (true) {
+                                const tok = lex.next();
+                                if (tok.kind == .eof) break;
+                                if (tok.kind == .ident and std.mem.eql(u8, tok.lexeme, sym)) {
+                                    if (!first_ref) try jw.writeByte(',');
+                                    first_ref = false;
+                                    const kind_str = if (prev_kind == .kw_fn or prev_kind == .kw_struct or prev_kind == .kw_enum or prev_kind == .kw_interface or prev_kind == .kw_const) "def" else "ref";
+                                    try jw.writeAll("{\"file\":");
+                                    try diag.writeJsonString(jw, ent.path);
+                                    try jw.print(",\"line\":{d},\"col\":{d},\"kind\":\"{s}\"}}", .{ tok.span.start_line, tok.span.start_col, kind_str });
+                                }
+                                prev_kind = tok.kind;
+                            }
+                        }
+                    }
+                }
+                try jw.writeAll("]}");
+                try writeToolTextResult(stdout, id_val, jbuf.items, false);
+            } else if (std.mem.eql(u8, tool_name, "jig_rename_symbol")) {
+                const sym = getStr(args_obj, "symbol") orelse "";
+                const new_name = getStr(args_obj, "new_name") orelse "";
+                const dry_run = getBool(args_obj, "dry_run", true);
+                const allow_relock = getBool(args_obj, "allow_relock", false);
+                if (sym.len == 0 or new_name.len == 0) {
+                    try writeToolTextResult(stdout, id_val, "{\"ok\":false,\"error\":\"symbol and new_name required\"}", true);
+                    continue;
+                }
+                const fsrc0 = sess.getOrLoadSource(file_abs) catch {
+                    try writeToolTextResult(stdout, id_val, "{\"ok\":false,\"error\":\"file not found\"}", true);
+                    continue;
+                };
+                // Check if symbol is a locked spec fn / pub struct / interface
+                var is_contract_sym = false;
+                {
+                    var dtmp = diag.DiagList.init(ralloc);
+                    if (parser.Parser.init(ralloc, file_abs, fsrc0, &dtmp)) |*p_ref| {
+                        var p_val = p_ref.*;
+                        if (p_val.parseModule()) |mod| {
+                            for (mod.decls) |dl| {
+                                switch (dl) {
+                                    .spec_fn => |fd| if (std.mem.eql(u8, fd.name, sym)) { is_contract_sym = true; },
+                                    .struct_decl => |sd| if (sd.is_pub and std.mem.eql(u8, sd.name, sym)) { is_contract_sym = true; },
+                                    .interface_decl => |id| if (std.mem.eql(u8, id.name, sym)) { is_contract_sym = true; },
+                                    else => {},
+                                }
+                            }
+                        } else |_| {}
+                    } else |_| {}
+                }
+                var has_lock = false;
+                if (std.mem.endsWith(u8, file_abs, ".jig")) {
+                    const lp = try std.fmt.allocPrint(ralloc, "{s}.lock.json", .{file_abs[0 .. file_abs.len - 4]});
+                    if (std.fs.cwd().access(lp, .{})) |_| { has_lock = true; } else |_| {}
+                }
+                const jlock = try std.fs.path.join(ralloc, &.{ root_abs, "jig.lock" });
+                if (std.fs.cwd().access(jlock, .{})) |_| { has_lock = true; } else |_| {}
+
+                if (is_contract_sym and has_lock and !allow_relock) {
+                    const emsg = try std.fmt.allocPrint(ralloc, "{{\"ok\":false,\"error_code\":\"E_SPEC_LOCK_MISMATCH\",\"message\":\"symbol '{s}' is locked; pass allow_relock=true to rename\"}}", .{sym});
+                    try writeToolTextResult(stdout, id_val, emsg, true);
+                    continue;
+                }
+
+                const lexer = @import("../lexer.zig");
+                var files_edited: usize = 0;
+                var total_edits: usize = 0;
+                var dir = std.fs.cwd().openDir(root_abs, .{ .iterate = true }) catch null;
+                if (dir) |*d| {
+                    defer d.close();
+                    var walker = try d.walk(ralloc);
+                    defer walker.deinit();
+                    while (try walker.next()) |ent| {
+                        if (ent.kind == .file and std.mem.endsWith(u8, ent.path, ".jig")) {
+                            const full = try std.fs.path.join(ralloc, &.{ root_abs, ent.path });
+                            const fsrc = sess.getOrLoadSource(full) catch continue;
+                            var lex = lexer.Lexer.init(full, fsrc);
+                            var out_src = std.ArrayList(u8).init(ralloc);
+                            var last_end: usize = 0;
+                            var file_hits: usize = 0;
+                            while (true) {
+                                const tok = lex.next();
+                                if (tok.kind == .eof) break;
+                                if (tok.kind == .ident and std.mem.eql(u8, tok.lexeme, sym)) {
+                                    if (tok.span.byte_start >= last_end and tok.span.byte_end <= fsrc.len) {
+                                        try out_src.appendSlice(fsrc[last_end..tok.span.byte_start]);
+                                        try out_src.appendSlice(new_name);
+                                        last_end = tok.span.byte_end;
+                                        file_hits += 1;
+                                    }
+                                }
+                            }
+                            if (file_hits > 0) {
+                                try out_src.appendSlice(fsrc[last_end..]);
+                                files_edited += 1;
+                                total_edits += file_hits;
+                                if (!dry_run) {
+                                    try std.fs.cwd().writeFile(.{ .sub_path = full, .data = out_src.items });
+                                    _ = try sess.updateSource(full, out_src.items);
+                                    sess.invalidateDownstream(full);
+                                }
+                            }
+                        }
+                    }
+                }
+                const ok_json = try std.fmt.allocPrint(ralloc, "{{\"ok\":true,\"applied\":{},\"files_edited\":{d},\"edits\":{d}}}", .{ !dry_run, files_edited, total_edits });
+                try writeToolTextResult(stdout, id_val, ok_json, false);
             } else {
                 try writeRpcId(stdout, id_val);
                 try stdout.writeAll(",\"error\":{\"code\":-32601,\"message\":\"Unknown tool\"}}\n");

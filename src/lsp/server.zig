@@ -199,7 +199,7 @@ pub fn runStdioLspServer(_: std.mem.Allocator) !void {
             const w = buf.writer();
             try writeJsonRpcId(w, id_val);
             try w.writeAll(
-                \\,"result":{"capabilities":{"textDocumentSync":1,"hoverProvider":true,"definitionProvider":true,"codeActionProvider":true,"executeCommandProvider":{"commands":["jig.lockSpecs","jig.runTests"]}},"serverInfo":{"name":"jig-lsp","version":"0.1.0"}}}
+                \\,"result":{"capabilities":{"textDocumentSync":1,"hoverProvider":true,"definitionProvider":true,"completionProvider":{"triggerCharacters":[".","@"]},"referencesProvider":true,"renameProvider":true,"codeActionProvider":true,"executeCommandProvider":{"commands":["jig.lockSpecs","jig.runTests"]}},"serverInfo":{"name":"jig-lsp","version":"0.1.0"}}}
             );
             try writeFrame(stdout, buf.items);
         } else if (std.mem.eql(u8, method, "initialized")) {
@@ -251,6 +251,12 @@ pub fn runStdioLspServer(_: std.mem.Allocator) !void {
             try handleHover(&sess, stdout, id_val, params_obj);
         } else if (std.mem.eql(u8, method, "textDocument/definition")) {
             try handleDefinition(&sess, stdout, id_val, params_obj);
+        } else if (std.mem.eql(u8, method, "textDocument/completion")) {
+            try handleCompletion(&sess, stdout, id_val, params_obj);
+        } else if (std.mem.eql(u8, method, "textDocument/references")) {
+            try handleReferences(&sess, stdout, id_val, params_obj, workspace_root);
+        } else if (std.mem.eql(u8, method, "textDocument/rename")) {
+            try handleRename(&sess, stdout, id_val, params_obj, workspace_root);
         } else if (std.mem.eql(u8, method, "textDocument/codeAction")) {
             try handleCodeAction(&sess, stdout, id_val, params_obj, workspace_root);
         } else if (std.mem.eql(u8, method, "workspace/executeCommand")) {
@@ -790,6 +796,471 @@ fn getObj(obj: std.json.ObjectMap, key: []const u8) ?std.json.ObjectMap {
 fn getArr(obj: std.json.ObjectMap, key: []const u8) ?std.json.Array {
     const v = obj.get(key) orelse return null;
     return if (v == .array) v.array else null;
+}
+
+
+const RefLoc = struct {
+    file: []const u8,
+    line: usize, // 0-based
+    col: usize,  // 0-based
+    end_col: usize,
+    is_def: bool,
+};
+
+fn collectWorkspaceJigFiles(allocator: std.mem.Allocator, root_dir: ?[]const u8, fallback_file: []const u8) ![]const []const u8 {
+    var out = std.ArrayList([]const u8).init(allocator);
+    const base = root_dir orelse (std.fs.path.dirname(fallback_file) orelse ".");
+    var dir = std.fs.cwd().openDir(base, .{ .iterate = true }) catch {
+        try out.append(fallback_file);
+        return out.toOwnedSlice();
+    };
+    defer dir.close();
+    var walker = try dir.walk(allocator);
+    defer walker.deinit();
+    while (try walker.next()) |entry| {
+        if (entry.kind == .file and std.mem.endsWith(u8, entry.path, ".jig")) {
+            const full = try std.fs.path.join(allocator, &.{ base, entry.path });
+            try out.append(full);
+        }
+    }
+    if (out.items.len == 0) try out.append(fallback_file);
+    return out.toOwnedSlice();
+}
+
+fn findWorkspaceRefs(
+    allocator: std.mem.Allocator,
+    sess: *session_mod.Session,
+    workspace_root: ?[]const u8,
+    origin_file: []const u8,
+    symbol: []const u8,
+) ![]const RefLoc {
+    const lexer = @import("../lexer.zig");
+    const files = try collectWorkspaceJigFiles(allocator, workspace_root, origin_file);
+    var locs = std.ArrayList(RefLoc).init(allocator);
+    for (files) |fp| {
+        const fsrc = sess.getOrLoadSource(fp) catch continue;
+        var lex = lexer.Lexer.init(fp, fsrc);
+        var prev_kind: lexer.TokenKind = .eof;
+        while (true) {
+            const tok = lex.next();
+            if (tok.kind == .eof) break;
+            if (tok.kind == .ident and std.mem.eql(u8, tok.lexeme, symbol)) {
+                const is_def = (prev_kind == .kw_fn or prev_kind == .kw_struct or prev_kind == .kw_enum or prev_kind == .kw_interface or prev_kind == .kw_const);
+                const l0: usize = if (tok.span.start_line > 0) tok.span.start_line - 1 else 0;
+                const c0: usize = if (tok.span.start_col > 0) tok.span.start_col - 1 else 0;
+                try locs.append(.{
+                    .file = fp,
+                    .line = l0,
+                    .col = c0,
+                    .end_col = c0 + tok.lexeme.len,
+                    .is_def = is_def,
+                });
+            }
+            prev_kind = tok.kind;
+        }
+    }
+    return locs.toOwnedSlice();
+}
+
+fn isSymbolSpecLocked(allocator: std.mem.Allocator, file_path: []const u8, src: []const u8, symbol: []const u8) bool {
+    // Check if symbol is a spec fn, pub struct, or interface in this file
+    var diags = diag.DiagList.init(allocator);
+    var p = parser.Parser.init(allocator, file_path, src, &diags) catch return false;
+    const mod = p.parseModule() catch return false;
+    var is_contract_sym = false;
+    for (mod.decls) |d| {
+        switch (d) {
+            .spec_fn => |fd| if (std.mem.eql(u8, fd.name, symbol)) { is_contract_sym = true; },
+            .struct_decl => |sd| if (sd.is_pub and std.mem.eql(u8, sd.name, symbol)) { is_contract_sym = true; },
+            .interface_decl => |id| if (std.mem.eql(u8, id.name, symbol)) { is_contract_sym = true; },
+            else => {},
+        }
+    }
+    if (!is_contract_sym) return false;
+
+    // Check adjacent <stem>.lock.json or jig.lock
+    if (std.mem.endsWith(u8, file_path, ".jig")) {
+        const lock_p = std.fmt.allocPrint(allocator, "{s}.lock.json", .{file_path[0 .. file_path.len - 4]}) catch return false;
+        if (std.fs.cwd().access(lock_p, .{})) |_| return true else |_| {}
+    }
+    const dir = std.fs.path.dirname(file_path) orelse ".";
+    const jlock = std.fs.path.join(allocator, &.{ dir, "jig.lock" }) catch return false;
+    if (std.fs.cwd().access(jlock, .{})) |_| return true else |_| {}
+    return false;
+}
+
+fn linePrefixAt(src: []const u8, target_line: usize, target_col: usize) []const u8 {
+    var cur_line: usize = 0;
+    var line_start: usize = 0;
+    var i: usize = 0;
+    while (i < src.len and cur_line < target_line) : (i += 1) {
+        if (src[i] == '\n') {
+            cur_line += 1;
+            line_start = i + 1;
+        }
+    }
+    var line_end = line_start;
+    while (line_end < src.len and src[line_end] != '\n') : (line_end += 1) {}
+    const col_clamped = @min(target_col, line_end - line_start);
+    return src[line_start .. line_start + col_clamped];
+}
+
+fn appendCompItem(w: anytype, first: *bool, label: []const u8, kind: usize, detail: []const u8) !void {
+    if (!first.*) try w.writeByte(',');
+    first.* = false;
+    try w.writeAll("{\"label\":");
+    try diag.writeJsonString(w, label);
+    try w.print(",\"kind\":{d},\"detail\":", .{kind});
+    try diag.writeJsonString(w, detail);
+    try w.writeByte('}');
+}
+
+fn handleCompletion(
+    sess: *session_mod.Session,
+    stdout: anytype,
+    id_val: ?std.json.Value,
+    params_obj: ?std.json.ObjectMap,
+) !void {
+    const ralloc = sess.reqAlloc();
+    var buf = std.ArrayList(u8).init(ralloc);
+    const w = buf.writer();
+    try writeJsonRpcId(w, id_val);
+
+    const po = params_obj orelse {
+        try w.writeAll(",\"result\":[]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const td = getObj(po, "textDocument") orelse {
+        try w.writeAll(",\"result\":[]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const pos = getObj(po, "position") orelse {
+        try w.writeAll(",\"result\":[]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const uri = getStr(td, "uri") orelse {
+        try w.writeAll(",\"result\":[]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const line: usize = @intCast(@max(getInt(pos, "line") orelse 0, 0));
+    const col: usize = @intCast(@max(getInt(pos, "character") orelse 0, 0));
+    const path = try uriToPath(ralloc, uri);
+    const src = sess.getOrLoadSource(path) catch {
+        try w.writeAll(",\"result\":[]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+
+    const prefix_line = linePrefixAt(src, line, col);
+    try w.writeAll(",\"result\":[");
+    var first = true;
+
+    // 1. Check `@` builtin completion
+    var at_scan = prefix_line.len;
+    while (at_scan > 0 and (std.ascii.isAlphanumeric(prefix_line[at_scan - 1]) or prefix_line[at_scan - 1] == '_')) {
+        at_scan -= 1;
+    }
+    if (at_scan > 0 and prefix_line[at_scan - 1] == '@') {
+        const bpref = prefix_line[at_scan - 1 ..];
+        const builtins = [_][]const u8{
+            "@as", "@bitCast", "@byteSwap", "@cfg", "@clz", "@ctz", "@embedFile",
+            "@example", "@fnAddr", "@intFromPtr", "@offsetOf", "@popCount", "@ptrCast",
+            "@ptrFromInt", "@sizeOf", "@alignOf", "@sliceFromRawParts", "@volatileLoad",
+            "@volatileStore", "@atomicLoad", "@atomicStore", "@atomicCas", "@atomicRmw",
+        };
+        for (builtins) |b| {
+            if (std.mem.startsWith(u8, b, bpref)) {
+                try appendCompItem(w, &first, b, 14, "builtin");
+            }
+        }
+        try w.writeAll("]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    }
+
+    // 2. Check `caps(...)` capability completion
+    if (std.mem.lastIndexOf(u8, prefix_line, "caps(")) |cidx| {
+        const after_caps = prefix_line[cidx + 5 ..];
+        if (std.mem.indexOfScalar(u8, after_caps, ')') == null) {
+            const cap_names = [_][]const u8{
+                "pure", "alloc", "io.stdout", "io.fs", "io.net", "io.proc", "clock", "thread", "unsafe_ffi",
+            };
+            for (cap_names) |cn| {
+                try appendCompItem(w, &first, cn, 12, "capability");
+            }
+            try w.writeAll("]}");
+            try writeFrame(stdout, buf.items);
+            return;
+        }
+    }
+
+    var diags = diag.DiagList.init(ralloc);
+    var p = parser.Parser.init(ralloc, path, src, &diags) catch {
+        try w.writeAll("]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const module = p.parseModule() catch {
+        try w.writeAll("]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+
+    // 3. Check `<receiver>.<member>` dot completion
+    if (at_scan > 0 and prefix_line[at_scan - 1] == '.') {
+        const mpref = prefix_line[at_scan..];
+        const recv_end = at_scan - 1;
+        var recv_start = recv_end;
+        while (recv_start > 0 and (std.ascii.isAlphanumeric(prefix_line[recv_start - 1]) or prefix_line[recv_start - 1] == '_')) {
+            recv_start -= 1;
+        }
+        const recv = prefix_line[recv_start..recv_end];
+
+        // 3a. Imported module alias -> read strictly from ModuleInterfaceSummary!
+        for (module.imports) |imp| {
+            if (std.mem.eql(u8, imp.alias, recv)) {
+                const dir = std.fs.path.dirname(path) orelse ".";
+                const target_path = @import("../loader.zig").resolveImportPath(ralloc, dir, imp.path) catch break;
+                const tsrc = sess.getOrLoadSource(target_path) catch break;
+                var tdiags = diag.DiagList.init(ralloc);
+                var tp = parser.Parser.init(ralloc, target_path, tsrc, &tdiags) catch break;
+                const tmod = tp.parseModule() catch break;
+                const summary = @import("../interface_summary.zig").buildSummary(ralloc, &tmod) catch break;
+                for (summary.specs) |sf| {
+                    if (std.mem.startsWith(u8, sf.decl_id, mpref)) {
+                        try appendCompItem(w, &first, sf.decl_id, 3, "pub spec fn");
+                    }
+                }
+                for (summary.structs) |sd| {
+                    if (std.mem.startsWith(u8, sd.name, mpref)) {
+                        try appendCompItem(w, &first, sd.name, 22, "pub struct");
+                    }
+                }
+                for (summary.enums) |ed| {
+                    if (std.mem.startsWith(u8, ed.name, mpref)) {
+                        try appendCompItem(w, &first, ed.name, 13, "pub enum");
+                    }
+                }
+                try w.writeAll("]}");
+                try writeFrame(stdout, buf.items);
+                return;
+            }
+        }
+
+        // 3b. Struct fields or Enum variants in current module
+        for (module.decls) |d| {
+            switch (d) {
+                .struct_decl => |sd| {
+                    for (sd.fields) |fld| {
+                        if (std.mem.startsWith(u8, fld.name, mpref)) {
+                            try appendCompItem(w, &first, fld.name, 5, sd.name);
+                        }
+                    }
+                },
+                .enum_decl => |ed| {
+                    if (std.mem.eql(u8, ed.name, recv) or recv.len == 0) {
+                        for (ed.variants) |v| {
+                            if (std.mem.startsWith(u8, v.name, mpref)) {
+                                try appendCompItem(w, &first, v.name, 20, ed.name);
+                            }
+                        }
+                    }
+                },
+                else => {},
+            }
+        }
+        // 3c. Builtin Arena/Vec/Slice methods
+        const arena_methods = [_][]const u8{ "init", "alloc", "get", "set", "remove", "deinit", "len", "ptr" };
+        for (arena_methods) |am| {
+            if (std.mem.startsWith(u8, am, mpref)) {
+                try appendCompItem(w, &first, am, 2, "method");
+            }
+        }
+        try w.writeAll("]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    }
+
+    // 4. General identifier prefix completion
+    const id_pref = prefix_line[at_scan..];
+    for (module.imports) |imp| {
+        if (std.mem.startsWith(u8, imp.alias, id_pref)) {
+            try appendCompItem(w, &first, imp.alias, 9, imp.path);
+        }
+    }
+    for (module.decls) |d| {
+        switch (d) {
+            .spec_fn => |fd| if (std.mem.startsWith(u8, fd.name, id_pref)) try appendCompItem(w, &first, fd.name, 3, "spec fn"),
+            .impl_fn => |fd| if (std.mem.startsWith(u8, fd.name, id_pref)) try appendCompItem(w, &first, fd.name, 3, "impl fn"),
+            .struct_decl => |sd| if (std.mem.startsWith(u8, sd.name, id_pref)) try appendCompItem(w, &first, sd.name, 22, "struct"),
+            .enum_decl => |ed| if (std.mem.startsWith(u8, ed.name, id_pref)) try appendCompItem(w, &first, ed.name, 13, "enum"),
+            .interface_decl => |id| if (std.mem.startsWith(u8, id.name, id_pref)) try appendCompItem(w, &first, id.name, 8, "interface"),
+            .const_decl => |cd| if (std.mem.startsWith(u8, cd.name, id_pref)) try appendCompItem(w, &first, cd.name, 21, "const"),
+            else => {},
+        }
+    }
+    try w.writeAll("]}");
+    try writeFrame(stdout, buf.items);
+}
+
+fn handleReferences(
+    sess: *session_mod.Session,
+    stdout: anytype,
+    id_val: ?std.json.Value,
+    params_obj: ?std.json.ObjectMap,
+    workspace_root: ?[]const u8,
+) !void {
+    const ralloc = sess.reqAlloc();
+    var buf = std.ArrayList(u8).init(ralloc);
+    const w = buf.writer();
+    try writeJsonRpcId(w, id_val);
+
+    const po = params_obj orelse {
+        try w.writeAll(",\"result\":[]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const td = getObj(po, "textDocument") orelse {
+        try w.writeAll(",\"result\":[]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const pos = getObj(po, "position") orelse {
+        try w.writeAll(",\"result\":[]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const uri = getStr(td, "uri") orelse {
+        try w.writeAll(",\"result\":[]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const line: usize = @intCast(@max(getInt(pos, "line") orelse 0, 0));
+    const col: usize = @intCast(@max(getInt(pos, "character") orelse 0, 0));
+    const path = try uriToPath(ralloc, uri);
+    const src = sess.getOrLoadSource(path) catch {
+        try w.writeAll(",\"result\":[]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const word = wordAtLineCol(src, line, col) orelse {
+        try w.writeAll(",\"result\":[]}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+
+    const locs = try findWorkspaceRefs(ralloc, sess, workspace_root, path, word);
+    try w.writeAll(",\"result\":[");
+    for (locs, 0..) |loc, i| {
+        if (i > 0) try w.writeByte(',');
+        const luri = try pathToUri(ralloc, loc.file);
+        try w.writeAll("{\"uri\":");
+        try diag.writeJsonString(w, luri);
+        try w.print(",\"range\":{{\"start\":{{\"line\":{d},\"character\":{d}}},\"end\":{{\"line\":{d},\"character\":{d}}}}}}}", .{
+            loc.line, loc.col, loc.line, loc.end_col,
+        });
+    }
+    try w.writeAll("]}");
+    try writeFrame(stdout, buf.items);
+}
+
+fn handleRename(
+    sess: *session_mod.Session,
+    stdout: anytype,
+    id_val: ?std.json.Value,
+    params_obj: ?std.json.ObjectMap,
+    workspace_root: ?[]const u8,
+) !void {
+    const ralloc = sess.reqAlloc();
+    var buf = std.ArrayList(u8).init(ralloc);
+    const w = buf.writer();
+    try writeJsonRpcId(w, id_val);
+
+    const po = params_obj orelse {
+        try w.writeAll(",\"result\":null}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const td = getObj(po, "textDocument") orelse {
+        try w.writeAll(",\"result\":null}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const pos = getObj(po, "position") orelse {
+        try w.writeAll(",\"result\":null}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const uri = getStr(td, "uri") orelse {
+        try w.writeAll(",\"result\":null}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const new_name = getStr(po, "newName") orelse {
+        try w.writeAll(",\"result\":null}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const line: usize = @intCast(@max(getInt(pos, "line") orelse 0, 0));
+    const col: usize = @intCast(@max(getInt(pos, "character") orelse 0, 0));
+    const path = try uriToPath(ralloc, uri);
+    const src = sess.getOrLoadSource(path) catch {
+        try w.writeAll(",\"result\":null}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+    const word = wordAtLineCol(src, line, col) orelse {
+        try w.writeAll(",\"result\":null}");
+        try writeFrame(stdout, buf.items);
+        return;
+    };
+
+    // Contract-Lock Guard: block rename of locked spec fn / pub struct / interface
+    if (isSymbolSpecLocked(ralloc, path, src, word)) {
+        const msg = try std.fmt.allocPrint(ralloc, "E_SPEC_LOCK_MISMATCH: symbol '{s}' is covered by a spec lock manifest and must be explicitly re-locked", .{word});
+        try w.writeAll(",\"error\":{\"code\":-32002,\"message\":");
+        try diag.writeJsonString(w, msg);
+        try w.writeAll("}}");
+        try writeFrame(stdout, buf.items);
+        return;
+    }
+
+    const locs = try findWorkspaceRefs(ralloc, sess, workspace_root, path, word);
+    // Group edits by file URI
+    var by_file = std.StringHashMap(std.ArrayList(RefLoc)).init(ralloc);
+    var file_order = std.ArrayList([]const u8).init(ralloc);
+    for (locs) |loc| {
+        const gop = try by_file.getOrPut(loc.file);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = std.ArrayList(RefLoc).init(ralloc);
+            try file_order.append(loc.file);
+        }
+        try gop.value_ptr.append(loc);
+    }
+
+    try w.writeAll(",\"result\":{\"changes\":{");
+    for (file_order.items, 0..) |fp, fi| {
+        if (fi > 0) try w.writeByte(',');
+        const furi = try pathToUri(ralloc, fp);
+        try diag.writeJsonString(w, furi);
+        try w.writeAll(":[");
+        const list = by_file.get(fp).?;
+        for (list.items, 0..) |loc, li| {
+            if (li > 0) try w.writeByte(',');
+            try w.print("{{\"range\":{{\"start\":{{\"line\":{d},\"character\":{d}}},\"end\":{{\"line\":{d},\"character\":{d}}}}},\"newText\":", .{
+                loc.line, loc.col, loc.line, loc.end_col,
+            });
+            try diag.writeJsonString(w, new_name);
+            try w.writeByte('}');
+        }
+        try w.writeByte(']');
+    }
+    try w.writeAll("}}}");
+    try writeFrame(stdout, buf.items);
 }
 
 test "M17 T17.1: Content-Length framing handles case-insensitive headers, extra headers, and multi-message stream" {

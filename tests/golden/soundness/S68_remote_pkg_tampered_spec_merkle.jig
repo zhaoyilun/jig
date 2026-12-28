@@ -1,0 +1,16 @@
+//@ expect-verify: pass
+// S68 (T47.4): Remote Git/HTTPS content-addressed package spec_lock_merkle guard.
+// Companion end-to-end tampering test in tools/golden_runner.py (S68-remote-pkg-tampered-spec-merkle-e2e)
+// creates a pinned file:// git repo and file:// tarball cached under JIG_PKG_CACHE/<sha256>/,
+// locks interface_hash + spec_lock_merkle in jig.lock, then tampers one `ensures` clause inside
+// the cache and asserts E_PKG_LOCK_MISMATCH on both `jig pkg verify` and `jig check`.
+
+pub spec fn s68_checked_inc(in x: i64) -> i64 caps(pure)
+    requires x >= 0;
+    requires x < 1000000;
+    ensures result == x + 1;
+;
+
+pub impl fn s68_checked_inc(in x: i64) -> i64 caps(pure) {
+    return x + 1;
+}

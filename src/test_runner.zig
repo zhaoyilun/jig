@@ -1043,6 +1043,248 @@ pub fn replayCounterexample(
     };
 }
 
+
+pub const BenchResult = struct {
+    name: []const u8,
+    iters: usize,
+    warmup: usize,
+    min_ns: u64,
+    p50_ns: u64,
+    p99_ns: u64,
+    max_ns: u64,
+    ops_per_sec: f64,
+};
+
+pub const BenchRunSummary = struct {
+    file: []const u8,
+    results: []const BenchResult,
+
+    pub fn writeJson(self: *const BenchRunSummary, w: anytype) !void {
+        try w.writeAll("{\"command\":\"bench\",\"file\":");
+        try std.json.encodeJsonString(self.file, .{}, w);
+        try w.writeAll(",\"benchmarks\":[");
+        for (self.results, 0..) |r, idx| {
+            if (idx > 0) try w.writeByte(',');
+            try w.writeAll("{\"name\":");
+            try std.json.encodeJsonString(r.name, .{}, w);
+            try w.print(",\"iters\":{d},\"warmup\":{d},\"min_ns\":{d},\"p50_ns\":{d},\"p99_ns\":{d},\"max_ns\":{d},\"ops_per_sec\":{d:.2}}}", .{
+                r.iters,
+                r.warmup,
+                r.min_ns,
+                r.p50_ns,
+                r.p99_ns,
+                r.max_ns,
+                r.ops_per_sec,
+            });
+        }
+        try w.writeAll("]}\n");
+    }
+};
+
+pub fn runBenchInFile(
+    allocator: std.mem.Allocator,
+    file_path: []const u8,
+    iters: usize,
+    warmup: usize,
+    filter: ?[]const u8,
+) !BenchRunSummary {
+    const source = try std.fs.cwd().readFileAlloc(allocator, file_path, 8 * 1024 * 1024);
+    var diags = diag.DiagList.init(allocator);
+    var p = try parser.Parser.init(allocator, file_path, source, &diags);
+    const mod = try p.parseModule();
+
+    var results = std.ArrayList(BenchResult).init(allocator);
+    const actual_iters = if (iters == 0) 100 else iters;
+    const actual_warmup = warmup;
+
+    var bench_idx: usize = 0;
+    for (mod.decls) |d| {
+        if (d != .bench_decl) continue;
+        const bd = d.bench_decl;
+        if (filter) |flt| {
+            if (std.mem.indexOf(u8, bd.name, flt) == null) {
+                bench_idx += 1;
+                continue;
+            }
+        }
+
+        // Build standalone harness preserving all non-test/non-bench/non-main decls
+        var harness = std.ArrayList(u8).init(allocator);
+        const hw = harness.writer();
+        for (mod.imports) |imp| {
+            try hw.print("import {s} = \"{s}\";\n", .{ imp.alias, imp.path });
+        }
+        for (mod.decls) |od| {
+            switch (od) {
+                .test_decl, .bench_decl => {},
+                .impl_fn => |fn_d| {
+                    if (std.mem.eql(u8, fn_d.name, "main")) continue;
+                    if (fn_d.decl_span.byte_end > fn_d.decl_span.byte_start and fn_d.decl_span.byte_end <= source.len) {
+                        try hw.writeAll(source[fn_d.decl_span.byte_start..fn_d.decl_span.byte_end]);
+                        try hw.writeAll("\n");
+                    }
+                },
+                .spec_fn => |fn_d| {
+                    if (std.mem.eql(u8, fn_d.name, "main")) continue;
+                    if (fn_d.decl_span.byte_end > fn_d.decl_span.byte_start and fn_d.decl_span.byte_end <= source.len) {
+                        try hw.writeAll(source[fn_d.decl_span.byte_start..fn_d.decl_span.byte_end]);
+                        try hw.writeAll("\n");
+                    }
+                },
+                .extern_fn => |fn_d| {
+                    if (fn_d.decl_span.byte_end > fn_d.decl_span.byte_start and fn_d.decl_span.byte_end <= source.len) {
+                        try hw.writeAll(source[fn_d.decl_span.byte_start..fn_d.decl_span.byte_end]);
+                        try hw.writeAll("\n");
+                    }
+                },
+                .struct_decl => |sd| {
+                    if (sd.decl_span.byte_end > sd.decl_span.byte_start and sd.decl_span.byte_end <= source.len) {
+                        try hw.writeAll(source[sd.decl_span.byte_start..sd.decl_span.byte_end]);
+                        try hw.writeAll("\n");
+                    }
+                },
+                .enum_decl => |ed| {
+                    if (ed.decl_span.byte_end > ed.decl_span.byte_start and ed.decl_span.byte_end <= source.len) {
+                        try hw.writeAll(source[ed.decl_span.byte_start..ed.decl_span.byte_end]);
+                        try hw.writeAll("\n");
+                    }
+                },
+                .error_set_decl => |esd| {
+                    if (esd.decl_span.byte_end > esd.decl_span.byte_start and esd.decl_span.byte_end <= source.len) {
+                        try hw.writeAll(source[esd.decl_span.byte_start..esd.decl_span.byte_end]);
+                        try hw.writeAll("\n");
+                    }
+                },
+                .interface_decl => |id| {
+                    if (id.decl_span.byte_end > id.decl_span.byte_start and id.decl_span.byte_end <= source.len) {
+                        try hw.writeAll(source[id.decl_span.byte_start..id.decl_span.byte_end]);
+                        try hw.writeAll("\n");
+                    }
+                },
+                .const_decl => |cd| {
+                    // Find line containing const
+                    const line_start = if (std.mem.lastIndexOfScalar(u8, source[0..cd.span.byte_start], '\n')) |nl| nl + 1 else 0;
+                    const semi = std.mem.indexOfScalarPos(u8, source, cd.span.byte_start, ';') orelse source.len;
+                    const end = @min(semi + 1, source.len);
+                    try hw.writeAll(source[line_start..end]);
+                    try hw.writeAll("\n");
+                },
+                .global_var => {},
+            }
+        }
+
+        // Extract bench block body `{ ... }`
+        const bstart = std.mem.indexOfScalarPos(u8, source, bd.decl_span.byte_start, '{') orelse bd.decl_span.byte_start;
+        const body_src = source[bstart..@min(bd.decl_span.byte_end, source.len)];
+
+        // Build caps list for __bench_body and main
+        var caps_buf = std.ArrayList(u8).init(allocator);
+        for (bd.caps, 0..) |c, ci| {
+            if (ci > 0) try caps_buf.appendSlice(", ");
+            try caps_buf.appendSlice(c);
+        }
+        if (caps_buf.items.len == 0) try caps_buf.appendSlice("pure");
+
+        var main_caps = std.ArrayList(u8).init(allocator);
+        try main_caps.appendSlice("io.stdout, unsafe_ffi");
+        for (bd.caps) |c| {
+            if (!std.mem.eql(u8, c, "pure") and !std.mem.eql(u8, c, "io.stdout") and !std.mem.eql(u8, c, "unsafe_ffi")) {
+                try main_caps.appendSlice(", ");
+                try main_caps.appendSlice(c);
+            }
+        }
+
+        try hw.writeAll("extern fn jig_os_clock_monotonic_ns() -> u64 caps(unsafe_ffi);\n");
+        try hw.print("impl fn __jig_bench_body() -> void caps({s}) {s}\n", .{ caps_buf.items, body_src });
+        try hw.print(
+            \\impl fn main() -> void caps({s}) {{
+            \\    var w: usize = 0;
+            \\    while (w < {d}) {{
+            \\        __jig_bench_body();
+            \\        w += 1;
+            \\    }}
+            \\    var i: usize = 0;
+            \\    while (i < {d}) {{
+            \\        let t0: u64 = jig_os_clock_monotonic_ns();
+            \\        __jig_bench_body();
+            \\        let t1: u64 = jig_os_clock_monotonic_ns();
+            \\        println_i64(@as(i64, t1 - t0));
+            \\        i += 1;
+            \\    }}
+            \\}}
+            \\
+        , .{ main_caps.items, actual_warmup, actual_iters });
+
+        const tmp_dir = try std.fmt.allocPrint(allocator, "/tmp/jig_bench_{d}_{d}", .{ std.time.milliTimestamp(), bench_idx });
+        try std.fs.cwd().makePath(tmp_dir);
+        defer std.fs.cwd().deleteTree(tmp_dir) catch {};
+
+        const harness_path = try std.fmt.allocPrint(allocator, "{s}/bench.jig", .{tmp_dir});
+        const bin_path = try std.fmt.allocPrint(allocator, "{s}/bench_bin", .{tmp_dir});
+        try std.fs.cwd().writeFile(.{ .sub_path = harness_path, .data = harness.items });
+
+        const self_exe = try std.fs.selfExePathAlloc(allocator);
+        const build_res = try std.process.Child.run(.{
+            .allocator = allocator,
+            .argv = &.{ self_exe, "build", "--backend=c11", "--opt=safe", harness_path, "-o", bin_path },
+            .max_output_bytes = 2 * 1024 * 1024,
+        });
+        if (build_res.term != .Exited or build_res.term.Exited != 0) {
+            std.debug.print("jig bench build failed for '{s}': {s}\n{s}\n", .{ bd.name, build_res.stdout, build_res.stderr });
+            return error.BenchBuildFailed;
+        }
+
+        const run_res = try std.process.Child.run(.{
+            .allocator = allocator,
+            .argv = &.{bin_path},
+            .max_output_bytes = 8 * 1024 * 1024,
+        });
+        if (run_res.term != .Exited or run_res.term.Exited != 0) {
+            std.debug.print("jig bench run failed for '{s}': {s}\n", .{ bd.name, run_res.stderr });
+            return error.BenchRunFailed;
+        }
+
+        var samples = std.ArrayList(u64).init(allocator);
+        var lit = std.mem.splitScalar(u8, run_res.stdout, '\n');
+        while (lit.next()) |line| {
+            const tr = std.mem.trim(u8, line, " \t\r");
+            if (tr.len == 0) continue;
+            const ns = std.fmt.parseInt(u64, tr, 10) catch continue;
+            try samples.append(ns);
+        }
+        if (samples.items.len == 0) try samples.append(1);
+        std.mem.sort(u64, samples.items, {}, std.sort.asc(u64));
+
+        const n = samples.items.len;
+        const min_ns = samples.items[0];
+        const max_ns = samples.items[n - 1];
+        const p50_ns = samples.items[n / 2];
+        const p99_idx = @min(n - 1, (n * 99) / 100);
+        const p99_ns = samples.items[p99_idx];
+        var sum_ns: u128 = 0;
+        for (samples.items) |v| sum_ns += v;
+        const mean_ns: f64 = @max(1.0, @as(f64, @floatFromInt(sum_ns)) / @as(f64, @floatFromInt(n)));
+        const ops_per_sec: f64 = 1_000_000_000.0 / mean_ns;
+
+        try results.append(.{
+            .name = bd.name,
+            .iters = n,
+            .warmup = actual_warmup,
+            .min_ns = min_ns,
+            .p50_ns = p50_ns,
+            .p99_ns = p99_ns,
+            .max_ns = max_ns,
+            .ops_per_sec = ops_per_sec,
+        });
+        bench_idx += 1;
+    }
+
+    return .{
+        .file = file_path,
+        .results = try results.toOwnedSlice(),
+    };
+}
+
 test "T27.3: SplitMix64 is deterministic" {
     var r1 = SplitMix64.init(SplitMix64.default_seed);
     var r2 = SplitMix64.init(SplitMix64.default_seed);

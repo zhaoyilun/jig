@@ -162,7 +162,7 @@ pub const Parser = struct {
             const k = self.peek().kind;
             if (k == .kw_spec or k == .kw_impl or k == .kw_extern or k == .kw_packed or k == .kw_struct or k == .kw_union or k == .kw_enum or
                 k == .kw_interface or k == .kw_error or k == .kw_const or
-                k == .kw_var or k == .kw_pub or k == .kw_unsafe or k == .kw_import or k == .kw_test or k == .doc_comment)
+                k == .kw_var or k == .kw_pub or k == .kw_unsafe or k == .kw_import or k == .kw_test or k == .kw_bench or k == .doc_comment)
             {
                 return;
             }
@@ -234,6 +234,9 @@ pub const Parser = struct {
         }
         if (self.match(.kw_test)) {
             return .{ .test_decl = try self.parseTestDecl(start_tok) };
+        }
+        if (self.match(.kw_bench)) {
+            return .{ .bench_decl = try self.parseTestDecl(start_tok) };
         }
         if (self.check(.kw_unsafe) and self.peekAt(1).kind == .kw_var) {
             _ = self.advance(); // unsafe

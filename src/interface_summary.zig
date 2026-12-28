@@ -258,7 +258,7 @@ pub fn buildSummary(allocator: std.mem.Allocator, module: *const ast.Module) !Mo
                     try canon.append('\n');
                 }
             },
-            .impl_fn, .global_var, .test_decl => {},
+            .impl_fn, .global_var, .test_decl, .bench_decl => {},
         }
     }
 

@@ -478,6 +478,7 @@ pub const TopDecl = union(enum) {
     enum_decl: EnumDecl,
     error_set_decl: ErrorSetDecl,
     test_decl: TestDecl,
+    bench_decl: TestDecl,
 };
 
 pub const ImportDecl = struct {

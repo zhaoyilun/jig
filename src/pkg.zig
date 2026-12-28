@@ -3,7 +3,11 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 
 pub const Dependency = struct {
     name: []const u8,
-    path: []const u8,
+    path: []const u8 = "",
+    git: []const u8 = "",
+    rev: []const u8 = "",
+    url: []const u8 = "",
+    sha256: []const u8 = "",
 };
 
 pub const BuildConfig = struct {
@@ -88,7 +92,11 @@ pub fn parseManifest(allocator: std.mem.Allocator, src: []const u8) ManifestErro
         if (!std.mem.eql(u8, manifest.entry, "src/main.jig")) allocator.free(manifest.entry);
         for (deps.items) |d| {
             allocator.free(d.name);
-            allocator.free(d.path);
+            if (d.path.len > 0) allocator.free(d.path);
+            if (d.git.len > 0) allocator.free(d.git);
+            if (d.rev.len > 0) allocator.free(d.rev);
+            if (d.url.len > 0) allocator.free(d.url);
+            if (d.sha256.len > 0) allocator.free(d.sha256);
         }
     }
 
@@ -136,28 +144,65 @@ pub fn parseManifest(allocator: std.mem.Allocator, src: []const u8) ManifestErro
                 }
             },
             .dependencies => {
-                // Expect `{ path = "..." }`
+                // Expect `{ path = "..." }` or `{ git = "...", rev = "..." }` or `{ url = "...", sha256 = "..." }`
                 if (val.len < 2 or val[0] != '{' or val[val.len - 1] != '}') return error.ManifestInvalid;
                 const inner = std.mem.trim(u8, val[1 .. val.len - 1], " \t");
-                const ieq = std.mem.indexOfScalar(u8, inner, '=') orelse return error.ManifestInvalid;
-                const ikey = std.mem.trim(u8, inner[0..ieq], " \t");
-                const ival = std.mem.trim(u8, inner[ieq + 1 ..], " \t");
-                if (!std.mem.eql(u8, ikey, "path")) return error.ManifestInvalid;
-                const dep_path = try trimQuotes(ival);
-                // Reject absolute paths or excessive traversal outside parent workspace
-                if (dep_path.len == 0 or std.fs.path.isAbsolute(dep_path)) return error.PathTraversal;
-                var up_count: usize = 0;
-                var it = std.mem.splitScalar(u8, dep_path, '/');
-                while (it.next()) |seg| {
-                    if (std.mem.eql(u8, seg, "..")) {
-                        up_count += 1;
-                        if (up_count > 1) return error.PathTraversal;
+                var dep_path: []const u8 = "";
+                var dep_git: []const u8 = "";
+                var dep_rev: []const u8 = "";
+                var dep_url: []const u8 = "";
+                var dep_sha: []const u8 = "";
+                var pairs = std.mem.splitScalar(u8, inner, ',');
+                while (pairs.next()) |raw_pair| {
+                    const pair = std.mem.trim(u8, raw_pair, " \t");
+                    if (pair.len == 0) continue;
+                    const ieq = std.mem.indexOfScalar(u8, pair, '=') orelse return error.ManifestInvalid;
+                    const ikey = std.mem.trim(u8, pair[0..ieq], " \t");
+                    const ival = std.mem.trim(u8, pair[ieq + 1 ..], " \t");
+                    const uval = try trimQuotes(ival);
+                    if (std.mem.eql(u8, ikey, "path")) {
+                        dep_path = uval;
+                    } else if (std.mem.eql(u8, ikey, "git")) {
+                        dep_git = uval;
+                    } else if (std.mem.eql(u8, ikey, "rev")) {
+                        dep_rev = uval;
+                    } else if (std.mem.eql(u8, ikey, "url")) {
+                        dep_url = uval;
+                    } else if (std.mem.eql(u8, ikey, "sha256")) {
+                        dep_sha = uval;
+                    } else {
+                        return error.ManifestInvalid;
                     }
                 }
-                try deps.append(.{
-                    .name = try allocator.dupe(u8, key),
-                    .path = try allocator.dupe(u8, dep_path),
-                });
+                if (dep_path.len > 0) {
+                    if (std.fs.path.isAbsolute(dep_path)) return error.PathTraversal;
+                    var up_count: usize = 0;
+                    var it = std.mem.splitScalar(u8, dep_path, '/');
+                    while (it.next()) |seg| {
+                        if (std.mem.eql(u8, seg, "..")) {
+                            up_count += 1;
+                            if (up_count > 1) return error.PathTraversal;
+                        }
+                    }
+                    try deps.append(.{
+                        .name = try allocator.dupe(u8, key),
+                        .path = try allocator.dupe(u8, dep_path),
+                    });
+                } else if (dep_git.len > 0 and dep_rev.len > 0) {
+                    try deps.append(.{
+                        .name = try allocator.dupe(u8, key),
+                        .git = try allocator.dupe(u8, dep_git),
+                        .rev = try allocator.dupe(u8, dep_rev),
+                    });
+                } else if (dep_url.len > 0 and dep_sha.len == 64) {
+                    try deps.append(.{
+                        .name = try allocator.dupe(u8, key),
+                        .url = try allocator.dupe(u8, dep_url),
+                        .sha256 = try allocator.dupe(u8, dep_sha),
+                    });
+                } else {
+                    return error.ManifestInvalid;
+                }
             },
             .policy => {
                 if (std.mem.eql(u8, key, "forbid_unsafe")) {
@@ -341,6 +386,113 @@ fn scanDepJigFiles(
     }
 }
 
+
+fn pkgCacheBase(allocator: std.mem.Allocator) ![]const u8 {
+    if (std.posix.getenv("JIG_PKG_CACHE")) |env_dir| {
+        if (env_dir.len > 0) return allocator.dupe(u8, env_dir);
+    }
+    const home = std.posix.getenv("HOME") orelse "/tmp";
+    return std.fmt.allocPrint(allocator, "{s}/.jig/pkg/cache", .{home});
+}
+
+fn sha256HexBytes(bytes: []const u8) [64]u8 {
+    var h = Sha256.init(.{});
+    h.update(bytes);
+    var dig: [32]u8 = undefined;
+    h.final(&dig);
+    return std.fmt.bytesToHex(dig, .lower);
+}
+
+/// Resolves a dependency (local `path`, pinned `git` + `rev`, or content-addressed `url` + `sha256`)
+/// into a local directory path, populating `~/.jig/pkg/cache/<sha256>/` on first fetch.
+pub fn resolveDepDir(
+    allocator: std.mem.Allocator,
+    manifest_dir: []const u8,
+    dep: Dependency,
+) ![]const u8 {
+    if (dep.path.len > 0) {
+        return std.fs.path.resolve(allocator, &[_][]const u8{ manifest_dir, dep.path });
+    }
+    const cache_base = try pkgCacheBase(allocator);
+    if (dep.git.len > 0) {
+        const key_in = try std.fmt.allocPrint(allocator, "git:{s}@{s}", .{ dep.git, dep.rev });
+        const key_hex = sha256HexBytes(key_in);
+        const dest_dir = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ cache_base, key_hex[0..] });
+        if (std.fs.cwd().access(dest_dir, .{})) |_| {
+            return dest_dir;
+        } else |_| {}
+        try std.fs.cwd().makePath(cache_base);
+        const tmp_dir = try std.fmt.allocPrint(allocator, "{s}.tmp_{d}", .{ dest_dir, std.time.milliTimestamp() });
+        defer std.fs.cwd().deleteTree(tmp_dir) catch {};
+
+        const clone_res = try std.process.Child.run(.{
+            .allocator = allocator,
+            .argv = &.{ "git", "clone", "--quiet", dep.git, tmp_dir },
+            .max_output_bytes = 2 * 1024 * 1024,
+        });
+        if (clone_res.term != .Exited or clone_res.term.Exited != 0) return error.PkgFetchFailed;
+
+        const co_res = try std.process.Child.run(.{
+            .allocator = allocator,
+            .argv = &.{ "git", "-C", tmp_dir, "checkout", "--quiet", dep.rev },
+            .max_output_bytes = 1024 * 1024,
+        });
+        if (co_res.term != .Exited or co_res.term.Exited != 0) return error.PkgFetchFailed;
+
+        // Verify HEAD matches pinned rev prefix
+        const rev_res = try std.process.Child.run(.{
+            .allocator = allocator,
+            .argv = &.{ "git", "-C", tmp_dir, "rev-parse", "HEAD" },
+            .max_output_bytes = 1024,
+        });
+        const actual_rev = std.mem.trim(u8, rev_res.stdout, " \t\r\n");
+        if (!std.mem.startsWith(u8, actual_rev, dep.rev)) return error.PkgHashMismatch;
+
+        try std.fs.cwd().rename(tmp_dir, dest_dir);
+        return dest_dir;
+    }
+    if (dep.url.len > 0 and dep.sha256.len == 64) {
+        const dest_dir = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ cache_base, dep.sha256 });
+        if (std.fs.cwd().access(dest_dir, .{})) |_| {
+            return dest_dir;
+        } else |_| {}
+        try std.fs.cwd().makePath(cache_base);
+        const tmp_tar = try std.fmt.allocPrint(allocator, "{s}/{s}.tar.gz", .{ cache_base, dep.sha256 });
+        defer std.fs.cwd().deleteFile(tmp_tar) catch {};
+
+        if (std.mem.startsWith(u8, dep.url, "file://")) {
+            const local_path = dep.url["file://".len..];
+            const tar_bytes = try std.fs.cwd().readFileAlloc(allocator, local_path, 64 * 1024 * 1024);
+            const got_hex = sha256HexBytes(tar_bytes);
+            if (!std.mem.eql(u8, got_hex[0..], dep.sha256)) return error.PkgHashMismatch;
+            try std.fs.cwd().writeFile(.{ .sub_path = tmp_tar, .data = tar_bytes });
+        } else {
+            const dl = try std.process.Child.run(.{
+                .allocator = allocator,
+                .argv = &.{ "curl", "-fsSL", dep.url, "-o", tmp_tar },
+                .max_output_bytes = 2 * 1024 * 1024,
+            });
+            if (dl.term != .Exited or dl.term.Exited != 0) return error.PkgFetchFailed;
+            const tar_bytes = try std.fs.cwd().readFileAlloc(allocator, tmp_tar, 64 * 1024 * 1024);
+            const got_hex = sha256HexBytes(tar_bytes);
+            if (!std.mem.eql(u8, got_hex[0..], dep.sha256)) return error.PkgHashMismatch;
+        }
+
+        const tmp_dir = try std.fmt.allocPrint(allocator, "{s}.tmp_{d}", .{ dest_dir, std.time.milliTimestamp() });
+        try std.fs.cwd().makePath(tmp_dir);
+        defer std.fs.cwd().deleteTree(tmp_dir) catch {};
+        const untar = try std.process.Child.run(.{
+            .allocator = allocator,
+            .argv = &.{ "tar", "-xzf", tmp_tar, "-C", tmp_dir },
+            .max_output_bytes = 2 * 1024 * 1024,
+        });
+        if (untar.term != .Exited or untar.term.Exited != 0) return error.PkgFetchFailed;
+        try std.fs.cwd().rename(tmp_dir, dest_dir);
+        return dest_dir;
+    }
+    return error.ManifestInvalid;
+}
+
 pub fn buildLockfileJson(
     allocator: std.mem.Allocator,
     manifest_dir: []const u8,
@@ -350,7 +502,7 @@ pub fn buildLockfileJson(
 
     var locked_pkgs = std.ArrayList(PackageLockEntry).init(allocator);
     for (manifest.dependencies) |dep| {
-        const dep_dir = try std.fs.path.resolve(allocator, &[_][]const u8{ manifest_dir, dep.path });
+        const dep_dir = try resolveDepDir(allocator, manifest_dir, dep);
         var mod_entries = std.ArrayList(ModuleHashEntry).init(allocator);
         try scanDepJigFiles(allocator, dep_dir, "", &mod_entries);
         if (mod_entries.items.len == 0) continue;

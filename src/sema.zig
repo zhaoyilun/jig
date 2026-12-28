@@ -608,7 +608,7 @@ pub const Sema = struct {
                         );
                     }
                 },
-                .test_decl => {},
+                .test_decl, .bench_decl => {},
             }
         }
 
@@ -878,7 +878,7 @@ pub const Sema = struct {
                     try self.checkFnContracts(&f);
                     try self.checkFnCapsAndBody(&f);
                 },
-                .test_decl => |td| {
+                .test_decl, .bench_decl => |td| {
                     const tname = try std.fmt.allocPrint(self.allocator, "__jig_test_{d}", .{test_idx});
                     test_idx += 1;
                     const void_te = try self.allocator.create(ast.TypeExpr);

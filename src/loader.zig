@@ -139,9 +139,10 @@ pub fn resolveImportPath(allocator: std.mem.Allocator, base_dir: []const u8, raw
                     if (pkg_mod.parseManifest(allocator, toml_src)) |manifest| {
                         for (manifest.dependencies) |dep| {
                             if (std.mem.eql(u8, dep.name, dep_name)) {
-                                const c1 = try std.fs.path.resolve(allocator, &[_][]const u8{ cur_dir, dep.path, mod_file });
+                                const dep_root = pkg_mod.resolveDepDir(allocator, cur_dir, dep) catch continue;
+                                const c1 = try std.fs.path.resolve(allocator, &[_][]const u8{ dep_root, mod_file });
                                 if (std.fs.cwd().access(c1, .{})) |_| return c1 else |_| {}
-                                const c2 = try std.fs.path.resolve(allocator, &[_][]const u8{ cur_dir, dep.path, "src", mod_file });
+                                const c2 = try std.fs.path.resolve(allocator, &[_][]const u8{ dep_root, "src", mod_file });
                                 if (std.fs.cwd().access(c2, .{})) |_| return c2 else |_| {}
                                 return c1;
                             }

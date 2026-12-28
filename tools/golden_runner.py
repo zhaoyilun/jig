@@ -425,6 +425,94 @@ def run_m27_m28_e2e_tests() -> tuple[int, int]:
         else:
             print(f"[FAIL] S30-pkg-lock-e2e (pl={pl.returncode}, c1={chk1.returncode}, r1={run1.returncode}:{run1.stdout!r}, c2={chk2.returncode}, c3={chk3.returncode}:{chk3_codes})")
             failed += 1
+
+    # S68: Remote file:// git + file:// tarball content-addressed cache & tamper -> E_PKG_LOCK_MISMATCH
+    with tempfile.TemporaryDirectory(prefix="jig_s68_") as td:
+        import hashlib, tarfile
+        from pathlib import Path
+        base = Path(td)
+        cache_dir = base / "pkg_cache"
+        env = dict(os.environ)
+        env["JIG_PKG_CACHE"] = str(cache_dir)
+
+        # 1. Create a local git repo dependency
+        git_repo = base / "remote_codec_git"
+        git_repo.mkdir()
+        (git_repo / "jig.toml").write_text('[package]\nname = "codec"\nversion = "1.0.0"\nentry = "codec.jig"\n')
+        (git_repo / "codec.jig").write_text(
+            "pub spec fn double(in x: i64) -> i64 caps(pure)\n"
+            "    requires x >= 0 && x < 1000;\n"
+            "    ensures result == x * 2;\n;\n"
+            "pub impl fn double(in x: i64) -> i64 caps(pure) { return x * 2; }\n"
+        )
+        subprocess.run(["git", "init", "-q"], cwd=git_repo, check=True)
+        subprocess.run(["git", "config", "user.email", "ci@jig.local"], cwd=git_repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Jig CI"], cwd=git_repo, check=True)
+        subprocess.run(["git", "add", "."], cwd=git_repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=git_repo, check=True)
+        rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=git_repo, capture_output=True, text=True, check=True).stdout.strip()
+
+        # 2. Create a local tarball dependency
+        tar_src = base / "tar_src"
+        tar_src.mkdir()
+        (tar_src / "jig.toml").write_text('[package]\nname = "hashlib"\nversion = "1.0.0"\nentry = "hash.jig"\n')
+        (tar_src / "hash.jig").write_text(
+            "pub spec fn mix(in x: i64) -> i64 caps(pure)\n"
+            "    requires x >= 0 && x < 1000;\n"
+            "    ensures result == x + 7;\n;\n"
+            "pub impl fn mix(in x: i64) -> i64 caps(pure) { return x + 7; }\n"
+        )
+        tar_path = base / "hashlib.tar.gz"
+        with tarfile.open(tar_path, "w:gz") as tf:
+            tf.add(tar_src / "jig.toml", arcname="jig.toml")
+            tf.add(tar_src / "hash.jig", arcname="hash.jig")
+        tar_sha = hashlib.sha256(tar_path.read_bytes()).hexdigest()
+
+        # 3. Consumer app pinning both git+rev and url+sha256
+        app_dir = base / "app"
+        app_dir.mkdir()
+        (app_dir / "jig.toml").write_text(
+            '[package]\nname = "s68_app"\nversion = "0.1.0"\nentry = "main.jig"\n\n'
+            '[dependencies]\n'
+            f'codec = {{ git = "file://{git_repo}", rev = "{rev}" }}\n'
+            f'hashlib = {{ url = "file://{tar_path}", sha256 = "{tar_sha}" }}\n\n'
+            '[policy]\nforbid_unsafe = true\nrequire_spec_lock = true\n'
+        )
+        (app_dir / "main.jig").write_text(
+            'import c = "codec/codec";\n'
+            'import h = "hashlib/hash";\n'
+            'impl fn main() -> void caps(io.stdout) {\n'
+            '    println_i64(c.double(h.mix(3)));\n'
+            '}\n'
+        )
+        pl = subprocess.run([str(JIG_BIN), "pkg", "lock", str(app_dir / "jig.toml"), str(app_dir / "jig.lock")], capture_output=True, text=True, env=env)
+        pv1 = subprocess.run([str(JIG_BIN), "pkg", "verify", str(app_dir / "jig.toml"), str(app_dir / "jig.lock")], capture_output=True, text=True, env=env)
+        chk1 = subprocess.run([str(JIG_BIN), "check", str(app_dir / "main.jig"), "--format=json"], capture_output=True, text=True, env=env)
+
+        # 4. Tamper one `ensures` clause inside the cached tarball package!
+        cached_hash_jig = cache_dir / tar_sha / "hash.jig"
+        tampered_ok = False
+        pv2_code = ""
+        chk2_codes = []
+        if cached_hash_jig.exists():
+            orig = cached_hash_jig.read_text()
+            cached_hash_jig.write_text(orig.replace("ensures result == x + 7;", "ensures result >= 0;"))
+            pv2 = subprocess.run([str(JIG_BIN), "pkg", "verify", str(app_dir / "jig.toml"), str(app_dir / "jig.lock")], capture_output=True, text=True, env=env)
+            pv2_code = pv2.stdout + pv2.stderr
+            chk2 = subprocess.run([str(JIG_BIN), "check", str(app_dir / "main.jig"), "--format=json"], capture_output=True, text=True, env=env)
+            try:
+                chk2_codes = [d.get("error_code") for d in json.loads(chk2.stdout).get("diagnostics", [])]
+            except Exception:
+                chk2_codes = []
+            tampered_ok = (pv2.returncode != 0 and "E_PKG_LOCK_MISMATCH" in pv2_code and chk2.returncode != 0 and "E_PKG_LOCK_MISMATCH" in chk2_codes)
+
+        if pl.returncode == 0 and pv1.returncode == 0 and chk1.returncode == 0 and tampered_ok:
+            print("[PASS] S68-remote-pkg-tampered-spec-merkle-e2e (git+tarball cached, tamper -> E_PKG_LOCK_MISMATCH)")
+            passed += 1
+        else:
+            print(f"[FAIL] S68-remote-pkg-tampered-spec-merkle-e2e (pl={pl.returncode}:{pl.stderr}, pv1={pv1.returncode}, chk1={chk1.returncode}, tampered_ok={tampered_ok}, pv2={pv2_code!r}, chk2={chk2_codes})")
+            failed += 1
+
     return passed, failed
 
 

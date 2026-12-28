@@ -1785,8 +1785,8 @@ pub fn lowerModule(allocator: std.mem.Allocator, typed: *const sema.TypedModule)
             const tf = try lowerer.finish();
             try fn_alias_origins.put(tf.name, try lowerer.alias_origins.toOwnedSlice());
             try fns.append(tf);
-        } else if (decl == .test_decl) {
-            const td = decl.test_decl;
+        } else if (decl == .test_decl or decl == .bench_decl) {
+            const td = if (decl == .test_decl) decl.test_decl else decl.bench_decl;
             const tname = try std.fmt.allocPrint(allocator, "__jig_test_{d}", .{test_idx});
             test_idx += 1;
             const void_te = try allocator.create(ast.TypeExpr);

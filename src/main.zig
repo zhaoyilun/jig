@@ -25,6 +25,8 @@ const pkg_mod = @import("pkg.zig");
 const mcp_server = @import("mcp/server.zig");
 const contract_instr = @import("contract_instr.zig");
 const c_translate = @import("c_translate.zig");
+const fmt_mod = @import("fmt.zig");
+const docgen = @import("docgen.zig");
 
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -38,6 +40,106 @@ pub fn main() !void {
     }
 
     const command = args[1];
+    if (std.mem.eql(u8, command, "fmt")) {
+        var check_only = false;
+        var inputs = std.ArrayList([]const u8).init(allocator);
+        var fi: usize = 2;
+        while (fi < args.len) : (fi += 1) {
+            const a = args[fi];
+            if (std.mem.eql(u8, a, "--check")) {
+                check_only = true;
+            } else {
+                try inputs.append(a);
+            }
+        }
+        if (inputs.items.len == 0) {
+            std.debug.print("usage: jig fmt [--check] <file_or_dir>...\n", .{});
+            std.process.exit(1);
+        }
+        var files = std.ArrayList([]const u8).init(allocator);
+        for (inputs.items) |inp| {
+            if (std.mem.endsWith(u8, inp, ".jig")) {
+                try files.append(inp);
+            } else {
+                var dir = std.fs.cwd().openDir(inp, .{ .iterate = true }) catch {
+                    try files.append(inp);
+                    continue;
+                };
+                defer dir.close();
+                var walker = try dir.walk(allocator);
+                defer walker.deinit();
+                while (try walker.next()) |entry| {
+                    if (entry.kind == .file and std.mem.endsWith(u8, entry.path, ".jig")) {
+                        const full = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ inp, entry.path });
+                        try files.append(full);
+                    }
+                }
+            }
+        }
+        var any_changed = false;
+        const out_w = std.io.getStdOut().writer();
+        for (files.items) |fp| {
+            const raw = std.fs.cwd().readFileAlloc(allocator, fp, 8 * 1024 * 1024) catch |err| {
+                std.debug.print("jig fmt: failed to read \'{s}\': {s}\n", .{ fp, @errorName(err) });
+                std.process.exit(1);
+            };
+            const res = try fmt_mod.formatSource(allocator, raw);
+            if (res.changed) {
+                any_changed = true;
+                if (check_only) {
+                    const diff_txt = try fmt_mod.formatDiffSummary(allocator, fp, raw, res.formatted);
+                    try out_w.writeAll(diff_txt);
+                } else {
+                    try std.fs.cwd().writeFile(.{ .sub_path = fp, .data = res.formatted });
+                }
+            }
+        }
+        if (check_only and any_changed) std.process.exit(1);
+        return;
+    }
+    if (std.mem.eql(u8, command, "doc")) {
+        var out_dir: []const u8 = "docs_out";
+        var inputs = std.ArrayList([]const u8).init(allocator);
+        var di: usize = 2;
+        while (di < args.len) : (di += 1) {
+            const a = args[di];
+            if (std.mem.eql(u8, a, "-o") and di + 1 < args.len) {
+                di += 1;
+                out_dir = args[di];
+            } else if (std.mem.startsWith(u8, a, "--out=")) {
+                out_dir = a["--out=".len..];
+            } else {
+                try inputs.append(a);
+            }
+        }
+        if (inputs.items.len == 0) {
+            std.debug.print("usage: jig doc -o <dir> <file_or_dir>...\n", .{});
+            std.process.exit(1);
+        }
+        var files = std.ArrayList([]const u8).init(allocator);
+        for (inputs.items) |inp| {
+            if (std.mem.endsWith(u8, inp, ".jig")) {
+                try files.append(inp);
+            } else {
+                var dir = std.fs.cwd().openDir(inp, .{ .iterate = true }) catch {
+                    try files.append(inp);
+                    continue;
+                };
+                defer dir.close();
+                var walker = try dir.walk(allocator);
+                defer walker.deinit();
+                while (try walker.next()) |entry| {
+                    if (entry.kind == .file and std.mem.endsWith(u8, entry.path, ".jig")) {
+                        const full = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ inp, entry.path });
+                        try files.append(full);
+                    }
+                }
+            }
+        }
+        const count = try docgen.generateDocs(allocator, files.items, out_dir);
+        try std.io.getStdOut().writer().print("jig doc: generated {d} module(s) + llms.txt in {s}\n", .{ count, out_dir });
+        return;
+    }
     if (std.mem.eql(u8, command, "translate-c")) {
         var header_path: ?[]const u8 = null;
         var out_path: ?[]const u8 = null;
@@ -106,6 +208,44 @@ pub fn main() !void {
     }
     if (std.mem.eql(u8, command, "lsp")) {
         try lsp_server.runStdioLspServer(allocator);
+        return;
+    }
+    if (std.mem.eql(u8, command, "bench")) {
+        var json_out = false;
+        var iters: usize = 200;
+        var warmup: usize = 20;
+        var filter: ?[]const u8 = null;
+        var bench_file: ?[]const u8 = null;
+        var bi: usize = 2;
+        while (bi < args.len) : (bi += 1) {
+            const a = args[bi];
+            if (std.mem.eql(u8, a, "--json") or std.mem.eql(u8, a, "--format=json")) {
+                json_out = true;
+            } else if (std.mem.startsWith(u8, a, "--iters=")) {
+                iters = std.fmt.parseInt(usize, a["--iters=".len..], 10) catch 200;
+            } else if (std.mem.startsWith(u8, a, "--warmup=")) {
+                warmup = std.fmt.parseInt(usize, a["--warmup=".len..], 10) catch 20;
+            } else if (std.mem.startsWith(u8, a, "--filter=")) {
+                filter = a["--filter=".len..];
+            } else if (bench_file == null) {
+                bench_file = a;
+            }
+        }
+        const bf = bench_file orelse {
+            std.debug.print("usage: jig bench <file.jig> [--json] [--iters=N] [--warmup=N] [--filter=<pat>]\n", .{});
+            std.process.exit(1);
+        };
+        const summary = try test_runner.runBenchInFile(allocator, bf, iters, warmup, filter);
+        const out_w = std.io.getStdOut().writer();
+        if (json_out) {
+            try summary.writeJson(out_w);
+        } else {
+            for (summary.results) |r| {
+                try out_w.print("bench {s}: iters={d} min={d}ns p50={d}ns p99={d}ns max={d}ns ({d:.0} ops/s)\n", .{
+                    r.name, r.iters, r.min_ns, r.p50_ns, r.p99_ns, r.max_ns, r.ops_per_sec,
+                });
+            }
+        }
         return;
     }
     if (std.mem.eql(u8, command, "test")) {
@@ -1122,5 +1262,7 @@ test "v1 core skeletons" {
     _ = @import("backend/qbe.zig");
     _ = @import("pkg.zig");
     _ = @import("test_runner.zig");
+    _ = @import("fmt.zig");
+    _ = @import("docgen.zig");
 }
 
