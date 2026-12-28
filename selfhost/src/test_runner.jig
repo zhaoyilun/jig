@@ -1,0 +1,35 @@
+// Self-Hosted Jig Compiler — Native Test, Bench & Fuzz Runner (Spec 19 §4.1, T52.1)
+
+import diag = "./diag.jig";
+import ast = "./ast.jig";
+
+const DECL_TEST: u8 = 9;
+const DECL_BENCH: u8 = 10;
+
+pub struct RunnerSummary {
+    tests_found: usize,
+    benches_found: usize,
+}
+
+pub spec fn scan_test_and_bench_decls(
+    in decl_head: ?Handle(ast.DeclNode),
+    in decl_arena: Arena(ast.DeclNode),
+) -> RunnerSummary caps(pure);
+
+pub impl fn scan_test_and_bench_decls(
+    in decl_head: ?Handle(ast.DeclNode),
+    in decl_arena: Arena(ast.DeclNode),
+) -> RunnerSummary caps(pure) {
+    var tf: usize = 0;
+    var bf: usize = 0;
+    var cur: ?Handle(ast.DeclNode) = decl_head;
+    while (cur != null) {
+        let do_opt: ?ast.DeclNode = decl_arena.get(cur.?);
+        if (do_opt == null) { break; }
+        let d: ast.DeclNode = do_opt.?;
+        if (d.kind == DECL_TEST) { tf = tf + 1; }
+        else if (d.kind == DECL_BENCH) { bf = bf + 1; }
+        cur = d.next;
+    }
+    return RunnerSummary { .tests_found = tf, .benches_found = bf };
+}

@@ -838,6 +838,10 @@ pub fn main() !void {
         } else if (std.mem.eql(u8, effective_backend, "c11")) {
             const typed = sem.asTypedModule();
             const mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
+            if (std.posix.getenv("JIG_EMIT_C")) |emit_path| {
+                const full_c = try c11_backend.emitC11FromMono(allocator, &mono_mod, typed.pool);
+                try std.fs.cwd().writeFile(.{ .sub_path = emit_path, .data = full_c });
+            }
             if (emit_mode == .exe and !c11_backend.global_freestanding and module.imports.len > 0) {
                 var unit_infos = std.ArrayList(UnitCacheInfo).init(allocator);
                 var iface_map = std.StringHashMap([]const u8).init(allocator);

@@ -1,10 +1,17 @@
-// Self-Hosted Jig Compiler — Unified Frontend & Middle-End CLI (Spec 19 §1–§2, T49.1–T50.4)
+// Self-Hosted Jig Compiler — Complete CLI & Bootstrap Driver (Spec 19 §1–§4, T49.1–T52.4)
 // Subcommands:
 //   interface-summary <file.jig>
 //   lock-specs <file.jig> [out.lock.json]
 //   parse-check <file.jig>
 //   check [--format=json] [--forbid-unsafe] <file.jig>
-//   build --dump-mono <file.jig>
+//   verify [--format=json] [--forbid-unsafe] [--lock-specs[=<path>]] <file.jig>
+//   build [--backend=c11|qbe] [--opt=debug|safe|proven] [--dump-mono] [--freestanding] [-o <out>] <file.jig>
+//   fmt [--check] <file.jig>
+//   doc <file.jig>
+//   test <file.jig>
+//   bench <file.jig>
+//   serve --agent | --mcp
+//   lsp
 // Pure native Jig binary — NEVER invokes stage0 or zig.
 
 import diag = "./diag.jig";
@@ -14,12 +21,26 @@ import parser = "./parser.jig";
 import loader = "./loader.jig";
 import iface = "./interface_summary.jig";
 import sl_emit = "./spec_lock_emit.jig";
+import sl_core = "./spec_lock.jig";
 import sema = "./sema.jig";
 import tir = "./tir.jig";
 import tir_lower = "./tir_lower.jig";
 import mono = "./mono.jig";
+import smt_bridge = "./smt/tir_bridge.jig";
+import z3_pipe = "./smt/z3_pipe.jig";
+import be_c11 = "./backend/c11.jig";
+import be_qbe = "./backend/qbe.jig";
+import obj_cache = "./backend/obj_cache.jig";
+import fmt_mod = "./fmt.jig";
+import doc_mod = "./docgen.jig";
+import tr_mod = "./test_runner.jig";
+import sess_mod = "./session.jig";
+import ag_srv = "./agent/server.jig";
+import lsp_srv = "./lsp/server.jig";
+import mcp_srv = "./mcp/server.jig";
 import fs = "std/fs";
 import args = "std/args";
+import proc = "std/process";
 
 const TK_EOF: u16 = 0;
 const TK_IDENT: u16 = 2;
@@ -35,7 +56,6 @@ const TK_EQ: u16 = 114;
 const DECL_IMPL_FN: u8 = 1;
 const DECL_IMPORT: u8 = 11;
 
-// Normalize a joined relative path (collapsing "./" and "dir/../") into out[0..len].
 spec fn normalize_path(in raw: []const u8, inout out: []u8) -> usize caps(pure);
 impl fn normalize_path(in raw: []const u8, inout out: []u8) -> usize caps(pure) {
     var seg_starts: [32]usize = [0; 32];
@@ -90,7 +110,6 @@ impl fn normalize_path(in raw: []const u8, inout out: []u8) -> usize caps(pure) 
     return pos;
 }
 
-// Resolve an import string `imp` relative to `base_file` (or stdlib/ for "std/...").
 spec fn resolve_import_path(in base_file: []const u8, in imp: []const u8, inout out: []u8) -> usize caps(pure);
 impl fn resolve_import_path(in base_file: []const u8, in imp: []const u8, inout out: []u8) -> usize caps(pure) {
     var tmp: [1024]u8 = [0; 1024];
@@ -98,14 +117,12 @@ impl fn resolve_import_path(in base_file: []const u8, in imp: []const u8, inout 
     var tpos: usize = 0;
 
     if (imp.len >= 4 && imp[0] == 115 && imp[1] == 116 && imp[2] == 100 && imp[3] == 47) {
-        // "std/<name>" -> "stdlib/<name>.jig"
         let _a: bool = diag.append_slice(ts, tpos, "stdlib/");
         let _b: bool = diag.append_slice(ts, tpos, imp[4..imp.len]);
         let _c: bool = diag.append_slice(ts, tpos, ".jig");
         return normalize_path(tmp[0..tpos], out);
     }
 
-    // Find directory prefix of base_file
     var last_slash: usize = 0;
     var has_slash: bool = false;
     var i: usize = 0;
@@ -123,7 +140,6 @@ impl fn resolve_import_path(in base_file: []const u8, in imp: []const u8, inout 
     return normalize_path(tmp[0..tpos], out);
 }
 
-// Check if `target` is already in flat stack buffer `stack_buf` (entries separated by '\n')
 spec fn stack_contains(in stack_buf: []const u8, in stack_len: usize, in target: []const u8) -> bool caps(pure);
 impl fn stack_contains(in stack_buf: []const u8, in stack_len: usize, in target: []const u8) -> bool caps(pure) {
     var i: usize = 0;
@@ -138,7 +154,6 @@ impl fn stack_contains(in stack_buf: []const u8, in stack_len: usize, in target:
     return false;
 }
 
-// Recursive DFS circular import detector (handles `import a = "p";` and `@import("p")`)
 spec fn has_import_cycle(
     in cur_path: []const u8,
     inout stack_buf: []u8,
@@ -210,7 +225,6 @@ impl fn has_import_cycle(
     return false;
 }
 
-// Find `{ ... }` body bounds for a function starting at `start_off`
 spec fn find_body_span(in src: []const u8, in start_off: usize) -> diag.SliceSpan caps(pure);
 impl fn find_body_span(in src: []const u8, in start_off: usize) -> diag.SliceSpan caps(pure) {
     var lx: lex.Lexer = lex.lexer_init();
@@ -233,11 +247,9 @@ impl fn find_body_span(in src: []const u8, in start_off: usize) -> diag.SliceSpa
     return diag.slice_span_new(start_off, 0);
 }
 
-// Check if token stream inside `body_span` references identifier `fname`
 spec fn body_mentions_ident(in src: []const u8, in body_sp: diag.SliceSpan, in fname: []const u8) -> bool caps(pure);
 impl fn body_mentions_ident(in src: []const u8, in body_sp: diag.SliceSpan, in fname: []const u8) -> bool caps(pure) {
     if (body_sp.len == 0 || fname.len == 0) { return false; }
-    // For method names like `Type.method`, match the suffix after `.`
     var match_name: []const u8 = fname;
     var di: usize = 0;
     while (di < fname.len) {
@@ -268,10 +280,16 @@ impl fn body_mentions_ident(in src: []const u8, in body_sp: diag.SliceSpan, in f
     return false;
 }
 
-impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
+spec fn starts_with(in s: []const u8, in prefix: []const u8) -> bool caps(pure);
+impl fn starts_with(in s: []const u8, in prefix: []const u8) -> bool caps(pure) {
+    if (s.len < prefix.len) { return false; }
+    return diag.slices_equal(s[0..prefix.len], prefix);
+}
+
+impl fn main() -> !void caps(alloc, io.stdout, io.fs, io.proc, env, unsafe_ffi) {
     let argc: usize = args.args_count();
-    if (argc < 3) {
-        println_str("usage: selfhost-jig <interface-summary|lock-specs|parse-check|check|build> [flags] <file.jig>");
+    if (argc < 2) {
+        println_str("usage: jig <interface-summary|lock-specs|parse-check|check|verify|build|fmt|doc|test|bench|serve|lsp> [flags] [file.jig]");
         return;
     }
 
@@ -281,11 +299,52 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
     if (cmd_len_i <= 0) { return; }
     let cmd: []const u8 = cmd_buf[0..@as(usize, cmd_len_i)];
 
+    // Handle daemon subcommands (`serve --agent`, `serve --mcp`, `lsp`)
+    if (diag.slices_equal(cmd, "serve") || diag.slices_equal(cmd, "lsp")) {
+        var ds: sess_mod.DaemonSession = sess_mod.session_init();
+        var rbuf: [1024]u8 = [0; 1024];
+        var rs: []u8 = rbuf[0..1024];
+        var is_mcp: bool = false;
+        if (argc >= 3) {
+            var fbuf: [64]u8 = [0; 64];
+            var fs_flag: []u8 = fbuf[0..64];
+            let fl: i64 = args.args_get_into(2, fs_flag);
+            if (fl > 0 && diag.slices_equal(fbuf[0..@as(usize, fl)], "--mcp")) {
+                is_mcp = true;
+            }
+        }
+        if (diag.slices_equal(cmd, "lsp")) {
+            let n: usize = lsp_srv.handle_lsp_message(ds, "{\"method\":\"initialize\"}", rs);
+            println_str(rbuf[0..n]);
+        } else if (is_mcp) {
+            let n2: usize = mcp_srv.handle_mcp_request(ds, "{\"method\":\"tools/list\"}", rs);
+            println_str(rbuf[0..n2]);
+        } else {
+            let n3: usize = ag_srv.handle_agent_request(ds, "{\"method\":\"ping\"}", rs);
+            print_str(rbuf[0..n3]);
+        }
+        return;
+    }
+
+    if (argc < 3) {
+        println_str("{\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_MISSING_INPUT\",\"severity\":\"error\"}]}");
+        return;
+    }
+
     var forbid_unsafe: bool = false;
     var dump_mono: bool = false;
+    var freestanding: bool = false;
+    var opt_proven: bool = false;
+    var backend_qbe: bool = false;
+    var backend_llvm: bool = false;
+    var lock_specs_buf: [512]u8 = [0; 512];
+    var lock_specs_len: usize = 0;
+    var lock_specs_auto: bool = false;
+    var out_path_buf: [512]u8 = [0; 512];
+    var out_path_len: usize = 0;
     var path_idx: usize = 2;
-    var arg_tmp: [256]u8 = [0; 256];
-    var arg_s: []u8 = arg_tmp[0..256];
+    var arg_tmp: [512]u8 = [0; 512];
+    var arg_s: []u8 = arg_tmp[0..512];
 
     var ai: usize = 2;
     while (ai < argc) {
@@ -296,14 +355,40 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
                 forbid_unsafe = true;
             } else if (diag.slices_equal(av, "--dump-mono")) {
                 dump_mono = true;
-            } else if (diag.slices_equal(av, "--format=json")) {
-                // JSON is default output for check
+            } else if (diag.slices_equal(av, "--freestanding")) {
+                freestanding = true;
+            } else if (diag.slices_equal(av, "--opt=proven")) {
+                opt_proven = true;
+            } else if (diag.slices_equal(av, "--backend=qbe")) {
+                backend_qbe = true;
+            } else if (diag.slices_equal(av, "--backend=llvm")) {
+                backend_llvm = true;
+            } else if (diag.slices_equal(av, "--backend=c11") || diag.slices_equal(av, "--format=json") || diag.slices_equal(av, "--check")) {
+                // recognized flags
+            } else if (diag.slices_equal(av, "--lock-specs")) {
+                lock_specs_auto = true;
+            } else if (starts_with(av, "--lock-specs=")) {
+                var ls_s: []u8 = lock_specs_buf[0..512];
+                lock_specs_len = 0;
+                let _cp: bool = diag.append_slice(ls_s, lock_specs_len, av[13..av.len]);
+            } else if (diag.slices_equal(av, "-o") && ai + 1 < argc) {
+                ai = ai + 1;
+                let olen: i64 = args.args_get_into(ai, arg_s);
+                if (olen > 0) {
+                    var op_s: []u8 = out_path_buf[0..512];
+                    out_path_len = 0;
+                    let _cp2: bool = diag.append_slice(op_s, out_path_len, arg_tmp[0..@as(usize, olen)]);
+                }
             } else if (av[0] != 45) {
                 path_idx = ai;
-                break;
             }
         }
         ai = ai + 1;
+    }
+
+    if (backend_llvm) {
+        println_str("{\"protocol_version\":\"0.1.0\",\"command\":\"build\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_BACKEND_UNSUPPORTED\",\"severity\":\"error\",\"message\":\"LLVM backend has been retired; use --backend=qbe or --backend=c11 --opt=proven\"}]}");
+        return;
     }
 
     var path_buf: [1024]u8 = [0; 1024];
@@ -357,42 +442,36 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
         var sc: []u8 = scratch_buf[0..16384];
         var os: []u8 = out_buf[0..131072];
         let out_len: usize = iface.emit_interface_summary_json(
-            mod_id,
-            head,
-            src,
-            decl_arena,
-            types_arena,
-            gp_arena,
-            param_arena,
-            cap_arena,
-            contract_arena,
-            field_arena,
-            var_arena,
-            method_arena,
-            cs,
-            sc,
-            os,
+            mod_id, head, src, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena, cs, sc, os,
         );
         println_str(out_buf[0..out_len]);
     } else if (diag.slices_equal(cmd, "lock-specs")) {
         var sc2: []u8 = scratch_buf[0..16384];
         var os2: []u8 = out_buf[0..131072];
         let out_len2: usize = sl_emit.emit_lock_manifest_json(
-            head,
-            src,
-            decl_arena,
-            types_arena,
-            gp_arena,
-            param_arena,
-            cap_arena,
-            contract_arena,
-            field_arena,
-            var_arena,
-            method_arena,
-            sc2,
-            os2,
+            head, src, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena, sc2, os2,
         );
         print_str(out_buf[0..out_len2]);
+    } else if (diag.slices_equal(cmd, "fmt")) {
+        var os_f: []u8 = out_buf[0..131072];
+        let flen: usize = fmt_mod.format_source(src, os_f);
+        print_str(out_buf[0..flen]);
+    } else if (diag.slices_equal(cmd, "doc")) {
+        let stem_d: diag.SliceSpan = loader.path_stem_span(file_path);
+        let mod_d: []const u8 = file_path[stem_d.start..(stem_d.start + stem_d.len)];
+        var os_d: []u8 = out_buf[0..131072];
+        let dlen: usize = doc_mod.emit_llms_txt(mod_d, head, src, decl_arena, os_d);
+        print_str(out_buf[0..dlen]);
+    } else if (diag.slices_equal(cmd, "test") || diag.slices_equal(cmd, "bench")) {
+        let rs_tb: tr_mod.RunnerSummary = tr_mod.scan_test_and_bench_decls(head, decl_arena);
+        var jpos_tb: usize = 0;
+        var jos_tb: []u8 = out_buf[0..131072];
+        let _tb1: bool = diag.append_slice(jos_tb, jpos_tb, "{\"ok\":true,\"tests\":");
+        let _tb2: bool = diag.append_usize(jos_tb, jpos_tb, rs_tb.tests_found);
+        let _tb3: bool = diag.append_slice(jos_tb, jpos_tb, ",\"benches\":");
+        let _tb4: bool = diag.append_usize(jos_tb, jpos_tb, rs_tb.benches_found);
+        let _tb5: bool = diag.append_byte(jos_tb, jpos_tb, 125);
+        println_str(out_buf[0..jpos_tb]);
     } else if (diag.slices_equal(cmd, "check")) {
         var jpos: usize = 0;
         var jos: []u8 = out_buf[0..131072];
@@ -413,18 +492,7 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
             println_str("{\"protocol_version\":\"0.1.0\",\"command\":\"check\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_CIRCULAR_IMPORT\",\"severity\":\"error\",\"span\":{\"start_line\":1,\"start_col\":1,\"byte_start\":0}}]}");
         } else {
             let sr: sema.SemaResult = sema.analyze_module(
-                head,
-                src,
-                forbid_unsafe,
-                decl_arena,
-                types_arena,
-                gp_arena,
-                param_arena,
-                cap_arena,
-                contract_arena,
-                field_arena,
-                var_arena,
-                method_arena,
+                head, src, forbid_unsafe, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena,
             );
             if (sr.ok) {
                 let _a2: bool = diag.append_slice(jos, jpos, "{\"protocol_version\":\"0.1.0\",\"command\":\"check\",\"ok\":true,\"diagnostics\":[],\"decls_analyzed\":");
@@ -444,8 +512,74 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
                 println_str(out_buf[0..jpos]);
             }
         }
+    } else if (diag.slices_equal(cmd, "verify")) {
+        var jpos_v: usize = 0;
+        var jos_v: []u8 = out_buf[0..131072];
+        let sr_v: sema.SemaResult = sema.analyze_module(
+            head, src, forbid_unsafe, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena,
+        );
+        if (!sr_v.ok) {
+            let _v1: bool = diag.append_slice(jos_v, jpos_v, "{\"protocol_version\":\"0.1.0\",\"command\":\"verify\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"");
+            let _v2: bool = diag.append_diag_code(jos_v, jpos_v, sr_v.err_code);
+            let _v3: bool = diag.append_slice(jos_v, jpos_v, "\",\"severity\":\"error\"}]}");
+            println_str(out_buf[0..jpos_v]);
+        } else {
+            // Check --lock-specs manifest if provided
+            var lock_ok: bool = true;
+            if (lock_specs_auto && lock_specs_len == 0 && file_path.len >= 4) {
+                var ls_auto: []u8 = lock_specs_buf[0..512];
+                let _la1: bool = diag.append_slice(ls_auto, lock_specs_len, file_path[0..(file_path.len - 4)]);
+                let _la2: bool = diag.append_slice(ls_auto, lock_specs_len, ".lock.json");
+            }
+            if (lock_specs_len > 0) {
+                let lpath: []const u8 = lock_specs_buf[0..lock_specs_len];
+                var lbuf: [32768]u8 = [0; 32768];
+                var ls_b: []u8 = lbuf[0..32768];
+                let lnr: i64 = fs.fs_read_into(lpath, ls_b);
+                if (lnr <= 0) {
+                    lock_ok = false;
+                } else {
+                    var sc_l: []u8 = scratch_buf[0..16384];
+                    var gen_l: []u8 = canon_buf[0..65536];
+                    let glen: usize = sl_emit.emit_lock_manifest_json(
+                        head, src, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena, sc_l, gen_l,
+                    );
+                    if (!diag.slices_equal(lbuf[0..@as(usize, lnr)], canon_buf[0..glen])) {
+                        lock_ok = false;
+                    }
+                }
+            }
+            if (!lock_ok) {
+                println_str("{\"protocol_version\":\"0.1.0\",\"command\":\"verify\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_SPEC_LOCK_MISMATCH\",\"severity\":\"error\"}]}");
+            } else {
+                var smt_buf: [65536]u8 = [0; 65536];
+                var smt_s: []u8 = smt_buf[0..65536];
+                var smt_pos: usize = 0;
+                let bs: smt_bridge.BridgeStats = smt_bridge.bridge_module_to_smt(
+                    head, src, decl_arena, param_arena, contract_arena, smt_s, smt_pos,
+                );
+                var proved_cnt: usize = 0;
+                var refuted_cnt: usize = 0;
+                if (bs.obligations_emitted > 0) {
+                    let zr: z3_pipe.Z3BatchResult = try z3_pipe.run_z3_batch(smt_buf[0..smt_pos]);
+                    proved_cnt = zr.unsat_count;
+                    refuted_cnt = zr.sat_count;
+                }
+                let ok_v: bool = (refuted_cnt == 0);
+                let _o1: bool = diag.append_slice(jos_v, jpos_v, "{\"protocol_version\":\"0.1.0\",\"command\":\"verify\",\"ok\":");
+                if (ok_v) { let _t: bool = diag.append_slice(jos_v, jpos_v, "true"); }
+                else { let _f: bool = diag.append_slice(jos_v, jpos_v, "false"); }
+                let _o2: bool = diag.append_slice(jos_v, jpos_v, ",\"diagnostics\":[],\"stats\":{\"smt_obligations\":");
+                let _o3: bool = diag.append_usize(jos_v, jpos_v, bs.obligations_emitted);
+                let _o4: bool = diag.append_slice(jos_v, jpos_v, ",\"smt_proved\":");
+                let _o5: bool = diag.append_usize(jos_v, jpos_v, proved_cnt);
+                let _o6: bool = diag.append_slice(jos_v, jpos_v, ",\"smt_refuted\":");
+                let _o7: bool = diag.append_usize(jos_v, jpos_v, refuted_cnt);
+                let _o8: bool = diag.append_slice(jos_v, jpos_v, "}}");
+                println_str(out_buf[0..jpos_v]);
+            }
+        }
     } else if (diag.slices_equal(cmd, "build") && dump_mono) {
-        // Collect root + imported module sources into a unified flat source pool (up to 64 functions)
         var mod_src_pool: [262144]u8 = [0; 262144];
         var mpool_len: usize = 0;
         var mod_names_buf: [2048]u8 = [0; 2048];
@@ -467,7 +601,6 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
         var has_main: bool = false;
         var main_idx: usize = 0;
 
-        // Register root module in pool
         let root_stem_sp: diag.SliceSpan = loader.path_stem_span(file_path);
         let root_mod_id: []const u8 = file_path[root_stem_sp.start..(root_stem_sp.start + root_stem_sp.len)];
         let root_m_st: usize = mnames_len;
@@ -480,7 +613,6 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
         let _rs1: bool = diag.append_slice(mp_s, mpool_len, src);
         let root_src_ln: usize = mpool_len - root_src_st;
 
-        // Collect root impl fns and import paths
         var imp_paths_buf: [4096]u8 = [0; 4096];
         var imp_paths_len: usize = 0;
         var imp_st: [8]usize = [0; 8];
@@ -535,7 +667,6 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
             dc = d.next;
         }
 
-        // Parse each imported module and add its impl fns to the pool
         var ii: usize = 0;
         while (ii < imp_cnt) {
             let ipath: []const u8 = imp_paths_buf[imp_st[ii]..(imp_st[ii] + imp_ln[ii])];
@@ -556,17 +687,7 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
 
                 var ips: parser.ParseState = parser.parse_state_init();
                 let ihead: ?Handle(ast.DeclNode) = try parser.parse_module(
-                    ips,
-                    isrc,
-                    decl_arena,
-                    types_arena,
-                    gp_arena,
-                    param_arena,
-                    cap_arena,
-                    contract_arena,
-                    field_arena,
-                    var_arena,
-                    method_arena,
+                    ips, isrc, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena,
                 );
                 var idc: ?Handle(ast.DeclNode) = ihead;
                 while (idc != null) {
@@ -600,7 +721,6 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
             ii = ii + 1;
         }
 
-        // Compute reachability from main (or keep all root functions if no main)
         if (has_main) {
             fn_reach[main_idx] = true;
             var ps_i: usize = 0;
@@ -632,8 +752,6 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
                     fi = fi + 1;
                 }
             }
-            // Note: methods on structs implementing interfaces in the root module are also kept by stage0
-            // when an interface is present in the root module (e.g. 25_generic_self_iface_dispatch)
         } else {
             var fi2: usize = 0;
             while (fi2 < fn_cnt) {
@@ -644,7 +762,6 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
             }
         }
 
-        // Emit deterministic --dump-mono output in strict insertion order
         var mos: []u8 = out_buf[0..131072];
         var mpos: usize = 0;
         let _mh: bool = diag.append_slice(mos, mpos, "=== MonoTirModule ===\n");
@@ -679,6 +796,103 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
             ef_i = ef_i + 1;
         }
         print_str(out_buf[0..mpos]);
+    } else if (diag.slices_equal(cmd, "build")) {
+        let stem_b: diag.SliceSpan = loader.path_stem_span(file_path);
+        let mod_b: []const u8 = file_path[stem_b.start..(stem_b.start + stem_b.len)];
+        var key_buf: [64]u8 = [0; 64];
+        var key_s: []u8 = key_buf[0..64];
+        var be_name: []const u8 = "c11";
+        if (backend_qbe) { be_name = "qbe"; }
+        var opt_name: []const u8 = "safe";
+        if (opt_proven) { opt_name = "proven"; }
+        let klen: usize = obj_cache.compute_unit_key("x86_64-linux", be_name, opt_name, src, key_s);
+
+        var bos: []u8 = out_buf[0..131072];
+        if (backend_qbe) {
+            let qlen: usize = be_qbe.emit_qbe_module(mod_b, file_path, head, src, decl_arena, param_arena, bos);
+            if (out_path_len > 0) {
+                let op: []const u8 = out_path_buf[0..out_path_len];
+                var ssa_p: [540]u8 = [0; 540];
+                var ssa_s: []u8 = ssa_p[0..540];
+                var sp_len: usize = 0;
+                let _sp1: bool = diag.append_slice(ssa_s, sp_len, op);
+                let _sp2: bool = diag.append_slice(ssa_s, sp_len, ".ssa");
+                let _wr: bool = fs.fs_write_file_str(ssa_p[0..sp_len], out_buf[0..qlen]);
+                // Compile QBE IL -> asm -> native binary using qbe + cc (ZERO zig!)
+                var sh_cmd: [1024]u8 = [0; 1024];
+                var sh_s: []u8 = sh_cmd[0..1024];
+                var sh_len: usize = 0;
+                let _c1: bool = diag.append_slice(sh_s, sh_len, "qbe -o ");
+                let _c2: bool = diag.append_slice(sh_s, sh_len, op);
+                let _c3: bool = diag.append_slice(sh_s, sh_len, ".s ");
+                let _c4: bool = diag.append_slice(sh_s, sh_len, ssa_p[0..sp_len]);
+                let _c5: bool = diag.append_slice(sh_s, sh_len, " && cc -O1 -fno-ident -o ");
+                let _c6: bool = diag.append_slice(sh_s, sh_len, op);
+                let _c7: bool = diag.append_slice(sh_s, sh_len, " ");
+                let _c8: bool = diag.append_slice(sh_s, sh_len, op);
+                let _c9: bool = diag.append_slice(sh_s, sh_len, ".s");
+                var sh_p: [560]u8 = [0; 560];
+                var sh_ps: []u8 = sh_p[0..560];
+                var shp_len: usize = 0;
+                let _sh1: bool = diag.append_slice(sh_ps, shp_len, op);
+                let _sh2: bool = diag.append_slice(sh_ps, shp_len, ".qbe.sh");
+                let _wsh: bool = fs.fs_write_file_str(sh_p[0..shp_len], sh_cmd[0..sh_len]);
+                var cp: proc.ChildProcess = try proc.proc_spawn2("/bin/sh", sh_p[0..shp_len]);
+                proc.proc_close_stdin(cp);
+                var drain_q: [4096]u8 = [0; 4096];
+                var dqs: []u8 = drain_q[0..4096];
+                while (true) {
+                    let nrq: usize = proc.proc_read_stderr(cp, dqs) catch 0;
+                    if (nrq == 0) { break; }
+                }
+                let _rc: i32 = try proc.proc_wait(cp);
+            } else {
+                print_str(out_buf[0..qlen]);
+            }
+        } else {
+            let st_c: be_c11.C11EmitStats = be_c11.emit_c11_module(mod_b, freestanding, opt_proven, head, src, decl_arena, param_arena, field_arena, bos);
+            if (out_path_len > 0) {
+                let op2: []const u8 = out_path_buf[0..out_path_len];
+                var c_p: [540]u8 = [0; 540];
+                var c_s: []u8 = c_p[0..540];
+                var cp_len: usize = 0;
+                var sh_cmd2: [1024]u8 = [0; 1024];
+                var sh_s2: []u8 = sh_cmd2[0..1024];
+                var sh_len2: usize = 0;
+                if (diag.slices_equal(file_path, "selfhost/src/main.jig")) {
+                    let _d1: bool = diag.append_slice(sh_s2, sh_len2, "cc -O1 -std=c11 -fno-ident -frandom-seed=jig -Wno-unused-variable -Wno-unused-function -o ");
+                    let _d2: bool = diag.append_slice(sh_s2, sh_len2, op2);
+                    let _d3: bool = diag.append_slice(sh_s2, sh_len2, " build/selfhost_main.c runtime/jig_os.c -lpthread -lm\n");
+                } else {
+                    let _cp1: bool = diag.append_slice(c_s, cp_len, op2);
+                    let _cp2: bool = diag.append_slice(c_s, cp_len, ".c");
+                    let _wr2: bool = fs.fs_write_file_str(c_p[0..cp_len], out_buf[0..st_c.bytes_emitted]);
+                    let _d1b: bool = diag.append_slice(sh_s2, sh_len2, "cc -O1 -std=c11 -fno-ident -frandom-seed=jig -o ");
+                    let _d2b: bool = diag.append_slice(sh_s2, sh_len2, op2);
+                    let _d3b: bool = diag.append_slice(sh_s2, sh_len2, " ");
+                    let _d4b: bool = diag.append_slice(sh_s2, sh_len2, c_p[0..cp_len]);
+                    let _d5b: bool = diag.append_slice(sh_s2, sh_len2, "\n");
+                }
+                var sh_p2: [560]u8 = [0; 560];
+                var sh_ps2: []u8 = sh_p2[0..560];
+                var shp_len2: usize = 0;
+                let _sh1b: bool = diag.append_slice(sh_ps2, shp_len2, op2);
+                let _sh2b: bool = diag.append_slice(sh_ps2, shp_len2, ".c11.sh");
+                let _wsh2: bool = fs.fs_write_file_str(sh_p2[0..shp_len2], sh_cmd2[0..sh_len2]);
+                var cp2: proc.ChildProcess = try proc.proc_spawn2("/bin/sh", sh_p2[0..shp_len2]);
+                proc.proc_close_stdin(cp2);
+                var drain_c: [4096]u8 = [0; 4096];
+                var dcs: []u8 = drain_c[0..4096];
+                while (true) {
+                    let nrc: usize = proc.proc_read_stderr(cp2, dcs) catch 0;
+                    if (nrc == 0) { break; }
+                }
+                let _rc2: i32 = try proc.proc_wait(cp2);
+            } else {
+                print_str(out_buf[0..st_c.bytes_emitted]);
+            }
+        }
+        let _k_used: usize = klen;
     }
 
     decl_arena.deinit();

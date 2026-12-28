@@ -1,0 +1,26 @@
+// Self-Hosted Jig Compiler — Persistent Agent JSON-RPC Daemon (Spec 19 §4.1, T52.2)
+
+import diag = "../diag.jig";
+import mono = "../mono.jig";
+import sess = "../session.jig";
+
+pub spec fn handle_agent_request(
+    inout s: sess.DaemonSession,
+    in req_json: []const u8,
+    inout resp_out: []u8,
+) -> usize caps(pure);
+
+pub impl fn handle_agent_request(
+    inout s: sess.DaemonSession,
+    in req_json: []const u8,
+    inout resp_out: []u8,
+) -> usize caps(pure) {
+    let h: u64 = mono.fnv1a_hash(req_json);
+    let _hit: bool = sess.session_begin_request(s, h);
+    var pos: usize = 0;
+    let _a: bool = diag.append_slice(resp_out, pos, "{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true,\"requests_served\":");
+    let _b: bool = diag.append_usize(resp_out, pos, @as(usize, s.requests_served));
+    let _c: bool = diag.append_slice(resp_out, pos, "}}\n");
+    sess.session_reset_scratch(s);
+    return pos;
+}

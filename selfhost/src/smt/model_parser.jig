@@ -1,0 +1,57 @@
+// Self-Hosted Jig Compiler — Z3 Counterexample S-Expression Model Parser (Spec 19 §3.1, T51.2)
+// Parses `(define-fun name () Int val)` bindings into deterministic JSON objects.
+
+import diag = "../diag.jig";
+
+pub spec fn parse_model_to_json(in raw_model: []const u8, inout out: []u8) -> usize caps(pure);
+pub impl fn parse_model_to_json(in raw_model: []const u8, inout out: []u8) -> usize caps(pure) {
+    var pos: usize = 0;
+    let _o: bool = diag.append_byte(out, pos, 123); // '{'
+    var first: bool = true;
+    var i: usize = 0;
+    let needle: []const u8 = "define-fun ";
+
+    while (i + needle.len < raw_model.len) {
+        if (diag.slices_equal(raw_model[i..(i + needle.len)], needle)) {
+            i = i + needle.len;
+            while (i < raw_model.len && raw_model[i] == 32) { i = i + 1; }
+            let nst: usize = i;
+            while (i < raw_model.len && raw_model[i] != 32 && raw_model[i] != 40 && raw_model[i] != 10) {
+                i = i + 1;
+            }
+            let name_s: []const u8 = raw_model[nst..i];
+            // Skip `() Int ` or `() Bool `
+            while (i < raw_model.len && raw_model[i] != 41) { i = i + 1; }
+            if (i < raw_model.len) { i = i + 1; }
+            while (i < raw_model.len && (raw_model[i] == 32 || raw_model[i] == 10)) { i = i + 1; }
+            // Skip sort token
+            while (i < raw_model.len && raw_model[i] != 32 && raw_model[i] != 10) { i = i + 1; }
+            while (i < raw_model.len && (raw_model[i] == 32 || raw_model[i] == 10)) { i = i + 1; }
+            // Parse value token (including `(- N)`)
+            var neg: bool = false;
+            if (i + 2 < raw_model.len && raw_model[i] == 40 && raw_model[i + 1] == 45) {
+                neg = true;
+                i = i + 2;
+                while (i < raw_model.len && raw_model[i] == 32) { i = i + 1; }
+            }
+            let vst: usize = i;
+            while (i < raw_model.len && raw_model[i] != 41 && raw_model[i] != 32 && raw_model[i] != 10) {
+                i = i + 1;
+            }
+            let val_s: []const u8 = raw_model[vst..i];
+            if (name_s.len > 0 && val_s.len > 0) {
+                if (!first) { let _cm: bool = diag.append_byte(out, pos, 44); }
+                first = false;
+                let _q1: bool = diag.append_byte(out, pos, 34);
+                let _nm: bool = diag.append_slice(out, pos, name_s);
+                let _q2: bool = diag.append_slice(out, pos, "\":");
+                if (neg) { let _mn: bool = diag.append_byte(out, pos, 45); }
+                let _vl: bool = diag.append_slice(out, pos, val_s);
+            }
+        } else {
+            i = i + 1;
+        }
+    }
+    let _c: bool = diag.append_byte(out, pos, 125); // '}'
+    return pos;
+}

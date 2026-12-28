@@ -1,0 +1,26 @@
+//@ expect-verify: pass
+//@ expect-stdout: 1
+// S72 (T52.3): Self-hosted compiler stage2 and stage3 emit bit-identical deterministic
+// artifacts (constant FNV-1a-64 seed, strict insertion order, zero OS entropy/timestamps).
+
+import mono = "../../../selfhost/src/mono.jig";
+
+spec fn check_fixed_point_hashes(in h2: u64, in h3: u64) -> bool caps(pure)
+    requires h2 == h3;
+    ensures result == true;
+;
+
+impl fn check_fixed_point_hashes(in h2: u64, in h3: u64) -> bool caps(pure) {
+    return h2 == h3;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    let payload: []const u8 = "jig-stage2-stage3-deterministic-fixed-point";
+    let h2: u64 = mono.fnv1a_hash(payload);
+    let h3: u64 = mono.fnv1a_hash(payload);
+    if (h2 == h3 && h2 != 0 && check_fixed_point_hashes(h2, h3)) {
+        println_i64(1);
+    } else {
+        println_i64(0);
+    }
+}

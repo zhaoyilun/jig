@@ -6,3 +6,4 @@ zig-out/
 __pycache__/
 *.pyc
 .jig-cache/
+build/
