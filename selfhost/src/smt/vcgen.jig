@@ -1,7 +1,7 @@
-// Self-Hosted Jig Compiler — Quantifier-Free Symbolic WP/VCGen (Spec 19 §3.1, Route B M-B4)
-// Arena(SymNode) symbolic expression DAG + precedence-climbing SMT-LIB2 (QF_NIA / QF_AUFBV)
-// with automatic flattened field symbol declaration and Bool/Int sort inference.
-// Zero quantifiers, zero OS entropy, strict insertion order.
+// Self-Hosted Jig Compiler — Quantifier-Free Symbolic WP/VCGen (Spec 19 §3.1, Route B M-B4 Phase 2)
+// Exact type-driven Bool/Int sort declarations, multi-requires, SSA function-body encoding,
+// modular same-module callee contract instantiation, and Hoare while-loop invariant verification.
+// Zero quantifiers (`forall`/`exists`), zero OS entropy, strict deterministic insertion order.
 
 import diag = "../diag.jig";
 import lex = "../lexer.jig";
@@ -94,7 +94,6 @@ pub impl fn sym_binop(in op: u8, in l: Handle(SymNode), in r: Handle(SymNode), i
     };
 }
 
-// Emit deterministic SMT-LIB2 header with fixed rlimit and random_seed 0
 pub spec fn emit_smt_preamble(inout out: []u8, inout pos: usize, in use_bv: bool) -> bool caps(pure);
 pub impl fn emit_smt_preamble(inout out: []u8, inout pos: usize, in use_bv: bool) -> bool caps(pure) {
     let _pm: bool = diag.append_slice(out, pos, "(set-option :produce-models true)\n");
@@ -106,14 +105,31 @@ pub impl fn emit_smt_preamble(inout out: []u8, inout pos: usize, in use_bv: bool
     return diag.append_slice(out, pos, "(set-logic QF_NIA)\n");
 }
 
+// Token constants matching selfhost/src/lexer.jig
 const TK_EOF: u16 = 0;
 const TK_IDENT: u16 = 2;
 const TK_INT_LIT: u16 = 3;
+const TK_KW_INVARIANT: u16 = 17;
+const TK_KW_LET: u16 = 29;
+const TK_KW_VAR: u16 = 30;
+const TK_KW_IF: u16 = 34;
+const TK_KW_ELSE: u16 = 35;
+const TK_KW_WHILE: u16 = 36;
+const TK_KW_RETURN: u16 = 37;
 const TK_KW_TRUE: u16 = 40;
 const TK_KW_FALSE: u16 = 41;
+const TK_KW_ASSERT: u16 = 42;
+const TK_KW_RESULT: u16 = 43;
+const TK_KW_OLD: u16 = 44;
 const TK_LPAREN: u16 = 100;
 const TK_RPAREN: u16 = 101;
+const TK_LBRACE: u16 = 102;
+const TK_RBRACE: u16 = 103;
+const TK_COMMA: u16 = 106;
+const TK_COLON: u16 = 107;
+const TK_SEMICOLON: u16 = 108;
 const TK_DOT: u16 = 109;
+const TK_EQ: u16 = 114;
 const TK_EQ_EQ: u16 = 115;
 const TK_BANG: u16 = 116;
 const TK_BANG_EQ: u16 = 117;
@@ -122,11 +138,309 @@ const TK_LT_EQ: u16 = 119;
 const TK_GT: u16 = 120;
 const TK_GT_EQ: u16 = 121;
 const TK_PLUS: u16 = 122;
+const TK_PLUS_EQ: u16 = 123;
 const TK_MINUS: u16 = 124;
+const TK_MINUS_EQ: u16 = 125;
 const TK_STAR: u16 = 126;
 const TK_SLASH: u16 = 128;
+const TK_PERCENT: u16 = 130;
 const TK_AMP_AMP: u16 = 132;
 const TK_PIPE_PIPE: u16 = 134;
+
+const DECL_SPEC_FN: u8 = 0;
+const DECL_IMPL_FN: u8 = 1;
+const DECL_STRUCT: u8 = 3;
+const CONTRACT_REQUIRES: u8 = 0;
+const CONTRACT_ENSURES: u8 = 1;
+
+// WP symbolic environment: tracks declared symbols, SSA mappings, and accumulated facts.
+pub struct WpEnv {
+    // Declared SMT symbol names (to prevent duplicate declare-const)
+    decl_names: [4096]u8,
+    decl_names_len: usize,
+    dn_st: [128]usize,
+    dn_ln: [128]usize,
+    dn_is_bool: [128]bool,
+    dn_cnt: usize,
+
+    // SSA / alias mapping: key -> val (e.g. "pool__next_id" -> "pool__next_id__v1", "u" -> "__c1")
+    map_pool: [4096]u8,
+    map_pool_len: usize,
+    mk_st: [96]usize,
+    mk_ln: [96]usize,
+    mv_st: [96]usize,
+    mv_ln: [96]usize,
+    m_cnt: usize,
+
+    // Emitted (declare-const ...) statements
+    decl_buf: [16384]u8,
+    decl_len: usize,
+
+    // Emitted (assert ...) facts from requires + function body
+    fact_buf: [32768]u8,
+    fact_len: usize,
+
+    call_seq: usize,
+    ssa_seq: usize,
+}
+
+spec fn wp_env_init() -> WpEnv caps(pure);
+impl fn wp_env_init() -> WpEnv caps(pure) {
+    return WpEnv {
+        .decl_names = [0; 4096], .decl_names_len = 0,
+        .dn_st = [0; 128], .dn_ln = [0; 128], .dn_is_bool = [false; 128], .dn_cnt = 0,
+        .map_pool = [0; 4096], .map_pool_len = 0,
+        .mk_st = [0; 96], .mk_ln = [0; 96], .mv_st = [0; 96], .mv_ln = [0; 96], .m_cnt = 0,
+        .decl_buf = [0; 16384], .decl_len = 0,
+        .fact_buf = [0; 32768], .fact_len = 0,
+        .call_seq = 0, .ssa_seq = 0,
+    };
+}
+
+spec fn env_ensure_decl(inout env: WpEnv, in name: []const u8, in is_bool: bool) -> void caps(pure);
+impl fn env_ensure_decl(inout env: WpEnv, in name: []const u8, in is_bool: bool) -> void caps(pure) {
+    var i: usize = 0;
+    while (i < env.dn_cnt) {
+        if (diag.slices_equal(env.decl_names[env.dn_st[i]..(env.dn_st[i] + env.dn_ln[i])], name)) {
+            return;
+        }
+        i = i + 1;
+    }
+    if (env.dn_cnt < 128) {
+        var ns: []u8 = env.decl_names[0..4096];
+        let st0: usize = env.decl_names_len;
+        let _c1: bool = diag.append_slice(ns, env.decl_names_len, name);
+        env.dn_st[env.dn_cnt] = st0;
+        env.dn_ln[env.dn_cnt] = env.decl_names_len - st0;
+        env.dn_is_bool[env.dn_cnt] = is_bool;
+        env.dn_cnt = env.dn_cnt + 1;
+
+        var ds: []u8 = env.decl_buf[0..16384];
+        let _d1: bool = diag.append_slice(ds, env.decl_len, "(declare-const ");
+        let _d2: bool = diag.append_slice(ds, env.decl_len, name);
+        if (is_bool) {
+            let _d3: bool = diag.append_slice(ds, env.decl_len, " Bool)\n");
+        } else {
+            let _d3b: bool = diag.append_slice(ds, env.decl_len, " Int)\n");
+        }
+    }
+}
+
+spec fn env_is_bool_sym(in env: WpEnv, in name: []const u8) -> bool caps(pure);
+impl fn env_is_bool_sym(in env: WpEnv, in name: []const u8) -> bool caps(pure) {
+    var i: usize = 0;
+    while (i < env.dn_cnt) {
+        if (diag.slices_equal(env.decl_names[env.dn_st[i]..(env.dn_st[i] + env.dn_ln[i])], name)) {
+            return env.dn_is_bool[i];
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+spec fn env_set_map(inout env: WpEnv, in key: []const u8, in val: []const u8) -> void caps(pure);
+impl fn env_set_map(inout env: WpEnv, in key: []const u8, in val: []const u8) -> void caps(pure) {
+    var ms: []u8 = env.map_pool[0..4096];
+    var i: usize = 0;
+    while (i < env.m_cnt) {
+        if (diag.slices_equal(env.map_pool[env.mk_st[i]..(env.mk_st[i] + env.mk_ln[i])], key)) {
+            let vst: usize = env.map_pool_len;
+            let _cv: bool = diag.append_slice(ms, env.map_pool_len, val);
+            env.mv_st[i] = vst;
+            env.mv_ln[i] = env.map_pool_len - vst;
+            return;
+        }
+        i = i + 1;
+    }
+    if (env.m_cnt < 96) {
+        let kst: usize = env.map_pool_len;
+        let _ck: bool = diag.append_slice(ms, env.map_pool_len, key);
+        let kln: usize = env.map_pool_len - kst;
+        let vst2: usize = env.map_pool_len;
+        let _cv2: bool = diag.append_slice(ms, env.map_pool_len, val);
+        let vln2: usize = env.map_pool_len - vst2;
+        env.mk_st[env.m_cnt] = kst;
+        env.mk_ln[env.m_cnt] = kln;
+        env.mv_st[env.m_cnt] = vst2;
+        env.mv_ln[env.m_cnt] = vln2;
+        env.m_cnt = env.m_cnt + 1;
+    }
+}
+
+spec fn env_resolve(in env: WpEnv, in key: []const u8, inout out: []u8, inout pos: usize) -> bool caps(pure);
+impl fn env_resolve(in env: WpEnv, in key: []const u8, inout out: []u8, inout pos: usize) -> bool caps(pure) {
+    var i: usize = 0;
+    while (i < env.m_cnt) {
+        if (diag.slices_equal(env.map_pool[env.mk_st[i]..(env.mk_st[i] + env.mk_ln[i])], key)) {
+            let _c: bool = diag.append_slice(out, pos, env.map_pool[env.mv_st[i]..(env.mv_st[i] + env.mv_ln[i])]);
+            return true;
+        }
+        i = i + 1;
+    }
+    let _c2: bool = diag.append_slice(out, pos, key);
+    return false;
+}
+
+spec fn env_add_fact(inout env: WpEnv, in pc: []const u8, in formula: []const u8) -> void caps(pure);
+impl fn env_add_fact(inout env: WpEnv, in pc: []const u8, in formula: []const u8) -> void caps(pure) {
+    var fs: []u8 = env.fact_buf[0..32768];
+    if (diag.slices_equal(pc, "true")) {
+        let _a1: bool = diag.append_slice(fs, env.fact_len, "(assert ");
+        let _a2: bool = diag.append_slice(fs, env.fact_len, formula);
+        let _a3: bool = diag.append_slice(fs, env.fact_len, ")\n");
+    } else {
+        let _b1: bool = diag.append_slice(fs, env.fact_len, "(assert (=> ");
+        let _b2: bool = diag.append_slice(fs, env.fact_len, pc);
+        let _b3: bool = diag.append_byte(fs, env.fact_len, 32);
+        let _b4: bool = diag.append_slice(fs, env.fact_len, formula);
+        let _b5: bool = diag.append_slice(fs, env.fact_len, "))\n");
+    }
+}
+
+spec fn is_bool_type_name(in tn: []const u8) -> bool caps(pure);
+impl fn is_bool_type_name(in tn: []const u8) -> bool caps(pure) {
+    return diag.slices_equal(tn, "bool");
+}
+
+spec fn is_unsigned_type_name(in tn: []const u8) -> bool caps(pure);
+impl fn is_unsigned_type_name(in tn: []const u8) -> bool caps(pure) {
+    if (diag.slices_equal(tn, "u8")) { return true; }
+    if (diag.slices_equal(tn, "u16")) { return true; }
+    if (diag.slices_equal(tn, "u32")) { return true; }
+    if (diag.slices_equal(tn, "u64")) { return true; }
+    if (diag.slices_equal(tn, "u128")) { return true; }
+    if (diag.slices_equal(tn, "usize")) { return true; }
+    return false;
+}
+
+spec fn find_struct_decl(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in sname: []const u8,
+) -> ?Handle(ast.DeclNode) caps(pure);
+impl fn find_struct_decl(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in sname: []const u8,
+) -> ?Handle(ast.DeclNode) caps(pure) {
+    var cur: ?Handle(ast.DeclNode) = decl_head;
+    while (cur != null) {
+        let do_o: ?ast.DeclNode = decl_arena.get(cur.?);
+        if (do_o == null) { break; }
+        let d: ast.DeclNode = do_o.?;
+        if (d.kind == DECL_STRUCT) {
+            let dn: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
+            if (diag.slices_equal(dn, sname)) { return cur; }
+        }
+        cur = d.next;
+    }
+    return null;
+}
+
+spec fn find_spec_fn_decl(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in fname: []const u8,
+) -> ?Handle(ast.DeclNode) caps(pure);
+impl fn find_spec_fn_decl(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in fname: []const u8,
+) -> ?Handle(ast.DeclNode) caps(pure) {
+    var cur: ?Handle(ast.DeclNode) = decl_head;
+    while (cur != null) {
+        let do_o: ?ast.DeclNode = decl_arena.get(cur.?);
+        if (do_o == null) { break; }
+        let d: ast.DeclNode = do_o.?;
+        if (d.kind == DECL_SPEC_FN) {
+            let dn: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
+            if (diag.slices_equal(dn, fname)) { return cur; }
+        }
+        cur = d.next;
+    }
+    return null;
+}
+
+spec fn declare_typed_var(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
+    in var_name: []const u8,
+    in type_name: []const u8,
+    in add_unsigned_bound: bool,
+    inout env: WpEnv,
+) -> bool caps(pure);
+
+impl fn declare_typed_var(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
+    in var_name: []const u8,
+    in type_name: []const u8,
+    in add_unsigned_bound: bool,
+    inout env: WpEnv,
+) -> bool caps(pure) {
+    if (is_bool_type_name(type_name)) {
+        env_ensure_decl(env, var_name, true);
+        return false;
+    }
+    let sd_opt: ?Handle(ast.DeclNode) = find_struct_decl(decl_head, src, decl_arena, type_name);
+    if (sd_opt != null) {
+        let sdo: ?ast.DeclNode = decl_arena.get(sd_opt.?);
+        if (sdo != null) {
+            var fc: ?Handle(ast.FieldNode) = sdo.?.fields;
+            while (fc != null) {
+                let fo: ?ast.FieldNode = field_arena.get(fc.?);
+                if (fo == null) { break; }
+                let fld: ast.FieldNode = fo.?;
+                let fnm: []const u8 = src[fld.name.start..(fld.name.start + fld.name.len)];
+                var ftn: []const u8 = "i64";
+                let fto: ?ast.TypeNode = types_arena.get(fld.ty);
+                if (fto != null) {
+                    ftn = src[fto.?.name.start..(fto.?.name.start + fto.?.name.len)];
+                }
+                var full_b: [128]u8 = [0; 128];
+                var full_s: []u8 = full_b[0..128];
+                var fp: usize = 0;
+                let _f1: bool = diag.append_slice(full_s, fp, var_name);
+                let _f2: bool = diag.append_slice(full_s, fp, "__");
+                let _f3: bool = diag.append_slice(full_s, fp, fnm);
+                let is_fb: bool = is_bool_type_name(ftn);
+                env_ensure_decl(env, full_b[0..fp], is_fb);
+                if (add_unsigned_bound && !is_fb && is_unsigned_type_name(ftn)) {
+                    var bnd_b: [192]u8 = [0; 192];
+                    var bnd_s: []u8 = bnd_b[0..192];
+                    var bp: usize = 0;
+                    let _b1: bool = diag.append_slice(bnd_s, bp, "(>= ");
+                    let _b2: bool = diag.append_slice(bnd_s, bp, full_b[0..fp]);
+                    let _b3: bool = diag.append_slice(bnd_s, bp, " 0)");
+                    env_add_fact(env, "true", bnd_b[0..bp]);
+                }
+                fc = fld.next;
+            }
+            return true;
+        }
+    }
+    env_ensure_decl(env, var_name, false);
+    if (add_unsigned_bound && is_unsigned_type_name(type_name)) {
+        var bnd_b2: [192]u8 = [0; 192];
+        var bnd_s2: []u8 = bnd_b2[0..192];
+        var bp2: usize = 0;
+        let _b1b: bool = diag.append_slice(bnd_s2, bp2, "(>= ");
+        let _b2b: bool = diag.append_slice(bnd_s2, bp2, var_name);
+        let _b3b: bool = diag.append_slice(bnd_s2, bp2, " 0)");
+        env_add_fact(env, "true", bnd_b2[0..bp2]);
+    }
+    return false;
+}
 
 spec fn smt_op_prec(in kind: u16) -> u8 caps(pure);
 impl fn smt_op_prec(in kind: u16) -> u8 caps(pure) {
@@ -134,14 +448,88 @@ impl fn smt_op_prec(in kind: u16) -> u8 caps(pure) {
     if (kind == TK_AMP_AMP) { return 2; }
     if (kind == TK_EQ_EQ || kind == TK_BANG_EQ || kind == TK_LT || kind == TK_LT_EQ || kind == TK_GT || kind == TK_GT_EQ) { return 3; }
     if (kind == TK_PLUS || kind == TK_MINUS) { return 4; }
-    if (kind == TK_STAR || kind == TK_SLASH) { return 5; }
+    if (kind == TK_STAR || kind == TK_SLASH || kind == TK_PERCENT) { return 5; }
     return 0;
 }
 
-spec fn emit_smt_atom(in src: []const u8, inout lx: lex.Lexer, in end_off: usize, inout out: []u8, inout pos: usize) -> bool caps(pure);
-spec fn emit_smt_prec(in src: []const u8, inout lx: lex.Lexer, in end_off: usize, in min_prec: u8, inout out: []u8, inout pos: usize) -> bool caps(pure);
+// Forward declarations for WP-aware expression translator
+spec fn emit_smt_atom_wp(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in contract_arena: Arena(ast.ContractNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
+    inout lx: lex.Lexer,
+    in end_off: usize,
+    inout env: WpEnv,
+    inout out: []u8,
+    inout pos: usize,
+) -> bool caps(pure);
 
-impl fn emit_smt_atom(in src: []const u8, inout lx: lex.Lexer, in end_off: usize, inout out: []u8, inout pos: usize) -> bool caps(pure) {
+spec fn emit_smt_prec_wp(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in contract_arena: Arena(ast.ContractNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
+    inout lx: lex.Lexer,
+    in end_off: usize,
+    in min_prec: u8,
+    inout env: WpEnv,
+    inout out: []u8,
+    inout pos: usize,
+) -> bool caps(pure);
+
+// Translate an expression with a temporary formal->actual substitution table (for callee ensures)
+spec fn emit_smt_subst(
+    in src: []const u8,
+    inout lx: lex.Lexer,
+    in end_off: usize,
+    in min_prec: u8,
+    in sk_pool: []const u8,
+    in sk_st: []const usize,
+    in sk_ln: []const usize,
+    in sv_pool: []const u8,
+    in sv_st: []const usize,
+    in sv_ln: []const usize,
+    in s_cnt: usize,
+    inout out: []u8,
+    inout pos: usize,
+) -> bool caps(pure);
+
+spec fn emit_smt_subst_atom(
+    in src: []const u8,
+    inout lx: lex.Lexer,
+    in end_off: usize,
+    in sk_pool: []const u8,
+    in sk_st: []const usize,
+    in sk_ln: []const usize,
+    in sv_pool: []const u8,
+    in sv_st: []const usize,
+    in sv_ln: []const usize,
+    in s_cnt: usize,
+    inout out: []u8,
+    inout pos: usize,
+) -> bool caps(pure);
+
+impl fn emit_smt_subst_atom(
+    in src: []const u8,
+    inout lx: lex.Lexer,
+    in end_off: usize,
+    in sk_pool: []const u8,
+    in sk_st: []const usize,
+    in sk_ln: []const usize,
+    in sv_pool: []const u8,
+    in sv_st: []const usize,
+    in sv_ln: []const usize,
+    in s_cnt: usize,
+    inout out: []u8,
+    inout pos: usize,
+) -> bool caps(pure) {
     let t: lex.Token = lex.lexer_next(lx, src);
     if (t.kind == TK_EOF || t.span.byte_start >= end_off) {
         return diag.append_slice(out, pos, "true");
@@ -152,23 +540,38 @@ impl fn emit_smt_atom(in src: []const u8, inout lx: lex.Lexer, in end_off: usize
         return diag.append_slice(out, pos, src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)]);
     }
     if (t.kind == TK_MINUS) {
-        let nxt: lex.Token = lex.lexer_next(lx, src);
         let _a: bool = diag.append_slice(out, pos, "(- ");
-        let _b: bool = diag.append_slice(out, pos, src[nxt.lexeme.start..(nxt.lexeme.start + nxt.lexeme.len)]);
+        let _b: bool = emit_smt_subst_atom(src, lx, end_off, sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, out, pos);
         return diag.append_byte(out, pos, 41);
     }
     if (t.kind == TK_BANG) {
         let _a: bool = diag.append_slice(out, pos, "(not ");
-        let _b: bool = emit_smt_atom(src, lx, end_off, out, pos);
+        let _b: bool = emit_smt_subst_atom(src, lx, end_off, sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, out, pos);
         return diag.append_byte(out, pos, 41);
     }
-    if (t.kind == TK_IDENT) {
+    if (t.kind == TK_IDENT || t.kind == TK_KW_RESULT) {
         let nm: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
-        let _a: bool = diag.append_slice(out, pos, nm);
+        var base_b: [256]u8 = [0; 256];
+        var base_s: []u8 = base_b[0..256];
+        var bp: usize = 0;
+        var matched: bool = false;
+        var si: usize = 0;
+        while (si < s_cnt) {
+            if (diag.slices_equal(sk_pool[sk_st[si]..(sk_st[si] + sk_ln[si])], nm)) {
+                let _cp: bool = diag.append_slice(base_s, bp, sv_pool[sv_st[si]..(sv_st[si] + sv_ln[si])]);
+                matched = true;
+                break;
+            }
+            si = si + 1;
+        }
+        if (!matched) {
+            let _cp2: bool = diag.append_slice(base_s, bp, nm);
+        }
+        let _w1: bool = diag.append_slice(out, pos, base_b[0..bp]);
         var plx: lex.Lexer = lx;
         let dot: lex.Token = lex.lexer_next(plx, src);
         if (dot.kind == TK_DOT && dot.span.byte_start < end_off) {
-            let _consume_dot: lex.Token = lex.lexer_next(lx, src);
+            lx = plx;
             let fld: lex.Token = lex.lexer_next(lx, src);
             let _u: bool = diag.append_slice(out, pos, "__");
             return diag.append_slice(out, pos, src[fld.lexeme.start..(fld.lexeme.start + fld.lexeme.len)]);
@@ -176,22 +579,34 @@ impl fn emit_smt_atom(in src: []const u8, inout lx: lex.Lexer, in end_off: usize
         return true;
     }
     if (t.kind == TK_LPAREN) {
-        let _ok: bool = emit_smt_prec(src, lx, end_off, 1, out, pos);
+        let _ok: bool = emit_smt_subst(src, lx, end_off, 1, sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, out, pos);
         var plx2: lex.Lexer = lx;
         let rp: lex.Token = lex.lexer_next(plx2, src);
-        if (rp.kind == TK_RPAREN && rp.span.byte_start < end_off) {
-            lx = plx2;
-        }
+        if (rp.kind == TK_RPAREN && rp.span.byte_start < end_off) { lx = plx2; }
         return true;
     }
     return diag.append_slice(out, pos, "true");
 }
 
-impl fn emit_smt_prec(in src: []const u8, inout lx: lex.Lexer, in end_off: usize, in min_prec: u8, inout out: []u8, inout pos: usize) -> bool caps(pure) {
-    var lhs_buf: [1024]u8 = [0; 1024];
-    var ls: []u8 = lhs_buf[0..1024];
+impl fn emit_smt_subst(
+    in src: []const u8,
+    inout lx: lex.Lexer,
+    in end_off: usize,
+    in min_prec: u8,
+    in sk_pool: []const u8,
+    in sk_st: []const usize,
+    in sk_ln: []const usize,
+    in sv_pool: []const u8,
+    in sv_st: []const usize,
+    in sv_ln: []const usize,
+    in s_cnt: usize,
+    inout out: []u8,
+    inout pos: usize,
+) -> bool caps(pure) {
+    var lhs_buf: [2048]u8 = [0; 2048];
+    var ls: []u8 = lhs_buf[0..2048];
     var lpos: usize = 0;
-    let _l: bool = emit_smt_atom(src, lx, end_off, ls, lpos);
+    let _l: bool = emit_smt_subst_atom(src, lx, end_off, sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, ls, lpos);
 
     while (lx.idx < end_off) {
         var plx: lex.Lexer = lx;
@@ -201,10 +616,10 @@ impl fn emit_smt_prec(in src: []const u8, inout lx: lex.Lexer, in end_off: usize
         if (prec == 0 || prec < min_prec) { break; }
         lx = plx;
 
-        var rhs_buf: [1024]u8 = [0; 1024];
-        var rs: []u8 = rhs_buf[0..1024];
+        var rhs_buf: [2048]u8 = [0; 2048];
+        var rs: []u8 = rhs_buf[0..2048];
         var rpos: usize = 0;
-        let _r: bool = emit_smt_prec(src, lx, end_off, prec + 1, rs, rpos);
+        let _r: bool = emit_smt_subst(src, lx, end_off, prec + 1, sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, rs, rpos);
 
         var smt_op: []const u8 = "=";
         var negate: bool = false;
@@ -218,17 +633,15 @@ impl fn emit_smt_prec(in src: []const u8, inout lx: lex.Lexer, in end_off: usize
         else if (op_t.kind == TK_MINUS) { smt_op = "-"; }
         else if (op_t.kind == TK_STAR) { smt_op = "*"; }
         else if (op_t.kind == TK_SLASH) { smt_op = "div"; }
+        else if (op_t.kind == TK_PERCENT) { smt_op = "mod"; }
         else if (op_t.kind == TK_AMP_AMP) { smt_op = "and"; }
         else if (op_t.kind == TK_PIPE_PIPE) { smt_op = "or"; }
 
-        var comb: [1024]u8 = [0; 1024];
-        var cs: []u8 = comb[0..1024];
+        var comb: [2048]u8 = [0; 2048];
+        var cs: []u8 = comb[0..2048];
         var cpos: usize = 0;
-        if (negate) {
-            let _n1: bool = diag.append_slice(cs, cpos, "(not (");
-        } else {
-            let _p1: bool = diag.append_byte(cs, cpos, 40);
-        }
+        if (negate) { let _n1: bool = diag.append_slice(cs, cpos, "(not ("); }
+        else { let _p1: bool = diag.append_byte(cs, cpos, 40); }
         let _o1: bool = diag.append_slice(cs, cpos, smt_op);
         let _s1: bool = diag.append_byte(cs, cpos, 32);
         let _l1: bool = diag.append_slice(cs, cpos, lhs_buf[0..lpos]);
@@ -242,107 +655,1015 @@ impl fn emit_smt_prec(in src: []const u8, inout lx: lex.Lexer, in end_off: usize
     return diag.append_slice(out, pos, lhs_buf[0..lpos]);
 }
 
-pub spec fn emit_smt_expr(in src: []const u8, inout lx: lex.Lexer, in end_off: usize, inout out: []u8, inout pos: usize) -> bool caps(pure);
-pub impl fn emit_smt_expr(in src: []const u8, inout lx: lex.Lexer, in end_off: usize, inout out: []u8, inout pos: usize) -> bool caps(pure) {
-    return emit_smt_prec(src, lx, end_off, 1, out, pos);
-}
-
-spec fn is_bool_hint(in sym: []const u8, in prev_kind: u16, in next_kind: u16, in next_next_kind: u16) -> bool caps(pure);
-impl fn is_bool_hint(in sym: []const u8, in prev_kind: u16, in next_kind: u16, in next_next_kind: u16) -> bool caps(pure) {
-    if (prev_kind == TK_BANG || prev_kind == TK_AMP_AMP || prev_kind == TK_PIPE_PIPE) {
-        if (next_kind == TK_AMP_AMP || next_kind == TK_PIPE_PIPE || next_kind == TK_RPAREN || next_kind == TK_EOF) {
-            return true;
-        }
+impl fn emit_smt_atom_wp(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in contract_arena: Arena(ast.ContractNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
+    inout lx: lex.Lexer,
+    in end_off: usize,
+    inout env: WpEnv,
+    inout out: []u8,
+    inout pos: usize,
+) -> bool caps(pure) {
+    let t: lex.Token = lex.lexer_next(lx, src);
+    if (t.kind == TK_EOF || t.span.byte_start >= end_off) {
+        return diag.append_slice(out, pos, "true");
     }
-    if ((next_kind == TK_EQ_EQ || next_kind == TK_BANG_EQ) && (next_next_kind == TK_KW_TRUE || next_next_kind == TK_KW_FALSE || next_next_kind == TK_LPAREN)) {
+    if (t.kind == TK_KW_TRUE) { return diag.append_slice(out, pos, "true"); }
+    if (t.kind == TK_KW_FALSE) { return diag.append_slice(out, pos, "false"); }
+    if (t.kind == TK_INT_LIT) {
+        return diag.append_slice(out, pos, src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)]);
+    }
+    if (t.kind == TK_MINUS) {
+        let _a: bool = diag.append_slice(out, pos, "(- ");
+        let _b: bool = emit_smt_atom_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, env, out, pos);
+        return diag.append_byte(out, pos, 41);
+    }
+    if (t.kind == TK_BANG) {
+        let _a: bool = diag.append_slice(out, pos, "(not ");
+        let _b: bool = emit_smt_atom_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, env, out, pos);
+        return diag.append_byte(out, pos, 41);
+    }
+    if (t.kind == TK_KW_OLD) {
+        // old(x) or old(x.f) -> initial un-mutated symbol name
+        let _lp: lex.Token = lex.lexer_next(lx, src);
+        let idt: lex.Token = lex.lexer_next(lx, src);
+        let _a: bool = diag.append_slice(out, pos, src[idt.lexeme.start..(idt.lexeme.start + idt.lexeme.len)]);
+        var plx: lex.Lexer = lx;
+        let nt: lex.Token = lex.lexer_next(plx, src);
+        if (nt.kind == TK_DOT && nt.span.byte_start < end_off) {
+            lx = plx;
+            let fld: lex.Token = lex.lexer_next(lx, src);
+            let _u: bool = diag.append_slice(out, pos, "__");
+            let _f: bool = diag.append_slice(out, pos, src[fld.lexeme.start..(fld.lexeme.start + fld.lexeme.len)]);
+        }
+        var plx2: lex.Lexer = lx;
+        let rp: lex.Token = lex.lexer_next(plx2, src);
+        if (rp.kind == TK_RPAREN && rp.span.byte_start < end_off) { lx = plx2; }
         return true;
     }
-    if (next_kind == TK_AMP_AMP || next_kind == TK_PIPE_PIPE) { return true; }
-    if (prev_kind == TK_BANG) { return true; }
-    // Field suffix heuristics for Jig structs
-    if (sym.len >= 4) {
-        if (diag.slices_equal(sym[(sym.len - 4)..sym.len], "free")) { return true; }
+    if (t.kind == TK_IDENT || t.kind == TK_KW_RESULT) {
+        let nm: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
+        var plx: lex.Lexer = lx;
+        let nxt: lex.Token = lex.lexer_next(plx, src);
+
+        // Modular same-module pure helper call: `callee(arg1, arg2, ...)`
+        if (t.kind == TK_IDENT && nxt.kind == TK_LPAREN && nxt.span.byte_start < end_off) {
+            lx = plx;
+            var arg_pool: [2048]u8 = [0; 2048];
+            var arg_s: []u8 = arg_pool[0..2048];
+            var arg_len: usize = 0;
+            var arg_st: [8]usize = [0; 8];
+            var arg_ln: [8]usize = [0; 8];
+            var arg_cnt: usize = 0;
+
+            var pk_a: lex.Lexer = lx;
+            let t_a0: lex.Token = lex.lexer_next(pk_a, src);
+            if (t_a0.kind == TK_RPAREN && t_a0.span.byte_start < end_off) {
+                lx = pk_a;
+            } else {
+                while (lx.idx < end_off && arg_cnt < 8) {
+                    let ast0: usize = arg_len;
+                    let _ae: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, 1, env, arg_s, arg_len);
+                    arg_st[arg_cnt] = ast0;
+                    arg_ln[arg_cnt] = arg_len - ast0;
+                    arg_cnt = arg_cnt + 1;
+                    let sep: lex.Token = lex.lexer_next(lx, src);
+                    if (sep.kind != TK_COMMA) { break; }
+                }
+            }
+
+            env.call_seq = env.call_seq + 1;
+            var cnm_b: [32]u8 = [0; 32];
+            var cnm_s: []u8 = cnm_b[0..32];
+            var cnm_p: usize = 0;
+            let _cn1: bool = diag.append_slice(cnm_s, cnm_p, "__c");
+            let _cn2: bool = diag.append_usize(cnm_s, cnm_p, env.call_seq);
+            let cname: []const u8 = cnm_b[0..cnm_p];
+
+            let cal_opt: ?Handle(ast.DeclNode) = find_spec_fn_decl(decl_head, src, decl_arena, nm);
+            if (cal_opt != null) {
+                let cdo: ?ast.DeclNode = decl_arena.get(cal_opt.?);
+                if (cdo != null) {
+                    let cd: ast.DeclNode = cdo.?;
+                    var ret_tn: []const u8 = "i64";
+                    if (cd.ret_ty != null) {
+                        let rto: ?ast.TypeNode = types_arena.get(cd.ret_ty.?);
+                        if (rto != null) {
+                            ret_tn = src[rto.?.name.start..(rto.?.name.start + rto.?.name.len)];
+                        }
+                    }
+                    let _is_st: bool = declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, cname, ret_tn, true, env);
+
+                    // Build formal->actual substitution table
+                    var sk_p: [512]u8 = [0; 512];
+                    var sk_s: []u8 = sk_p[0..512];
+                    var sk_l: usize = 0;
+                    var sk_st_a: [10]usize = [0; 10];
+                    var sk_ln_a: [10]usize = [0; 10];
+                    var sv_p: [2048]u8 = [0; 2048];
+                    var sv_s: []u8 = sv_p[0..2048];
+                    var sv_l: usize = 0;
+                    var sv_st_a: [10]usize = [0; 10];
+                    var sv_ln_a: [10]usize = [0; 10];
+                    var scnt: usize = 0;
+
+                    // result -> cname
+                    sk_st_a[0] = sk_l;
+                    let _rk: bool = diag.append_slice(sk_s, sk_l, "result");
+                    sk_ln_a[0] = sk_l - sk_st_a[0];
+                    sv_st_a[0] = sv_l;
+                    let _rv: bool = diag.append_slice(sv_s, sv_l, cname);
+                    sv_ln_a[0] = sv_l - sv_st_a[0];
+                    scnt = 1;
+
+                    var pc_c: ?Handle(ast.ParamNode) = cd.params;
+                    var ai: usize = 0;
+                    while (pc_c != null && ai < arg_cnt && scnt < 10) {
+                        let po: ?ast.ParamNode = param_arena.get(pc_c.?);
+                        if (po == null) { break; }
+                        let pm: ast.ParamNode = po.?;
+                        sk_st_a[scnt] = sk_l;
+                        let _pk1: bool = diag.append_slice(sk_s, sk_l, src[pm.name.start..(pm.name.start + pm.name.len)]);
+                        sk_ln_a[scnt] = sk_l - sk_st_a[scnt];
+                        sv_st_a[scnt] = sv_l;
+                        let _pv1: bool = diag.append_slice(sv_s, sv_l, arg_pool[arg_st[ai]..(arg_st[ai] + arg_ln[ai])]);
+                        sv_ln_a[scnt] = sv_l - sv_st_a[scnt];
+                        scnt = scnt + 1;
+                        pc_c = pm.next;
+                        ai = ai + 1;
+                    }
+
+                    var ct_c: ?Handle(ast.ContractNode) = cd.contracts;
+                    while (ct_c != null) {
+                        let cto: ?ast.ContractNode = contract_arena.get(ct_c.?);
+                        if (cto == null) { break; }
+                        let cn: ast.ContractNode = cto.?;
+                        if (cn.kind == CONTRACT_ENSURES && cn.raw_text.len > 0) {
+                            var ef_b: [2048]u8 = [0; 2048];
+                            var ef_s: []u8 = ef_b[0..2048];
+                            var ef_p: usize = 0;
+                            var elx: lex.Lexer = lex.lexer_init();
+                            elx.idx = cn.raw_text.start;
+                            let sk_c: []const u8 = sk_p[0..sk_l];
+                            let sk_st_c: []const usize = sk_st_a[0..10];
+                            let sk_ln_c: []const usize = sk_ln_a[0..10];
+                            let sv_c: []const u8 = sv_p[0..sv_l];
+                            let sv_st_c: []const usize = sv_st_a[0..10];
+                            let sv_ln_c: []const usize = sv_ln_a[0..10];
+                            let _es: bool = emit_smt_subst(src, elx, cn.raw_text.start + cn.raw_text.len, 1, sk_c, sk_st_c, sk_ln_c, sv_c, sv_st_c, sv_ln_c, scnt, ef_s, ef_p);
+                            env_add_fact(env, "true", ef_b[0..ef_p]);
+                        }
+                        ct_c = cn.next;
+                    }
+                }
+            } else {
+                env_ensure_decl(env, cname, false);
+            }
+            return diag.append_slice(out, pos, cname);
+        }
+
+        // Field access: `x.f`
+        if (nxt.kind == TK_DOT && nxt.span.byte_start < end_off) {
+            lx = plx;
+            let fld: lex.Token = lex.lexer_next(lx, src);
+            let fnm: []const u8 = src[fld.lexeme.start..(fld.lexeme.start + fld.lexeme.len)];
+            // First resolve base alias (e.g. `u` -> `__c1`), then resolve `base__f` for SSA mutations
+            var base_b: [128]u8 = [0; 128];
+            var base_s: []u8 = base_b[0..128];
+            var bp: usize = 0;
+            let _rb: bool = env_resolve(env, nm, base_s, bp);
+            let _u: bool = diag.append_slice(base_s, bp, "__");
+            let _f: bool = diag.append_slice(base_s, bp, fnm);
+            let _rf: bool = env_resolve(env, base_b[0..bp], out, pos);
+            return true;
+        }
+
+        let _rv2: bool = env_resolve(env, nm, out, pos);
+        return true;
+    }
+    if (t.kind == TK_LPAREN) {
+        let _ok: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, 1, env, out, pos);
+        var plx2: lex.Lexer = lx;
+        let rp: lex.Token = lex.lexer_next(plx2, src);
+        if (rp.kind == TK_RPAREN && rp.span.byte_start < end_off) { lx = plx2; }
+        return true;
+    }
+    return diag.append_slice(out, pos, "true");
+}
+
+impl fn emit_smt_prec_wp(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in contract_arena: Arena(ast.ContractNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
+    inout lx: lex.Lexer,
+    in end_off: usize,
+    in min_prec: u8,
+    inout env: WpEnv,
+    inout out: []u8,
+    inout pos: usize,
+) -> bool caps(pure) {
+    var lhs_buf: [2048]u8 = [0; 2048];
+    var ls: []u8 = lhs_buf[0..2048];
+    var lpos: usize = 0;
+    let _l: bool = emit_smt_atom_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, env, ls, lpos);
+
+    while (lx.idx < end_off) {
+        var plx: lex.Lexer = lx;
+        let op_t: lex.Token = lex.lexer_next(plx, src);
+        if (op_t.kind == TK_EOF || op_t.span.byte_start >= end_off) { break; }
+        let prec: u8 = smt_op_prec(op_t.kind);
+        if (prec == 0 || prec < min_prec) { break; }
+        lx = plx;
+
+        var rhs_buf: [2048]u8 = [0; 2048];
+        var rs: []u8 = rhs_buf[0..2048];
+        var rpos: usize = 0;
+        let _r: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, prec + 1, env, rs, rpos);
+
+        var smt_op: []const u8 = "=";
+        var negate: bool = false;
+        if (op_t.kind == TK_EQ_EQ) { smt_op = "="; }
+        else if (op_t.kind == TK_BANG_EQ) { smt_op = "="; negate = true; }
+        else if (op_t.kind == TK_LT) { smt_op = "<"; }
+        else if (op_t.kind == TK_LT_EQ) { smt_op = "<="; }
+        else if (op_t.kind == TK_GT) { smt_op = ">"; }
+        else if (op_t.kind == TK_GT_EQ) { smt_op = ">="; }
+        else if (op_t.kind == TK_PLUS) { smt_op = "+"; }
+        else if (op_t.kind == TK_MINUS) { smt_op = "-"; }
+        else if (op_t.kind == TK_STAR) { smt_op = "*"; }
+        else if (op_t.kind == TK_SLASH) { smt_op = "div"; }
+        else if (op_t.kind == TK_PERCENT) { smt_op = "mod"; }
+        else if (op_t.kind == TK_AMP_AMP) { smt_op = "and"; }
+        else if (op_t.kind == TK_PIPE_PIPE) { smt_op = "or"; }
+
+        var comb: [2048]u8 = [0; 2048];
+        var cs: []u8 = comb[0..2048];
+        var cpos: usize = 0;
+        if (negate) { let _n1: bool = diag.append_slice(cs, cpos, "(not ("); }
+        else { let _p1: bool = diag.append_byte(cs, cpos, 40); }
+        let _o1: bool = diag.append_slice(cs, cpos, smt_op);
+        let _s1: bool = diag.append_byte(cs, cpos, 32);
+        let _l1: bool = diag.append_slice(cs, cpos, lhs_buf[0..lpos]);
+        let _s2: bool = diag.append_byte(cs, cpos, 32);
+        let _r1: bool = diag.append_slice(cs, cpos, rhs_buf[0..rpos]);
+        let _e1: bool = diag.append_byte(cs, cpos, 41);
+        if (negate) { let _e2: bool = diag.append_byte(cs, cpos, 41); }
+        lpos = 0;
+        let _cp: bool = diag.append_slice(ls, lpos, comb[0..cpos]);
+    }
+    return diag.append_slice(out, pos, lhs_buf[0..lpos]);
+}
+
+// Helper: find matching closing brace/paren span starting AFTER the opening token
+spec fn find_matching_delim(in src: []const u8, in start_idx: usize, in open_k: u16, in close_k: u16) -> usize caps(pure);
+impl fn find_matching_delim(in src: []const u8, in start_idx: usize, in open_k: u16, in close_k: u16) -> usize caps(pure) {
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = start_idx;
+    var depth: usize = 1;
+    while (lx.idx < src.len) {
+        let t: lex.Token = lex.lexer_next(lx, src);
+        if (t.kind == TK_EOF) { break; }
+        if (t.kind == open_k) { depth = depth + 1; }
+        else if (t.kind == close_k) {
+            depth = depth - 1;
+            if (depth == 0) { return t.span.byte_start; }
+        }
+    }
+    return src.len;
+}
+
+// Helper: find end of expression up to top-level `;` or `,` or `}`
+spec fn find_stmt_semi(in src: []const u8, in start_idx: usize, in end_off: usize) -> usize caps(pure);
+impl fn find_stmt_semi(in src: []const u8, in start_idx: usize, in end_off: usize) -> usize caps(pure) {
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = start_idx;
+    var depth: usize = 0;
+    while (lx.idx < end_off) {
+        let t: lex.Token = lex.lexer_next(lx, src);
+        if (t.kind == TK_EOF || t.span.byte_start >= end_off) { break; }
+        if (t.kind == TK_LPAREN || t.kind == TK_LBRACE) { depth = depth + 1; }
+        else if (t.kind == TK_RPAREN || t.kind == TK_RBRACE) { if (depth > 0) { depth = depth - 1; } }
+        else if (t.kind == TK_SEMICOLON && depth == 0) { return t.span.byte_start; }
+    }
+    return end_off;
+}
+
+// Helper: emit a single (push 1) ... (check-sat) (pop 1) obligation from env + negated goal
+spec fn emit_check_sat_obligation(
+    in env: WpEnv,
+    in pc: []const u8,
+    in goal_smt: []const u8,
+    inout smt_out: []u8,
+    inout smt_pos: usize,
+) -> void caps(pure);
+
+impl fn emit_check_sat_obligation(
+    in env: WpEnv,
+    in pc: []const u8,
+    in goal_smt: []const u8,
+    inout smt_out: []u8,
+    inout smt_pos: usize,
+) -> void caps(pure) {
+    let _p1: bool = diag.append_slice(smt_out, smt_pos, "(push 1)\n");
+    let _d1: bool = diag.append_slice(smt_out, smt_pos, env.decl_buf[0..env.decl_len]);
+    let _f1: bool = diag.append_slice(smt_out, smt_pos, env.fact_buf[0..env.fact_len]);
+    if (diag.slices_equal(pc, "true")) {
+        let _n1: bool = diag.append_slice(smt_out, smt_pos, "(assert (not ");
+        let _n2: bool = diag.append_slice(smt_out, smt_pos, goal_smt);
+        let _n3: bool = diag.append_slice(smt_out, smt_pos, "))\n(check-sat)\n(pop 1)\n");
+    } else {
+        let _n1b: bool = diag.append_slice(smt_out, smt_pos, "(assert (not (=> ");
+        let _n2b: bool = diag.append_slice(smt_out, smt_pos, pc);
+        let _n3b: bool = diag.append_byte(smt_out, smt_pos, 32);
+        let _n4b: bool = diag.append_slice(smt_out, smt_pos, goal_smt);
+        let _n5b: bool = diag.append_slice(smt_out, smt_pos, ")))\n(check-sat)\n(pop 1)\n");
+    }
+}
+
+// Helper: scan a loop body for mutated variable names (v =, v +=, v -=)
+spec fn collect_mutated_vars(
+    in src: []const u8,
+    in body_start: usize,
+    in body_end: usize,
+    inout pool: []u8,
+    inout pool_len: usize,
+    inout v_st: []usize,
+    inout v_ln: []usize,
+    inout v_cnt: usize,
+) -> void caps(pure);
+
+impl fn collect_mutated_vars(
+    in src: []const u8,
+    in body_start: usize,
+    in body_end: usize,
+    inout pool: []u8,
+    inout pool_len: usize,
+    inout v_st: []usize,
+    inout v_ln: []usize,
+    inout v_cnt: usize,
+) -> void caps(pure) {
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = body_start;
+    while (lx.idx < body_end) {
+        let t: lex.Token = lex.lexer_next(lx, src);
+        if (t.kind == TK_EOF || t.span.byte_start >= body_end) { break; }
+        if (t.kind == TK_IDENT) {
+            var pk: lex.Lexer = lx;
+            let nt: lex.Token = lex.lexer_next(pk, src);
+            if (nt.kind == TK_EQ || nt.kind == TK_PLUS_EQ || nt.kind == TK_MINUS_EQ) {
+                let nm: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
+                var dup: bool = false;
+                var i: usize = 0;
+                while (i < v_cnt) {
+                    if (diag.slices_equal(pool[v_st[i]..(v_st[i] + v_ln[i])], nm)) { dup = true; break; }
+                    i = i + 1;
+                }
+                if (!dup && v_cnt < 16) {
+                    let st0: usize = pool_len;
+                    let _cp: bool = diag.append_slice(pool, pool_len, nm);
+                    v_st[v_cnt] = st0;
+                    v_ln[v_cnt] = pool_len - st0;
+                    v_cnt = v_cnt + 1;
+                }
+            }
+        }
+    }
+}
+
+// Helper: emit struct literal bindings `<target>__<field> = <expr>` under `pc`
+spec fn encode_struct_lit_assign(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in contract_arena: Arena(ast.ContractNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
+    in target_name: []const u8,
+    in brace_inner_start: usize,
+    in brace_inner_end: usize,
+    in pc: []const u8,
+    inout env: WpEnv,
+) -> void caps(pure);
+
+impl fn encode_struct_lit_assign(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in contract_arena: Arena(ast.ContractNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
+    in target_name: []const u8,
+    in brace_inner_start: usize,
+    in brace_inner_end: usize,
+    in pc: []const u8,
+    inout env: WpEnv,
+) -> void caps(pure) {
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = brace_inner_start;
+    while (lx.idx < brace_inner_end) {
+        let t: lex.Token = lex.lexer_next(lx, src);
+        if (t.kind == TK_EOF || t.span.byte_start >= brace_inner_end) { break; }
+        if (t.kind == TK_DOT) {
+            let fnm_t: lex.Token = lex.lexer_next(lx, src);
+            let _eq: lex.Token = lex.lexer_next(lx, src);
+            let fnm: []const u8 = src[fnm_t.lexeme.start..(fnm_t.lexeme.start + fnm_t.lexeme.len)];
+            // Find end of field expr (comma at depth 0 or brace_inner_end)
+            var scan: lex.Lexer = lx;
+            var d: usize = 0;
+            var fend: usize = brace_inner_end;
+            while (scan.idx < brace_inner_end) {
+                let st: lex.Token = lex.lexer_next(scan, src);
+                if (st.kind == TK_EOF || st.span.byte_start >= brace_inner_end) { break; }
+                if (st.kind == TK_LPAREN || st.kind == TK_LBRACE) { d = d + 1; }
+                else if (st.kind == TK_RPAREN || st.kind == TK_RBRACE) { if (d > 0) { d = d - 1; } }
+                else if (st.kind == TK_COMMA && d == 0) { fend = st.span.byte_start; break; }
+            }
+            var ev_b: [1024]u8 = [0; 1024];
+            var ev_s: []u8 = ev_b[0..1024];
+            var ev_p: usize = 0;
+            let _e: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, fend, 1, env, ev_s, ev_p);
+
+            var eq_b: [1280]u8 = [0; 1280];
+            var eq_s: []u8 = eq_b[0..1280];
+            var eq_p: usize = 0;
+            let _q1: bool = diag.append_slice(eq_s, eq_p, "(= ");
+            let _q2: bool = diag.append_slice(eq_s, eq_p, target_name);
+            let _q3: bool = diag.append_slice(eq_s, eq_p, "__");
+            let _q4: bool = diag.append_slice(eq_s, eq_p, fnm);
+            let _q5: bool = diag.append_byte(eq_s, eq_p, 32);
+            let _q6: bool = diag.append_slice(eq_s, eq_p, ev_b[0..ev_p]);
+            let _q7: bool = diag.append_byte(eq_s, eq_p, 41);
+            env_add_fact(env, pc, eq_b[0..eq_p]);
+
+            if (fend < brace_inner_end) { lx.idx = fend + 1; } else { lx.idx = brace_inner_end; }
+        }
+    }
+}
+
+// Structured statement block encoder (returns true if all paths in block returned)
+spec fn encode_block_wp(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in contract_arena: Arena(ast.ContractNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
+    in blk_start: usize,
+    in blk_end: usize,
+    in init_pc: []const u8,
+    inout env: WpEnv,
+    inout smt_out: []u8,
+    inout smt_pos: usize,
+    inout extra_obs: usize,
+) -> bool caps(pure);
+
+impl fn encode_block_wp(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in contract_arena: Arena(ast.ContractNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
+    in blk_start: usize,
+    in blk_end: usize,
+    in init_pc: []const u8,
+    inout env: WpEnv,
+    inout smt_out: []u8,
+    inout smt_pos: usize,
+    inout extra_obs: usize,
+) -> bool caps(pure) {
+    var pc_buf: [2048]u8 = [0; 2048];
+    var pc_s: []u8 = pc_buf[0..2048];
+    var pc_len: usize = 0;
+    let _pc0: bool = diag.append_slice(pc_s, pc_len, init_pc);
+
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = blk_start;
+
+    while (lx.idx < blk_end) {
+        let t: lex.Token = lex.lexer_next(lx, src);
+        if (t.kind == TK_EOF || t.span.byte_start >= blk_end) { break; }
+
+        if (t.kind == TK_KW_LET || t.kind == TK_KW_VAR) {
+            let vname_t: lex.Token = lex.lexer_next(lx, src);
+            let vname: []const u8 = src[vname_t.lexeme.start..(vname_t.lexeme.start + vname_t.lexeme.len)];
+            var vtype: []const u8 = "i64";
+            var pk: lex.Lexer = lx;
+            let colon_t: lex.Token = lex.lexer_next(pk, src);
+            if (colon_t.kind == TK_COLON) {
+                lx = pk;
+                let ty_t: lex.Token = lex.lexer_next(lx, src);
+                vtype = src[ty_t.lexeme.start..(ty_t.lexeme.start + ty_t.lexeme.len)];
+                // Skip any remaining tokens up to `=`
+                while (lx.idx < blk_end) {
+                    let eq_t: lex.Token = lex.lexer_next(lx, src);
+                    if (eq_t.kind == TK_EQ || eq_t.kind == TK_EOF) { break; }
+                }
+            } else {
+                // Consume `=`
+                let _eq2: lex.Token = lex.lexer_next(lx, src);
+            }
+            let rhs_start: usize = lx.idx;
+            let semi_off: usize = find_stmt_semi(src, rhs_start, blk_end);
+
+            // Check if RHS is `StructName { ... }`
+            var rpk: lex.Lexer = lex.lexer_init();
+            rpk.idx = rhs_start;
+            let rt0: lex.Token = lex.lexer_next(rpk, src);
+            let rt1: lex.Token = lex.lexer_next(rpk, src);
+            if (rt0.kind == TK_IDENT && rt1.kind == TK_LBRACE && rt1.span.byte_start < semi_off) {
+                let b_end: usize = find_matching_delim(src, rpk.idx, TK_LBRACE, TK_RBRACE);
+                let _is_st: bool = declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, vname, vtype, false, env);
+                encode_struct_lit_assign(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, vname, rpk.idx, b_end, pc_buf[0..pc_len], env);
+            } else {
+                var rhs_b: [2048]u8 = [0; 2048];
+                var rhs_s: []u8 = rhs_b[0..2048];
+                var rhs_p: usize = 0;
+                var rlx: lex.Lexer = lex.lexer_init();
+                rlx.idx = rhs_start;
+                let _re: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, rlx, semi_off, 1, env, rhs_s, rhs_p);
+                let is_struct_var: bool = (find_struct_decl(decl_head, src, decl_arena, vtype) != null);
+                if (is_struct_var) {
+                    // Alias struct var `u` -> `__c1` so `u.f` resolves to `__c1__f`
+                    env_set_map(env, vname, rhs_b[0..rhs_p]);
+                } else {
+                    let _d: bool = declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, vname, vtype, false, env);
+                    var eq_b: [2200]u8 = [0; 2200];
+                    var eq_s: []u8 = eq_b[0..2200];
+                    var eq_p: usize = 0;
+                    let _q1: bool = diag.append_slice(eq_s, eq_p, "(= ");
+                    let _q2: bool = diag.append_slice(eq_s, eq_p, vname);
+                    let _q3: bool = diag.append_byte(eq_s, eq_p, 32);
+                    let _q4: bool = diag.append_slice(eq_s, eq_p, rhs_b[0..rhs_p]);
+                    let _q5: bool = diag.append_byte(eq_s, eq_p, 41);
+                    env_add_fact(env, pc_buf[0..pc_len], eq_b[0..eq_p]);
+                }
+            }
+            if (semi_off < blk_end) { lx.idx = semi_off + 1; } else { lx.idx = blk_end; }
+        } else if (t.kind == TK_KW_RETURN) {
+            let rhs_start: usize = lx.idx;
+            let semi_off: usize = find_stmt_semi(src, rhs_start, blk_end);
+            var rpk: lex.Lexer = lex.lexer_init();
+            rpk.idx = rhs_start;
+            let rt0: lex.Token = lex.lexer_next(rpk, src);
+            let rt1: lex.Token = lex.lexer_next(rpk, src);
+            if (rt0.kind == TK_IDENT && rt1.kind == TK_LBRACE && rt1.span.byte_start < semi_off) {
+                let b_end: usize = find_matching_delim(src, rpk.idx, TK_LBRACE, TK_RBRACE);
+                encode_struct_lit_assign(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, "result", rpk.idx, b_end, pc_buf[0..pc_len], env);
+            } else if (semi_off > rhs_start) {
+                var rhs_b: [2048]u8 = [0; 2048];
+                var rhs_s: []u8 = rhs_b[0..2048];
+                var rhs_p: usize = 0;
+                var rlx: lex.Lexer = lex.lexer_init();
+                rlx.idx = rhs_start;
+                let _re: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, rlx, semi_off, 1, env, rhs_s, rhs_p);
+                var eq_b: [2200]u8 = [0; 2200];
+                var eq_s: []u8 = eq_b[0..2200];
+                var eq_p: usize = 0;
+                let _q1: bool = diag.append_slice(eq_s, eq_p, "(= result ");
+                let _q2: bool = diag.append_slice(eq_s, eq_p, rhs_b[0..rhs_p]);
+                let _q3: bool = diag.append_byte(eq_s, eq_p, 41);
+                env_add_fact(env, pc_buf[0..pc_len], eq_b[0..eq_p]);
+            }
+            return true;
+        } else if (t.kind == TK_KW_IF) {
+            let _lp: lex.Token = lex.lexer_next(lx, src);
+            let cond_start: usize = lx.idx;
+            let cond_end: usize = find_matching_delim(src, cond_start, TK_LPAREN, TK_RPAREN);
+            var cond_b: [1024]u8 = [0; 1024];
+            var cond_s: []u8 = cond_b[0..1024];
+            var cond_p: usize = 0;
+            var clx: lex.Lexer = lex.lexer_init();
+            clx.idx = cond_start;
+            let _ce: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, clx, cond_end, 1, env, cond_s, cond_p);
+
+            lx.idx = cond_end + 1;
+            let _tlb: lex.Token = lex.lexer_next(lx, src);
+            let then_start: usize = lx.idx;
+            let then_end: usize = find_matching_delim(src, then_start, TK_LBRACE, TK_RBRACE);
+            lx.idx = then_end + 1;
+
+            // pc_then = (and pc cond)
+            var pct_b: [2048]u8 = [0; 2048];
+            var pct_s: []u8 = pct_b[0..2048];
+            var pct_p: usize = 0;
+            if (diag.slices_equal(pc_buf[0..pc_len], "true")) {
+                let _t1: bool = diag.append_slice(pct_s, pct_p, cond_b[0..cond_p]);
+            } else {
+                let _t1b: bool = diag.append_slice(pct_s, pct_p, "(and ");
+                let _t2b: bool = diag.append_slice(pct_s, pct_p, pc_buf[0..pc_len]);
+                let _t3b: bool = diag.append_byte(pct_s, pct_p, 32);
+                let _t4b: bool = diag.append_slice(pct_s, pct_p, cond_b[0..cond_p]);
+                let _t5b: bool = diag.append_byte(pct_s, pct_p, 41);
+            }
+
+            // pc_else = (and pc (not cond))
+            var pce_b: [2048]u8 = [0; 2048];
+            var pce_s: []u8 = pce_b[0..2048];
+            var pce_p: usize = 0;
+            if (diag.slices_equal(pc_buf[0..pc_len], "true")) {
+                let _e1: bool = diag.append_slice(pce_s, pce_p, "(not ");
+                let _e2: bool = diag.append_slice(pce_s, pce_p, cond_b[0..cond_p]);
+                let _e3: bool = diag.append_byte(pce_s, pce_p, 41);
+            } else {
+                let _e1b: bool = diag.append_slice(pce_s, pce_p, "(and ");
+                let _e2b: bool = diag.append_slice(pce_s, pce_p, pc_buf[0..pc_len]);
+                let _e3b: bool = diag.append_slice(pce_s, pce_p, " (not ");
+                let _e4b: bool = diag.append_slice(pce_s, pce_p, cond_b[0..cond_p]);
+                let _e5b: bool = diag.append_slice(pce_s, pce_p, "))");
+            }
+
+            let then_ret: bool = encode_block_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, then_start, then_end, pct_b[0..pct_p], env, smt_out, smt_pos, extra_obs);
+
+            var pk_el: lex.Lexer = lx;
+            let el_t: lex.Token = lex.lexer_next(pk_el, src);
+            if (el_t.kind == TK_KW_ELSE && el_t.span.byte_start < blk_end) {
+                lx = pk_el;
+                let _elb: lex.Token = lex.lexer_next(lx, src);
+                let else_start: usize = lx.idx;
+                let else_end: usize = find_matching_delim(src, else_start, TK_LBRACE, TK_RBRACE);
+                lx.idx = else_end + 1;
+                let else_ret: bool = encode_block_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, else_start, else_end, pce_b[0..pce_p], env, smt_out, smt_pos, extra_obs);
+                if (then_ret && else_ret) { return true; }
+            } else if (then_ret) {
+                // Early return in then-branch narrows path condition for subsequent statements!
+                pc_len = 0;
+                let _npc: bool = diag.append_slice(pc_s, pc_len, pce_b[0..pce_p]);
+            }
+        } else if (t.kind == TK_KW_WHILE) {
+            let _lp: lex.Token = lex.lexer_next(lx, src);
+            let cond_start: usize = lx.idx;
+            let cond_end: usize = find_matching_delim(src, cond_start, TK_LPAREN, TK_RPAREN);
+            lx.idx = cond_end + 1;
+
+            // Collect `invariant <expr>;` clauses before `{`
+            var inv_st: [8]usize = [0; 8];
+            var inv_en: [8]usize = [0; 8];
+            var inv_cnt: usize = 0;
+            while (lx.idx < blk_end) {
+                var pk_w: lex.Lexer = lx;
+                let wt: lex.Token = lex.lexer_next(pk_w, src);
+                if (wt.kind == TK_KW_INVARIANT && inv_cnt < 8) {
+                    lx = pk_w;
+                    let ist: usize = lx.idx;
+                    let ien: usize = find_stmt_semi(src, ist, blk_end);
+                    inv_st[inv_cnt] = ist;
+                    inv_en[inv_cnt] = ien;
+                    inv_cnt = inv_cnt + 1;
+                    if (ien < blk_end) { lx.idx = ien + 1; } else { lx.idx = blk_end; }
+                } else {
+                    break;
+                }
+            }
+            let _wlb: lex.Token = lex.lexer_next(lx, src);
+            let wbody_start: usize = lx.idx;
+            let wbody_end: usize = find_matching_delim(src, wbody_start, TK_LBRACE, TK_RBRACE);
+            lx.idx = wbody_end + 1;
+
+            // Collect mutated variables in loop body
+            var mv_pool: [512]u8 = [0; 512];
+            var mv_ps: []u8 = mv_pool[0..512];
+            var mv_plen: usize = 0;
+            var mv_st_a: [16]usize = [0; 16];
+            var mv_ln_a: [16]usize = [0; 16];
+            var mv_cnt: usize = 0;
+            var mv_st_s: []usize = mv_st_a[0..16];
+            var mv_ln_s: []usize = mv_ln_a[0..16];
+            collect_mutated_vars(src, wbody_start, wbody_end, mv_ps, mv_plen, mv_st_s, mv_ln_s, mv_cnt);
+
+            if (inv_cnt > 0) {
+                // 1. Base case for each invariant
+                var ii: usize = 0;
+                while (ii < inv_cnt) {
+                    var ib: [1024]u8 = [0; 1024];
+                    var is_b: []u8 = ib[0..1024];
+                    var ip: usize = 0;
+                    var ilx: lex.Lexer = lex.lexer_init();
+                    ilx.idx = inv_st[ii];
+                    let _ie: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, ilx, inv_en[ii], 1, env, is_b, ip);
+                    emit_check_sat_obligation(env, pc_buf[0..pc_len], ib[0..ip], smt_out, smt_pos);
+                    extra_obs = extra_obs + 1;
+                    ii = ii + 1;
+                }
+
+                // 2. Inductive step: havoc mutated vars, assume invariants + cond, execute body, check each invariant
+                var h_env: WpEnv = env;
+                h_env.fact_len = 0;
+                // Keep only requires / parameter bounds (already in env.fact_buf before loop? We keep env.decl_buf and re-assume invariants + cond)
+                h_env.ssa_seq = h_env.ssa_seq + 1;
+                let h_id: usize = h_env.ssa_seq;
+                var mi: usize = 0;
+                while (mi < mv_cnt) {
+                    let vnm: []const u8 = mv_pool[mv_st_a[mi]..(mv_st_a[mi] + mv_ln_a[mi])];
+                    var hnm_b: [128]u8 = [0; 128];
+                    var hnm_s: []u8 = hnm_b[0..128];
+                    var hp: usize = 0;
+                    let _h1: bool = diag.append_slice(hnm_s, hp, vnm);
+                    let _h2: bool = diag.append_slice(hnm_s, hp, "__havoc_");
+                    let _h3: bool = diag.append_usize(hnm_s, hp, h_id);
+                    env_ensure_decl(h_env, hnm_b[0..hp], env_is_bool_sym(env, vnm));
+                    env_set_map(h_env, vnm, hnm_b[0..hp]);
+                    mi = mi + 1;
+                }
+                // Assume all invariants in havoc env
+                var ji: usize = 0;
+                while (ji < inv_cnt) {
+                    var ib2: [1024]u8 = [0; 1024];
+                    var is_b2: []u8 = ib2[0..1024];
+                    var ip2: usize = 0;
+                    var ilx2: lex.Lexer = lex.lexer_init();
+                    ilx2.idx = inv_st[ji];
+                    let _ie2: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, ilx2, inv_en[ji], 1, h_env, is_b2, ip2);
+                    env_add_fact(h_env, "true", ib2[0..ip2]);
+                    ji = ji + 1;
+                }
+                // Assume loop condition in havoc env
+                var wc_b: [1024]u8 = [0; 1024];
+                var wc_s: []u8 = wc_b[0..1024];
+                var wc_p: usize = 0;
+                var wclx: lex.Lexer = lex.lexer_init();
+                wclx.idx = cond_start;
+                let _wce: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, wclx, cond_end, 1, h_env, wc_s, wc_p);
+                env_add_fact(h_env, "true", wc_b[0..wc_p]);
+
+                // Symbolically execute loop body in havoc env
+                var dummy_obs: usize = 0;
+                let _bret: bool = encode_block_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, wbody_start, wbody_end, "true", h_env, smt_out, smt_pos, dummy_obs);
+
+                // Prove each invariant holds after body
+                var ki: usize = 0;
+                while (ki < inv_cnt) {
+                    var ib3: [1024]u8 = [0; 1024];
+                    var is_b3: []u8 = ib3[0..1024];
+                    var ip3: usize = 0;
+                    var ilx3: lex.Lexer = lex.lexer_init();
+                    ilx3.idx = inv_st[ki];
+                    let _ie3: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, ilx3, inv_en[ki], 1, h_env, is_b3, ip3);
+                    emit_check_sat_obligation(h_env, "true", ib3[0..ip3], smt_out, smt_pos);
+                    extra_obs = extra_obs + 1;
+                    ki = ki + 1;
+                }
+
+                // 3. Post-loop exit state: havoc mutated vars, assume invariants && !cond
+                env.ssa_seq = env.ssa_seq + 1;
+                let e_id: usize = env.ssa_seq;
+                var emi: usize = 0;
+                while (emi < mv_cnt) {
+                    let vnm2: []const u8 = mv_pool[mv_st_a[emi]..(mv_st_a[emi] + mv_ln_a[emi])];
+                    var enm_b: [128]u8 = [0; 128];
+                    var enm_s: []u8 = enm_b[0..128];
+                    var ep: usize = 0;
+                    let _e1: bool = diag.append_slice(enm_s, ep, vnm2);
+                    let _e2: bool = diag.append_slice(enm_s, ep, "__exit_");
+                    let _e3: bool = diag.append_usize(enm_s, ep, e_id);
+                    env_ensure_decl(env, enm_b[0..ep], env_is_bool_sym(env, vnm2));
+                    env_set_map(env, vnm2, enm_b[0..ep]);
+                    emi = emi + 1;
+                }
+                var ei: usize = 0;
+                while (ei < inv_cnt) {
+                    var ib4: [1024]u8 = [0; 1024];
+                    var is_b4: []u8 = ib4[0..1024];
+                    var ip4: usize = 0;
+                    var ilx4: lex.Lexer = lex.lexer_init();
+                    ilx4.idx = inv_st[ei];
+                    let _ie4: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, ilx4, inv_en[ei], 1, env, is_b4, ip4);
+                    env_add_fact(env, pc_buf[0..pc_len], ib4[0..ip4]);
+                    ei = ei + 1;
+                }
+                var wce_b: [1024]u8 = [0; 1024];
+                var wce_s: []u8 = wce_b[0..1024];
+                var wce_p: usize = 0;
+                let _nc1: bool = diag.append_slice(wce_s, wce_p, "(not ");
+                var wclx2: lex.Lexer = lex.lexer_init();
+                wclx2.idx = cond_start;
+                let _wce2: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, wclx2, cond_end, 1, env, wce_s, wce_p);
+                let _nc2: bool = diag.append_byte(wce_s, wce_p, 41);
+                env_add_fact(env, pc_buf[0..pc_len], wce_b[0..wce_p]);
+            }
+        } else if (t.kind == TK_IDENT) {
+            // Assignment: `x = expr;`, `x += expr;`, `x -= expr;`, or `x.f = expr;`
+            let base_nm: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
+            var target_b: [128]u8 = [0; 128];
+            var target_s: []u8 = target_b[0..128];
+            var target_p: usize = 0;
+            let _tb1: bool = diag.append_slice(target_s, target_p, base_nm);
+
+            var pk_a: lex.Lexer = lx;
+            var nt: lex.Token = lex.lexer_next(pk_a, src);
+            if (nt.kind == TK_DOT) {
+                lx = pk_a;
+                let fld_t: lex.Token = lex.lexer_next(lx, src);
+                let _tb2: bool = diag.append_slice(target_s, target_p, "__");
+                let _tb3: bool = diag.append_slice(target_s, target_p, src[fld_t.lexeme.start..(fld_t.lexeme.start + fld_t.lexeme.len)]);
+                pk_a = lx;
+                nt = lex.lexer_next(pk_a, src);
+            }
+            if (nt.kind == TK_EQ || nt.kind == TK_PLUS_EQ || nt.kind == TK_MINUS_EQ) {
+                lx = pk_a;
+                let rhs_start: usize = lx.idx;
+                let semi_off: usize = find_stmt_semi(src, rhs_start, blk_end);
+                var rhs_b: [2048]u8 = [0; 2048];
+                var rhs_s: []u8 = rhs_b[0..2048];
+                var rhs_p: usize = 0;
+                var rlx: lex.Lexer = lex.lexer_init();
+                rlx.idx = rhs_start;
+                let _re: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, rlx, semi_off, 1, env, rhs_s, rhs_p);
+
+                var old_b: [128]u8 = [0; 128];
+                var old_s: []u8 = old_b[0..128];
+                var old_p: usize = 0;
+                let _ro: bool = env_resolve(env, target_b[0..target_p], old_s, old_p);
+
+                var val_b: [2200]u8 = [0; 2200];
+                var val_s: []u8 = val_b[0..2200];
+                var val_p: usize = 0;
+                if (nt.kind == TK_PLUS_EQ) {
+                    let _v1: bool = diag.append_slice(val_s, val_p, "(+ ");
+                    let _v2: bool = diag.append_slice(val_s, val_p, old_b[0..old_p]);
+                    let _v3: bool = diag.append_byte(val_s, val_p, 32);
+                    let _v4: bool = diag.append_slice(val_s, val_p, rhs_b[0..rhs_p]);
+                    let _v5: bool = diag.append_byte(val_s, val_p, 41);
+                } else if (nt.kind == TK_MINUS_EQ) {
+                    let _v1b: bool = diag.append_slice(val_s, val_p, "(- ");
+                    let _v2b: bool = diag.append_slice(val_s, val_p, old_b[0..old_p]);
+                    let _v3b: bool = diag.append_byte(val_s, val_p, 32);
+                    let _v4b: bool = diag.append_slice(val_s, val_p, rhs_b[0..rhs_p]);
+                    let _v5b: bool = diag.append_byte(val_s, val_p, 41);
+                } else {
+                    let _v1c: bool = diag.append_slice(val_s, val_p, rhs_b[0..rhs_p]);
+                }
+
+                env.ssa_seq = env.ssa_seq + 1;
+                var new_b: [160]u8 = [0; 160];
+                var new_s: []u8 = new_b[0..160];
+                var new_p: usize = 0;
+                let _n1: bool = diag.append_slice(new_s, new_p, target_b[0..target_p]);
+                let _n2: bool = diag.append_slice(new_s, new_p, "__v");
+                let _n3: bool = diag.append_usize(new_s, new_p, env.ssa_seq);
+                env_ensure_decl(env, new_b[0..new_p], env_is_bool_sym(env, target_b[0..target_p]));
+
+                var eq_b: [2400]u8 = [0; 2400];
+                var eq_s: []u8 = eq_b[0..2400];
+                var eq_p: usize = 0;
+                let _q1: bool = diag.append_slice(eq_s, eq_p, "(= ");
+                let _q2: bool = diag.append_slice(eq_s, eq_p, new_b[0..new_p]);
+                let _q3: bool = diag.append_byte(eq_s, eq_p, 32);
+                let _q4: bool = diag.append_slice(eq_s, eq_p, val_b[0..val_p]);
+                let _q5: bool = diag.append_byte(eq_s, eq_p, 41);
+                env_add_fact(env, pc_buf[0..pc_len], eq_b[0..eq_p]);
+
+                if (!diag.slices_equal(pc_buf[0..pc_len], "true")) {
+                    var npc_b: [2100]u8 = [0; 2100];
+                    var npc_s: []u8 = npc_b[0..2100];
+                    var npc_p: usize = 0;
+                    let _np1: bool = diag.append_slice(npc_s, npc_p, "(not ");
+                    let _np2: bool = diag.append_slice(npc_s, npc_p, pc_buf[0..pc_len]);
+                    let _np3: bool = diag.append_byte(npc_s, npc_p, 41);
+                    var neq_b: [400]u8 = [0; 400];
+                    var neq_s: []u8 = neq_b[0..400];
+                    var neq_p: usize = 0;
+                    let _nq1: bool = diag.append_slice(neq_s, neq_p, "(= ");
+                    let _nq2: bool = diag.append_slice(neq_s, neq_p, new_b[0..new_p]);
+                    let _nq3: bool = diag.append_byte(neq_s, neq_p, 32);
+                    let _nq4: bool = diag.append_slice(neq_s, neq_p, old_b[0..old_p]);
+                    let _nq5: bool = diag.append_byte(neq_s, neq_p, 41);
+                    env_add_fact(env, npc_b[0..npc_p], neq_b[0..neq_p]);
+                }
+                env_set_map(env, target_b[0..target_p], new_b[0..new_p]);
+                if (semi_off < blk_end) { lx.idx = semi_off + 1; } else { lx.idx = blk_end; }
+            } else {
+                let semi_off2: usize = find_stmt_semi(src, lx.idx, blk_end);
+                if (semi_off2 < blk_end) { lx.idx = semi_off2 + 1; } else { lx.idx = blk_end; }
+            }
+        }
     }
     return false;
 }
 
-spec fn collect_syms_from_span(
+// Full M-B4 Phase 2 entry point: verify a spec/impl pair and emit all SMT-LIB2 obligations
+pub spec fn verify_fn_wp(
+    in decl_head: ?Handle(ast.DeclNode),
+    in spec_decl: ast.DeclNode,
+    in impl_body_start: usize,
+    in impl_body_end: usize,
     in src: []const u8,
-    in sp: diag.SliceSpan,
-    inout sym_pool: []u8,
-    inout sym_pool_len: usize,
-    inout sym_st: []usize,
-    inout sym_ln: []usize,
-    inout sym_is_bool: []bool,
-    inout sym_cnt: usize,
-) -> void caps(pure);
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in contract_arena: Arena(ast.ContractNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
+    inout smt_out: []u8,
+    inout smt_pos: usize,
+) -> usize caps(pure);
 
-impl fn collect_syms_from_span(
+pub impl fn verify_fn_wp(
+    in decl_head: ?Handle(ast.DeclNode),
+    in spec_decl: ast.DeclNode,
+    in impl_body_start: usize,
+    in impl_body_end: usize,
     in src: []const u8,
-    in sp: diag.SliceSpan,
-    inout sym_pool: []u8,
-    inout sym_pool_len: usize,
-    inout sym_st: []usize,
-    inout sym_ln: []usize,
-    inout sym_is_bool: []bool,
-    inout sym_cnt: usize,
-) -> void caps(pure) {
-    if (sp.len == 0) { return; }
-    var lx: lex.Lexer = lex.lexer_init();
-    lx.idx = sp.start;
-    let end_off: usize = sp.start + sp.len;
-    var prev_k: u16 = 0;
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in contract_arena: Arena(ast.ContractNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
+    inout smt_out: []u8,
+    inout smt_pos: usize,
+) -> usize caps(pure) {
+    var env: WpEnv = wp_env_init();
 
-    while (lx.idx < end_off) {
-        let t: lex.Token = lex.lexer_next(lx, src);
-        if (t.kind == TK_EOF || t.span.byte_start >= end_off) { break; }
-        if (t.kind == TK_IDENT) {
-            var nb: [128]u8 = [0; 128];
-            var ns: []u8 = nb[0..128];
-            var np: usize = 0;
-            let _a: bool = diag.append_slice(ns, np, src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)]);
-            var plx: lex.Lexer = lx;
-            let dot: lex.Token = lex.lexer_next(plx, src);
-            if (dot.kind == TK_DOT && dot.span.byte_start < end_off) {
-                lx = plx;
-                let fld: lex.Token = lex.lexer_next(lx, src);
-                let _u: bool = diag.append_slice(ns, np, "__");
-                let _f: bool = diag.append_slice(ns, np, src[fld.lexeme.start..(fld.lexeme.start + fld.lexeme.len)]);
-            }
-            var plx2: lex.Lexer = lx;
-            let n1: lex.Token = lex.lexer_next(plx2, src);
-            let n2: lex.Token = lex.lexer_next(plx2, src);
-            var n1k: u16 = TK_EOF;
-            var n2k: u16 = TK_EOF;
-            if (n1.span.byte_start < end_off) { n1k = n1.kind; }
-            if (n2.span.byte_start < end_off) { n2k = n2.kind; }
-            let is_b: bool = is_bool_hint(nb[0..np], prev_k, n1k, n2k);
-
-            let cand: []const u8 = nb[0..np];
-            var found: bool = false;
-            var i: usize = 0;
-            while (i < sym_cnt) {
-                if (diag.slices_equal(sym_pool[sym_st[i]..(sym_st[i] + sym_ln[i])], cand)) {
-                    if (is_b) { sym_is_bool[i] = true; }
-                    found = true;
-                    break;
-                }
-                i = i + 1;
-            }
-            if (!found && sym_cnt < 64) {
-                let st0: usize = sym_pool_len;
-                let _cp: bool = diag.append_slice(sym_pool, sym_pool_len, cand);
-                sym_st[sym_cnt] = st0;
-                sym_ln[sym_cnt] = sym_pool_len - st0;
-                sym_is_bool[sym_cnt] = is_b;
-                sym_cnt = sym_cnt + 1;
-            }
+    // 1. Declare all parameters with exact types + unsigned >= 0 bounds
+    var pc: ?Handle(ast.ParamNode) = spec_decl.params;
+    while (pc != null) {
+        let po: ?ast.ParamNode = param_arena.get(pc.?);
+        if (po == null) { break; }
+        let pm: ast.ParamNode = po.?;
+        let pnm: []const u8 = src[pm.name.start..(pm.name.start + pm.name.len)];
+        var ptn: []const u8 = "i64";
+        let pto: ?ast.TypeNode = types_arena.get(pm.ty);
+        if (pto != null) {
+            ptn = src[pto.?.name.start..(pto.?.name.start + pto.?.name.len)];
         }
-        prev_k = t.kind;
+        let _is_st: bool = declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, pnm, ptn, true, env);
+        pc = pm.next;
     }
+
+    // 2. Declare `result` with exact return type
+    var ret_tn: []const u8 = "i64";
+    if (spec_decl.ret_ty != null) {
+        let rto: ?ast.TypeNode = types_arena.get(spec_decl.ret_ty.?);
+        if (rto != null) {
+            ret_tn = src[rto.?.name.start..(rto.?.name.start + rto.?.name.len)];
+        }
+    }
+    if (!diag.slices_equal(ret_tn, "void")) {
+        let _is_rst: bool = declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, "result", ret_tn, false, env);
+    }
+
+    // 3. Assert ALL `requires` clauses
+    var ct_r: ?Handle(ast.ContractNode) = spec_decl.contracts;
+    while (ct_r != null) {
+        let cto: ?ast.ContractNode = contract_arena.get(ct_r.?);
+        if (cto == null) { break; }
+        let cn: ast.ContractNode = cto.?;
+        if (cn.kind == CONTRACT_REQUIRES && cn.raw_text.len > 0) {
+            var rb: [2048]u8 = [0; 2048];
+            var rs: []u8 = rb[0..2048];
+            var rp: usize = 0;
+            var rlx: lex.Lexer = lex.lexer_init();
+            rlx.idx = cn.raw_text.start;
+            let _re: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, rlx, cn.raw_text.start + cn.raw_text.len, 1, env, rs, rp);
+            env_add_fact(env, "true", rb[0..rp]);
+        }
+        ct_r = cn.next;
+    }
+
+    // 4. Symbolically encode impl body (emits any loop invariant obligations inline)
+    var obs_emitted: usize = 0;
+    if (impl_body_end > impl_body_start) {
+        let _ret: bool = encode_block_wp(
+            decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena,
+            impl_body_start, impl_body_end, "true", env, smt_out, smt_pos, obs_emitted,
+        );
+    }
+
+    // 5. Emit one check-sat obligation for every `ensures` clause
+    var ct_e: ?Handle(ast.ContractNode) = spec_decl.contracts;
+    while (ct_e != null) {
+        let cto2: ?ast.ContractNode = contract_arena.get(ct_e.?);
+        if (cto2 == null) { break; }
+        let cn2: ast.ContractNode = cto2.?;
+        if (cn2.kind == CONTRACT_ENSURES && cn2.raw_text.len > 0) {
+            var eb: [2048]u8 = [0; 2048];
+            var es: []u8 = eb[0..2048];
+            var ep: usize = 0;
+            var elx: lex.Lexer = lex.lexer_init();
+            elx.idx = cn2.raw_text.start;
+            let _ee: bool = emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, elx, cn2.raw_text.start + cn2.raw_text.len, 1, env, es, ep);
+            emit_check_sat_obligation(env, "true", eb[0..ep], smt_out, smt_pos);
+            obs_emitted = obs_emitted + 1;
+        }
+        ct_e = cn2.next;
+    }
+
+    return obs_emitted;
 }
 
-// Emit an obligation query for Z3 incremental `(push 1) ... (check-sat) (pop 1)`
+// Backwards-compatible standalone obligation emitter (used by S73_selfhost_vcgen_zero_forall)
 pub spec fn emit_obligation_query(
     in src: []const u8,
     in req_raw: diag.SliceSpan,
@@ -360,47 +1681,33 @@ pub impl fn emit_obligation_query(
     inout out: []u8,
     inout pos: usize,
 ) -> bool caps(pure) {
-    let _unused_p: usize = param_names.len;
     let _p1: bool = diag.append_slice(out, pos, "(push 1)\n");
-
-    var sp_buf: [2048]u8 = [0; 2048];
-    var sp_s: []u8 = sp_buf[0..2048];
-    var sp_len: usize = 0;
-    var sym_st_a: [64]usize = [0; 64];
-    var sym_ln_a: [64]usize = [0; 64];
-    var sym_b_a: [64]bool = [false; 64];
-    var sst_s: []usize = sym_st_a[0..64];
-    var sln_s: []usize = sym_ln_a[0..64];
-    var sb_s: []bool = sym_b_a[0..64];
-    var sym_cnt: usize = 0;
-
-    collect_syms_from_span(src, req_raw, sp_s, sp_len, sst_s, sln_s, sb_s, sym_cnt);
-    collect_syms_from_span(src, ens_raw, sp_s, sp_len, sst_s, sln_s, sb_s, sym_cnt);
-
-    var i: usize = 0;
-    while (i < sym_cnt) {
-        let _d1: bool = diag.append_slice(out, pos, "(declare-const ");
-        let _d2: bool = diag.append_slice(out, pos, sp_buf[sym_st_a[i]..(sym_st_a[i] + sym_ln_a[i])]);
-        if (sym_b_a[i]) {
-            let _d3: bool = diag.append_slice(out, pos, " Bool)\n");
-        } else {
-            let _d3b: bool = diag.append_slice(out, pos, " Int)\n");
+    var pi: usize = 0;
+    while (pi < param_names.len) {
+        let st: usize = pi;
+        while (pi < param_names.len && param_names[pi] != 44) { pi = pi + 1; }
+        if (pi > st) {
+            let _d1: bool = diag.append_slice(out, pos, "(declare-const ");
+            let _d2: bool = diag.append_slice(out, pos, param_names[st..pi]);
+            let _d3: bool = diag.append_slice(out, pos, " Int)\n");
         }
-        i = i + 1;
+        if (pi < param_names.len && param_names[pi] == 44) { pi = pi + 1; }
     }
-
+    var empty_u8: [1]u8 = [0; 1];
+    var empty_us: [1]usize = [0; 1];
+    let e_u8: []const u8 = empty_u8[0..0];
+    let e_us: []const usize = empty_us[0..0];
     if (req_raw.len > 0) {
         let _a1: bool = diag.append_slice(out, pos, "(assert ");
         var rlx: lex.Lexer = lex.lexer_init();
         rlx.idx = req_raw.start;
-        let _re: bool = emit_smt_expr(src, rlx, req_raw.start + req_raw.len, out, pos);
+        let _re: bool = emit_smt_subst(src, rlx, req_raw.start + req_raw.len, 1, e_u8, e_us, e_us, e_u8, e_us, e_us, 0, out, pos);
         let _a2: bool = diag.append_slice(out, pos, ")\n");
     }
-
     let _n1: bool = diag.append_slice(out, pos, "(assert (not ");
     var elx: lex.Lexer = lex.lexer_init();
     elx.idx = ens_raw.start;
-    let _ee: bool = emit_smt_expr(src, elx, ens_raw.start + ens_raw.len, out, pos);
+    let _ee: bool = emit_smt_subst(src, elx, ens_raw.start + ens_raw.len, 1, e_u8, e_us, e_us, e_u8, e_us, e_us, 0, out, pos);
     let _n2: bool = diag.append_slice(out, pos, "))\n(check-sat)\n(pop 1)\n");
     return true;
 }

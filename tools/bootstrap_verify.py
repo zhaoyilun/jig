@@ -125,6 +125,9 @@ def main():
         assert not os.path.exists(STAGE0), "JAIL BREACH: stage0 still accessible"
 
         # Stage 1 -> Stage 2 (inside jail)
+        for stale in (STAGE2, STAGE3, STAGE2 + ".c", STAGE3 + ".c"):
+            if os.path.exists(stale):
+                os.remove(stale)
         print("[bootstrap] Stage 1 -> Stage 2 (JAILED): building build/jig-stage2 ...")
         run([STAGE1, "build", "--backend=c11", "-o", STAGE2, "selfhost/src/main.jig"], env=jailed_env)
         assert os.path.exists(STAGE2), "build/jig-stage2 not created"

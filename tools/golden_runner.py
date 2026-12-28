@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-JIG_BIN = ROOT / "zig-out" / "bin" / "jig"
+JIG_BIN = pathlib.Path(os.environ.get("JIG_BIN", str(ROOT / "zig-out" / "bin" / "jig")))
 GOLDEN_DIR = ROOT / "tests" / "golden"
 
 REQUIRED_DIAG_FIELDS = {

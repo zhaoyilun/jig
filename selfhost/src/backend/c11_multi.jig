@@ -123,9 +123,15 @@ impl fn emit_runtime_header(inout o: ct.C11Out, in freestanding: bool) -> void c
     }
     ct.w_str(o, "static inline size_t jig_check_idx(size_t idx, size_t len, const char* f, uint32_t l) { if (idx >= len) jig_panic(\"slice index out of bounds\", f, l); return idx; }\n");
     ct.w_str(o, "static inline int64_t jig_div_i64(int64_t a, int64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); if (a == INT64_MIN && b == -1) jig_panic(\"signed division overflow\", \"jig\", 0); return a / b; }\n");
-    ct.w_str(o, "static inline int64_t jig_rem_i64(int64_t a, int64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); if (a == INT64_MIN && b == -1) return 0; return a % b; }\n");
+    ct.w_str(o, "static inline int64_t jig_rem_i64(int64_t a, int64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); if (a == INT64_MIN && b == -1) jig_panic(\"integer overflow\", \"jig\", 0); return a % b; }\n");
     ct.w_str(o, "static inline uint64_t jig_div_u64(uint64_t a, uint64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); return a / b; }\n");
     ct.w_str(o, "static inline uint64_t jig_rem_u64(uint64_t a, uint64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); return a % b; }\n");
+    ct.w_str(o, "static inline int64_t jig_add_i64(int64_t a, int64_t b) { if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) jig_panic(\"integer overflow\", \"jig\", 0); return a + b; }\n");
+    ct.w_str(o, "static inline int64_t jig_sub_i64(int64_t a, int64_t b) { if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) jig_panic(\"integer overflow\", \"jig\", 0); return a - b; }\n");
+    ct.w_str(o, "static inline int64_t jig_mul_i64(int64_t a, int64_t b) { if (a != 0 && b != 0) { if ((a == -1 && b == INT64_MIN) || (b == -1 && a == INT64_MIN)) jig_panic(\"integer overflow\", \"jig\", 0); if ((a > 0 && b > 0 && a > INT64_MAX / b) || (a < 0 && b < 0 && a < INT64_MAX / b) || (a > 0 && b < 0 && b < INT64_MIN / a) || (a < 0 && b > 0 && a < INT64_MIN / b)) jig_panic(\"integer overflow\", \"jig\", 0); } return a * b; }\n");
+    ct.w_str(o, "static inline uint64_t jig_add_u64(uint64_t a, uint64_t b) { if (b > UINT64_MAX - a) jig_panic(\"integer overflow\", \"jig\", 0); return a + b; }\n");
+    ct.w_str(o, "static inline uint64_t jig_sub_u64(uint64_t a, uint64_t b) { if (a < b) jig_panic(\"integer overflow\", \"jig\", 0); return a - b; }\n");
+    ct.w_str(o, "static inline uint64_t jig_mul_u64(uint64_t a, uint64_t b) { if (a != 0 && b > UINT64_MAX / a) jig_panic(\"integer overflow\", \"jig\", 0); return a * b; }\n");
 
     ct.w_str(o, "\n#define JIG_DEFINE_SLICE(SUF, T) \\\n");
     ct.w_str(o, "typedef struct { T* ptr; size_t len; } jig_slice_##SUF; \\\n");

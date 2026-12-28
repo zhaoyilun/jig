@@ -1,19 +1,71 @@
-// Self-Hosted Jig Compiler — TIR-to-SMT Bridge & COI Pruning (Spec 19 §3.1, T51.1)
-// Extracts verification obligations from spec/impl pairs and tracks ProvedSiteSet.
+// Self-Hosted Jig Compiler — TIR-to-SMT Bridge & COI Pruning (Spec 19 §3.1, Route B M-B4 Phase 2)
+// Matches spec/impl pairs, locates impl body spans, and dispatches full quantifier-free WP/VCGen.
 
 import diag = "../diag.jig";
+import lex = "../lexer.jig";
 import ast = "../ast.jig";
 import vc = "./vcgen.jig";
 
 const DECL_SPEC_FN: u8 = 0;
 const DECL_IMPL_FN: u8 = 1;
-const CONTRACT_REQUIRES: u8 = 0;
-const CONTRACT_ENSURES: u8 = 1;
+const TK_EOF: u16 = 0;
+const TK_LBRACE: u16 = 102;
+const TK_RBRACE: u16 = 103;
 
 pub struct BridgeStats {
     obligations_emitted: usize,
     specs_bridged: usize,
     bv_obligations: usize,
+}
+
+spec fn find_impl_body_bounds(in src: []const u8, in impl_start: usize, inout b_start: usize, inout b_end: usize) -> bool caps(pure);
+impl fn find_impl_body_bounds(in src: []const u8, in impl_start: usize, inout b_start: usize, inout b_end: usize) -> bool caps(pure) {
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = impl_start;
+    var depth: usize = 0;
+    while (lx.idx < src.len) {
+        let t: lex.Token = lex.lexer_next(lx, src);
+        if (t.kind == TK_EOF) { break; }
+        if (t.kind == TK_LBRACE) {
+            if (depth == 0) { b_start = lx.idx; }
+            depth = depth + 1;
+        } else if (t.kind == TK_RBRACE) {
+            if (depth > 0) { depth = depth - 1; }
+            if (depth == 0) {
+                b_end = t.span.byte_start;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+spec fn find_matching_impl_start(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in fname: []const u8,
+) -> usize caps(pure);
+impl fn find_matching_impl_start(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in fname: []const u8,
+) -> usize caps(pure) {
+    var cur: ?Handle(ast.DeclNode) = decl_head;
+    while (cur != null) {
+        let do_o: ?ast.DeclNode = decl_arena.get(cur.?);
+        if (do_o == null) { break; }
+        let d: ast.DeclNode = do_o.?;
+        if (d.kind == DECL_IMPL_FN) {
+            let dn: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
+            if (diag.slices_equal(dn, fname)) {
+                return d.span.byte_start;
+            }
+        }
+        cur = d.next;
+    }
+    return src.len;
 }
 
 pub spec fn bridge_module_to_smt(
@@ -22,6 +74,8 @@ pub spec fn bridge_module_to_smt(
     in decl_arena: Arena(ast.DeclNode),
     in param_arena: Arena(ast.ParamNode),
     in contract_arena: Arena(ast.ContractNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
     inout smt_out: []u8,
     inout smt_pos: usize,
 ) -> BridgeStats caps(pure);
@@ -32,6 +86,8 @@ pub impl fn bridge_module_to_smt(
     in decl_arena: Arena(ast.DeclNode),
     in param_arena: Arena(ast.ParamNode),
     in contract_arena: Arena(ast.ContractNode),
+    in types_arena: Arena(ast.TypeNode),
+    in field_arena: Arena(ast.FieldNode),
     inout smt_out: []u8,
     inout smt_pos: usize,
 ) -> BridgeStats caps(pure) {
@@ -47,36 +103,19 @@ pub impl fn bridge_module_to_smt(
         if (do_opt == null) { break; }
         let d: ast.DeclNode = do_opt.?;
 
-        if (d.kind == DECL_SPEC_FN && d.contracts != null) {
-            specs = specs + 1;
-            var pbuf: [256]u8 = [0; 256];
-            var ps: []u8 = pbuf[0..256];
-            var ppos: usize = 0;
-            var pc: ?Handle(ast.ParamNode) = d.params;
-            while (pc != null) {
-                let po: ?ast.ParamNode = param_arena.get(pc.?);
-                if (po == null) { break; }
-                let pm: ast.ParamNode = po.?;
-                if (ppos > 0) { let _cm: bool = diag.append_byte(ps, ppos, 44); }
-                let _pn: bool = diag.append_slice(ps, ppos, src[pm.name.start..(pm.name.start + pm.name.len)]);
-                pc = pm.next;
-            }
-            if (ppos > 0) { let _cm2: bool = diag.append_byte(ps, ppos, 44); }
-            let _rn: bool = diag.append_slice(ps, ppos, "result");
-
-            var req_sp: diag.SliceSpan = diag.slice_span_new(0, 0);
-            var ct: ?Handle(ast.ContractNode) = d.contracts;
-            while (ct != null) {
-                let cto: ?ast.ContractNode = contract_arena.get(ct.?);
-                if (cto == null) { break; }
-                let cn: ast.ContractNode = cto.?;
-                if (cn.kind == CONTRACT_REQUIRES) {
-                    req_sp = cn.raw_text;
-                } else if (cn.kind == CONTRACT_ENSURES) {
-                    let _q: bool = vc.emit_obligation_query(src, req_sp, cn.raw_text, pbuf[0..ppos], smt_out, smt_pos);
-                    obs = obs + 1;
-                }
-                ct = cn.next;
+        if (d.kind == DECL_SPEC_FN) {
+            let fnm: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
+            let istart: usize = find_matching_impl_start(decl_head, src, decl_arena, fnm);
+            var bs: usize = 0;
+            var be: usize = 0;
+            let has_body: bool = (istart < src.len) && find_impl_body_bounds(src, istart, bs, be);
+            if (d.contracts != null || has_body) {
+                specs = specs + 1;
+                let fn_obs: usize = vc.verify_fn_wp(
+                    decl_head, d, bs, be, src, decl_arena, param_arena, contract_arena, types_arena, field_arena,
+                    smt_out, smt_pos,
+                );
+                obs = obs + fn_obs;
             }
         }
         cur = d.next;

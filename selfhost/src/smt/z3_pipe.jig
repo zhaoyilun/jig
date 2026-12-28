@@ -45,9 +45,14 @@ pub impl fn run_z3_batch(in smt_script: []const u8) -> !Z3BatchResult caps(io.pr
     let _w2: usize = try proc.proc_write_stdin(child, "\n(exit)\n");
     proc.proc_close_stdin(child);
 
-    var rbuf: [16384]u8 = [0; 16384];
-    var rs: []u8 = rbuf[0..16384];
-    let nread: usize = try proc.proc_read_stdout(child, rs);
+    var rbuf: [65536]u8 = [0; 65536];
+    var nread: usize = 0;
+    while (nread < 65536) {
+        var rs: []u8 = rbuf[nread..65536];
+        let nr: usize = proc.proc_read_stdout(child, rs) catch 0;
+        if (nr == 0) { break; }
+        nread = nread + nr;
+    }
     let rc: i32 = try proc.proc_wait(child);
 
     var unsat_c: usize = 0;

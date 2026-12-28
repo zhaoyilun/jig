@@ -29,7 +29,6 @@ import tir_lower = "./tir_lower.jig";
 import mono = "./mono.jig";
 import smt_bridge = "./smt/tir_bridge.jig";
 import z3_pipe = "./smt/z3_pipe.jig";
-import be_c11 = "./backend/c11.jig";
 import be_c11_multi = "./backend/c11_multi.jig";
 import be_qbe = "./backend/qbe.jig";
 import obj_cache = "./backend/obj_cache.jig";
@@ -513,10 +512,10 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
             let _f: bool = diag.append_usize(jos, jpos, ps.err_span.col);
             let _g: bool = diag.append_slice(jos, jpos, ",\"byte_start\":");
             let _h: bool = diag.append_usize(jos, jpos, ps.err_span.byte_start);
-            let _i: bool = diag.append_slice(jos, jpos, "}}]}");
+            let _i: bool = diag.append_slice(jos, jpos, ",\"byte_end\":0},\"message\":\"parse error\",\"conflict_chain\":[],\"counterexample\":null,\"context_slice\":{\"target_decl_id\":\"<module>\",\"spec_hash\":null,\"dependencies\":[],\"source_excerpt\":\"\"}}]}");
             println_str(out_buf[0..jpos]);
         } else if (has_import_cycle(file_path, cyc_s, 0, 0)) {
-            println_str("{\"protocol_version\":\"0.1.0\",\"command\":\"check\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_CIRCULAR_IMPORT\",\"severity\":\"error\",\"span\":{\"start_line\":1,\"start_col\":1,\"byte_start\":0}}]}");
+            println_str("{\"protocol_version\":\"0.1.0\",\"command\":\"check\",\"ok\":false,\"diagnostics\":[{\"decl_id\":\"<module>\",\"error_code\":\"E_CIRCULAR_IMPORT\",\"severity\":\"error\",\"span\":{\"file\":\"\",\"start_line\":1,\"start_col\":1,\"end_line\":1,\"end_col\":1,\"byte_start\":0,\"byte_end\":0},\"message\":\"circular import detected\",\"conflict_chain\":[],\"counterexample\":null,\"context_slice\":{\"target_decl_id\":\"<module>\",\"spec_hash\":null,\"dependencies\":[],\"source_excerpt\":\"\"}}]}");
         } else {
             let sr: sema.SemaResult = sema.analyze_module(
                 head, src, forbid_unsafe, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena,
@@ -527,15 +526,15 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 let _c2: bool = diag.append_byte(jos, jpos, 125);
                 println_str(out_buf[0..jpos]);
             } else {
-                let _a3: bool = diag.append_slice(jos, jpos, "{\"protocol_version\":\"0.1.0\",\"command\":\"check\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"");
+                let _a3: bool = diag.append_slice(jos, jpos, "{\"protocol_version\":\"0.1.0\",\"command\":\"check\",\"ok\":false,\"diagnostics\":[{\"decl_id\":\"<module>\",\"error_code\":\"");
                 let _b3: bool = diag.append_diag_code(jos, jpos, sr.err_code);
-                let _c3: bool = diag.append_slice(jos, jpos, "\",\"severity\":\"error\",\"span\":{\"start_line\":");
+                let _c3: bool = diag.append_slice(jos, jpos, "\",\"severity\":\"error\",\"span\":{\"file\":\"\",\"start_line\":");
                 let _d3: bool = diag.append_usize(jos, jpos, sr.err_span.line);
                 let _e3: bool = diag.append_slice(jos, jpos, ",\"start_col\":");
                 let _f3: bool = diag.append_usize(jos, jpos, sr.err_span.col);
-                let _g3: bool = diag.append_slice(jos, jpos, ",\"byte_start\":");
+                let _g3: bool = diag.append_slice(jos, jpos, ",\"end_line\":1,\"end_col\":1,\"byte_start\":");
                 let _h3: bool = diag.append_usize(jos, jpos, sr.err_span.byte_start);
-                let _i3: bool = diag.append_slice(jos, jpos, "}}]}");
+                let _i3: bool = diag.append_slice(jos, jpos, ",\"byte_end\":0},\"message\":\"semantic check failed\",\"conflict_chain\":[],\"counterexample\":null,\"context_slice\":{\"target_decl_id\":\"<module>\",\"spec_hash\":null,\"dependencies\":[],\"source_excerpt\":\"\"}}]}");
                 println_str(out_buf[0..jpos]);
             }
         }
@@ -579,11 +578,11 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
             if (!lock_ok) {
                 println_str("{\"protocol_version\":\"0.1.0\",\"command\":\"verify\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_SPEC_LOCK_MISMATCH\",\"severity\":\"error\"}]}");
             } else {
-                var smt_buf: [65536]u8 = [0; 65536];
-                var smt_s: []u8 = smt_buf[0..65536];
+                var smt_buf: [262144]u8 = [0; 262144];
+                var smt_s: []u8 = smt_buf[0..262144];
                 var smt_pos: usize = 0;
                 let bs: smt_bridge.BridgeStats = smt_bridge.bridge_module_to_smt(
-                    head, src, decl_arena, param_arena, contract_arena, smt_s, smt_pos,
+                    head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, smt_s, smt_pos,
                 );
                 var proved_cnt: usize = 0;
                 var refuted_cnt: usize = 0;
@@ -600,7 +599,11 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 let _o1: bool = diag.append_slice(jos_v, jpos_v, "{\"protocol_version\":\"0.1.0\",\"command\":\"verify\",\"ok\":");
                 if (ok_v) { let _t: bool = diag.append_slice(jos_v, jpos_v, "true"); }
                 else { let _f: bool = diag.append_slice(jos_v, jpos_v, "false"); }
-                let _o2: bool = diag.append_slice(jos_v, jpos_v, ",\"diagnostics\":[],\"stats\":{\"smt_obligations\":");
+                if (ok_v) {
+                    let _o2: bool = diag.append_slice(jos_v, jpos_v, ",\"diagnostics\":[],\"stats\":{\"smt_obligations\":");
+                } else {
+                    let _o2b: bool = diag.append_slice(jos_v, jpos_v, ",\"diagnostics\":[{\"decl_id\":\"<module>\",\"error_code\":\"E_SMT_POSTCONDITION_FAILED\",\"severity\":\"error\",\"span\":{\"file\":\"\",\"start_line\":1,\"start_col\":1,\"end_line\":1,\"end_col\":1,\"byte_start\":0,\"byte_end\":0},\"message\":\"SMT verification obligation refuted or failed\",\"conflict_chain\":[],\"counterexample\":{},\"context_slice\":{\"target_decl_id\":\"<module>\",\"spec_hash\":null,\"dependencies\":[],\"source_excerpt\":\"\"}}],\"stats\":{\"smt_obligations\":");
+                }
                 let _o3: bool = diag.append_usize(jos_v, jpos_v, bs.obligations_emitted);
                 let _o4: bool = diag.append_slice(jos_v, jpos_v, ",\"smt_proved\":");
                 let _o5: bool = diag.append_usize(jos_v, jpos_v, proved_cnt);
@@ -860,7 +863,33 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
             ef_i = ef_i + 1;
         }
         print_str(out_buf[0..mpos]);
-    } else if (diag.slices_equal(cmd, "build")) {
+    } else if (diag.slices_equal(cmd, "build") || diag.slices_equal(cmd, "run")) {
+        let is_run_cmd: bool = diag.slices_equal(cmd, "run");
+        let sr_b: sema.SemaResult = sema.analyze_module(
+            head, src, forbid_unsafe, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena,
+        );
+        if (!sr_b.ok) {
+            var jpos_b: usize = 0;
+            var jos_b: []u8 = out_buf[0..131072];
+            let _b1: bool = diag.append_slice(jos_b, jpos_b, "{\"protocol_version\":\"0.1.0\",\"command\":\"build\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"");
+            let _b2: bool = diag.append_diag_code(jos_b, jpos_b, sr_b.err_code);
+            let _b3: bool = diag.append_slice(jos_b, jpos_b, "\",\"severity\":\"error\"}]}");
+            println_str(out_buf[0..jpos_b]);
+            decl_arena.deinit();
+            types_arena.deinit();
+            gp_arena.deinit();
+            param_arena.deinit();
+            cap_arena.deinit();
+            contract_arena.deinit();
+            field_arena.deinit();
+            var_arena.deinit();
+            method_arena.deinit();
+            return;
+        }
+        if (is_run_cmd && out_path_len == 0) {
+            var op_r: []u8 = out_path_buf[0..512];
+            let _r0: bool = diag.append_slice(op_r, out_path_len, "/tmp/jig_sh_run_bin");
+        }
         let stem_b: diag.SliceSpan = loader.path_stem_span(file_path);
         let mod_b: []const u8 = file_path[stem_b.start..(stem_b.start + stem_b.len)];
         var key_buf: [64]u8 = [0; 64];
@@ -950,7 +979,19 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                     let nrc: usize = proc.proc_read_stderr(cp2, dcs) catch 0;
                     if (nrc == 0) { break; }
                 }
-                let _rc2: i32 = try proc.proc_wait(cp2);
+                let rc2: i32 = try proc.proc_wait(cp2);
+                if (is_run_cmd && rc2 == 0) {
+                    var rcp: proc.ChildProcess = try proc.proc_spawn2(op2, "");
+                    proc.proc_close_stdin(rcp);
+                    var rout_b: [4096]u8 = [0; 4096];
+                    var rout_s: []u8 = rout_b[0..4096];
+                    while (true) {
+                        let nro: usize = proc.proc_read_stdout(rcp, rout_s) catch 0;
+                        if (nro == 0) { break; }
+                        print_str(rout_b[0..nro]);
+                    }
+                    let _rrc: i32 = try proc.proc_wait(rcp);
+                }
             } else {
                 let _em_bytes2: usize = try be_c11_multi.emit_program_c11(file_path, "", freestanding);
             }

@@ -1110,6 +1110,27 @@ impl fn parse_expr_prec(
             let _b4: bool = diag.append_slice(bs, bp, "))");
             ev_set(out, bb[0..bp]);
             out.is_ptr = false;
+        } else if ((op.kind == TK_PLUS || op.kind == TK_MINUS || op.kind == TK_STAR) && out.td.kind == CT_PRIM && out.td.c_name_len > 0 && out.td.c_name[0] != 100 && out.td.c_name[0] != 102 && out.td.c_name[0] != 98) {
+            let is_unsigned_arith: bool = (out.td.c_name[0] == 117 || out.td.c_name[0] == 115);
+            if (op.kind == TK_PLUS) {
+                if (is_unsigned_arith) { let _a1: bool = diag.append_slice(bs, bp, "jig_add_u64((uint64_t)("); }
+                else { let _a1b: bool = diag.append_slice(bs, bp, "jig_add_i64((int64_t)("); }
+            } else if (op.kind == TK_MINUS) {
+                if (is_unsigned_arith) { let _a2: bool = diag.append_slice(bs, bp, "jig_sub_u64((uint64_t)("); }
+                else { let _a2b: bool = diag.append_slice(bs, bp, "jig_sub_i64((int64_t)("); }
+            } else {
+                if (is_unsigned_arith) { let _a3: bool = diag.append_slice(bs, bp, "jig_mul_u64((uint64_t)("); }
+                else { let _a3b: bool = diag.append_slice(bs, bp, "jig_mul_i64((int64_t)("); }
+            }
+            if (out.is_ptr) { let _st3a: bool = diag.append_byte(bs, bp, 42); }
+            let _b2a: bool = diag.append_slice(bs, bp, out.buf[0..out.len]);
+            if (is_unsigned_arith) { let _a4: bool = diag.append_slice(bs, bp, "), (uint64_t)("); }
+            else { let _a4b: bool = diag.append_slice(bs, bp, "), (int64_t)("); }
+            if (rhs.is_ptr) { let _st4a: bool = diag.append_byte(bs, bp, 42); }
+            let _b3a: bool = diag.append_slice(bs, bp, rhs.buf[0..rhs.len]);
+            let _b4a: bool = diag.append_slice(bs, bp, "))");
+            ev_set(out, bb[0..bp]);
+            out.is_ptr = false;
         } else {
             let _b1: bool = diag.append_byte(bs, bp, 40);
             if (out.is_ptr) { let _st3: bool = diag.append_byte(bs, bp, 42); }
