@@ -32,7 +32,7 @@ Jig is a minimal, explicit, zero-GC systems programming language engineered for 
 ```bash
 jig check             <file.jig> [--format=json] [--forbid-unsafe] [--lock-specs[=<manifest>]]
 jig verify            <file.jig> [--format=json] [--forbid-unsafe] [--lock-specs[=<manifest>]] [--timeout-ms=<N>]
-jig build             <file.jig> [-o <output>] [--backend=auto|qbe|c11|zig] [--opt=debug|safe|proven] [--target=<triple>] [--freestanding]
+jig build             <file.jig> [-o <output>] [--backend=auto|qbe|c11|zig] [--opt=debug|safe|proven] [--cpu=native] [--cc=gcc|clang] [--lto] [--target=<triple>] [--freestanding]
 jig run               <file.jig> [--backend=auto|qbe|c11|zig] [--forbid-unsafe] [--lock-specs[=<manifest>]]
 jig test              <file.jig> [--json] [--fuzz=N] [--seed=S] [--replay-ce=<diag.json>] [--filter=<pat>]
 jig bench             <file.jig> [--json]
@@ -45,6 +45,38 @@ jig interface-summary <file.jig>
 jig serve --agent | --mcp
 jig lsp
 ```
+
+## Native Performance Benchmarks (`python3 tools/bench_vs_langs.py`)
+
+Measured on local x86-64 workstation (5-run median for compiled languages, 100% identical stdout verified across all 5 languages) with the P0–P3 global TIR/C11/QBE optimizer (`src/tir_opt.zig` sound loop versioning + induction-variable overflow proof + temp forwarding, typed `restrict` slice hoisting, cold-noreturn traps, and `--cpu=native --lto`):
+
+### `W1_scalar_20M` (20,000,000-iteration scalar LCG compute loop, stdout `2138596225`)
+
+| Compiler / Mode | Compile (ms) | Size (KB) | Run median (ms) |
+| :--- | :--- | :--- | :--- |
+| `zig -O ReleaseSafe` / `ReleaseFast` | 4065.5 / 3333.7 | 1671.3 / 1644.8 | 3.85 / 3.86* |
+| **`jig c11 --opt=proven --cpu=native --lto`** | **469.4** | **15.6** | **18.48** |
+| `rustc -O -C target-cpu=native -C lto` | 1714.1 | 1745.4 | 18.54 |
+| `rustc -O (opt-level=3)` | 457.4 | 3862.1 | 18.74 |
+| `jig c11 --opt=safe` | 443.7 | 48.3 | 18.91 |
+| `go build` | 1718.2 | 1850.7 | 22.38 |
+| `python3` (CPython) | 0.0 | — | 1197.77 |
+
+*\*On `W1`, Zig's LLVM backend algebraically folds 5 affine LCG steps into 1 when `n` is a compile-time constant (running 4M iterations instead of 20M); Rust (`black_box(20000000)`) and Jig both execute all 20M iterations at ~18.5 ms.*
+
+### `W2_slice_40M` (4,096 elements × 10,000 rounds = 40.96M slice updates, stdout `828802144`)
+
+| Compiler / Mode | Compile (ms) | Size (KB) | Run median (ms) |
+| :--- | :--- | :--- | :--- |
+| `rustc -O -C target-cpu=native -C lto` | 1744.7 | 1746.4 | 5.52 |
+| `zig -O ReleaseSafe` | 4133.2 | 1672.0 | 5.87 |
+| **`jig c11 --opt=proven --cpu=native --lto`** | **1000.4** | **15.9** | **6.35** |
+| `zig -O ReleaseFast` | 3355.5 | 1645.3 | 6.60 |
+| `rustc -O (opt-level=3)` | 150.7 | 3862.8 | 8.09 |
+| `jig c11 --opt=proven` (generic x86-64) | 1161.1 | 48.4 | 8.65 |
+| `jig c11 --opt=safe` (generic x86-64) | 422.7 | 48.5 | 12.33 |
+| `go build` | 193.1 | 1851.2 | 17.54 |
+| `python3` (CPython) | 0.0 | — | 1778.39 |
 
 ## Toolchains & Honest Engineering Boundaries
 

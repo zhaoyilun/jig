@@ -67,6 +67,7 @@ pub const IndexProj = struct {
     idx_local: LocalId,
     elem_ty: types.TypeId,
     span: diag.Span = .{},
+    bounds_hoisted: bool = false,
 };
 
 pub const Projection = union(enum) {
@@ -182,7 +183,7 @@ pub const Operand = union(enum) {
 pub const Rvalue = union(enum) {
     use: Operand,
     unary: struct { op: ast.UnOp, operand: Operand, ty: types.TypeId },
-    binary: struct { op: ast.BinOp, left: Operand, right: Operand, ty: types.TypeId, span: diag.Span = .{} },
+    binary: struct { op: ast.BinOp, left: Operand, right: Operand, ty: types.TypeId, span: diag.Span = .{}, overflow_proved_local: bool = false },
     cast: struct { operand: Operand, target_ty: types.TypeId },
     slice_len: Place,
     subslice: struct { base: Operand, start: Operand, end: Operand, ty: types.TypeId },

@@ -1448,8 +1448,8 @@ fn emitPlaceAddr(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![
                 switch (ctx.pool.get(cur_ty)) {
                     .slice => {
                         const ptr_r = ctx.freshTmp();
-                        if (can_elide_bounds) {
-                            ctx.stats.elided_bounds_checks += 1;
+                        if (can_elide_bounds or ix.bounds_hoisted) {
+                            if (can_elide_bounds) ctx.stats.elided_bounds_checks += 1;
                         } else {
                             ctx.stats.retained_checks += 1;
                             const len_addr_r = ctx.freshTmp();
@@ -1462,8 +1462,8 @@ fn emitPlaceAddr(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![
                         data_base = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{ptr_r});
                     },
                     .array => |ar| {
-                        if (can_elide_bounds) {
-                            ctx.stats.elided_bounds_checks += 1;
+                        if (can_elide_bounds or ix.bounds_hoisted) {
+                            if (can_elide_bounds) ctx.stats.elided_bounds_checks += 1;
                         } else {
                             ctx.stats.retained_checks += 1;
                             try w.print("    call $jig_check_bounds(l {s}, l {d})\n", .{ idx_v.repr, ar.len });
@@ -1471,10 +1471,14 @@ fn emitPlaceAddr(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![
                     },
                     else => {},
                 }
-                const mul_r = ctx.freshTmp();
-                try w.print("    %t{d} =l mul {s}, {d}\n", .{ mul_r, idx_v.repr, elem_sz });
                 const add_r = ctx.freshTmp();
-                try w.print("    %t{d} =l add {s}, %t{d}\n", .{ add_r, data_base, mul_r });
+                if (elem_sz == 1) {
+                    try w.print("    %t{d} =l add {s}, {s}\n", .{ add_r, data_base, idx_v.repr });
+                } else {
+                    const mul_r = ctx.freshTmp();
+                    try w.print("    %t{d} =l mul {s}, {d}\n", .{ mul_r, idx_v.repr, elem_sz });
+                    try w.print("    %t{d} =l add {s}, %t{d}\n", .{ add_r, data_base, mul_r });
+                }
                 addr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{add_r});
                 cur_ty = ix.elem_ty;
             },
@@ -1561,10 +1565,10 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
                 .add => {
                     const suf = intHelperSuffix(ctx.pool, b.ty);
                     const is_64 = std.mem.eql(u8, suf, "i64") or std.mem.eql(u8, suf, "u64");
-                    if (is_64 and global_opt_level == .proven and !f.has_unsafe and
-                        global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .arith_overflow))
-                    {
-                        ctx.stats.elided_overflow_checks += 1;
+                    const proved_ovf = (global_opt_level == .proven and !f.has_unsafe and
+                        global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .arith_overflow));
+                    if (is_64 and (proved_ovf or b.overflow_proved_local)) {
+                        if (proved_ovf) ctx.stats.elided_overflow_checks += 1;
                         try w.print("    %t{d} =l add {s}, {s}\n", .{ r, lv.repr, rv_op.repr });
                     } else {
                         ctx.stats.retained_checks += 1;

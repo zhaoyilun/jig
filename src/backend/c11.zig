@@ -8,6 +8,9 @@ const types = @import("../types.zig");
 pub var global_freestanding: bool = false;
 pub var global_wasm32: bool = false;
 pub var global_target_triple: ?[]const u8 = null;
+pub var global_cpu: ?[]const u8 = null;
+pub var global_cc: ?[]const u8 = null;
+pub var global_lto: bool = false;
 pub var global_debug_info: bool = false;
 pub const EmitMode = enum { exe, static_lib, shared_lib, obj };
 pub var global_emit_mode: EmitMode = .exe;
@@ -176,61 +179,71 @@ pub const jig_rt_header: []const u8 =
 
 /// Minimal portable C11 runtime helpers shared by MonoTirModule-lowered C11 output.
 const jig_mono_rt_c: []const u8 =
+    \\#if defined(__GNUC__) || defined(__clang__)
+    \\#define JIG_COLD_NORETURN __attribute__((cold, noreturn, noinline))
+    \\#define JIG_UNLIKELY(x) __builtin_expect(!!(x), 0)
+    \\#define JIG_ASSUME(cond) do { if (!(cond)) __builtin_unreachable(); } while (0)
+    \\#else
+    \\#define JIG_COLD_NORETURN _Noreturn
+    \\#define JIG_UNLIKELY(x) (x)
+    \\#define JIG_ASSUME(cond) ((void)(cond))
+    \\#endif
     \\#ifdef JIG_FREESTANDING
-    \\static inline void jig_m_panic(const char* msg) {
+    \\static JIG_COLD_NORETURN void jig_m_panic(const char* msg) {
     \\    (void)msg;
     \\    for (;;) {}
     \\}
     \\#else
-    \\static inline void jig_m_panic_at(const char* msg, const char* file, uint32_t line) {
+    \\static JIG_COLD_NORETURN void jig_m_panic_at(const char* msg, const char* file, uint32_t line) {
     \\    jig_panic(msg, file, line);
+    \\    exit(134);
     \\}
-    \\static inline void jig_m_panic(const char* msg) {
+    \\static JIG_COLD_NORETURN void jig_m_panic(const char* msg) {
     \\    fprintf(stderr, "jig panic: %s\n", msg ? msg : "trap");
     \\    exit(134);
     \\}
     \\#endif
     \\static inline int64_t jig_m_add_i64(int64_t a, int64_t b) {
     \\    int64_t d;
-    \\    if (__builtin_add_overflow(a, b, &d)) jig_m_panic("integer overflow");
+    \\    if (JIG_UNLIKELY(__builtin_add_overflow(a, b, &d))) jig_m_panic("integer overflow");
     \\    return d;
     \\}
     \\static inline int64_t jig_m_sub_i64(int64_t a, int64_t b) {
     \\    int64_t d;
-    \\    if (__builtin_sub_overflow(a, b, &d)) jig_m_panic("integer overflow");
+    \\    if (JIG_UNLIKELY(__builtin_sub_overflow(a, b, &d))) jig_m_panic("integer overflow");
     \\    return d;
     \\}
     \\static inline int64_t jig_m_mul_i64(int64_t a, int64_t b) {
     \\    int64_t d;
-    \\    if (__builtin_mul_overflow(a, b, &d)) jig_m_panic("integer overflow");
+    \\    if (JIG_UNLIKELY(__builtin_mul_overflow(a, b, &d))) jig_m_panic("integer overflow");
     \\    return d;
     \\}
     \\static inline int64_t jig_m_div_i64(int64_t a, int64_t b) {
-    \\    if (b == 0 || (a == INT64_MIN && b == -1)) jig_m_panic("division trap");
+    \\    if (JIG_UNLIKELY(b == 0 || (a == INT64_MIN && b == -1))) jig_m_panic("division trap");
     \\    return a / b;
     \\}
     \\static inline int64_t jig_m_mod_i64(int64_t a, int64_t b) {
-    \\    if (b == 0 || (a == INT64_MIN && b == -1)) jig_m_panic("division trap");
+    \\    if (JIG_UNLIKELY(b == 0 || (a == INT64_MIN && b == -1))) jig_m_panic("division trap");
     \\    return a % b;
     \\}
     \\static inline int64_t jig_m_shl_i64(int64_t a, int64_t b) {
-    \\    if ((uint64_t)b >= 64u) jig_m_panic("shift out of bounds");
+    \\    if (JIG_UNLIKELY((uint64_t)b >= 64u)) jig_m_panic("shift out of bounds");
     \\    return (int64_t)((uint64_t)a << (uint64_t)b);
     \\}
     \\static inline int64_t jig_m_shr_i64(int64_t a, int64_t b) {
-    \\    if ((uint64_t)b >= 64u) jig_m_panic("shift out of bounds");
+    \\    if (JIG_UNLIKELY((uint64_t)b >= 64u)) jig_m_panic("shift out of bounds");
     \\    return a >> (uint64_t)b;
     \\}
     \\static inline int64_t jig_m_shr_u64(uint64_t a, uint64_t b) {
-    \\    if (b >= 64u) jig_m_panic("shift out of bounds");
+    \\    if (JIG_UNLIKELY(b >= 64u)) jig_m_panic("shift out of bounds");
     \\    return (int64_t)(a >> b);
     \\}
     \\static inline int64_t jig_m_check_bounds(int64_t idx, int64_t len) {
-    \\    if ((uint64_t)idx >= (uint64_t)len) jig_m_panic("slice index out of bounds");
+    \\    if (JIG_UNLIKELY((uint64_t)idx >= (uint64_t)len)) jig_m_panic("slice index out of bounds");
     \\    return idx;
     \\}
     \\static inline void jig_m_check_subslice(int64_t start, int64_t end, int64_t len) {
-    \\    if ((uint64_t)start > (uint64_t)end || (uint64_t)end > (uint64_t)len) jig_m_panic("subslice out of bounds");
+    \\    if (JIG_UNLIKELY((uint64_t)start > (uint64_t)end || (uint64_t)end > (uint64_t)len)) jig_m_panic("subslice out of bounds");
     \\}
     \\#ifdef JIG_FREESTANDING
     \\static inline void println_i64(int64_t v) { (void)v; }
@@ -248,17 +261,17 @@ const jig_mono_rt_c: []const u8 =
     \\static inline void jig_print_str_slice(const uint8_t* s) { if (s) { const uint8_t* p = *(const uint8_t* const*)s; size_t n = *(const size_t*)(s + sizeof(void*)); if (p && n) fwrite(p, 1, n, stdout); } }
     \\#endif
     \\#define JIG_DEF_I(name, T, minv) \
-    \\  static inline T jig_m_add_##name(T a, T b) { T r; if (__builtin_add_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
-    \\  static inline T jig_m_sub_##name(T a, T b) { T r; if (__builtin_sub_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
-    \\  static inline T jig_m_mul_##name(T a, T b) { T r; if (__builtin_mul_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
-    \\  static inline T jig_m_div_##name(T a, T b) { if (b == 0) jig_m_panic("division by zero"); if (a == (minv) && b == -1) jig_m_panic("integer overflow"); return (T)(a / b); } \
-    \\  static inline T jig_m_mod_##name(T a, T b) { if (b == 0) jig_m_panic("division by zero"); if (a == (minv) && b == -1) jig_m_panic("integer overflow"); return (T)(a % b); }
+    \\  static inline T jig_m_add_##name(T a, T b) { T r; if (JIG_UNLIKELY(__builtin_add_overflow(a, b, &r))) jig_m_panic("integer overflow"); return r; } \
+    \\  static inline T jig_m_sub_##name(T a, T b) { T r; if (JIG_UNLIKELY(__builtin_sub_overflow(a, b, &r))) jig_m_panic("integer overflow"); return r; } \
+    \\  static inline T jig_m_mul_##name(T a, T b) { T r; if (JIG_UNLIKELY(__builtin_mul_overflow(a, b, &r))) jig_m_panic("integer overflow"); return r; } \
+    \\  static inline T jig_m_div_##name(T a, T b) { if (JIG_UNLIKELY(b == 0)) jig_m_panic("division by zero"); if (JIG_UNLIKELY(a == (minv) && b == -1)) jig_m_panic("integer overflow"); return (T)(a / b); } \
+    \\  static inline T jig_m_mod_##name(T a, T b) { if (JIG_UNLIKELY(b == 0)) jig_m_panic("division by zero"); if (JIG_UNLIKELY(a == (minv) && b == -1)) jig_m_panic("integer overflow"); return (T)(a % b); }
     \\#define JIG_DEF_U(name, T) \
-    \\  static inline T jig_m_add_##name(T a, T b) { T r; if (__builtin_add_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
-    \\  static inline T jig_m_sub_##name(T a, T b) { T r; if (__builtin_sub_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
-    \\  static inline T jig_m_mul_##name(T a, T b) { T r; if (__builtin_mul_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
-    \\  static inline T jig_m_div_##name(T a, T b) { if (b == 0) jig_m_panic("division by zero"); return (T)(a / b); } \
-    \\  static inline T jig_m_mod_##name(T a, T b) { if (b == 0) jig_m_panic("division by zero"); return (T)(a % b); }
+    \\  static inline T jig_m_add_##name(T a, T b) { T r; if (JIG_UNLIKELY(__builtin_add_overflow(a, b, &r))) jig_m_panic("integer overflow"); return r; } \
+    \\  static inline T jig_m_sub_##name(T a, T b) { T r; if (JIG_UNLIKELY(__builtin_sub_overflow(a, b, &r))) jig_m_panic("integer overflow"); return r; } \
+    \\  static inline T jig_m_mul_##name(T a, T b) { T r; if (JIG_UNLIKELY(__builtin_mul_overflow(a, b, &r))) jig_m_panic("integer overflow"); return r; } \
+    \\  static inline T jig_m_div_##name(T a, T b) { if (JIG_UNLIKELY(b == 0)) jig_m_panic("division by zero"); return (T)(a / b); } \
+    \\  static inline T jig_m_mod_##name(T a, T b) { if (JIG_UNLIKELY(b == 0)) jig_m_panic("division by zero"); return (T)(a % b); }
     \\JIG_DEF_I(i8, int8_t, INT8_MIN)
     \\JIG_DEF_I(i16, int16_t, INT16_MIN)
     \\JIG_DEF_I(i32, int32_t, INT32_MIN)
@@ -402,11 +415,17 @@ fn intCType(suf: []const u8) []const u8 {
     return "int64_t";
 }
 
+const HoistedSliceInfo = struct {
+    is_scalar: bool,
+    is_const: bool,
+};
+
 const Ctx = struct {
     allocator: std.mem.Allocator,
     mono_mod: *const mono.MonoTirModule,
     pool: *const types.TypePool,
     fn_map: std.StringHashMap(*const tir.TirFn),
+    hoisted_slices: std.AutoHashMap(tir.LocalId, HoistedSliceInfo),
     tmp_counter: usize = 0,
     stats: CodegenStats = .{},
 
@@ -563,6 +582,46 @@ fn usesHiddenSret(f: *const tir.TirFn, mono_mod: *const mono.MonoTirModule, pool
     return !isEntryFn(f, mono_mod) and isAggType(f.ret_ty, pool);
 }
 
+fn operandMatchesLocalBase(op: tir.Operand, loc_id: tir.LocalId) bool {
+    return switch (op) {
+        .copy, .move_sink => |p| p.local == loc_id and p.projections.len == 0,
+        else => false,
+    };
+}
+
+fn isSliceHeaderImmutable(f: *const tir.TirFn, loc_id: tir.LocalId) bool {
+    for (f.blocks) |bb| {
+        for (bb.stmts) |st| {
+            switch (st) {
+                .assign => |a| {
+                    if (a.dst.local == loc_id and a.dst.projections.len == 0) return false;
+                    switch (a.src) {
+                        .addr_of => |ao| {
+                            if (ao.place.local == loc_id and ao.place.projections.len == 0) return false;
+                        },
+                        else => {},
+                    }
+                },
+                else => {},
+            }
+        }
+        switch (bb.terminator) {
+            .call => |c| {
+                if (c.dst) |d| {
+                    if (d.local == loc_id and d.projections.len == 0) return false;
+                }
+                for (c.args, 0..) |arg, ai| {
+                    if (ai < c.param_modes.len and c.param_modes[ai] == .inout) {
+                        if (operandMatchesLocalBase(arg, loc_id)) return false;
+                    }
+                }
+            },
+            else => {},
+        }
+    }
+    return true;
+}
+
 /// Emits freestanding C11 directly from a monomorphized `MonoTirModule` (Spec 09 §3.2, T23.4).
 /// Zero dependency on `src/codegen.zig`, `src/ast.zig`, or `src/parser.zig`.
 pub fn emitC11FromMono(
@@ -588,8 +647,10 @@ pub fn emitC11UnitFromMono(
         .mono_mod = mono_mod,
         .pool = pool,
         .fn_map = std.StringHashMap(*const tir.TirFn).init(allocator),
+        .hoisted_slices = std.AutoHashMap(tir.LocalId, HoistedSliceInfo).init(allocator),
     };
     defer ctx.fn_map.deinit();
+    defer ctx.hoisted_slices.deinit();
     for (mono_mod.functions) |*f| {
         try ctx.fn_map.put(f.name, f);
     }
@@ -670,6 +731,7 @@ pub fn emitC11UnitFromMono(
             try w.writeAll(" {\n");
         }
 
+        ctx.hoisted_slices.clearRetainingCapacity();
         for (f.locals) |loc| {
             if (loc.kind == .param and loc.pass_mode == .inout) {
                 if (borrow_check.isParamProvablyDisjoint(f, loc, pool)) {
@@ -677,16 +739,41 @@ pub fn emitC11UnitFromMono(
                 } else {
                     try w.print("    uint8_t* _s{d} = _p{d};\n", .{ loc.id, loc.id });
                 }
-                continue;
+            } else {
+                const sz: u64 = @max(ctx.typeSize(loc.ty), 8);
+                try w.print("    _Alignas(8) uint8_t _s{d}[{d}] = {{0}};\n", .{ loc.id, sz });
+                if (loc.kind == .param) {
+                    if (isAggType(loc.ty, pool)) {
+                        try w.print("    memcpy(_s{d}, _p{d}, {d});\n", .{ loc.id, loc.id, ctx.typeSize(loc.ty) });
+                    } else {
+                        const ct = cScalarType(loc.ty, pool);
+                        try w.print("    *({s}*)_s{d} = _p{d};\n", .{ ct, loc.id, loc.id });
+                    }
+                }
             }
-            const sz: u64 = @max(ctx.typeSize(loc.ty), 8);
-            try w.print("    _Alignas(8) uint8_t _s{d}[{d}] = {{0}};\n", .{ loc.id, sz });
             if (loc.kind == .param) {
-                if (isAggType(loc.ty, pool)) {
-                    try w.print("    memcpy(_s{d}, _p{d}, {d});\n", .{ loc.id, loc.id, ctx.typeSize(loc.ty) });
-                } else {
-                    const ct = cScalarType(loc.ty, pool);
-                    try w.print("    *({s}*)_s{d} = _p{d};\n", .{ ct, loc.id, loc.id });
+                switch (pool.get(loc.ty)) {
+                    .slice => |sl| {
+                        if (isSliceHeaderImmutable(f, loc.id)) {
+                            const use_restrict = borrow_check.isParamProvablyDisjoint(f, loc, pool);
+                            const elem_info = pool.get(sl.elem);
+                            const is_scalar = !isAggType(sl.elem, pool) and elem_info != .void_type and elem_info != .never_type;
+                            const c_elem = if (is_scalar) cScalarType(sl.elem, pool) else "uint8_t";
+                            const rkw: []const u8 = if (use_restrict) "restrict " else "";
+                            if (sl.is_const) {
+                                try w.print("    const {s}* {s}_sd{d} = *(const {s}* const*)_s{d};\n", .{ c_elem, rkw, loc.id, c_elem, loc.id });
+                            } else {
+                                try w.print("    {s}* {s}_sd{d} = *({s}**)_s{d};\n", .{ c_elem, rkw, loc.id, c_elem, loc.id });
+                            }
+                            try w.print("    const int64_t _sl{d} = (int64_t)(*(const size_t*)((const uint8_t*)_s{d} + {d}));\n", .{ loc.id, loc.id, types.active_target.ptr_bytes });
+                            try w.print("    (void)_sd{d}; (void)_sl{d};\n", .{ loc.id, loc.id });
+                            if (global_opt_level != .debug) {
+                                try w.print("    JIG_ASSUME(_sl{d} >= 0);\n", .{loc.id});
+                            }
+                            try ctx.hoisted_slices.put(loc.id, .{ .is_scalar = is_scalar, .is_const = sl.is_const });
+                        }
+                    },
+                    else => {},
                 }
             }
         }
@@ -1393,7 +1480,7 @@ fn emitPlaceAddr(ctx: *Ctx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![]co
     _ = w;
     var addr = try std.fmt.allocPrint(ctx.allocator, "_s{d}", .{p.local});
     var cur_ty = localType(f, p.local);
-    for (p.projections) |proj| {
+    for (p.projections, 0..) |proj, proj_idx| {
         switch (proj) {
             .field => |fld| {
                 const off = ctx.fieldOffset(cur_ty, fld.name);
@@ -1408,8 +1495,25 @@ fn emitPlaceAddr(ctx: *Ctx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![]co
                     global_proved_sites.isProved(f.name, ix.span.file, @intCast(ix.span.byte_start), .bounds_check));
                 switch (ctx.pool.get(cur_ty)) {
                     .slice => {
-                        if (can_elide_bounds) {
-                            ctx.stats.elided_bounds_checks += 1;
+                        const hoisted = if (proj_idx == 0) ctx.hoisted_slices.get(p.local) else null;
+                        if (hoisted) |hs| {
+                            if (can_elide_bounds or ix.bounds_hoisted) {
+                                if (can_elide_bounds) ctx.stats.elided_bounds_checks += 1;
+                                if (hs.is_scalar) {
+                                    addr = try std.fmt.allocPrint(ctx.allocator, "(_sd{d} + ({s}))", .{ p.local, idx_expr });
+                                } else {
+                                    addr = try std.fmt.allocPrint(ctx.allocator, "(_sd{d} + ({s}) * {d})", .{ p.local, idx_expr, elem_sz });
+                                }
+                            } else {
+                                ctx.stats.retained_checks += 1;
+                                if (hs.is_scalar) {
+                                    addr = try std.fmt.allocPrint(ctx.allocator, "(_sd{d} + jig_m_check_bounds({s}, _sl{d}))", .{ p.local, idx_expr, p.local });
+                                } else {
+                                    addr = try std.fmt.allocPrint(ctx.allocator, "(_sd{d} + jig_m_check_bounds({s}, _sl{d}) * {d})", .{ p.local, idx_expr, p.local, elem_sz });
+                                }
+                            }
+                        } else if (can_elide_bounds or ix.bounds_hoisted) {
+                            if (can_elide_bounds) ctx.stats.elided_bounds_checks += 1;
                             addr = try std.fmt.allocPrint(ctx.allocator, "(*(uint8_t**)({s}) + ({s}) * {d})", .{ addr, idx_expr, elem_sz });
                         } else {
                             ctx.stats.retained_checks += 1;
@@ -1417,8 +1521,8 @@ fn emitPlaceAddr(ctx: *Ctx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![]co
                         }
                     },
                     .array => |ar| {
-                        if (can_elide_bounds) {
-                            ctx.stats.elided_bounds_checks += 1;
+                        if (can_elide_bounds or ix.bounds_hoisted) {
+                            if (can_elide_bounds) ctx.stats.elided_bounds_checks += 1;
                             addr = try std.fmt.allocPrint(ctx.allocator, "((uint8_t*)({s}) + ({s}) * {d})", .{ addr, idx_expr, elem_sz });
                         } else {
                             ctx.stats.retained_checks += 1;
@@ -1532,10 +1636,10 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
                 .add => blk: {
                     const suf = intHelperSuffix(ctx.pool, b.ty);
                     const ct = intCType(suf);
-                    if (global_opt_level == .proven and !f.has_unsafe and
-                        global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .arith_overflow))
-                    {
-                        ctx.stats.elided_overflow_checks += 1;
+                    const proved_ovf = (global_opt_level == .proven and !f.has_unsafe and
+                        global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .arith_overflow));
+                    if (proved_ovf or b.overflow_proved_local) {
+                        if (proved_ovf) ctx.stats.elided_overflow_checks += 1;
                         break :blk try std.fmt.allocPrint(ctx.allocator, "(({s})(({s})({s}) + ({s})({s})))", .{ ct, ct, lr, ct, rr });
                     }
                     ctx.stats.retained_checks += 1;
@@ -1699,6 +1803,14 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
         },
         .slice_from_raw_parts => return "NULL",
         .slice_ptr => |sp| {
+            switch (sp.slice) {
+                .copy, .move_sink => |p| {
+                    if (p.projections.len == 0 and ctx.hoisted_slices.contains(p.local)) {
+                        return try std.fmt.allocPrint(ctx.allocator, "((void*)_sd{d})", .{p.local});
+                    }
+                },
+                else => {},
+            }
             const sv = try emitOperand(ctx, w, f, sp.slice);
             return try std.fmt.allocPrint(ctx.allocator, "(*(void**)({s}))", .{sv});
         },
@@ -1740,7 +1852,10 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
             const p_ty = placeResolvedType(f, p);
             return switch (ctx.pool.get(p_ty)) {
                 .array => |ar| try std.fmt.allocPrint(ctx.allocator, "{d}LL", .{ar.len}),
-                else => try std.fmt.allocPrint(ctx.allocator, "((int64_t)(*(size_t*)((uint8_t*)({s}) + {d})))", .{ try emitPlaceAddr(ctx, w, f, p), types.active_target.ptr_bytes }),
+                else => if (p.projections.len == 0 and ctx.hoisted_slices.contains(p.local))
+                    try std.fmt.allocPrint(ctx.allocator, "_sl{d}", .{p.local})
+                else
+                    try std.fmt.allocPrint(ctx.allocator, "((int64_t)(*(size_t*)((uint8_t*)({s}) + {d})))", .{ try emitPlaceAddr(ctx, w, f, p), types.active_target.ptr_bytes }),
             };
         },
         .opt_is_some => |oi| try std.fmt.allocPrint(ctx.allocator, "((*(int64_t*)({s})) != 0)", .{try emitOperand(ctx, w, f, oi)}),
@@ -1774,13 +1889,25 @@ fn appendCcPrefix(allocator: std.mem.Allocator, argv_list: *std.ArrayList([]cons
         const zig_exe = @import("../codegen.zig").findZigExecutable(allocator) catch "zig";
         try argv_list.appendSlice(&[_][]const u8{ zig_exe, "cc", "-target", triple });
     } else {
-        try argv_list.append("cc");
+        try argv_list.append(global_cc orelse "cc");
         if (std.posix.getenv("JIG_SANITIZE")) |san| {
             if (std.mem.eql(u8, san, "thread")) {
                 try argv_list.append("-fsanitize=thread");
                 try argv_list.append("-g");
             }
         }
+    }
+}
+
+fn appendTuningFlags(allocator: std.mem.Allocator, argv_list: *std.ArrayList([]const u8)) !void {
+    if (global_cpu) |cpu| {
+        if (global_target_triple == null and !global_wasm32 and !global_freestanding and cpu.len > 0) {
+            const flag = try std.fmt.allocPrint(allocator, "-march={s}", .{cpu});
+            try argv_list.append(flag);
+        }
+    }
+    if (global_lto and !global_debug_info and global_opt_level != .debug and !global_freestanding) {
+        try argv_list.append("-flto");
     }
 }
 
@@ -1798,6 +1925,7 @@ pub fn compileCToObj(allocator: std.mem.Allocator, c_path: []const u8, out_obj: 
         "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
         "-fwrapv", "-fno-strict-aliasing",
     });
+    try appendTuningFlags(allocator, &argv_list);
     if (global_debug_info or global_opt_level == .debug) try argv_list.append("-g");
     if (global_wasm32) try argv_list.append("-DJIG_WASM32=1");
     try argv_list.appendSlice(&[_][]const u8{ c_path, "-o", out_obj });
@@ -1811,6 +1939,9 @@ pub fn linkObjsToExe(allocator: std.mem.Allocator, obj_paths: []const []const u8
     try appendCcPrefix(allocator, &argv_list);
     if (global_target_triple) |triple| {
         if (std.mem.endsWith(u8, triple, "-musl")) try argv_list.append("-static");
+    }
+    if (global_lto and !global_debug_info and global_opt_level != .debug and !global_freestanding) {
+        try argv_list.append("-flto");
     }
     for (obj_paths) |op| try argv_list.append(op);
     for (global_extra_links) |extra| try argv_list.append(extra);
@@ -1858,6 +1989,7 @@ pub fn compileCToExe(allocator: std.mem.Allocator, c_path: []const u8, out_exe: 
         "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
         "-fwrapv", "-fno-strict-aliasing",
     });
+    try appendTuningFlags(allocator, &argv_list);
     if (global_debug_info or global_opt_level == .debug) try argv_list.append("-g");
     if (global_wasm32) try argv_list.append("-DJIG_WASM32=1");
     if (global_target_triple) |triple| {

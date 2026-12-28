@@ -13,6 +13,7 @@ const loader = @import("loader.zig");
 const iface_sum = @import("interface_summary.zig");
 const types = @import("types.zig");
 const tir = @import("tir.zig");
+const tir_opt = @import("tir_opt.zig");
 const obj_cache = @import("driver/obj_cache.zig");
 const tir_lower = @import("tir_lower.zig");
 const borrow_check = @import("borrow_check.zig");
@@ -393,6 +394,9 @@ pub fn main() !void {
     var dump_qbe = false;
     var backend_name: []const u8 = "auto";
     var opt_level: tir.OptLevel = .safe;
+    var cpu_target: ?[]const u8 = null;
+    var cc_override: ?[]const u8 = null;
+    var enable_lto: bool = false;
     var target_name: []const u8 = "native";
     var debug_info = false;
     var forbid_unsafe = false;
@@ -425,6 +429,12 @@ pub fn main() !void {
         } else if (std.mem.startsWith(u8, a, "--opt=")) {
             const ostr = a["--opt=".len..];
             opt_level = tir.OptLevel.fromStr(ostr) orelse .safe;
+        } else if (std.mem.startsWith(u8, a, "--cpu=")) {
+            cpu_target = a["--cpu=".len..];
+        } else if (std.mem.startsWith(u8, a, "--cc=")) {
+            cc_override = a["--cc=".len..];
+        } else if (std.mem.eql(u8, a, "--lto")) {
+            enable_lto = true;
         } else if (std.mem.startsWith(u8, a, "--target=")) {
             target_name = a["--target=".len..];
             if (std.mem.eql(u8, target_name, "freestanding-c11") or std.mem.eql(u8, target_name, "wasm32-wasi")) {
@@ -787,6 +797,9 @@ pub fn main() !void {
         qbe_backend.global_extra_links = extra_links.items;
         qbe_backend.global_link_libs = link_libs.items;
         c11_backend.global_opt_level = opt_level;
+        c11_backend.global_cpu = cpu_target;
+        c11_backend.global_cc = cc_override;
+        c11_backend.global_lto = enable_lto;
         qbe_backend.global_opt_level = opt_level;
         var proved_set = vcgen.ProvedSiteSet{};
         var build_vs = smt.VerifyStats{};
@@ -818,7 +831,8 @@ pub fn main() !void {
             std.process.exit(1);
         } else if (std.mem.eql(u8, effective_backend, "qbe")) {
             const typed = sem.asTypedModule();
-            const mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
+            var mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
+            try tir_opt.optimizeModule(allocator, &mono_mod, typed.pool, opt_level);
             const il = qbe_backend.emitQbeIl(allocator, &mono_mod, typed.pool) catch |err| {
                 if (err == error.UnsupportedTarget) {
                     try diags.add("<codegen>", "E_UNSUPPORTED_TARGET", .{ .file = file_path }, "inline assembly (`asm`) is not supported by the qbe backend; use `--backend=c11` or gate with `@cfg`", &.{}, "switch to `--backend=c11`");
@@ -837,7 +851,8 @@ pub fn main() !void {
             build_cg_stats = qbe_backend.last_codegen_stats;
         } else if (std.mem.eql(u8, effective_backend, "c11")) {
             const typed = sem.asTypedModule();
-            const mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
+            var mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
+            try tir_opt.optimizeModule(allocator, &mono_mod, typed.pool, opt_level);
             if (std.posix.getenv("JIG_EMIT_C")) |emit_path| {
                 const full_c = try c11_backend.emitC11FromMono(allocator, &mono_mod, typed.pool);
                 try std.fs.cwd().writeFile(.{ .sub_path = emit_path, .data = full_c });
