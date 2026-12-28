@@ -123,12 +123,41 @@ def main():
             sys.exit(1)
         print("[PASS S72] build/jig-stage2 == build/jig-stage3 (BIT-FOR-BIT IDENTICAL)")
 
-        # Verify QBE backend inside jail as well (if requested)
+        # Verify real native C11 codegen & runtime stdout parity inside ZERO-ZIG jail
+        c11_runtime_cases = [
+            ("tests/golden/pass/01_hello.jig", "hello jig"),
+            ("tests/golden/pass/02_spec_impl_add.jig", "42"),
+            ("tests/golden/pass/03_struct_point.jig", "15"),
+            ("tests/golden/pass/04_while_sum.jig", "55"),
+            ("tests/golden/pass/05_if_else.jig", "100"),
+        ]
+        for idx, (jfile, expected_out) in enumerate(c11_runtime_cases):
+            bin_out = os.path.join(BUILD_DIR, f"jail_c11_case_{idx}")
+            run([STAGE2, "build", "--backend=c11", "-o", bin_out, jfile], env=jailed_env)
+            assert os.path.exists(bin_out), f"jail c11 binary not created for {jfile}"
+            rr = run([bin_out], env=jailed_env)
+            got = rr.stdout.strip()
+            assert got == expected_out, f"jail c11 stdout mismatch on {jfile}: expected {expected_out!r}, got {got!r}"
+        print(f"[PASS jail-c11-exec] jig-stage2 compiled & executed {len(c11_runtime_cases)}/{len(c11_runtime_cases)} golden programs with exact stdout parity")
+
+        # Verify QBE backend real codegen & runtime stdout inside jail as well (if requested)
         if "qbe" in backends:
             qbe_out = os.path.join(BUILD_DIR, "jail_qbe_smoke")
             run([STAGE2, "build", "--backend=qbe", "-o", qbe_out, "tests/golden/pass/01_hello.jig"], env=jailed_env)
             assert os.path.exists(qbe_out), "jail qbe smoke binary not created"
-            print("[PASS jail-qbe] jig-stage2 compiled QBE SSA IL -> native binary with zero zig")
+            rq = run([qbe_out], env=jailed_env)
+            assert rq.stdout.strip() == "hello jig", f"jail qbe stdout mismatch: expected 'hello jig', got {rq.stdout.strip()!r}"
+            print("[PASS jail-qbe-exec] jig-stage2 compiled QBE SSA IL -> native binary with exact stdout ('hello jig')")
+
+        # Verify real multi-request stdio daemon loop inside jail (5 sequential JSON-RPC requests)
+        req_stream = "".join(f'{{"jsonrpc":"2.0","id":{i},"method":"ping"}}\n' for i in range(1, 6))
+        r_ag = subprocess.run([STAGE2, "serve", "--agent"], cwd=ROOT, env=jailed_env, input=req_stream, capture_output=True, text=True)
+        assert r_ag.returncode == 0, f"jail agent daemon failed: {r_ag.stderr}"
+        ag_lines = [ln for ln in r_ag.stdout.strip().splitlines() if ln.strip()]
+        assert len(ag_lines) == 5, f"expected 5 agent responses, got {len(ag_lines)}: {r_ag.stdout}"
+        last_ag = json.loads(ag_lines[-1])
+        assert last_ag.get("result", {}).get("requests_served") == 5, f"expected requests_served==5, got {last_ag}"
+        print("[PASS jail-daemon-stdio] jig-stage2 serve --agent handled 5/5 live stdio JSON-RPC requests cleanly")
 
         # Verify full CLI & self-verification inside PATH jail (S71)
         for mod, lock in [

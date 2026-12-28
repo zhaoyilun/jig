@@ -513,6 +513,20 @@ def run_m27_m28_e2e_tests() -> tuple[int, int]:
             print(f"[FAIL] S68-remote-pkg-tampered-spec-merkle-e2e (pl={pl.returncode}:{pl.stderr}, pv1={pv1.returncode}, chk1={chk1.returncode}, tampered_ok={tampered_ok}, pv2={pv2_code!r}, chk2={chk2_codes})")
             failed += 1
 
+    # S71-S74 live zero-zig PATH-jailed 3-stage bootstrap + real C11/QBE exec + stdio daemon E2E
+    boot = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "bootstrap_verify.py"), "--backends=c11,qbe"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    if boot.returncode == 0 and "[PASS S72]" in boot.stdout and "[PASS jail-c11-exec]" in boot.stdout and "[PASS jail-qbe-exec]" in boot.stdout and "[PASS jail-daemon-stdio]" in boot.stdout and "[PASS S71]" in boot.stdout:
+        print("[PASS] S71-S74-selfhost-bootstrap-e2e (zero-zig jail, stage2==stage3, 5/5 C11 exec, QBE exec, 5/5 stdio daemon)")
+        passed += 1
+    else:
+        print(f"[FAIL] S71-S74-selfhost-bootstrap-e2e (rc={boot.returncode})\n{boot.stdout}\n{boot.stderr}")
+        failed += 1
+
     return passed, failed
 
 
