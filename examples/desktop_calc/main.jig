@@ -1,0 +1,159 @@
+// Jig 桌面计算器（单二进制内嵌 UI + Z3 合约验证后端）
+// 1. 验证核心合约: ./zig-out/bin/jig verify --forbid-unsafe examples/desktop_calc/calc.jig
+// 2. 启动服务:     ./zig-out/bin/jig run --backend=c11 examples/desktop_calc/main.jig
+// 3. 打开桌面窗口: msedge --app=http://127.0.0.1:18088
+
+import net = "../../stdlib/net.jig";
+import calc = "./calc.jig";
+
+const UI_HTML: []const u8 = @embedFile("./ui.html");
+
+extern fn jig_os_net_tcp_listen_v6(in port: u16) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_tcp_accept(in listener_fd: i32, in timeout_ms: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_tcp_read_nb(in fd: i32, in buf: []u8) -> i64 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_tcp_write_nb(in fd: i32, in data: []const u8) -> i64 caps(io.net, unsafe_ffi);
+extern fn jig_os_stdout_flush() -> void caps(io.stdout, unsafe_ffi);
+
+spec fn append_slice(inout out: []u8, inout pos: usize, in s: []const u8) -> void caps(pure);
+impl fn append_slice(inout out: []u8, inout pos: usize, in s: []const u8) -> void caps(pure) {
+    var i: usize = 0;
+    while (i < s.len && pos < out.len) {
+        out[pos] = s[i];
+        pos = pos + 1;
+        i = i + 1;
+    }
+}
+
+spec fn append_i64(inout out: []u8, inout pos: usize, in v: i64) -> void caps(pure);
+impl fn append_i64(inout out: []u8, inout pos: usize, in v: i64) -> void caps(pure) {
+    var n: i64 = v;
+    if (n == 0) {
+        if (pos < out.len) { out[pos] = 48; pos = pos + 1; }
+        return;
+    }
+    if (n < 0) {
+        if (pos < out.len) { out[pos] = 45; pos = pos + 1; }
+        n = 0 - n;
+    }
+    var tmp: [32]u8 = [0; 32];
+    var len: usize = 0;
+    while (n > 0 && len < 32) {
+        tmp[len] = @as(u8, 48 + (n % 10));
+        n = n / 10;
+        len = len + 1;
+    }
+    while (len > 0 && pos < out.len) {
+        len = len - 1;
+        out[pos] = tmp[len];
+        pos = pos + 1;
+    }
+}
+
+spec fn find_sub(in hay: []const u8, in needle: []const u8) -> i64 caps(pure);
+impl fn find_sub(in hay: []const u8, in needle: []const u8) -> i64 caps(pure) {
+    if (needle.len == 0 || needle.len > hay.len) { return -1; }
+    var i: usize = 0;
+    while (i + needle.len <= hay.len) {
+        var j: usize = 0;
+        var ok: bool = true;
+        while (j < needle.len) {
+            if (hay[i + j] != needle[j]) { ok = false; break; }
+            j = j + 1;
+        }
+        if (ok) { return @as(i64, i); }
+        i = i + 1;
+    }
+    return -1;
+}
+
+spec fn parse_i64_at(in s: []const u8, in start: usize) -> i64 caps(pure);
+impl fn parse_i64_at(in s: []const u8, in start: usize) -> i64 caps(pure) {
+    var i: usize = start;
+    var neg: bool = false;
+    if (i < s.len && s[i] == 45) { neg = true; i = i + 1; }
+    var acc: i64 = 0;
+    while (i < s.len && s[i] >= 48 && s[i] <= 57) {
+        acc = acc * 10 + @as(i64, s[i] - 48);
+        i = i + 1;
+    }
+    if (neg) { return 0 - acc; }
+    return acc;
+}
+
+impl fn main() -> void caps(io.net, io.stdout, unsafe_ffi) {
+    let lfd: i32 = jig_os_net_tcp_listen_v6(18088);
+    if (lfd < 0) {
+        println_str("ERROR: failed to bind port 18088");
+        return;
+    }
+    println_str("Jig Desktop Calculator listening on http://127.0.0.1:18088");
+    println_str("Tip (Windows): msedge --app=http://127.0.0.1:18088");
+    jig_os_stdout_flush();
+
+    var req_buf: [2048]u8 = [0; 2048];
+    var hdr_buf: [512]u8 = [0; 512];
+    var body_buf: [256]u8 = [0; 256];
+
+    while (true) {
+        let cfd: i32 = jig_os_tcp_accept(lfd, 5000);
+        if (cfd < 0) { continue; }
+        let nr: i64 = jig_os_net_tcp_read_nb(cfd, req_buf[0..2048]);
+        if (nr <= 0) { net.tcp_close_fd(cfd); continue; }
+        let req: []const u8 = req_buf[0..@as(usize, nr)];
+
+        if (find_sub(req, "GET /api/calc?") >= 0) {
+            let pa: i64 = find_sub(req, "a=");
+            let pb: i64 = find_sub(req, "b=");
+            var a: i64 = 0;
+            var b: i64 = 0;
+            if (pa >= 0) { a = parse_i64_at(req, @as(usize, pa) + 2); }
+            if (pb >= 0) { b = parse_i64_at(req, @as(usize, pb) + 2); }
+
+            var bpos: usize = 0;
+            var bs: []u8 = body_buf[0..256];
+            if (find_sub(req, "op=div") >= 0) {
+                if (b == 0) {
+                    append_slice(bs, bpos, "{\"ok\":false,\"error\":\"div_by_zero\"}\n");
+                } else {
+                    let r: i64 = calc.calc_div(a, b);
+                    append_slice(bs, bpos, "{\"ok\":true,\"result\":");
+                    append_i64(bs, bpos, r);
+                    append_slice(bs, bpos, "}\n");
+                }
+            } else if (find_sub(req, "op=sub") >= 0) {
+                let r: i64 = calc.calc_sub(a, b);
+                append_slice(bs, bpos, "{\"ok\":true,\"result\":");
+                append_i64(bs, bpos, r);
+                append_slice(bs, bpos, "}\n");
+            } else if (find_sub(req, "op=mul") >= 0) {
+                let r: i64 = calc.calc_mul(a, b);
+                append_slice(bs, bpos, "{\"ok\":true,\"result\":");
+                append_i64(bs, bpos, r);
+                append_slice(bs, bpos, "}\n");
+            } else {
+                let r: i64 = calc.calc_add(a, b);
+                append_slice(bs, bpos, "{\"ok\":true,\"result\":");
+                append_i64(bs, bpos, r);
+                append_slice(bs, bpos, "}\n");
+            }
+
+            var hpos: usize = 0;
+            var hs: []u8 = hdr_buf[0..512];
+            append_slice(hs, hpos, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ");
+            append_i64(hs, hpos, @as(i64, bpos));
+            append_slice(hs, hpos, "\r\n\r\n");
+            let _w1: i64 = jig_os_net_tcp_write_nb(cfd, hdr_buf[0..hpos]);
+            let _w2: i64 = jig_os_net_tcp_write_nb(cfd, body_buf[0..bpos]);
+        } else {
+            var page_buf: [4096]u8 = [0; 4096];
+            var ppos: usize = 0;
+            var ps: []u8 = page_buf[0..4096];
+            append_slice(ps, ppos, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ");
+            append_i64(ps, ppos, @as(i64, UI_HTML.len));
+            append_slice(ps, ppos, "\r\n\r\n");
+            append_slice(ps, ppos, UI_HTML);
+            let _w3: i64 = jig_os_net_tcp_write_nb(cfd, page_buf[0..ppos]);
+        }
+        net.tcp_close_fd(cfd);
+    }
+}

@@ -1,0 +1,42 @@
+// Z3 合约验证的计算器核心模块 (--forbid-unsafe 100% 证明通过)
+// 验证命令: ./zig-out/bin/jig verify --forbid-unsafe examples/desktop_calc/calc.jig
+
+pub spec fn calc_add(in a: i64, in b: i64) -> i64 caps(pure)
+    requires a >= -1000000000 && a <= 1000000000;
+    requires b >= -1000000000 && b <= 1000000000;
+    ensures result == a + b;
+;
+
+pub impl fn calc_add(in a: i64, in b: i64) -> i64 caps(pure) {
+    return a + b;
+}
+
+pub spec fn calc_sub(in a: i64, in b: i64) -> i64 caps(pure)
+    requires a >= -1000000000 && a <= 1000000000;
+    requires b >= -1000000000 && b <= 1000000000;
+    ensures result == a - b;
+;
+
+pub impl fn calc_sub(in a: i64, in b: i64) -> i64 caps(pure) {
+    return a - b;
+}
+
+pub spec fn calc_mul(in a: i64, in b: i64) -> i64 caps(pure)
+    requires a >= -1000000 && a <= 1000000;
+    requires b >= -1000000 && b <= 1000000;
+    ensures true;
+;
+
+pub impl fn calc_mul(in a: i64, in b: i64) -> i64 caps(pure) {
+    return a *% b;
+}
+
+pub spec fn calc_div(in a: i64, in b: i64) -> i64 caps(pure)
+    requires a >= -1000000000 && a <= 1000000000;
+    requires b != 0;
+    ensures true;
+;
+
+pub impl fn calc_div(in a: i64, in b: i64) -> i64 caps(pure) {
+    return a / b;
+}

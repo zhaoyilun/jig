@@ -1,0 +1,80 @@
+// 极简纯 Jig HTTP Server (监听 127.0.0.1:18080)
+// 运行: ./zig-out/bin/jig run --backend=c11 examples/mini_http_server/main.jig
+// 测试: curl http://127.0.0.1:18080
+
+import net = "../../stdlib/net.jig";
+
+extern fn jig_os_net_tcp_listen_v6(in port: u16) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_tcp_accept(in listener_fd: i32, in timeout_ms: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_tcp_read_nb(in fd: i32, in buf: []u8) -> i64 caps(io.net, unsafe_ffi);
+extern fn jig_os_net_tcp_write_nb(in fd: i32, in data: []const u8) -> i64 caps(io.net, unsafe_ffi);
+extern fn jig_os_stdout_flush() -> void caps(io.stdout, unsafe_ffi);
+
+spec fn append_slice(inout out: []u8, inout pos: usize, in s: []const u8) -> void caps(pure);
+impl fn append_slice(inout out: []u8, inout pos: usize, in s: []const u8) -> void caps(pure) {
+    var i: usize = 0;
+    while (i < s.len && pos < out.len) {
+        out[pos] = s[i];
+        pos = pos + 1;
+        i = i + 1;
+    }
+}
+
+spec fn append_i64(inout out: []u8, inout pos: usize, in v: i64) -> void caps(pure);
+impl fn append_i64(inout out: []u8, inout pos: usize, in v: i64) -> void caps(pure) {
+    var n: i64 = v;
+    if (n == 0) {
+        if (pos < out.len) { out[pos] = 48; pos = pos + 1; }
+        return;
+    }
+    var tmp: [32]u8 = [0; 32];
+    var len: usize = 0;
+    while (n > 0 && len < 32) {
+        tmp[len] = @as(u8, 48 + (n % 10));
+        n = n / 10;
+        len = len + 1;
+    }
+    while (len > 0 && pos < out.len) {
+        len = len - 1;
+        out[pos] = tmp[len];
+        pos = pos + 1;
+    }
+}
+
+impl fn main() -> void caps(io.net, io.stdout, unsafe_ffi) {
+    let lfd: i32 = jig_os_net_tcp_listen_v6(18080);
+    if (lfd < 0) {
+        println_str("ERROR: failed to bind port 18080");
+        return;
+    }
+    println_str("Jig Mini HTTP Server listening on http://127.0.0.1:18080 (Ctrl+C to stop)");
+    jig_os_stdout_flush();
+
+    var req_buf: [2048]u8 = [0; 2048];
+    var resp_buf: [1024]u8 = [0; 1024];
+    var body_buf: [256]u8 = [0; 256];
+    var count: i64 = 0;
+
+    while (true) {
+        let cfd: i32 = jig_os_tcp_accept(lfd, 5000);
+        if (cfd < 0) { continue; }
+        let _nr: i64 = jig_os_net_tcp_read_nb(cfd, req_buf[0..2048]);
+        count = count + 1;
+
+        var bpos: usize = 0;
+        var bs: []u8 = body_buf[0..256];
+        append_slice(bs, bpos, "{\"ok\":true,\"server\":\"jig-mini-http\",\"requests\":");
+        append_i64(bs, bpos, count);
+        append_slice(bs, bpos, "}\n");
+
+        var rpos: usize = 0;
+        var rs: []u8 = resp_buf[0..1024];
+        append_slice(rs, rpos, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ");
+        append_i64(rs, rpos, @as(i64, bpos));
+        append_slice(rs, rpos, "\r\n\r\n");
+        append_slice(rs, rpos, body_buf[0..bpos]);
+
+        let _nw: i64 = jig_os_net_tcp_write_nb(cfd, resp_buf[0..rpos]);
+        net.tcp_close_fd(cfd);
+    }
+}
