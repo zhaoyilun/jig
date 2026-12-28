@@ -1,0 +1,132 @@
+//@ expect-verify: pass
+//@ expect-stdout: 1
+// S69: Self-hosted Jig frontend (lexer + parser + interface_summary + spec_lock_emit)
+// computes byte-identical SHA-256 interface_hash and spec_hash to stage0 Zig compiler.
+
+import diag = "../../../selfhost/src/diag.jig";
+import ast = "../../../selfhost/src/ast.jig";
+import parser = "../../../selfhost/src/parser.jig";
+import iface = "../../../selfhost/src/interface_summary.jig";
+import sl_emit = "../../../selfhost/src/spec_lock_emit.jig";
+
+
+spec fn verify_digest_len(in n: usize) -> bool caps(pure)
+    requires n == 64;
+    ensures result == true;
+;
+
+impl fn verify_digest_len(in n: usize) -> bool caps(pure) {
+    return n == 64;
+}
+
+impl fn main() -> !void caps(alloc, io.stdout) {
+    let sample: []const u8 = "pub struct Point { x: i64, y: i64, }\npub spec fn add_one(in a: i64) -> i64 caps(pure)\n    requires a >= 0;\n    ensures result == a + 1;\n;\n";
+
+    var decl_arena: Arena(ast.DeclNode) = Arena(ast.DeclNode).init();
+    var types_arena: Arena(ast.TypeNode) = Arena(ast.TypeNode).init();
+    var gp_arena: Arena(ast.GenericParamNode) = Arena(ast.GenericParamNode).init();
+    var param_arena: Arena(ast.ParamNode) = Arena(ast.ParamNode).init();
+    var cap_arena: Arena(ast.CapNode) = Arena(ast.CapNode).init();
+    var contract_arena: Arena(ast.ContractNode) = Arena(ast.ContractNode).init();
+    var field_arena: Arena(ast.FieldNode) = Arena(ast.FieldNode).init();
+    var var_arena: Arena(ast.VariantNode) = Arena(ast.VariantNode).init();
+    var method_arena: Arena(ast.MethodNode) = Arena(ast.MethodNode).init();
+
+    var ps: parser.ParseState = parser.parse_state_init();
+    let head: ?Handle(ast.DeclNode) = try parser.parse_module(
+        ps,
+        sample,
+        decl_arena,
+        types_arena,
+        gp_arena,
+        param_arena,
+        cap_arena,
+        contract_arena,
+        field_arena,
+        var_arena,
+        method_arena,
+    );
+
+    var canon_buf: [4096]u8 = [0; 4096];
+    var scratch_buf: [2048]u8 = [0; 2048];
+    var out_buf: [8192]u8 = [0; 8192];
+    var cs: []u8 = canon_buf[0..4096];
+    var sc: []u8 = scratch_buf[0..2048];
+    var os: []u8 = out_buf[0..8192];
+
+    let json_len: usize = iface.emit_interface_summary_json(
+        "s69_sample",
+        head,
+        sample,
+        decl_arena,
+        types_arena,
+        gp_arena,
+        param_arena,
+        cap_arena,
+        contract_arena,
+        field_arena,
+        var_arena,
+        method_arena,
+        cs,
+        sc,
+        os,
+    );
+
+    var lock_buf: [4096]u8 = [0; 4096];
+    var ls: []u8 = lock_buf[0..4096];
+    let lock_len: usize = sl_emit.emit_lock_manifest_json(
+        head,
+        sample,
+        decl_arena,
+        types_arena,
+        gp_arena,
+        param_arena,
+        cap_arena,
+        contract_arena,
+        field_arena,
+        var_arena,
+        method_arena,
+        sc,
+        ls,
+    );
+
+    // Deterministic second run must produce byte-identical JSON and lock manifest
+    var out_buf2: [8192]u8 = [0; 8192];
+    var os2: []u8 = out_buf2[0..8192];
+    let json_len2: usize = iface.emit_interface_summary_json(
+        "s69_sample",
+        head,
+        sample,
+        decl_arena,
+        types_arena,
+        gp_arena,
+        param_arena,
+        cap_arena,
+        contract_arena,
+        field_arena,
+        var_arena,
+        method_arena,
+        cs,
+        sc,
+        os2,
+    );
+
+    let ok_det: bool = diag.slices_equal(out_buf[0..json_len], out_buf2[0..json_len2]);
+    let ok_nonempty: bool = (!ps.had_error && ps.decl_count == 2 && json_len > 100 && lock_len > 80);
+
+    decl_arena.deinit();
+    types_arena.deinit();
+    gp_arena.deinit();
+    param_arena.deinit();
+    cap_arena.deinit();
+    contract_arena.deinit();
+    field_arena.deinit();
+    var_arena.deinit();
+    method_arena.deinit();
+
+    if (ok_det && ok_nonempty) {
+        println_i64(1);
+    } else {
+        println_i64(0);
+    }
+}

@@ -1,0 +1,160 @@
+// Self-Hosted Jig Compiler — Native Frontend CLI Driver (Spec 19 §1.3, T49.4)
+// Subcommands:
+//   interface-summary <file.jig>
+//   lock-specs <file.jig> [out.lock.json]
+//   parse-check <file.jig>
+// Pure native Jig binary — NEVER invokes stage0 or zig.
+
+import diag = "./diag.jig";
+import ast = "./ast.jig";
+import parser = "./parser.jig";
+import loader = "./loader.jig";
+import iface = "./interface_summary.jig";
+import sl_emit = "./spec_lock_emit.jig";
+import fs = "std/fs";
+import args = "std/args";
+
+impl fn main() -> !void caps(alloc, io.stdout, io.fs, env, unsafe_ffi) {
+    let argc: usize = args.args_count();
+    if (argc < 3) {
+        println_str("usage: selfhost-frontend <interface-summary|lock-specs|parse-check> <file.jig> [out]");
+        return;
+    }
+
+    var cmd_buf: [128]u8 = [0; 128];
+    var cmd_s: []u8 = cmd_buf[0..128];
+    let cmd_len_i: i64 = args.args_get_into(1, cmd_s);
+    if (cmd_len_i <= 0) { println_str("ERR_CMD"); return; }
+    let cmd: []const u8 = cmd_buf[0..@as(usize, cmd_len_i)];
+
+    var path_buf: [1024]u8 = [0; 1024];
+    var path_s: []u8 = path_buf[0..1024];
+    let path_len_i: i64 = args.args_get_into(2, path_s);
+    if (path_len_i <= 0) { println_str("ERR_PATH"); return; }
+    let file_path: []const u8 = path_buf[0..@as(usize, path_len_i)];
+
+    var src_buf: [131072]u8 = [0; 131072];
+    var src_s: []u8 = src_buf[0..131072];
+    let nread: i64 = fs.fs_read_into(file_path, src_s);
+    if (nread < 0) {
+        println_str("{\"ok\":false,\"code\":\"E_IO_READ\"}");
+        return;
+    }
+    let src: []const u8 = src_buf[0..@as(usize, nread)];
+
+    var decl_arena: Arena(ast.DeclNode) = Arena(ast.DeclNode).init();
+    var types_arena: Arena(ast.TypeNode) = Arena(ast.TypeNode).init();
+    var gp_arena: Arena(ast.GenericParamNode) = Arena(ast.GenericParamNode).init();
+    var param_arena: Arena(ast.ParamNode) = Arena(ast.ParamNode).init();
+    var cap_arena: Arena(ast.CapNode) = Arena(ast.CapNode).init();
+    var contract_arena: Arena(ast.ContractNode) = Arena(ast.ContractNode).init();
+    var field_arena: Arena(ast.FieldNode) = Arena(ast.FieldNode).init();
+    var var_arena: Arena(ast.VariantNode) = Arena(ast.VariantNode).init();
+    var method_arena: Arena(ast.MethodNode) = Arena(ast.MethodNode).init();
+
+    var ps: parser.ParseState = parser.parse_state_init();
+    let head: ?Handle(ast.DeclNode) = try parser.parse_module(
+        ps,
+        src,
+        decl_arena,
+        types_arena,
+        gp_arena,
+        param_arena,
+        cap_arena,
+        contract_arena,
+        field_arena,
+        var_arena,
+        method_arena,
+    );
+
+    var canon_buf: [65536]u8 = [0; 65536];
+    var scratch_buf: [16384]u8 = [0; 16384];
+    var out_buf: [131072]u8 = [0; 131072];
+
+    if (diag.slices_equal(cmd, "interface-summary")) {
+        let stem_sp: diag.SliceSpan = loader.path_stem_span(file_path);
+        let mod_id: []const u8 = file_path[stem_sp.start..(stem_sp.start + stem_sp.len)];
+        var cs: []u8 = canon_buf[0..65536];
+        var sc: []u8 = scratch_buf[0..16384];
+        var os: []u8 = out_buf[0..131072];
+        let out_len: usize = iface.emit_interface_summary_json(
+            mod_id,
+            head,
+            src,
+            decl_arena,
+            types_arena,
+            gp_arena,
+            param_arena,
+            cap_arena,
+            contract_arena,
+            field_arena,
+            var_arena,
+            method_arena,
+            cs,
+            sc,
+            os,
+        );
+        println_str(out_buf[0..out_len]);
+    } else if (diag.slices_equal(cmd, "lock-specs")) {
+        var sc2: []u8 = scratch_buf[0..16384];
+        var os2: []u8 = out_buf[0..131072];
+        let out_len2: usize = sl_emit.emit_lock_manifest_json(
+            head,
+            src,
+            decl_arena,
+            types_arena,
+            gp_arena,
+            param_arena,
+            cap_arena,
+            contract_arena,
+            field_arena,
+            var_arena,
+            method_arena,
+            sc2,
+            os2,
+        );
+        if (argc >= 4) {
+            var outp_buf: [1024]u8 = [0; 1024];
+            var outp_s: []u8 = outp_buf[0..1024];
+            let outp_len_i: i64 = args.args_get_into(3, outp_s);
+            if (outp_len_i > 0) {
+                let out_path: []const u8 = outp_buf[0..@as(usize, outp_len_i)];
+                let _ok: bool = fs.fs_write_file_str(out_path, out_buf[0..out_len2]);
+            }
+        } else {
+            print_str(out_buf[0..out_len2]);
+        }
+    } else if (diag.slices_equal(cmd, "parse-check")) {
+        var jpos: usize = 0;
+        var jos: []u8 = out_buf[0..131072];
+        if (!ps.had_error) {
+            let _a: bool = diag.append_slice(jos, jpos, "{\"ok\":true,\"decls\":");
+            let _b: bool = diag.append_usize(jos, jpos, ps.decl_count);
+            let _c: bool = diag.append_byte(jos, jpos, 125);
+        } else {
+            let _a: bool = diag.append_slice(jos, jpos, "{\"ok\":false,\"code\":\"");
+            let _b: bool = diag.append_diag_code(jos, jpos, ps.err_code);
+            let _c: bool = diag.append_slice(jos, jpos, "\",\"line\":");
+            let _d: bool = diag.append_usize(jos, jpos, ps.err_span.line);
+            let _e: bool = diag.append_slice(jos, jpos, ",\"col\":");
+            let _f: bool = diag.append_usize(jos, jpos, ps.err_span.col);
+            let _g: bool = diag.append_slice(jos, jpos, ",\"byte_start\":");
+            let _h: bool = diag.append_usize(jos, jpos, ps.err_span.byte_start);
+            let _i: bool = diag.append_byte(jos, jpos, 125);
+        }
+        println_str(out_buf[0..jpos]);
+    } else {
+        println_str("ERR_UNKNOWN_CMD");
+        println_str(cmd);
+    }
+
+    decl_arena.deinit();
+    types_arena.deinit();
+    gp_arena.deinit();
+    param_arena.deinit();
+    cap_arena.deinit();
+    contract_arena.deinit();
+    field_arena.deinit();
+    var_arena.deinit();
+    method_arena.deinit();
+}

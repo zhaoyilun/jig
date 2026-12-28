@@ -1,0 +1,69 @@
+//@ expect-verify: pass
+//@ expect-stdout: 1
+// S70: Exercises the Z3-verified self-hosted compiler core modules
+// (selfhost/src/{types,borrow_check,spec_lock}.jig) end-to-end.
+
+import ty = "../../../selfhost/src/types.jig";
+import bc = "../../../selfhost/src/borrow_check.jig";
+import sl = "../../../selfhost/src/spec_lock.jig";
+
+
+spec fn verify_core_checks(in passed: i64) -> bool caps(pure)
+    requires passed == 1;
+    ensures result == true;
+;
+
+impl fn verify_core_checks(in passed: i64) -> bool caps(pure) {
+    return passed == 1;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    // 1. CapSet lattice properties (types.jig)
+    let empty: ty.CapSet = ty.cap_empty();
+    var io_cap: ty.CapSet = ty.cap_empty();
+    io_cap.io_stdout = true;
+    var alloc_cap: ty.CapSet = ty.cap_empty();
+    alloc_cap.alloc = true;
+    let both: ty.CapSet = ty.cap_union(io_cap, alloc_cap);
+    let ok_cap: bool = ty.cap_subset_refl(both)
+        && ty.cap_subset_trans(empty, io_cap, both)
+        && ty.cap_union_upper_bound(io_cap, alloc_cap)
+        && !ty.is_sendable_kind(15, false)
+        && !ty.is_sendable_kind(14, false)
+        && ty.is_sendable_kind(4, false)
+        && ty.align_up(13, 8) == 16;
+
+    // 2. Borrow checker place overlap & linearity properties (borrow_check.jig)
+    let p_a0: bc.PlaceKey = bc.place_field(1, 0);
+    let p_a1: bc.PlaceKey = bc.place_field(1, 1);
+    var lin: bc.LinearState = bc.linear_init(true);
+    let unconsumed_err: u16 = bc.check_sink_linearity(lin);
+    let mv_ok: u16 = bc.try_move_value(lin);
+    let mv_again: u16 = bc.try_move_value(lin);
+    let consumed_ok: u16 = bc.check_sink_linearity(lin);
+    let ok_bc: bool = bc.overlap_is_reflexive(p_a0)
+        && bc.overlap_is_symmetric(p_a0, p_a1)
+        && !bc.disjoint_fields_never_overlap(1, 0, 1)
+        && !bc.disjoint_locals_never_overlap(1, 2)
+        && unconsumed_err == 3
+        && mv_ok == 0
+        && mv_again == 2
+        && consumed_ok == 0
+        && !bc.is_param_provably_disjoint(true, true, false, false)
+        && !bc.is_param_provably_disjoint(true, false, true, false)
+        && bc.is_param_provably_disjoint(true, false, false, false);
+
+    // 3. Spec lock hash helper (spec_lock.jig)
+    var hex_a: [64]u8 = [48; 64];
+    var hex_a2: [64]u8 = [48; 64];
+    var hex_b: [64]u8 = [48; 64];
+    hex_b[63] = 49;
+    let ok_sl: bool = sl.verify_hash_pair(hex_a[0..64], hex_a2[0..64]) == 0
+        && sl.verify_hash_pair(hex_a[0..64], hex_b[0..64]) != 0;
+
+    if (ok_cap && ok_bc && ok_sl) {
+        println_i64(1);
+    } else {
+        println_i64(0);
+    }
+}

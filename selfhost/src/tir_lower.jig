@@ -1,0 +1,92 @@
+// Self-Hosted Jig Compiler — AST to TIR Lowering Pass (Spec 19 §2, T50.3)
+// Lowers parsed AST declarations in strict insertion order into Arena-backed TirFn/TirBlock graphs.
+
+import diag = "./diag.jig";
+import ast = "./ast.jig";
+import tir = "./tir.jig";
+
+const DECL_IMPL_FN: u8 = 1;
+
+pub spec fn lower_module_to_tir(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    inout fn_arena: Arena(tir.TirFn),
+    inout local_arena: Arena(tir.TirLocal),
+    inout block_arena: Arena(tir.TirBlock),
+) -> !?Handle(tir.TirFn) caps(alloc);
+
+pub impl fn lower_module_to_tir(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    inout fn_arena: Arena(tir.TirFn),
+    inout local_arena: Arena(tir.TirLocal),
+    inout block_arena: Arena(tir.TirBlock),
+) -> !?Handle(tir.TirFn) caps(alloc) {
+    var fhead: ?Handle(tir.TirFn) = null;
+    var ftail: ?Handle(tir.TirFn) = null;
+
+    var cur: ?Handle(ast.DeclNode) = decl_head;
+    while (cur != null) {
+        let dh: Handle(ast.DeclNode) = cur.?;
+        let d_opt: ?ast.DeclNode = decl_arena.get(dh);
+        if (d_opt == null) { break; }
+        let d: ast.DeclNode = d_opt.?;
+        if (d.kind == DECL_IMPL_FN) {
+            var lhead: ?Handle(tir.TirLocal) = null;
+            var ltail: ?Handle(tir.TirLocal) = null;
+            var lid: u32 = 0;
+
+            var pcur: ?Handle(ast.ParamNode) = d.params;
+            while (pcur != null) {
+                let ph: Handle(ast.ParamNode) = pcur.?;
+                let p_opt: ?ast.ParamNode = param_arena.get(ph);
+                if (p_opt == null) { break; }
+                let pm: ast.ParamNode = p_opt.?;
+                let lh: Handle(tir.TirLocal) = try local_arena.alloc(
+                    tir.tir_local_make(lid, pm.name, 7, pm.mode, true, false, null)
+                );
+                if (lhead == null) {
+                    lhead = lh;
+                    ltail = lh;
+                } else {
+                    let th: Handle(tir.TirLocal) = ltail.?;
+                    let prev_o: ?tir.TirLocal = local_arena.get(th);
+                    if (prev_o != null) {
+                        let pv: tir.TirLocal = prev_o.?;
+                        let _ok: bool = local_arena.set(th, tir.tir_local_make(pv.id, pv.name, pv.ty_id, pv.pass_mode, pv.is_param, pv.is_linear, lh));
+                    }
+                    ltail = lh;
+                }
+                lid = lid + 1;
+                pcur = pm.next;
+            }
+
+            let entry_bb: Handle(tir.TirBlock) = try block_arena.alloc(
+                tir.tir_block_make(0, null, 0, 0, 0, null)
+            );
+            let fn_name_s: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
+            let is_main: bool = diag.slices_equal(fn_name_s, "main");
+            let fh: Handle(tir.TirFn) = try fn_arena.alloc(
+                tir.tir_fn_make(d.name, 7, 0, false, is_main, lhead, entry_bb, lid, 1, d.span, null)
+            );
+            if (fhead == null) {
+                fhead = fh;
+                ftail = fh;
+            } else {
+                let fth: Handle(tir.TirFn) = ftail.?;
+                let prev_f: ?tir.TirFn = fn_arena.get(fth);
+                if (prev_f != null) {
+                    let pf: tir.TirFn = prev_f.?;
+                    let _ok2: bool = fn_arena.set(fth, tir.tir_fn_make(pf.name, pf.ret_ty_id, pf.cap_bits, pf.is_unsafe, pf.is_entry, pf.locals, pf.blocks, pf.local_count, pf.block_count, pf.span, fh));
+                }
+                ftail = fh;
+            }
+        }
+        cur = d.next;
+    }
+    return fhead;
+}

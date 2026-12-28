@@ -1006,8 +1006,43 @@ pub fn emitQbeIl(
                                         else => {},
                                     }
                                 }
+                                if (isAggType(ml.ty, pool) and arg == .null_val) {
+                                    const asz = @max(ctx.typeSize(ml.ty), 8);
+                                    const nt = ctx.freshTmp();
+                                    try bw.print("    %t{d} =l alloc8 {d}\n", .{ nt, asz });
+                                    try bw.print("    call $memset(l %t{d}, w 0, l {d})\n", .{ nt, asz });
+                                    try arg_vals.append(.{ .repr = try std.fmt.allocPrint(allocator, "%t{d}", .{nt}), .cls = "l" });
+                                    continue;
+                                }
                                 const av = try emitQbeOperand(&ctx, bw, f, arg);
-                                try arg_vals.append(try coerceVal(&ctx, bw, av, qbeAbiClass(ml.ty, pool)));
+                                if (isAggType(ml.ty, pool)) {
+                                    const arg_ty = operandType(f, arg);
+                                    if (pool.get(ml.ty) == .slice and arg == .const_str) {
+                                        const raw_s = arg.const_str;
+                                        const dec_len: usize = if (@import("../lexer.zig").decodeStringLiteral(allocator, raw_s)) |dec| dec.len else |_| (if (raw_s.len >= 2 and raw_s[0] == '"' and raw_s[raw_s.len - 1] == '"') raw_s.len - 2 else raw_s.len);
+                                        const nt = ctx.freshTmp();
+                                        const nt8 = ctx.freshTmp();
+                                        try bw.print("    %t{d} =l alloc8 16\n", .{nt});
+                                        try bw.print("    storel {s}, %t{d}\n", .{ av.repr, nt });
+                                        try bw.print("    %t{d} =l add %t{d}, 8\n", .{ nt8, nt });
+                                        try bw.print("    storel {d}, %t{d}\n", .{ dec_len, nt8 });
+                                        try arg_vals.append(.{ .repr = try std.fmt.allocPrint(allocator, "%t{d}", .{nt}), .cls = "l" });
+                                    } else if (pool.get(ml.ty) == .optional and !isAggType(arg_ty, pool)) {
+                                        const asz = @max(ctx.typeSize(ml.ty), 16);
+                                        const nt = ctx.freshTmp();
+                                        const nt8 = ctx.freshTmp();
+                                        const av_l = try coerceVal(&ctx, bw, av, "l");
+                                        try bw.print("    %t{d} =l alloc8 {d}\n", .{ nt, asz });
+                                        try bw.print("    storel 1, %t{d}\n", .{nt});
+                                        try bw.print("    %t{d} =l add %t{d}, 8\n", .{ nt8, nt });
+                                        try bw.print("    storel {s}, %t{d}\n", .{ av_l.repr, nt8 });
+                                        try arg_vals.append(.{ .repr = try std.fmt.allocPrint(allocator, "%t{d}", .{nt}), .cls = "l" });
+                                    } else {
+                                        try arg_vals.append(try coerceVal(&ctx, bw, av, "l"));
+                                    }
+                                } else {
+                                    try arg_vals.append(try coerceVal(&ctx, bw, av, qbeAbiClass(ml.ty, pool)));
+                                }
                                 continue;
                             }
                         }

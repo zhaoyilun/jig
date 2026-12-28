@@ -1,0 +1,188 @@
+// Self-Hosted Jig Compiler — Z3-Verified Borrow Checker & Linear Ownership (Spec 19 §2.1, T50.3)
+// Zero raw pointers, zero GC, zero string literals (pure SMT-verifiable core).
+// Verified under: jig verify --forbid-unsafe --lock-specs=selfhost/src/borrow_check.lock.json selfhost/src/borrow_check.jig
+
+pub const BC_OK: u16 = 0;
+pub const BC_ERR_MUT_ALIAS: u16 = 1;
+pub const BC_ERR_USE_AFTER_MOVE: u16 = 2;
+pub const BC_ERR_UNCONSUMED_LINEAR: u16 = 3;
+pub const BC_ERR_BORROW_ESCAPE: u16 = 4;
+
+pub struct PlaceKey {
+    base_local: u32,
+    has_field: bool,
+    field_idx: u32,
+    has_index: bool,
+    is_const_index: bool,
+    index_const: i64,
+}
+
+pub spec fn place_local(in local_id: u32) -> PlaceKey caps(pure)
+    ensures result.base_local == local_id && !result.has_field && !result.has_index;
+;
+
+pub impl fn place_local(in local_id: u32) -> PlaceKey caps(pure) {
+    return PlaceKey {
+        .base_local = local_id,
+        .has_field = false,
+        .field_idx = 0,
+        .has_index = false,
+        .is_const_index = false,
+        .index_const = 0,
+    };
+}
+
+pub spec fn place_field(in local_id: u32, in fidx: u32) -> PlaceKey caps(pure)
+    ensures result.base_local == local_id && result.has_field && result.field_idx == fidx && !result.has_index;
+;
+
+pub impl fn place_field(in local_id: u32, in fidx: u32) -> PlaceKey caps(pure) {
+    return PlaceKey {
+        .base_local = local_id,
+        .has_field = true,
+        .field_idx = fidx,
+        .has_index = false,
+        .is_const_index = false,
+        .index_const = 0,
+    };
+}
+
+pub spec fn classify_place_overlap(in a: PlaceKey, in b: PlaceKey) -> bool caps(pure)
+    ensures result == (
+        a.base_local == b.base_local &&
+        !(a.has_field && b.has_field && a.field_idx != b.field_idx) &&
+        !(a.has_index && b.has_index && a.is_const_index && b.is_const_index && a.index_const != b.index_const)
+    );
+;
+
+pub impl fn classify_place_overlap(in a: PlaceKey, in b: PlaceKey) -> bool caps(pure) {
+    if (a.base_local != b.base_local) {
+        return false;
+    }
+    if (a.has_field && b.has_field && a.field_idx != b.field_idx) {
+        return false;
+    }
+    if (a.has_index && b.has_index && a.is_const_index && b.is_const_index && a.index_const != b.index_const) {
+        return false;
+    }
+    return true;
+}
+
+// Formal proof: place overlap is reflexive
+pub spec fn overlap_is_reflexive(in a: PlaceKey) -> bool caps(pure)
+    ensures result == true;
+;
+
+pub impl fn overlap_is_reflexive(in a: PlaceKey) -> bool caps(pure) {
+    return classify_place_overlap(a, a);
+}
+
+// Formal proof: place overlap is symmetric
+pub spec fn overlap_is_symmetric(in a: PlaceKey, in b: PlaceKey) -> bool caps(pure)
+    ensures result == true;
+;
+
+pub impl fn overlap_is_symmetric(in a: PlaceKey, in b: PlaceKey) -> bool caps(pure) {
+    let ab: bool = classify_place_overlap(a, b);
+    let ba: bool = classify_place_overlap(b, a);
+    return ab == ba;
+}
+
+// Formal proof: distinct struct fields on the same base local never overlap
+pub spec fn disjoint_fields_never_overlap(in base: u32, in f1: u32, in f2: u32) -> bool caps(pure)
+    requires f1 != f2;
+    ensures result == false;
+;
+
+pub impl fn disjoint_fields_never_overlap(in base: u32, in f1: u32, in f2: u32) -> bool caps(pure) {
+    let p1: PlaceKey = place_field(base, f1);
+    let p2: PlaceKey = place_field(base, f2);
+    return classify_place_overlap(p1, p2);
+}
+
+// Formal proof: distinct base locals never overlap
+pub spec fn disjoint_locals_never_overlap(in b1: u32, in b2: u32) -> bool caps(pure)
+    requires b1 != b2;
+    ensures result == false;
+;
+
+pub impl fn disjoint_locals_never_overlap(in b1: u32, in b2: u32) -> bool caps(pure) {
+    let p1: PlaceKey = place_local(b1);
+    let p2: PlaceKey = place_local(b2);
+    return classify_place_overlap(p1, p2);
+}
+
+pub struct LinearState {
+    is_linear: bool,
+    moved: bool,
+    borrowed_shared: u32,
+    borrowed_mut: bool,
+}
+
+pub spec fn linear_init(in is_lin: bool) -> LinearState caps(pure)
+    ensures result.is_linear == is_lin && !result.moved && result.borrowed_shared == 0 && !result.borrowed_mut;
+;
+
+pub impl fn linear_init(in is_lin: bool) -> LinearState caps(pure) {
+    return LinearState {
+        .is_linear = is_lin,
+        .moved = false,
+        .borrowed_shared = 0,
+        .borrowed_mut = false,
+    };
+}
+
+// Check if a linear value is legally consumed at function/scope exit
+pub spec fn check_sink_linearity(in st: LinearState) -> u16 caps(pure)
+    ensures (st.is_linear && !st.moved) == (result == 3);
+;
+
+pub impl fn check_sink_linearity(in st: LinearState) -> u16 caps(pure) {
+    if (st.is_linear && !st.moved) {
+        return 3;
+    }
+    return 0;
+}
+
+// Attempt to move (sink) a value: rejects use-after-move and moving while borrowed
+pub spec fn try_move_value(inout st: LinearState) -> u16 caps(pure)
+    ensures result == 0 || result == 1 || result == 2;
+;
+
+pub impl fn try_move_value(inout st: LinearState) -> u16 caps(pure) {
+    if (st.moved) {
+        return 2;
+    }
+    if (st.borrowed_mut || st.borrowed_shared > 0) {
+        return 1;
+    }
+    st.moved = true;
+    return 0;
+}
+
+// Check exclusive mutable borrow legality
+pub spec fn check_mut_borrow(in st: LinearState) -> u16 caps(pure)
+    ensures result == 0 || result == 1 || result == 2;
+;
+
+pub impl fn check_mut_borrow(in st: LinearState) -> u16 caps(pure) {
+    if (st.moved) {
+        return 2;
+    }
+    if (st.borrowed_mut || st.borrowed_shared > 0) {
+        return 1;
+    }
+    return 0;
+}
+
+// Borrow-driven C99 restrict eligibility: NEVER true on raw pointers or unsafe functions
+pub spec fn is_param_provably_disjoint(in is_inout: bool, in is_unsafe_fn: bool, in is_raw_ptr: bool, in alias_found: bool) -> bool caps(pure)
+    ensures !(is_unsafe_fn || is_raw_ptr || alias_found) || !result;
+;
+
+pub impl fn is_param_provably_disjoint(in is_inout: bool, in is_unsafe_fn: bool, in is_raw_ptr: bool, in alias_found: bool) -> bool caps(pure) {
+    if (!is_inout || is_unsafe_fn || is_raw_ptr || alias_found) {
+        return false;
+    }
+    return true;
+}

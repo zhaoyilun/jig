@@ -1,0 +1,127 @@
+// Self-Hosted Jig Compiler — Module Loader & DFS Cycle Detector (Spec 19 §1.1, T49.3)
+// Resolves std/<pkg> and relative imports and detects circular imports (E_CIRCULAR_IMPORT).
+// Zero raw pointers, zero GC, strict insertion-order determinism.
+
+import diag = "./diag.jig";
+
+pub const MAX_LOAD_NODES: usize = 256;
+pub const VISIT_UNVISITED: u8 = 0;
+pub const VISIT_ACTIVE: u8 = 1;
+pub const VISIT_DONE: u8 = 2;
+
+pub struct LoadGraph
+    invariant self.node_count <= MAX_LOAD_NODES;
+{
+    node_hashes: [256]u64,
+    visit_state: [256]u8,
+    node_count: usize,
+    has_cycle: bool,
+}
+
+pub spec fn load_graph_init() -> LoadGraph caps(pure)
+    ensures result.node_count == 0 && !result.has_cycle;
+;
+
+pub impl fn load_graph_init() -> LoadGraph caps(pure) {
+    return LoadGraph {
+        .node_hashes = [0; 256],
+        .visit_state = [0; 256],
+        .node_count = 0,
+        .has_cycle = false,
+    };
+}
+
+pub spec fn load_graph_find_or_add(inout g: LoadGraph, in mod_path: []const u8) -> usize caps(pure)
+    requires g.node_count <= MAX_LOAD_NODES;
+    ensures g.node_count <= MAX_LOAD_NODES;
+;
+
+pub impl fn load_graph_find_or_add(inout g: LoadGraph, in mod_path: []const u8) -> usize caps(pure) {
+    let h: u64 = diag.fnv1a_hash(mod_path);
+    var i: usize = 0;
+    while (i < g.node_count)
+        invariant i <= g.node_count;
+        invariant g.node_count <= MAX_LOAD_NODES;
+    {
+        if (g.node_hashes[i] == h) {
+            return i;
+        }
+        i = i + 1;
+    }
+    if (g.node_count >= MAX_LOAD_NODES) {
+        return MAX_LOAD_NODES;
+    }
+    let idx: usize = g.node_count;
+    g.node_hashes[idx] = h;
+    g.visit_state[idx] = VISIT_UNVISITED;
+    g.node_count = g.node_count + 1;
+    return idx;
+}
+
+pub spec fn load_graph_enter(inout g: LoadGraph, in node_idx: usize) -> bool caps(pure)
+    requires node_idx < MAX_LOAD_NODES;
+    requires g.node_count <= MAX_LOAD_NODES;
+    ensures g.node_count <= MAX_LOAD_NODES;
+;
+
+pub impl fn load_graph_enter(inout g: LoadGraph, in node_idx: usize) -> bool caps(pure) {
+    if (g.visit_state[node_idx] == VISIT_ACTIVE) {
+        g.has_cycle = true;
+        return false;
+    }
+    g.visit_state[node_idx] = VISIT_ACTIVE;
+    return true;
+}
+
+pub spec fn load_graph_leave(inout g: LoadGraph, in node_idx: usize) -> void caps(pure)
+    requires node_idx < MAX_LOAD_NODES;
+    requires g.node_count <= MAX_LOAD_NODES;
+    ensures g.visit_state[node_idx] == VISIT_DONE;
+;
+
+pub impl fn load_graph_leave(inout g: LoadGraph, in node_idx: usize) -> void caps(pure) {
+    g.visit_state[node_idx] = VISIT_DONE;
+}
+
+// Compute module stem from file path (e.g. "examples/resp_kv/main.jig" -> "main").
+pub spec fn path_stem_span(in path: []const u8) -> diag.SliceSpan caps(pure);
+
+pub impl fn path_stem_span(in path: []const u8) -> diag.SliceSpan caps(pure) {
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i < path.len)
+        invariant i <= path.len;
+        invariant start <= path.len;
+    {
+        if (path[i] == 47 || path[i] == 92) {
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    var end: usize = path.len;
+    var j: usize = path.len;
+    while (j > start)
+        invariant j >= start && j <= path.len;
+        invariant end <= path.len;
+    {
+        j = j - 1;
+        if (path[j] == 46) {
+            end = j;
+            break;
+        }
+    }
+    if (end < start) {
+        return diag.slice_span_new(start, 0);
+    }
+    return diag.slice_span_new(start, end - start);
+}
+
+// Check if import path is a standard library import ("std/...").
+pub spec fn is_std_import(in raw_path: []const u8) -> bool caps(pure);
+
+pub impl fn is_std_import(in raw_path: []const u8) -> bool caps(pure) {
+    if (raw_path.len < 4) {
+        return false;
+    }
+    return raw_path[0] == 115 && raw_path[1] == 116 && raw_path[2] == 100 && raw_path[3] == 47;
+}

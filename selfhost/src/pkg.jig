@@ -1,0 +1,60 @@
+// Self-Hosted Jig Compiler — Package Manifest & Merkle Lock (Spec 19 §1.1, T49.3)
+// Parses jig.toml, enforces workspace path jail, and computes deterministic Merkle jig.lock.
+// Zero raw pointers, zero GC.
+
+import diag = "./diag.jig";
+import sha = "std/sha256";
+
+pub struct PkgPolicy {
+    forbid_unsafe: bool,
+    require_spec_lock: bool,
+}
+
+pub spec fn pkg_policy_default() -> PkgPolicy caps(pure)
+    ensures !result.forbid_unsafe && !result.require_spec_lock;
+;
+
+pub impl fn pkg_policy_default() -> PkgPolicy caps(pure) {
+    return PkgPolicy {
+        .forbid_unsafe = false,
+        .require_spec_lock = false,
+    };
+}
+
+// Reject path traversal ("..") and absolute paths outside workspace root.
+pub spec fn is_safe_rel_path(in path: []const u8) -> bool caps(pure);
+
+pub impl fn is_safe_rel_path(in path: []const u8) -> bool caps(pure) {
+    if (path.len == 0) {
+        return false;
+    }
+    if (path[0] == 47 || path[0] == 92) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i + 1 < path.len)
+        invariant i <= path.len;
+    {
+        if (path[i] == 46 && path[i + 1] == 46) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Combine two 64-char hex hashes into a deterministic Merkle parent digest via SHA-256.
+pub spec fn merkle_combine_hex(in left: []const u8, in right: []const u8, inout out_hex: []u8) -> usize caps(pure)
+    requires left.len == 64 && right.len == 64;
+    requires out_hex.len >= 64;
+    ensures result == 64 && out_hex.len >= 64;
+;
+
+pub impl fn merkle_combine_hex(in left: []const u8, in right: []const u8, inout out_hex: []u8) -> usize caps(pure) {
+    var ctx: sha.Sha256Ctx = sha.sha256_init();
+    sha.sha256_update(ctx, left);
+    sha.sha256_update(ctx, ":");
+    sha.sha256_update(ctx, right);
+    let dig: sha.Sha256Digest = sha.sha256_final(ctx);
+    return sha.sha256_to_hex(dig, out_hex);
+}

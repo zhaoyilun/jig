@@ -1,0 +1,73 @@
+// Self-Hosted Jig Compiler — Runtime Contract Instrumentation (--check-contracts, Spec 19 §2, T50.3)
+// Inserts STMT_CHECK_REQUIRES and STMT_CHECK_ENSURES checks into TirFn entry/exit blocks.
+
+import diag = "./diag.jig";
+import tir = "./tir.jig";
+
+const STMT_CHECK_REQUIRES: u8 = 3;
+const STMT_CHECK_ENSURES: u8 = 4;
+
+pub struct ContractInstrStats {
+    requires_inserted: u32,
+    ensures_inserted: u32,
+}
+
+pub spec fn instrument_fn_contracts(
+    in fn_handle: Handle(tir.TirFn),
+    in req_count: u32,
+    in ens_count: u32,
+    inout fn_arena: Arena(tir.TirFn),
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+) -> !ContractInstrStats caps(alloc);
+
+pub impl fn instrument_fn_contracts(
+    in fn_handle: Handle(tir.TirFn),
+    in req_count: u32,
+    in ens_count: u32,
+    inout fn_arena: Arena(tir.TirFn),
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+) -> !ContractInstrStats caps(alloc) {
+    var req_done: u32 = 0;
+    var ens_done: u32 = 0;
+
+    let f_opt: ?tir.TirFn = fn_arena.get(fn_handle);
+    if (f_opt == null) {
+        return ContractInstrStats { .requires_inserted = 0, .ensures_inserted = 0 };
+    }
+    let f: tir.TirFn = f_opt.?;
+    if (f.blocks == null) {
+        return ContractInstrStats { .requires_inserted = 0, .ensures_inserted = 0 };
+    }
+    let bh: Handle(tir.TirBlock) = f.blocks.?;
+    let b_opt: ?tir.TirBlock = block_arena.get(bh);
+    if (b_opt == null) {
+        return ContractInstrStats { .requires_inserted = 0, .ensures_inserted = 0 };
+    }
+    var blk: tir.TirBlock = b_opt.?;
+    var cur_stmts: ?Handle(tir.TirStmt) = blk.stmts;
+
+    var ri: u32 = 0;
+    while (ri < req_count) {
+        let sh: Handle(tir.TirStmt) = try stmt_arena.alloc(
+            tir.tir_stmt_make(STMT_CHECK_REQUIRES, 0, 0, @as(i64, ri), f.span, cur_stmts)
+        );
+        cur_stmts = sh;
+        req_done = req_done + 1;
+        ri = ri + 1;
+    }
+
+    var ei: u32 = 0;
+    while (ei < ens_count) {
+        let sh2: Handle(tir.TirStmt) = try stmt_arena.alloc(
+            tir.tir_stmt_make(STMT_CHECK_ENSURES, 0, 0, @as(i64, ei), f.span, cur_stmts)
+        );
+        cur_stmts = sh2;
+        ens_done = ens_done + 1;
+        ei = ei + 1;
+    }
+
+    let _ok: bool = block_arena.set(bh, tir.tir_block_make(blk.id, cur_stmts, blk.term_kind, blk.target_bb, blk.else_bb, blk.next));
+    return ContractInstrStats { .requires_inserted = req_done, .ensures_inserted = ens_done };
+}

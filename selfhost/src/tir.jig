@@ -1,0 +1,186 @@
+// Self-Hosted Jig Compiler — Typed Intermediate Representation (TIR) CFG (Spec 19 §2, T50.3)
+// Arena/Handle-indexed basic blocks, statements, and functions. Zero raw pointers.
+
+import diag = "./diag.jig";
+
+pub const STMT_NOP: u8 = 0;
+pub const STMT_ASSIGN: u8 = 1;
+pub const STMT_CALL: u8 = 2;
+pub const STMT_CHECK_REQUIRES: u8 = 3;
+pub const STMT_CHECK_ENSURES: u8 = 4;
+pub const STMT_CHECK_BOUNDS: u8 = 5;
+pub const STMT_CHECK_DIV: u8 = 6;
+pub const STMT_CHECK_OVERFLOW: u8 = 7;
+
+pub const TERM_RETURN: u8 = 0;
+pub const TERM_GOTO: u8 = 1;
+pub const TERM_BRANCH: u8 = 2;
+pub const TERM_UNREACHABLE: u8 = 3;
+
+pub struct TirLocal {
+    id: u32,
+    name: diag.SliceSpan,
+    ty_id: u32,
+    pass_mode: u8,
+    is_param: bool,
+    is_linear: bool,
+    next: ?Handle(TirLocal),
+}
+
+pub struct TirStmt {
+    kind: u8,
+    dst_local: u32,
+    src_local: u32,
+    aux_val: i64,
+    span: diag.Span,
+    next: ?Handle(TirStmt),
+}
+
+pub struct TirBlock {
+    id: u32,
+    stmts: ?Handle(TirStmt),
+    term_kind: u8,
+    target_bb: u32,
+    else_bb: u32,
+    next: ?Handle(TirBlock),
+}
+
+pub struct TirFn {
+    name: diag.SliceSpan,
+    ret_ty_id: u32,
+    cap_bits: u64,
+    is_unsafe: bool,
+    is_entry: bool,
+    locals: ?Handle(TirLocal),
+    blocks: ?Handle(TirBlock),
+    local_count: u32,
+    block_count: u32,
+    span: diag.Span,
+    next: ?Handle(TirFn),
+}
+
+pub spec fn tir_local_make(
+    in id: u32,
+    in name: diag.SliceSpan,
+    in ty_id: u32,
+    in pass_mode: u8,
+    in is_param: bool,
+    in is_linear: bool,
+    in next: ?Handle(TirLocal),
+) -> TirLocal caps(pure);
+
+pub impl fn tir_local_make(
+    in id: u32,
+    in name: diag.SliceSpan,
+    in ty_id: u32,
+    in pass_mode: u8,
+    in is_param: bool,
+    in is_linear: bool,
+    in next: ?Handle(TirLocal),
+) -> TirLocal caps(pure) {
+    return TirLocal {
+        .id = id,
+        .name = name,
+        .ty_id = ty_id,
+        .pass_mode = pass_mode,
+        .is_param = is_param,
+        .is_linear = is_linear,
+        .next = next,
+    };
+}
+
+pub spec fn tir_stmt_make(
+    in kind: u8,
+    in dst_local: u32,
+    in src_local: u32,
+    in aux_val: i64,
+    in span: diag.Span,
+    in next: ?Handle(TirStmt),
+) -> TirStmt caps(pure);
+
+pub impl fn tir_stmt_make(
+    in kind: u8,
+    in dst_local: u32,
+    in src_local: u32,
+    in aux_val: i64,
+    in span: diag.Span,
+    in next: ?Handle(TirStmt),
+) -> TirStmt caps(pure) {
+    return TirStmt {
+        .kind = kind,
+        .dst_local = dst_local,
+        .src_local = src_local,
+        .aux_val = aux_val,
+        .span = span,
+        .next = next,
+    };
+}
+
+pub spec fn tir_block_make(
+    in id: u32,
+    in stmts: ?Handle(TirStmt),
+    in term_kind: u8,
+    in target_bb: u32,
+    in else_bb: u32,
+    in next: ?Handle(TirBlock),
+) -> TirBlock caps(pure);
+
+pub impl fn tir_block_make(
+    in id: u32,
+    in stmts: ?Handle(TirStmt),
+    in term_kind: u8,
+    in target_bb: u32,
+    in else_bb: u32,
+    in next: ?Handle(TirBlock),
+) -> TirBlock caps(pure) {
+    return TirBlock {
+        .id = id,
+        .stmts = stmts,
+        .term_kind = term_kind,
+        .target_bb = target_bb,
+        .else_bb = else_bb,
+        .next = next,
+    };
+}
+
+pub spec fn tir_fn_make(
+    in name: diag.SliceSpan,
+    in ret_ty_id: u32,
+    in cap_bits: u64,
+    in is_unsafe: bool,
+    in is_entry: bool,
+    in locals: ?Handle(TirLocal),
+    in blocks: ?Handle(TirBlock),
+    in local_count: u32,
+    in block_count: u32,
+    in span: diag.Span,
+    in next: ?Handle(TirFn),
+) -> TirFn caps(pure);
+
+pub impl fn tir_fn_make(
+    in name: diag.SliceSpan,
+    in ret_ty_id: u32,
+    in cap_bits: u64,
+    in is_unsafe: bool,
+    in is_entry: bool,
+    in locals: ?Handle(TirLocal),
+    in blocks: ?Handle(TirBlock),
+    in local_count: u32,
+    in block_count: u32,
+    in span: diag.Span,
+    in next: ?Handle(TirFn),
+) -> TirFn caps(pure) {
+    return TirFn {
+        .name = name,
+        .ret_ty_id = ret_ty_id,
+        .cap_bits = cap_bits,
+        .is_unsafe = is_unsafe,
+        .is_entry = is_entry,
+        .locals = locals,
+        .blocks = blocks,
+        .local_count = local_count,
+        .block_count = block_count,
+        .span = span,
+        .next = next,
+    };
+}

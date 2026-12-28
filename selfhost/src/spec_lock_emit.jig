@@ -1,0 +1,531 @@
+// Self-Hosted Jig Compiler — Canonical Spec-Lock Emitter (Spec 19 §1.1, §1.3, T49.3)
+// Emits byte-for-byte identical spec hashes and .lock.json manifests as src/spec_lock.zig.
+// Zero raw pointers, zero GC, strict insertion-order determinism.
+
+import diag = "./diag.jig";
+import ast = "./ast.jig";
+import sha = "std/sha256";
+
+const DECL_SPEC_FN: u8 = 0;
+const DECL_STRUCT: u8 = 3;
+const DECL_ENUM: u8 = 4;
+const DECL_ERROR_SET: u8 = 5;
+const DECL_INTERFACE: u8 = 6;
+
+spec fn slice_lt(in a: []const u8, in b: []const u8) -> bool caps(pure);
+impl fn slice_lt(in a: []const u8, in b: []const u8) -> bool caps(pure) {
+    var min_len: usize = a.len;
+    if (b.len < min_len) { min_len = b.len; }
+    var i: usize = 0;
+    while (i < min_len)
+        invariant i <= min_len;
+    {
+        if (a[i] < b[i]) { return true; }
+        if (a[i] > b[i]) { return false; }
+        i = i + 1;
+    }
+    return a.len < b.len;
+}
+
+pub spec fn hash_spec_fn(
+    in decl: ast.DeclNode,
+    in src: []const u8,
+    in types_arena: Arena(ast.TypeNode),
+    in gp_arena: Arena(ast.GenericParamNode),
+    in param_arena: Arena(ast.ParamNode),
+    in cap_arena: Arena(ast.CapNode),
+    in contract_arena: Arena(ast.ContractNode),
+    inout scratch: []u8,
+    inout out_hex: []u8,
+) -> usize caps(pure)
+    requires out_hex.len >= 64;
+    ensures result == 64 && out_hex.len >= 64;
+;
+
+pub impl fn hash_spec_fn(
+    in decl: ast.DeclNode,
+    in src: []const u8,
+    in types_arena: Arena(ast.TypeNode),
+    in gp_arena: Arena(ast.GenericParamNode),
+    in param_arena: Arena(ast.ParamNode),
+    in cap_arena: Arena(ast.CapNode),
+    in contract_arena: Arena(ast.ContractNode),
+    inout scratch: []u8,
+    inout out_hex: []u8,
+) -> usize caps(pure) {
+    var pos: usize = 0;
+    let _1: bool = diag.append_slice(scratch, pos, "spec fn ");
+    let nend: usize = decl.name.start + decl.name.len;
+    if (nend <= src.len) {
+        let _2: bool = diag.append_slice(scratch, pos, src[decl.name.start..nend]);
+    }
+
+    if (decl.generic_params != null) {
+        let _lb: bool = diag.append_byte(scratch, pos, 91);
+        var cur_gp: ?Handle(ast.GenericParamNode) = decl.generic_params;
+        var gi: usize = 0;
+        while (cur_gp != null)
+            invariant pos <= scratch.len;
+        {
+            let gp_opt: ?ast.GenericParamNode = gp_arena.get(cur_gp.?);
+            if (gp_opt == null) { break; }
+            let gp: ast.GenericParamNode = gp_opt.?;
+            if (gi > 0) { let _c: bool = diag.append_byte(scratch, pos, 44); }
+            let gpe: usize = gp.name.start + gp.name.len;
+            if (gpe <= src.len) {
+                let _gn: bool = diag.append_slice(scratch, pos, src[gp.name.start..gpe]);
+            }
+            let _col: bool = diag.append_byte(scratch, pos, 58);
+            let ie: usize = gp.iface_name.start + gp.iface_name.len;
+            if (gp.iface_name.len > 0 && ie <= src.len) {
+                let _in: bool = diag.append_slice(scratch, pos, src[gp.iface_name.start..ie]);
+            }
+            gi = gi + 1;
+            cur_gp = gp.next;
+        }
+        let _rb: bool = diag.append_byte(scratch, pos, 93);
+    }
+
+    let _lp: bool = diag.append_byte(scratch, pos, 40);
+    var cur_p: ?Handle(ast.ParamNode) = decl.params;
+    var pi: usize = 0;
+    while (cur_p != null)
+        invariant pos <= scratch.len;
+    {
+        let p_opt: ?ast.ParamNode = param_arena.get(cur_p.?);
+        if (p_opt == null) { break; }
+        let pm: ast.ParamNode = p_opt.?;
+        if (pi > 0) { let _c: bool = diag.append_byte(scratch, pos, 44); }
+        let _m: bool = ast.append_pass_mode(scratch, pos, pm.mode);
+        let _sp: bool = diag.append_byte(scratch, pos, 32);
+        let pe: usize = pm.name.start + pm.name.len;
+        if (pe <= src.len) {
+            let _pn: bool = diag.append_slice(scratch, pos, src[pm.name.start..pe]);
+        }
+        let _pc: bool = diag.append_byte(scratch, pos, 58);
+        let _pt: bool = ast.format_type_canonical(types_arena, pm.ty, src, scratch, pos);
+        pi = pi + 1;
+        cur_p = pm.next;
+    }
+    let _arr: bool = diag.append_slice(scratch, pos, ")->");
+    if (decl.ret_ty != null) {
+        let _rt: bool = ast.format_type_canonical(types_arena, decl.ret_ty.?, src, scratch, pos);
+    }
+
+    let _cs: bool = diag.append_slice(scratch, pos, " caps(");
+    var cap_spans: [32]diag.SliceSpan = [diag.slice_span_new(0, 0); 32];
+    var cap_cnt: usize = 0;
+    var cur_cap: ?Handle(ast.CapNode) = decl.cap_list;
+    while (cur_cap != null && cap_cnt < 32)
+        invariant cap_cnt <= 32;
+    {
+        let co: ?ast.CapNode = cap_arena.get(cur_cap.?);
+        if (co == null) { break; }
+        let cn: ast.CapNode = co.?;
+        cap_spans[cap_cnt] = cn.name;
+        cap_cnt = cap_cnt + 1;
+        cur_cap = cn.next;
+    }
+    var si: usize = 1;
+    while (si < cap_cnt)
+        invariant si <= 32 && cap_cnt <= 32;
+    {
+        let key: diag.SliceSpan = cap_spans[si];
+        var sj: usize = si;
+        while (sj > 0)
+            invariant sj <= si && si < 32;
+        {
+            let prev: diag.SliceSpan = cap_spans[sj - 1];
+            let ke: usize = key.start + key.len;
+            let pre: usize = prev.start + prev.len;
+            if (ke <= src.len && pre <= src.len && slice_lt(src[key.start..ke], src[prev.start..pre])) {
+                cap_spans[sj] = prev;
+                sj = sj - 1;
+            } else {
+                break;
+            }
+        }
+        cap_spans[sj] = key;
+        si = si + 1;
+    }
+    var ci: usize = 0;
+    while (ci < cap_cnt)
+        invariant ci <= cap_cnt && cap_cnt <= 32;
+        invariant pos <= scratch.len;
+    {
+        if (ci > 0) { let _cc: bool = diag.append_byte(scratch, pos, 44); }
+        let csp: diag.SliceSpan = cap_spans[ci];
+        let cse: usize = csp.start + csp.len;
+        if (cse <= src.len) {
+            let _cw: bool = diag.append_slice(scratch, pos, src[csp.start..cse]);
+        }
+        ci = ci + 1;
+    }
+    let _crp: bool = diag.append_byte(scratch, pos, 41);
+
+    var cur_ct: ?Handle(ast.ContractNode) = decl.contracts;
+    while (cur_ct != null)
+        invariant pos <= scratch.len;
+    {
+        let cto: ?ast.ContractNode = contract_arena.get(cur_ct.?);
+        if (cto == null) { break; }
+        let ctn: ast.ContractNode = cto.?;
+        let _semi: bool = diag.append_byte(scratch, pos, 59);
+        let _pref: bool = ast.append_contract_prefix(scratch, pos, ctn.kind);
+        let cte: usize = ctn.raw_text.start + ctn.raw_text.len;
+        if (cte <= src.len) {
+            let _cr: bool = diag.append_slice(scratch, pos, src[ctn.raw_text.start..cte]);
+        }
+        cur_ct = ctn.next;
+    }
+
+    let d: sha.Sha256Digest = sha.sha256_oneshot(scratch[0..pos]);
+    return sha.sha256_to_hex(d, out_hex);
+}
+
+pub spec fn hash_struct_decl(
+    in decl: ast.DeclNode,
+    in src: []const u8,
+    in types_arena: Arena(ast.TypeNode),
+    in gp_arena: Arena(ast.GenericParamNode),
+    in field_arena: Arena(ast.FieldNode),
+    inout scratch: []u8,
+    inout out_hex: []u8,
+) -> usize caps(pure)
+    requires out_hex.len >= 64;
+    ensures result == 64 && out_hex.len >= 64;
+;
+
+pub impl fn hash_struct_decl(
+    in decl: ast.DeclNode,
+    in src: []const u8,
+    in types_arena: Arena(ast.TypeNode),
+    in gp_arena: Arena(ast.GenericParamNode),
+    in field_arena: Arena(ast.FieldNode),
+    inout scratch: []u8,
+    inout out_hex: []u8,
+) -> usize caps(pure) {
+    var pos: usize = 0;
+    let _1: bool = diag.append_slice(scratch, pos, "struct ");
+    let ne: usize = decl.name.start + decl.name.len;
+    if (ne <= src.len) { let _2: bool = diag.append_slice(scratch, pos, src[decl.name.start..ne]); }
+    if (decl.generic_params != null) {
+        let _lb: bool = diag.append_byte(scratch, pos, 91);
+        var cur_gp: ?Handle(ast.GenericParamNode) = decl.generic_params;
+        var gi: usize = 0;
+        while (cur_gp != null)
+            invariant pos <= scratch.len;
+        {
+            let gp_opt: ?ast.GenericParamNode = gp_arena.get(cur_gp.?);
+            if (gp_opt == null) { break; }
+            let gp: ast.GenericParamNode = gp_opt.?;
+            if (gi > 0) { let _c: bool = diag.append_byte(scratch, pos, 44); }
+            let gpe: usize = gp.name.start + gp.name.len;
+            if (gpe <= src.len) { let _gn: bool = diag.append_slice(scratch, pos, src[gp.name.start..gpe]); }
+            let _col: bool = diag.append_byte(scratch, pos, 58);
+            let ie: usize = gp.iface_name.start + gp.iface_name.len;
+            if (gp.iface_name.len > 0 && ie <= src.len) { let _in: bool = diag.append_slice(scratch, pos, src[gp.iface_name.start..ie]); }
+            gi = gi + 1;
+            cur_gp = gp.next;
+        }
+        let _rb: bool = diag.append_byte(scratch, pos, 93);
+    }
+    if (decl.has_invariant) {
+        let _inv: bool = diag.append_slice(scratch, pos, " invariant ");
+        let ie2: usize = decl.invariant_raw.start + decl.invariant_raw.len;
+        if (ie2 <= src.len) { let _ir: bool = diag.append_slice(scratch, pos, src[decl.invariant_raw.start..ie2]); }
+    }
+    let _lbr: bool = diag.append_byte(scratch, pos, 123);
+    var cur_f: ?Handle(ast.FieldNode) = decl.fields;
+    var fi: usize = 0;
+    while (cur_f != null)
+        invariant pos <= scratch.len;
+    {
+        let fo: ?ast.FieldNode = field_arena.get(cur_f.?);
+        if (fo == null) { break; }
+        let fl: ast.FieldNode = fo.?;
+        if (fi > 0) { let _s: bool = diag.append_byte(scratch, pos, 59); }
+        let fe: usize = fl.name.start + fl.name.len;
+        if (fe <= src.len) { let _fn: bool = diag.append_slice(scratch, pos, src[fl.name.start..fe]); }
+        let _fc: bool = diag.append_byte(scratch, pos, 58);
+        let _ft: bool = ast.format_type_canonical(types_arena, fl.ty, src, scratch, pos);
+        fi = fi + 1;
+        cur_f = fl.next;
+    }
+    let _rbr: bool = diag.append_byte(scratch, pos, 125);
+    let d: sha.Sha256Digest = sha.sha256_oneshot(scratch[0..pos]);
+    return sha.sha256_to_hex(d, out_hex);
+}
+
+pub spec fn hash_enum_decl(
+    in decl: ast.DeclNode,
+    in src: []const u8,
+    in types_arena: Arena(ast.TypeNode),
+    in var_arena: Arena(ast.VariantNode),
+    inout scratch: []u8,
+    inout out_hex: []u8,
+) -> usize caps(pure)
+    requires out_hex.len >= 64;
+    ensures result == 64 && out_hex.len >= 64;
+;
+
+pub impl fn hash_enum_decl(
+    in decl: ast.DeclNode,
+    in src: []const u8,
+    in types_arena: Arena(ast.TypeNode),
+    in var_arena: Arena(ast.VariantNode),
+    inout scratch: []u8,
+    inout out_hex: []u8,
+) -> usize caps(pure) {
+    var pos: usize = 0;
+    let _1: bool = diag.append_slice(scratch, pos, "enum ");
+    let ne: usize = decl.name.start + decl.name.len;
+    if (ne <= src.len) { let _2: bool = diag.append_slice(scratch, pos, src[decl.name.start..ne]); }
+    let _lb: bool = diag.append_byte(scratch, pos, 123);
+    var cur_v: ?Handle(ast.VariantNode) = decl.variants;
+    var vi: usize = 0;
+    while (cur_v != null)
+        invariant pos <= scratch.len;
+    {
+        let vo: ?ast.VariantNode = var_arena.get(cur_v.?);
+        if (vo == null) { break; }
+        let vn: ast.VariantNode = vo.?;
+        if (vi > 0) { let _s: bool = diag.append_byte(scratch, pos, 59); }
+        let ve: usize = vn.name.start + vn.name.len;
+        if (ve <= src.len) { let _vn: bool = diag.append_slice(scratch, pos, src[vn.name.start..ve]); }
+        if (vn.payload_ty != null) {
+            let _lp: bool = diag.append_byte(scratch, pos, 40);
+            let _pt: bool = ast.format_type_canonical(types_arena, vn.payload_ty.?, src, scratch, pos);
+            let _rp: bool = diag.append_byte(scratch, pos, 41);
+        }
+        if (vn.has_discr && vn.discr_val >= 0) {
+            let _eq: bool = diag.append_byte(scratch, pos, 61);
+            let _dv: bool = diag.append_usize(scratch, pos, @as(usize, vn.discr_val));
+        }
+        vi = vi + 1;
+        cur_v = vn.next;
+    }
+    let _rb: bool = diag.append_byte(scratch, pos, 125);
+    let d: sha.Sha256Digest = sha.sha256_oneshot(scratch[0..pos]);
+    return sha.sha256_to_hex(d, out_hex);
+}
+
+pub spec fn hash_error_set_decl(
+    in decl: ast.DeclNode,
+    in src: []const u8,
+    in var_arena: Arena(ast.VariantNode),
+    inout scratch: []u8,
+    inout out_hex: []u8,
+) -> usize caps(pure)
+    requires out_hex.len >= 64;
+    ensures result == 64 && out_hex.len >= 64;
+;
+
+pub impl fn hash_error_set_decl(
+    in decl: ast.DeclNode,
+    in src: []const u8,
+    in var_arena: Arena(ast.VariantNode),
+    inout scratch: []u8,
+    inout out_hex: []u8,
+) -> usize caps(pure) {
+    var pos: usize = 0;
+    let _1: bool = diag.append_slice(scratch, pos, "error_set ");
+    let ne: usize = decl.name.start + decl.name.len;
+    if (ne <= src.len) { let _2: bool = diag.append_slice(scratch, pos, src[decl.name.start..ne]); }
+    let _lb: bool = diag.append_byte(scratch, pos, 123);
+    var cur_v: ?Handle(ast.VariantNode) = decl.variants;
+    var vi: usize = 0;
+    while (cur_v != null)
+        invariant pos <= scratch.len;
+    {
+        let vo: ?ast.VariantNode = var_arena.get(cur_v.?);
+        if (vo == null) { break; }
+        let vn: ast.VariantNode = vo.?;
+        if (vi > 0) { let _c: bool = diag.append_byte(scratch, pos, 44); }
+        let ve: usize = vn.name.start + vn.name.len;
+        if (ve <= src.len) { let _vn: bool = diag.append_slice(scratch, pos, src[vn.name.start..ve]); }
+        vi = vi + 1;
+        cur_v = vn.next;
+    }
+    let _rb: bool = diag.append_byte(scratch, pos, 125);
+    let d: sha.Sha256Digest = sha.sha256_oneshot(scratch[0..pos]);
+    return sha.sha256_to_hex(d, out_hex);
+}
+
+pub spec fn hash_interface_decl(
+    in decl: ast.DeclNode,
+    in src: []const u8,
+    in types_arena: Arena(ast.TypeNode),
+    in param_arena: Arena(ast.ParamNode),
+    in method_arena: Arena(ast.MethodNode),
+    inout scratch: []u8,
+    inout out_hex: []u8,
+) -> usize caps(pure)
+    requires out_hex.len >= 64;
+    ensures result == 64 && out_hex.len >= 64;
+;
+
+pub impl fn hash_interface_decl(
+    in decl: ast.DeclNode,
+    in src: []const u8,
+    in types_arena: Arena(ast.TypeNode),
+    in param_arena: Arena(ast.ParamNode),
+    in method_arena: Arena(ast.MethodNode),
+    inout scratch: []u8,
+    inout out_hex: []u8,
+) -> usize caps(pure) {
+    var pos: usize = 0;
+    let _1: bool = diag.append_slice(scratch, pos, "interface ");
+    let ne: usize = decl.name.start + decl.name.len;
+    if (ne <= src.len) { let _2: bool = diag.append_slice(scratch, pos, src[decl.name.start..ne]); }
+    let _lb: bool = diag.append_byte(scratch, pos, 123);
+    var cur_m: ?Handle(ast.MethodNode) = decl.methods;
+    var mi: usize = 0;
+    while (cur_m != null)
+        invariant pos <= scratch.len;
+    {
+        let mo: ?ast.MethodNode = method_arena.get(cur_m.?);
+        if (mo == null) { break; }
+        let mn: ast.MethodNode = mo.?;
+        if (mi > 0) { let _s: bool = diag.append_byte(scratch, pos, 59); }
+        let me: usize = mn.name.start + mn.name.len;
+        if (me <= src.len) { let _mn: bool = diag.append_slice(scratch, pos, src[mn.name.start..me]); }
+        let _lp: bool = diag.append_byte(scratch, pos, 40);
+        var cur_p: ?Handle(ast.ParamNode) = mn.params;
+        var pi: usize = 0;
+        while (cur_p != null)
+            invariant pos <= scratch.len;
+        {
+            let po: ?ast.ParamNode = param_arena.get(cur_p.?);
+            if (po == null) { break; }
+            let pm: ast.ParamNode = po.?;
+            if (pi > 0) { let _c: bool = diag.append_byte(scratch, pos, 44); }
+            let _md: bool = ast.append_pass_mode(scratch, pos, pm.mode);
+            let _sp: bool = diag.append_byte(scratch, pos, 32);
+            let pe: usize = pm.name.start + pm.name.len;
+            if (pe <= src.len) { let _pn: bool = diag.append_slice(scratch, pos, src[pm.name.start..pe]); }
+            let _col: bool = diag.append_byte(scratch, pos, 58);
+            let _pt: bool = ast.format_type_canonical(types_arena, pm.ty, src, scratch, pos);
+            pi = pi + 1;
+            cur_p = pm.next;
+        }
+        let _arr: bool = diag.append_slice(scratch, pos, ")->");
+        let _rt: bool = ast.format_type_canonical(types_arena, mn.ret_ty, src, scratch, pos);
+        mi = mi + 1;
+        cur_m = mn.next;
+    }
+    let _rb: bool = diag.append_byte(scratch, pos, 125);
+    let d: sha.Sha256Digest = sha.sha256_oneshot(scratch[0..pos]);
+    return sha.sha256_to_hex(d, out_hex);
+}
+
+// Emit exact .lock.json manifest matching src/spec_lock.zig writeLockManifest byte-for-byte.
+pub spec fn emit_lock_manifest_json(
+    in decls_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in types_arena: Arena(ast.TypeNode),
+    in gp_arena: Arena(ast.GenericParamNode),
+    in param_arena: Arena(ast.ParamNode),
+    in cap_arena: Arena(ast.CapNode),
+    in contract_arena: Arena(ast.ContractNode),
+    in field_arena: Arena(ast.FieldNode),
+    in var_arena: Arena(ast.VariantNode),
+    in method_arena: Arena(ast.MethodNode),
+    inout scratch: []u8,
+    inout out_buf: []u8,
+) -> usize caps(pure);
+
+pub impl fn emit_lock_manifest_json(
+    in decls_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in types_arena: Arena(ast.TypeNode),
+    in gp_arena: Arena(ast.GenericParamNode),
+    in param_arena: Arena(ast.ParamNode),
+    in cap_arena: Arena(ast.CapNode),
+    in contract_arena: Arena(ast.ContractNode),
+    in field_arena: Arena(ast.FieldNode),
+    in var_arena: Arena(ast.VariantNode),
+    in method_arena: Arena(ast.MethodNode),
+    inout scratch: []u8,
+    inout out_buf: []u8,
+) -> usize caps(pure) {
+    var pos: usize = 0;
+    let _h1: bool = diag.append_slice(out_buf, pos, "{\n  \"version\": \"0.2.0\",\n  \"specs\": {\n");
+    var hex_tmp: [64]u8 = [0; 64];
+    var count: usize = 0;
+    var cur: ?Handle(ast.DeclNode) = decls_head;
+    while (cur != null)
+        invariant pos <= out_buf.len;
+    {
+        let dopt: ?ast.DeclNode = decl_arena.get(cur.?);
+        if (dopt == null) { break; }
+        let d: ast.DeclNode = dopt.?;
+        if (d.kind == DECL_SPEC_FN) {
+            var hs: []u8 = hex_tmp[0..64];
+            let _hn: usize = hash_spec_fn(d, src, types_arena, gp_arena, param_arena, cap_arena, contract_arena, scratch, hs);
+            if (count > 0) { let _c: bool = diag.append_slice(out_buf, pos, ",\n"); }
+            let _sp: bool = diag.append_slice(out_buf, pos, "    ");
+            let ne: usize = d.name.start + d.name.len;
+            if (ne <= src.len) { let _nm: bool = diag.append_json_str(out_buf, pos, src[d.name.start..ne]); }
+            let _col: bool = diag.append_slice(out_buf, pos, ": ");
+            let _hv: bool = diag.append_json_str(out_buf, pos, hex_tmp[0..64]);
+            count = count + 1;
+        }
+        cur = d.next;
+    }
+
+    let _h2: bool = diag.append_slice(out_buf, pos, "\n  },\n  \"layouts\": {\n");
+    var lcount: usize = 0;
+    cur = decls_head;
+    while (cur != null)
+        invariant pos <= out_buf.len;
+    {
+        let dopt: ?ast.DeclNode = decl_arena.get(cur.?);
+        if (dopt == null) { break; }
+        let d: ast.DeclNode = dopt.?;
+        let ne: usize = d.name.start + d.name.len;
+        if (d.kind == DECL_STRUCT && d.is_pub) {
+            var hs2: []u8 = hex_tmp[0..64];
+            let _hn: usize = hash_struct_decl(d, src, types_arena, gp_arena, field_arena, scratch, hs2);
+            if (lcount > 0) { let _c: bool = diag.append_slice(out_buf, pos, ",\n"); }
+            let _sp: bool = diag.append_slice(out_buf, pos, "    \"struct:");
+            if (ne <= src.len) { let _nm: bool = diag.append_slice(out_buf, pos, src[d.name.start..ne]); }
+            let _col: bool = diag.append_slice(out_buf, pos, "\": ");
+            let _hv: bool = diag.append_json_str(out_buf, pos, hex_tmp[0..64]);
+            lcount = lcount + 1;
+        } else if (d.kind == DECL_ENUM && d.is_pub) {
+            var hs3: []u8 = hex_tmp[0..64];
+            let _hn: usize = hash_enum_decl(d, src, types_arena, var_arena, scratch, hs3);
+            if (lcount > 0) { let _c: bool = diag.append_slice(out_buf, pos, ",\n"); }
+            let _sp: bool = diag.append_slice(out_buf, pos, "    \"enum:");
+            if (ne <= src.len) { let _nm: bool = diag.append_slice(out_buf, pos, src[d.name.start..ne]); }
+            let _col: bool = diag.append_slice(out_buf, pos, "\": ");
+            let _hv: bool = diag.append_json_str(out_buf, pos, hex_tmp[0..64]);
+            lcount = lcount + 1;
+        } else if (d.kind == DECL_ERROR_SET && d.is_pub) {
+            var hs4: []u8 = hex_tmp[0..64];
+            let _hn: usize = hash_error_set_decl(d, src, var_arena, scratch, hs4);
+            if (lcount > 0) { let _c: bool = diag.append_slice(out_buf, pos, ",\n"); }
+            let _sp: bool = diag.append_slice(out_buf, pos, "    \"error_set:");
+            if (ne <= src.len) { let _nm: bool = diag.append_slice(out_buf, pos, src[d.name.start..ne]); }
+            let _col: bool = diag.append_slice(out_buf, pos, "\": ");
+            let _hv: bool = diag.append_json_str(out_buf, pos, hex_tmp[0..64]);
+            lcount = lcount + 1;
+        } else if (d.kind == DECL_INTERFACE) {
+            var hs5: []u8 = hex_tmp[0..64];
+            let _hn: usize = hash_interface_decl(d, src, types_arena, param_arena, method_arena, scratch, hs5);
+            if (lcount > 0) { let _c: bool = diag.append_slice(out_buf, pos, ",\n"); }
+            let _sp: bool = diag.append_slice(out_buf, pos, "    \"interface:");
+            if (ne <= src.len) { let _nm: bool = diag.append_slice(out_buf, pos, src[d.name.start..ne]); }
+            let _col: bool = diag.append_slice(out_buf, pos, "\": ");
+            let _hv: bool = diag.append_json_str(out_buf, pos, hex_tmp[0..64]);
+            lcount = lcount + 1;
+        }
+        cur = d.next;
+    }
+
+    let _h3: bool = diag.append_slice(out_buf, pos, "\n  }\n}\n");
+    return pos;
+}
