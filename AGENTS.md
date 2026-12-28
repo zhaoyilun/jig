@@ -26,8 +26,8 @@ Jig exists to make LLM-assisted systems programming **locally decidable, sound, 
    - `src/interface_summary.zig` strips all `impl fn` bodies when building module summaries. Editing an `impl fn` body in a callee module must **never** change its `interface_hash`.
 6. **Machine-First JSON Diagnostics & Persistent Agent/LSP Daemons**:
    - All diagnostics follow `docs/agent_protocol.json` with exact byte/line spans, `conflict_chain`, Z3 `counterexample` models, and minimal `context_slice` payloads.
-7. **Backend Independence**:
-   - Jig transitions from the Zig 0.13.0 prototype backend to TIR monomorphization (`src/mono.zig`) targeting freestanding C11, QBE native SSA IL, and LLVM-C — with 100% differential parity across backends.
+7. **Backend Independence (Zero-LLVM, Minimal TCB)**:
+   - Jig transitions from the Zig 0.13.0 prototype backend (`src/codegen.zig`, retired in M50) to TIR monomorphization (`src/mono.zig`) targeting **Proof-Directed Freestanding/Hosted C11** (`restrict` + Z3 check elision) and **Fast Native QBE SSA IL** (`< 15 ms` inner loop) — with zero heavy C++ `libLLVM` dependency (`src/backend/llvm.zig` stub retired in M43) and 100% differential parity across backends.
 
 ---
 
@@ -76,7 +76,7 @@ These three modules are **compiled and tested by `zig build test`** (imported fr
 | `src/mono.zig` | M18 | Reachability-based TIR monomorphizer producing `MonoTirModule` |
 | `src/backend/c11.zig` | M19 | Portable freestanding C11 backend (zero Zig dependency) |
 | `src/backend/qbe.zig` | M20 | Direct native SSA backend via QBE IL |
-| `src/backend/llvm.zig` | M20 | Optimizing native backend via LLVM-C bindings |
+| `src/backend/llvm.zig` | M20 | *(Stub — retired in M43 in favor of Proof-Directed C11 + QBE; zero LLVM dependency)* |
 
 ---
 
@@ -109,7 +109,7 @@ When executing tickets from `docs/playbooks/NEON_HELIUM_EXECUTION_PLAYBOOK.md`, 
 
 ---
 
-## 4. Seven Non-Negotiable Anti-Shortcut Rules ("Iron Laws")
+## 4. Eight Non-Negotiable Anti-Shortcut Rules ("Iron Laws")
 
 1. **No Dummy SMT Fallbacks**: Never encode an unhandled AST/TIR expression or call as `"0"`, `"true"`, or `"false"` in `src/smt/`. Emit an explicit diagnostic (`E_SMT_UNSUPPORTED_CONSTRUCT`) or a sound fresh unconstrained symbol (for opaque calls with no postcondition) until proper lowering exists.
 2. **Zero Backend Type-Error Delegation**: Every type mismatch, field lookup error, arity error, immutable assignment, literal overflow, and non-exhaustive match **must** be rejected during `jig check`, never left for `zig build-exe` / `cc` / `qbe` to fail with `E_CODEGEN_FAILED`.
@@ -121,6 +121,7 @@ When executing tickets from `docs/playbooks/NEON_HELIUM_EXECUTION_PLAYBOOK.md`, 
    - Daemons (`jig serve --agent`, `jig lsp`) must separate persistent cache allocation (GPA) from per-request scratch allocation (reusable `ArenaAllocator` reset via `.reset(.retain_capacity)`).
 6. **Preserve `interface_hash` Invariance**: Editing any `impl fn` body (including adding local variables, changing loops, or refactoring internals) must leave `jig interface-summary` output's `interface_hash` bit-for-bit identical.
 7. **Mandatory Gate Passage Before Advancing**: Never start Ticket `N+1` while any of the four gate commands fails.
+8. **`--forbid-unsafe` Safe-Core Firewall**: Wave 15 raw pointers (`*T`, `[*]T`, `[*:0]const u8`, `*anyopaque`), `unsafe { ... }` blocks, `volatile`/`asm`, and `translate-c` FFI are strictly quarantined to thin OS/C boundary shims. All pure `stdlib/` modules, flagship functional cores (`examples/resp_kv/{protocol,store,router}.jig`, `examples/jig_pi/core/*.jig`), and **100% of `selfhost/src/` compiler analysis, verification, lowering, and C11/QBE codegen modules** must pass `jig check --forbid-unsafe` with zero raw pointers and zero `unsafe` blocks.
 
 ---
 
@@ -145,7 +146,7 @@ python3 tools/test_agent_daemon.py
 ```
 
 Additional gates added in later milestones:
-- `python3 tools/diff_backends.py` (added in M19 — differential testing across `zig`, `c11`, `qbe`, `llvm`)
+- `python3 tools/diff_backends.py` (added in M19 — differential testing across `zig`, `c11`, `qbe`; `c11`, `qbe` post-M50)
 - `python3 tools/stress_daemon.py` (added in M16 — 5,000-iteration RSS & p99 latency check)
 
 ---
@@ -161,13 +162,13 @@ Additional gates added in later milestones:
 7. **`docs/specs/04_vcgen_and_smt_verification.md`** — Sound WP/VCGen mathematics, loop Havoc, modular calls, algebraic types, BitVec & counterexample decoding.
 8. **`docs/specs/05_memory_arena_and_stdlib.md`** — First-class `Arena(T)`/`Handle(T)`, SMT ghost heap model, verified zero-GC stdlib specs.
 9. **`docs/specs/06_agent_daemon_and_lsp.md`** — Shared `Session`, two-tier allocators, AST-span transactional `patch_impl`/`patch_batch`, `jig lsp`.
-10. **`docs/specs/07_monomorphization_and_native_backends.md`** — TIR monomorphization, freestanding C11 backend, QBE IL & LLVM-C native backends.
+10. **`docs/specs/07_monomorphization_and_native_backends.md`** — TIR monomorphization, freestanding C11 backend, QBE IL & legacy optional LLVM-C design (retired in M43).
 11. **`docs/playbooks/NEON_HELIUM_EXECUTION_PLAYBOOK.md`** — Wave kick-off prompt templates + 44 atomic tickets (`T10.1`–`T20.4`).
 12. **`docs/playbooks/VERIFICATION_AND_TEST_MATRIX.md`** — Full error-code registry, 15 adversarial soundness trap tests, differential & stress harnesses.
 13. **`docs/agent_protocol.json`** & **`docs/grammar.ebnf`** — Machine-readable schema and frozen grammar reference.
 14. **`docs/ROADMAP_V2.md`** — Verified `b2bd90c` baseline sign-off, 6 deep architectural gaps, and Horizon 5–8 (`M21–M28`) DAG & milestone cards.
 15. **`docs/specs/08_typed_smt_and_algebraic_vcgen.md`** — Quantifier-free typed slice/array bounds, `TypedModule`-driven `tir_bridge`, algebraic SMT (`?T`, `Err!T`, `enum`/`match`), and `ArenaGhostState` wiring.
-16. **`docs/specs/09_complete_tir_and_unified_backends.md`** — 12 new `tir.Rvalue` variants, fixes for 5 `tir_lower.zig` placeholder bugs, `MonoTirModule` `c11.zig` unification, QBE ABI fixes, and real `LLVM-18` backend.
+16. **`docs/specs/09_complete_tir_and_unified_backends.md`** — 12 new `tir.Rvalue` variants, fixes for 5 `tir_lower.zig` placeholder bugs, `MonoTirModule` `c11.zig` unification, and QBE ABI fixes.
 17. **`docs/specs/10_verified_containers_stdlib_and_flagship.md`** — Second-class-safe `SliceSpan` stdlib containers, narrow-cap OS shims (`runtime/jig_os.c`), and 4-module flagship `examples/resp_kv/`.
 18. **`docs/specs/11_jig_test_and_package_workspace.md`** — Native `test` blocks, `jig test --fuzz=N`, `--replay-ce`, `jig.toml`, `@import("std/<mod>")`, and Merkle `jig.lock`.
 19. **`docs/playbooks/WAVE5_8_EXECUTION_PLAYBOOK.md`** — Wave 5–8 kick-off prompts, 32 atomic tickets (`T21.1`–`T28.4`), and `S16`–`S30` adversarial soundness trap registry.
@@ -175,11 +176,11 @@ Additional gates added in later milestones:
 21. **`docs/specs/12_sound_modular_vcgen_and_fast_smt.md`** — Sound modular `inout` call Havoc/`old_env` split, BitVec overflow obligations + `assert(...) by(bv);`, columnar aggregate slice SMT, nested `VcLvalue`, `struct invariant`, borrow/arena/width-exact backend closure, persistent `Z3Session`, COI pruning, and per-VC SHA-256 caching.
 22. **`docs/specs/13_neurosymbolic_repair_contract_testing_and_mcp.md`** — ExVerus BMC counterexample triage, unsat-core vacuity gate (`E_SMT_VACUOUS_SPEC`), Laurel repair sketches, `Post2Exe` `@example`, CN/Fulminate `--check-contracts`, Bennet structured/stateful fuzzing, native `jig serve --mcp`, and `jig/try_candidates`.
 23. **`docs/specs/14_generics_projections_and_linear_capabilities.md`** — Parameterized/const generics (`const N: usize`), `Self` behavioral `interface`s with Liskov subtyping, Hylo `project`/`yield` projections, local view structs, `@borrows`, `linear struct` + `defer`/`errdefer`, and namespaced transitive workspaces.
-24. **`docs/specs/15_exact_native_backends_net_stdlib_and_tcp_resp_kv.md`** — Native `f32`/`f64`/`i128`/`u128`, `#line`/DWARF debug info, `@embedFile` runtime + `runtime/jig_ffi.h`, `--target`/WASI/freestanding, optional `LLVM-18` + coverage, verified `std/wire`/`utf8`/`hash_map`/`net`, and live TCP `examples/resp_kv/` v3.0.
+24. **`docs/specs/15_exact_native_backends_net_stdlib_and_tcp_resp_kv.md`** — Native `f32`/`f64`/`i128`/`u128`, `#line`/DWARF debug info, `@embedFile` runtime + `runtime/jig_ffi.h`, `--target`/WASI/freestanding, verified `std/wire`/`utf8`/`hash_map`/`net`, and live TCP `examples/resp_kv/` v3.0.
 25. **`docs/playbooks/WAVE9_12_EXECUTION_PLAYBOOK.md`** — Wave 9–12 Gemini kick-off prompts, 32 atomic tickets (`T29.1`–`T36.4`), `S31`–`S50` adversarial/anti-fake trap registry, and quantitative wave-by-wave acceptance gates.
-26. **`docs/ROADMAP_V4_SELFHOST.md`** — Verified `f9265ac` v3.0 sign-off, 8 strategic gaps to Zig-parity, and Horizon 13–16 (`Waves 13–20`, `M37–M52`) master DAG & milestone cards to verified self-hosting.
-27. **`docs/specs/16_linear_allocators_comptime_and_os_stdlib.md`** — Pluggable `Allocator`, linear `Vec(T)`/`ByteBuf`/`DynMap` with `QF_AUFLIA` ghost capacity, fuel-bounded `comptime`, `@cfg`, and streaming `fs`/`process`/`fmt`/`json`/`sha256` stdlib.
-28. **`docs/specs/17_low_level_systems_c_interop_and_llvm_toolchain.md`** — `unsafe`-fenced raw pointers, `extern`/`packed struct`, `volatile`/`asm`, `jig translate-c`, `.a`/`.so` library emission, live `LLVM-18+` with borrow-driven `noalias`, `.o` object caching, and multi-arch/WASI cross-compilation.
-29. **`docs/specs/18_linear_concurrency_async_io_and_ecosystem.md`** — Zero-race `caps(thread)` + `Sendable` linear concurrency, Hylo-projected `Mutex(T)` & `Channel(T)`, `epoll`/`kqueue` `Poller`, concurrent `resp_kv` v4.0, `jig fmt`/`doc`/`bench`, remote `jig pkg`, and full semantic LSP/MCP.
-30. **`docs/specs/19_verified_self_hosting_compiler_and_bootstrap.md`** — Pure `.jig` self-hosted compiler architecture (`selfhost/`), Z3-verified compiler middle-end (`types`, `borrow_check`, `spec_lock`), PATH-jailed fixed-point bootstrap (`sha256(stage2) == sha256(stage3)`), and retirement of `src/codegen.zig`.
-31. **`docs/playbooks/WAVE13_20_EXECUTION_PLAYBOOK.md`** — Wave 13–20 copy-paste agent kick-off prompts, 64 atomic tickets (`T37.1`–`T52.4`), `S51`–`S74` adversarial/anti-fake trap registry, and wave-by-wave acceptance gates.
+26. **`docs/ROADMAP_V4_SELFHOST.md`** — Verified `4c6d624` Wave 15 sign-off, Zero-LLVM Proof-Directed course correction, and Horizon 13–16 (`Waves 13–19`, `M37–M50`) master DAG & milestone cards to `--forbid-unsafe` self-hosting.
+27. **`docs/specs/16_linear_allocators_comptime_and_os_stdlib.md`** — *(Completed at `eda0f75`)* Pluggable `Allocator`, linear `Vec(T)`/`ByteBuf`/`DynMap` with `QF_AUFLIA` ghost capacity, fuel-bounded `comptime`, `@cfg`, and streaming `fs`/`process`/`fmt`/`str`/`sort`/`json`/`sha256` stdlib.
+28. **`docs/specs/17_low_level_systems_c_interop_and_proof_directed_codegen.md`** — *(M41–M42 completed at `4c6d624`; M43–M44 active)* `--forbid-unsafe` firewall, `llvm.zig` retirement, Proof-Directed C11 (`restrict`) + Z3 check elision (`--opt=proven`), per-module `.o` cache, and zero-LLVM cross-compilation.
+29. **`docs/specs/18_fcis_async_io_and_ai_native_tooling.md`** — Share-nothing FCIS non-blocking `Poller` (`epoll`/`kqueue`), IPv6/UDP/Unix, concurrent lock-free `resp_kv` v4.0, offline `--frozen-lockfile`/`vendor`, `jig fmt`, `jig doc --llms-txt`, and semantic LSP/MCP.
+30. **`docs/specs/19_verified_self_hosting_compiler_and_bootstrap.md`** — 100% `--forbid-unsafe`, zero-LLVM `.jig` self-hosted compiler (`selfhost/`), Z3-verified core (`types`, `borrow_check`, `spec_lock`), PATH-jailed `stage2 == stage3` bootstrap, and retirement of `src/codegen.zig`.
+31. **`docs/playbooks/WAVE13_19_EXECUTION_PLAYBOOK.md`** — Waves 13–15 completion summary, copy-paste kick-off prompts for active Waves 16–19, 32 atomic tickets (`T43.1`–`T50.4`), `S51`–`S72` trap registry, and quantitative wave-by-wave acceptance gates.
