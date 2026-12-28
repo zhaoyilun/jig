@@ -1,0 +1,22 @@
+// 极简自举演示程序：可直接由零 Zig 的 build/jig-stage2 编译运行
+// ./build/jig-stage2 build --backend=c11 -o /tmp/fib examples/mini_stage2_demo/main.jig && /tmp/fib
+
+impl fn fib(in n: i64) -> i64 caps(pure) {
+    if (n <= 1) { return n; }
+    var a: i64 = 0;
+    var b: i64 = 1;
+    var i: i64 = 2;
+    while (i <= n) {
+        let nxt: i64 = a + b;
+        a = b;
+        b = nxt;
+        i += 1;
+    }
+    return b;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    println_str("=== Jig Stage2 Self-Hosted Demo ===");
+    println_i64(fib(10));
+    println_i64(fib(20));
+}
