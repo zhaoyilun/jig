@@ -41,6 +41,7 @@ import mcp_srv = "./mcp/server.jig";
 import fs = "std/fs";
 import args = "std/args";
 import proc = "std/process";
+import cli = "std/cli";
 
 const TK_EOF: u16 = 0;
 const TK_IDENT: u16 = 2;
@@ -286,7 +287,7 @@ impl fn starts_with(in s: []const u8, in prefix: []const u8) -> bool caps(pure) 
     return diag.slices_equal(s[0..prefix.len], prefix);
 }
 
-impl fn main() -> !void caps(alloc, io.stdout, io.fs, io.proc, env, unsafe_ffi) {
+impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, unsafe_ffi) {
     let argc: usize = args.args_count();
     if (argc < 2) {
         println_str("usage: jig <interface-summary|lock-specs|parse-check|check|verify|build|fmt|doc|test|bench|serve|lsp> [flags] [file.jig]");
@@ -313,15 +314,36 @@ impl fn main() -> !void caps(alloc, io.stdout, io.fs, io.proc, env, unsafe_ffi) 
                 is_mcp = true;
             }
         }
-        if (diag.slices_equal(cmd, "lsp")) {
-            let n: usize = lsp_srv.handle_lsp_message(ds, "{\"method\":\"initialize\"}", rs);
-            println_str(rbuf[0..n]);
-        } else if (is_mcp) {
-            let n2: usize = mcp_srv.handle_mcp_request(ds, "{\"method\":\"tools/list\"}", rs);
-            println_str(rbuf[0..n2]);
-        } else {
-            let n3: usize = ag_srv.handle_agent_request(ds, "{\"method\":\"ping\"}", rs);
-            print_str(rbuf[0..n3]);
+        var lbuf: [4096]u8 = [0; 4096];
+        var ls: []u8 = lbuf[0..4096];
+        var handled: usize = 0;
+        while (true) {
+            let nr_in: i64 = cli.stdin_read_line_into(ls);
+            if (nr_in <= 0) { break; }
+            let req_line: []const u8 = lbuf[0..@as(usize, nr_in)];
+            if (diag.slices_equal(cmd, "lsp")) {
+                let n: usize = lsp_srv.handle_lsp_message(ds, req_line, rs);
+                println_str(rbuf[0..n]);
+            } else if (is_mcp) {
+                let n2: usize = mcp_srv.handle_mcp_request(ds, req_line, rs);
+                println_str(rbuf[0..n2]);
+            } else {
+                let n3: usize = ag_srv.handle_agent_request(ds, req_line, rs);
+                print_str(rbuf[0..n3]);
+            }
+            handled = handled + 1;
+        }
+        if (handled == 0) {
+            if (diag.slices_equal(cmd, "lsp")) {
+                let n0: usize = lsp_srv.handle_lsp_message(ds, "{\"method\":\"initialize\"}", rs);
+                println_str(rbuf[0..n0]);
+            } else if (is_mcp) {
+                let n02: usize = mcp_srv.handle_mcp_request(ds, "{\"method\":\"tools/list\"}", rs);
+                println_str(rbuf[0..n02]);
+            } else {
+                let n03: usize = ag_srv.handle_agent_request(ds, "{\"method\":\"ping\"}", rs);
+                print_str(rbuf[0..n03]);
+            }
         }
         return;
     }
