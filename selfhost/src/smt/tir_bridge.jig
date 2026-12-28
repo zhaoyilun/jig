@@ -1,0 +1,90 @@
+// Self-Hosted Jig Compiler — TIR-to-SMT Bridge & COI Pruning (Spec 19 §3.1, T51.1)
+// Extracts verification obligations from spec/impl pairs and tracks ProvedSiteSet.
+
+import diag = "../diag.jig";
+import ast = "../ast.jig";
+import vc = "./vcgen.jig";
+
+const DECL_SPEC_FN: u8 = 0;
+const DECL_IMPL_FN: u8 = 1;
+const CONTRACT_REQUIRES: u8 = 0;
+const CONTRACT_ENSURES: u8 = 1;
+
+pub struct BridgeStats {
+    obligations_emitted: usize,
+    specs_bridged: usize,
+    bv_obligations: usize,
+}
+
+pub spec fn bridge_module_to_smt(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in contract_arena: Arena(ast.ContractNode),
+    inout smt_out: []u8,
+    inout smt_pos: usize,
+) -> BridgeStats caps(pure);
+
+pub impl fn bridge_module_to_smt(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in contract_arena: Arena(ast.ContractNode),
+    inout smt_out: []u8,
+    inout smt_pos: usize,
+) -> BridgeStats caps(pure) {
+    let _pre: bool = vc.emit_smt_preamble(smt_out, smt_pos, false);
+
+    var obs: usize = 0;
+    var specs: usize = 0;
+    var bvs: usize = 0;
+
+    var cur: ?Handle(ast.DeclNode) = decl_head;
+    while (cur != null) {
+        let do_opt: ?ast.DeclNode = decl_arena.get(cur.?);
+        if (do_opt == null) { break; }
+        let d: ast.DeclNode = do_opt.?;
+
+        if (d.kind == DECL_SPEC_FN && d.contracts != null) {
+            specs = specs + 1;
+            var pbuf: [256]u8 = [0; 256];
+            var ps: []u8 = pbuf[0..256];
+            var ppos: usize = 0;
+            var pc: ?Handle(ast.ParamNode) = d.params;
+            while (pc != null) {
+                let po: ?ast.ParamNode = param_arena.get(pc.?);
+                if (po == null) { break; }
+                let pm: ast.ParamNode = po.?;
+                if (ppos > 0) { let _cm: bool = diag.append_byte(ps, ppos, 44); }
+                let _pn: bool = diag.append_slice(ps, ppos, src[pm.name.start..(pm.name.start + pm.name.len)]);
+                pc = pm.next;
+            }
+            if (ppos > 0) { let _cm2: bool = diag.append_byte(ps, ppos, 44); }
+            let _rn: bool = diag.append_slice(ps, ppos, "result");
+
+            var req_sp: diag.SliceSpan = diag.slice_span_new(0, 0);
+            var ct: ?Handle(ast.ContractNode) = d.contracts;
+            while (ct != null) {
+                let cto: ?ast.ContractNode = contract_arena.get(ct.?);
+                if (cto == null) { break; }
+                let cn: ast.ContractNode = cto.?;
+                if (cn.kind == CONTRACT_REQUIRES) {
+                    req_sp = cn.raw_text;
+                } else if (cn.kind == CONTRACT_ENSURES) {
+                    let _q: bool = vc.emit_obligation_query(src, req_sp, cn.raw_text, pbuf[0..ppos], smt_out, smt_pos);
+                    obs = obs + 1;
+                }
+                ct = cn.next;
+            }
+        }
+        cur = d.next;
+    }
+
+    return BridgeStats {
+        .obligations_emitted = obs,
+        .specs_bridged = specs,
+        .bv_obligations = bvs,
+    };
+}

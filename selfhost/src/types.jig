@@ -1,0 +1,318 @@
+// Self-Hosted Jig Compiler — Z3-Verified Type System & Capability Lattice (Spec 19 §2.1, T50.1)
+// Zero raw pointers, zero GC, zero string literals (pure SMT-verifiable core).
+// Verified under: jig verify --forbid-unsafe --lock-specs=selfhost/src/types.lock.json selfhost/src/types.jig
+
+// Fixed primitive TypeId constants (matches src/types.zig)
+pub const TY_INVALID: u32 = 0;
+pub const TY_VOID: u32 = 1;
+pub const TY_NEVER: u32 = 2;
+pub const TY_BOOL: u32 = 3;
+pub const TY_I8: u32 = 4;
+pub const TY_I16: u32 = 5;
+pub const TY_I32: u32 = 6;
+pub const TY_I64: u32 = 7;
+pub const TY_I128: u32 = 8;
+pub const TY_ISIZE: u32 = 9;
+pub const TY_U8: u32 = 10;
+pub const TY_U16: u32 = 11;
+pub const TY_U32: u32 = 12;
+pub const TY_U64: u32 = 13;
+pub const TY_U128: u32 = 14;
+pub const TY_USIZE: u32 = 15;
+pub const TY_F32: u32 = 16;
+pub const TY_F64: u32 = 17;
+pub const TY_UNTYPED_INT: u32 = 18;
+pub const TY_UNTYPED_FLOAT: u32 = 19;
+pub const TY_STRING: u32 = 20;
+pub const TY_ANYOPAQUE: u32 = 21;
+pub const TY_FIRST_DYNAMIC: u32 = 22;
+
+// TypeKind discriminants for TypePool entries
+pub const TKIND_INVALID: u8 = 0;
+pub const TKIND_VOID: u8 = 1;
+pub const TKIND_NEVER: u8 = 2;
+pub const TKIND_BOOL: u8 = 3;
+pub const TKIND_INT: u8 = 4;
+pub const TKIND_FLOAT: u8 = 5;
+pub const TKIND_SLICE: u8 = 6;
+pub const TKIND_ARRAY: u8 = 7;
+pub const TKIND_OPTIONAL: u8 = 8;
+pub const TKIND_ERROR_UNION: u8 = 9;
+pub const TKIND_STRUCT: u8 = 10;
+pub const TKIND_ENUM: u8 = 11;
+pub const TKIND_HANDLE: u8 = 12;
+pub const TKIND_ARENA: u8 = 13;
+pub const TKIND_RAW_PTR: u8 = 14;
+pub const TKIND_BORROW_REF: u8 = 15;
+pub const TKIND_TASK: u8 = 16;
+pub const TKIND_CHANNEL: u8 = 17;
+
+pub struct CapSet {
+    io_stdout: bool,
+    io_fs: bool,
+    io_net: bool,
+    io_proc: bool,
+    alloc: bool,
+    env: bool,
+    clock: bool,
+    rand: bool,
+    unsafe_ffi: bool,
+    conc_spawn: bool,
+}
+
+pub spec fn cap_empty() -> CapSet caps(pure)
+    ensures !result.io_stdout && !result.io_fs && !result.io_net && !result.io_proc && !result.alloc && !result.env && !result.clock && !result.rand && !result.unsafe_ffi && !result.conc_spawn;
+;
+
+pub impl fn cap_empty() -> CapSet caps(pure) {
+    return CapSet {
+        .io_stdout = false,
+        .io_fs = false,
+        .io_net = false,
+        .io_proc = false,
+        .alloc = false,
+        .env = false,
+        .clock = false,
+        .rand = false,
+        .unsafe_ffi = false,
+        .conc_spawn = false,
+    };
+}
+
+pub spec fn cap_union(in a: CapSet, in b: CapSet) -> CapSet caps(pure)
+    ensures result.io_stdout == (a.io_stdout || b.io_stdout);
+    ensures result.io_fs == (a.io_fs || b.io_fs);
+    ensures result.io_net == (a.io_net || b.io_net);
+    ensures result.io_proc == (a.io_proc || b.io_proc);
+    ensures result.alloc == (a.alloc || b.alloc);
+    ensures result.env == (a.env || b.env);
+    ensures result.clock == (a.clock || b.clock);
+    ensures result.rand == (a.rand || b.rand);
+    ensures result.unsafe_ffi == (a.unsafe_ffi || b.unsafe_ffi);
+    ensures result.conc_spawn == (a.conc_spawn || b.conc_spawn);
+;
+
+pub impl fn cap_union(in a: CapSet, in b: CapSet) -> CapSet caps(pure) {
+    return CapSet {
+        .io_stdout = a.io_stdout || b.io_stdout,
+        .io_fs = a.io_fs || b.io_fs,
+        .io_net = a.io_net || b.io_net,
+        .io_proc = a.io_proc || b.io_proc,
+        .alloc = a.alloc || b.alloc,
+        .env = a.env || b.env,
+        .clock = a.clock || b.clock,
+        .rand = a.rand || b.rand,
+        .unsafe_ffi = a.unsafe_ffi || b.unsafe_ffi,
+        .conc_spawn = a.conc_spawn || b.conc_spawn,
+    };
+}
+
+pub spec fn cap_is_subset(in sub: CapSet, in sup: CapSet) -> bool caps(pure)
+    ensures result == (
+        (!sub.io_stdout || sup.io_stdout) &&
+        (!sub.io_fs || sup.io_fs) &&
+        (!sub.io_net || sup.io_net) &&
+        (!sub.io_proc || sup.io_proc) &&
+        (!sub.alloc || sup.alloc) &&
+        (!sub.env || sup.env) &&
+        (!sub.clock || sup.clock) &&
+        (!sub.rand || sup.rand) &&
+        (!sub.unsafe_ffi || sup.unsafe_ffi) &&
+        (!sub.conc_spawn || sup.conc_spawn)
+    );
+;
+
+pub impl fn cap_is_subset(in sub: CapSet, in sup: CapSet) -> bool caps(pure) {
+    return (!sub.io_stdout || sup.io_stdout) &&
+        (!sub.io_fs || sup.io_fs) &&
+        (!sub.io_net || sup.io_net) &&
+        (!sub.io_proc || sup.io_proc) &&
+        (!sub.alloc || sup.alloc) &&
+        (!sub.env || sup.env) &&
+        (!sub.clock || sup.clock) &&
+        (!sub.rand || sup.rand) &&
+        (!sub.unsafe_ffi || sup.unsafe_ffi) &&
+        (!sub.conc_spawn || sup.conc_spawn);
+}
+
+// Formal proof of subset reflexivity: every CapSet is a subset of itself
+pub spec fn cap_subset_refl(in a: CapSet) -> bool caps(pure)
+    ensures result == true;
+;
+
+pub impl fn cap_subset_refl(in a: CapSet) -> bool caps(pure) {
+    return cap_is_subset(a, a);
+}
+
+// Formal proof of subset transitivity: if A <= B and B <= C then A <= C
+pub spec fn cap_subset_trans(in a: CapSet, in b: CapSet, in c: CapSet) -> bool caps(pure)
+    requires (!a.io_stdout || b.io_stdout) && (!b.io_stdout || c.io_stdout);
+    requires (!a.io_fs || b.io_fs) && (!b.io_fs || c.io_fs);
+    requires (!a.io_net || b.io_net) && (!b.io_net || c.io_net);
+    requires (!a.io_proc || b.io_proc) && (!b.io_proc || c.io_proc);
+    requires (!a.alloc || b.alloc) && (!b.alloc || c.alloc);
+    requires (!a.env || b.env) && (!b.env || c.env);
+    requires (!a.clock || b.clock) && (!b.clock || c.clock);
+    requires (!a.rand || b.rand) && (!b.rand || c.rand);
+    requires (!a.unsafe_ffi || b.unsafe_ffi) && (!b.unsafe_ffi || c.unsafe_ffi);
+    requires (!a.conc_spawn || b.conc_spawn) && (!b.conc_spawn || c.conc_spawn);
+    ensures result == true;
+;
+
+pub impl fn cap_subset_trans(in a: CapSet, in b: CapSet, in c: CapSet) -> bool caps(pure) {
+    return cap_is_subset(a, c);
+}
+
+// Formal proof that union upper-bounds both operands
+pub spec fn cap_union_upper_bound(in a: CapSet, in b: CapSet) -> bool caps(pure)
+    ensures result == true;
+;
+
+pub impl fn cap_union_upper_bound(in a: CapSet, in b: CapSet) -> bool caps(pure) {
+    let u: CapSet = cap_union(a, b);
+    return cap_is_subset(a, u) && cap_is_subset(b, u);
+}
+
+pub struct IntMeta {
+    bits: u16,
+    is_signed: bool,
+    is_ptr_sized: bool,
+}
+
+pub spec fn int_effective_bits(in m: IntMeta, in ptr_bits: u16) -> u16 caps(pure)
+    requires ptr_bits == 32 || ptr_bits == 64;
+    requires m.bits >= 1 && m.bits <= 128;
+    ensures result >= 1 && result <= 128;
+;
+
+pub impl fn int_effective_bits(in m: IntMeta, in ptr_bits: u16) -> u16 caps(pure) {
+    if (m.is_ptr_sized) {
+        return ptr_bits;
+    }
+    return m.bits;
+}
+
+pub spec fn int_byte_size(in m: IntMeta, in ptr_bits: u16) -> u64 caps(pure)
+    requires ptr_bits == 32 || ptr_bits == 64;
+    requires m.bits >= 1 && m.bits <= 128;
+    ensures result >= 1 && result <= 16;
+;
+
+pub impl fn int_byte_size(in m: IntMeta, in ptr_bits: u16) -> u64 caps(pure) {
+    let eb: u16 = int_effective_bits(m, ptr_bits);
+    if (eb <= 8) { return 1; }
+    if (eb <= 16) { return 2; }
+    if (eb <= 32) { return 4; }
+    if (eb <= 64) { return 8; }
+    return 16;
+}
+
+pub struct TargetSpec {
+    ptr_bytes: u64,
+    ptr_align: u64,
+    is_freestanding: bool,
+}
+
+pub spec fn target_host_64() -> TargetSpec caps(pure)
+    ensures result.ptr_bytes == 8 && result.ptr_align == 8 && !result.is_freestanding;
+;
+
+pub impl fn target_host_64() -> TargetSpec caps(pure) {
+    return TargetSpec { .ptr_bytes = 8, .ptr_align = 8, .is_freestanding = false };
+}
+
+pub spec fn target_wasm32() -> TargetSpec caps(pure)
+    ensures result.ptr_bytes == 4 && result.ptr_align == 4 && !result.is_freestanding;
+;
+
+pub impl fn target_wasm32() -> TargetSpec caps(pure) {
+    return TargetSpec { .ptr_bytes = 4, .ptr_align = 4, .is_freestanding = false };
+}
+
+pub struct TypePool {
+    next_id: u32,
+    struct_count: u32,
+    enum_count: u32,
+}
+
+pub spec fn type_pool_init() -> TypePool caps(pure)
+    ensures result.next_id == 22 && result.struct_count == 0 && result.enum_count == 0;
+;
+
+pub impl fn type_pool_init() -> TypePool caps(pure) {
+    return TypePool { .next_id = 22, .struct_count = 0, .enum_count = 0 };
+}
+
+pub spec fn is_primitive_id(in tid: u32) -> bool caps(pure)
+    ensures result == (tid >= 1 && tid < 22);
+;
+
+pub impl fn is_primitive_id(in tid: u32) -> bool caps(pure) {
+    return tid >= 1 && tid < 22;
+}
+
+pub spec fn is_int_id(in tid: u32) -> bool caps(pure)
+    ensures result == ((tid >= 4 && tid <= 15) || tid == 18);
+;
+
+pub impl fn is_int_id(in tid: u32) -> bool caps(pure) {
+    return (tid >= 4 && tid <= 15) || tid == 18;
+}
+
+pub spec fn is_signed_int_id(in tid: u32) -> bool caps(pure)
+    ensures result == (tid >= 4 && tid <= 9);
+;
+
+pub impl fn is_signed_int_id(in tid: u32) -> bool caps(pure) {
+    return tid >= 4 && tid <= 9;
+}
+
+pub spec fn type_pool_alloc_id(inout pool: TypePool) -> u32 caps(pure)
+    requires pool.next_id >= 22 && pool.next_id < 1000000;
+    ensures result >= 22 && pool.next_id == result + 1;
+;
+
+pub impl fn type_pool_alloc_id(inout pool: TypePool) -> u32 caps(pure) {
+    let id: u32 = pool.next_id;
+    pool.next_id = pool.next_id + 1;
+    return id;
+}
+
+// Sendability check: borrows (TKIND_BORROW_REF=15), raw pointers (14), and arenas (13) are NEVER Sendable.
+pub spec fn is_sendable_kind(in kind: u8, in has_borrow_field: bool) -> bool caps(pure)
+    ensures !(kind == 15 || kind == 14 || kind == 13 || has_borrow_field) || !result;
+;
+
+pub impl fn is_sendable_kind(in kind: u8, in has_borrow_field: bool) -> bool caps(pure) {
+    if (has_borrow_field) { return false; }
+    if (kind == 0 || kind == 13 || kind == 14 || kind == 15) { return false; }
+    return true;
+}
+
+// Deterministic layout alignment helper (power-of-two alignment up to 64 bytes)
+pub spec fn align_up(in offset: u64, in alignment: u64) -> u64 caps(pure)
+    requires (alignment == 1 || alignment == 2 || alignment == 4 || alignment == 8 || alignment == 16) && offset <= 1000000000;
+    ensures result >= offset && result < offset + alignment;
+;
+
+pub impl fn align_up(in offset: u64, in alignment: u64) -> u64 caps(pure) {
+    if (alignment == 1) { return offset; }
+    if (alignment == 2) {
+        let r2: u64 = offset % 2;
+        if (r2 == 0) { return offset; }
+        return offset + (2 - r2);
+    }
+    if (alignment == 4) {
+        let r4: u64 = offset % 4;
+        if (r4 == 0) { return offset; }
+        return offset + (4 - r4);
+    }
+    if (alignment == 8) {
+        let r8: u64 = offset % 8;
+        if (r8 == 0) { return offset; }
+        return offset + (8 - r8);
+    }
+    let r16: u64 = offset % 16;
+    if (r16 == 0) { return offset; }
+    return offset + (16 - r16);
+}

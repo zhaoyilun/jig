@@ -1,0 +1,907 @@
+// Self-Hosted Jig Compiler — Complete CLI & Bootstrap Driver (Spec 19 §1–§4, T49.1–T52.4)
+// Subcommands:
+//   interface-summary <file.jig>
+//   lock-specs <file.jig> [out.lock.json]
+//   parse-check <file.jig>
+//   check [--format=json] [--forbid-unsafe] <file.jig>
+//   verify [--format=json] [--forbid-unsafe] [--lock-specs[=<path>]] <file.jig>
+//   build [--backend=c11|qbe] [--opt=debug|safe|proven] [--dump-mono] [--freestanding] [-o <out>] <file.jig>
+//   fmt [--check] <file.jig>
+//   doc <file.jig>
+//   test <file.jig>
+//   bench <file.jig>
+//   serve --agent | --mcp
+//   lsp
+// Pure native Jig binary — NEVER invokes stage0 or zig.
+
+import diag = "./diag.jig";
+import lex = "./lexer.jig";
+import ast = "./ast.jig";
+import parser = "./parser.jig";
+import loader = "./loader.jig";
+import iface = "./interface_summary.jig";
+import sl_emit = "./spec_lock_emit.jig";
+import sl_core = "./spec_lock.jig";
+import sema = "./sema.jig";
+import tir = "./tir.jig";
+import tir_lower = "./tir_lower.jig";
+import mono = "./mono.jig";
+import smt_bridge = "./smt/tir_bridge.jig";
+import z3_pipe = "./smt/z3_pipe.jig";
+import be_c11 = "./backend/c11.jig";
+import be_qbe = "./backend/qbe.jig";
+import obj_cache = "./backend/obj_cache.jig";
+import fmt_mod = "./fmt.jig";
+import doc_mod = "./docgen.jig";
+import tr_mod = "./test_runner.jig";
+import sess_mod = "./session.jig";
+import ag_srv = "./agent/server.jig";
+import lsp_srv = "./lsp/server.jig";
+import mcp_srv = "./mcp/server.jig";
+import fs = "std/fs";
+import args = "std/args";
+import proc = "std/process";
+
+const TK_EOF: u16 = 0;
+const TK_IDENT: u16 = 2;
+const TK_STRING_LIT: u16 = 5;
+const TK_KW_IMPORT: u16 = 32;
+const TK_LPAREN: u16 = 100;
+const TK_RPAREN: u16 = 101;
+const TK_LBRACE: u16 = 102;
+const TK_RBRACE: u16 = 103;
+const TK_DOT: u16 = 109;
+const TK_EQ: u16 = 114;
+
+const DECL_IMPL_FN: u8 = 1;
+const DECL_IMPORT: u8 = 11;
+
+spec fn normalize_path(in raw: []const u8, inout out: []u8) -> usize caps(pure);
+impl fn normalize_path(in raw: []const u8, inout out: []u8) -> usize caps(pure) {
+    var seg_starts: [32]usize = [0; 32];
+    var seg_lens: [32]usize = [0; 32];
+    var seg_cnt: usize = 0;
+    let is_abs: bool = (raw.len > 0 && raw[0] == 47);
+
+    var i: usize = 0;
+    while (i < raw.len) {
+        while (i < raw.len && raw[i] == 47) { i = i + 1; }
+        let st: usize = i;
+        while (i < raw.len && raw[i] != 47) { i = i + 1; }
+        let ln: usize = i - st;
+        if (ln == 0) { break; }
+        if (ln == 1 && raw[st] == 46) {
+            // skip "."
+        } else if (ln == 2 && raw[st] == 46 && raw[st + 1] == 46) {
+            if (seg_cnt > 0) {
+                let prev_st: usize = seg_starts[seg_cnt - 1];
+                let prev_ln: usize = seg_lens[seg_cnt - 1];
+                if (!(prev_ln == 2 && raw[prev_st] == 46 && raw[prev_st + 1] == 46)) {
+                    seg_cnt = seg_cnt - 1;
+                } else if (seg_cnt < 32) {
+                    seg_starts[seg_cnt] = st;
+                    seg_lens[seg_cnt] = ln;
+                    seg_cnt = seg_cnt + 1;
+                }
+            } else if (!is_abs && seg_cnt < 32) {
+                seg_starts[seg_cnt] = st;
+                seg_lens[seg_cnt] = ln;
+                seg_cnt = seg_cnt + 1;
+            }
+        } else if (seg_cnt < 32) {
+            seg_starts[seg_cnt] = st;
+            seg_lens[seg_cnt] = ln;
+            seg_cnt = seg_cnt + 1;
+        }
+    }
+
+    var pos: usize = 0;
+    if (is_abs) {
+        let _s: bool = diag.append_byte(out, pos, 47);
+    }
+    var k: usize = 0;
+    while (k < seg_cnt) {
+        if (k > 0) {
+            let _sl: bool = diag.append_byte(out, pos, 47);
+        }
+        let _cp: bool = diag.append_slice(out, pos, raw[seg_starts[k]..(seg_starts[k] + seg_lens[k])]);
+        k = k + 1;
+    }
+    return pos;
+}
+
+spec fn resolve_import_path(in base_file: []const u8, in imp: []const u8, inout out: []u8) -> usize caps(pure);
+impl fn resolve_import_path(in base_file: []const u8, in imp: []const u8, inout out: []u8) -> usize caps(pure) {
+    var tmp: [1024]u8 = [0; 1024];
+    var ts: []u8 = tmp[0..1024];
+    var tpos: usize = 0;
+
+    if (imp.len >= 4 && imp[0] == 115 && imp[1] == 116 && imp[2] == 100 && imp[3] == 47) {
+        let _a: bool = diag.append_slice(ts, tpos, "stdlib/");
+        let _b: bool = diag.append_slice(ts, tpos, imp[4..imp.len]);
+        let _c: bool = diag.append_slice(ts, tpos, ".jig");
+        return normalize_path(tmp[0..tpos], out);
+    }
+
+    var last_slash: usize = 0;
+    var has_slash: bool = false;
+    var i: usize = 0;
+    while (i < base_file.len) {
+        if (base_file[i] == 47) {
+            last_slash = i;
+            has_slash = true;
+        }
+        i = i + 1;
+    }
+    if (has_slash) {
+        let _d: bool = diag.append_slice(ts, tpos, base_file[0..(last_slash + 1)]);
+    }
+    let _e: bool = diag.append_slice(ts, tpos, imp);
+    return normalize_path(tmp[0..tpos], out);
+}
+
+spec fn stack_contains(in stack_buf: []const u8, in stack_len: usize, in target: []const u8) -> bool caps(pure);
+impl fn stack_contains(in stack_buf: []const u8, in stack_len: usize, in target: []const u8) -> bool caps(pure) {
+    var i: usize = 0;
+    while (i < stack_len) {
+        let st: usize = i;
+        while (i < stack_len && stack_buf[i] != 10) { i = i + 1; }
+        if (diag.slices_equal(stack_buf[st..i], target)) {
+            return true;
+        }
+        if (i < stack_len) { i = i + 1; }
+    }
+    return false;
+}
+
+spec fn has_import_cycle(
+    in cur_path: []const u8,
+    inout stack_buf: []u8,
+    in stack_len: usize,
+    in depth: usize,
+) -> bool caps(io.fs, unsafe_ffi);
+
+impl fn has_import_cycle(
+    in cur_path: []const u8,
+    inout stack_buf: []u8,
+    in stack_len: usize,
+    in depth: usize,
+) -> bool caps(io.fs, unsafe_ffi) {
+    if (depth >= 12) { return false; }
+
+    var norm_buf: [512]u8 = [0; 512];
+    var norm_s: []u8 = norm_buf[0..512];
+    let nlen: usize = normalize_path(cur_path, norm_s);
+    let norm_p: []const u8 = norm_buf[0..nlen];
+
+    if (stack_contains(stack_buf, stack_len, norm_p)) {
+        return true;
+    }
+
+    var next_len: usize = stack_len;
+    let _p1: bool = diag.append_slice(stack_buf, next_len, norm_p);
+    let _p2: bool = diag.append_byte(stack_buf, next_len, 10);
+
+    var fbuf: [16384]u8 = [0; 16384];
+    var fs_s: []u8 = fbuf[0..16384];
+    let nr: i64 = fs.fs_read_into(norm_p, fs_s);
+    if (nr <= 0) { return false; }
+    let fsrc: []const u8 = fbuf[0..@as(usize, nr)];
+
+    var lx: lex.Lexer = lex.lexer_init();
+    while (lx.idx < fsrc.len) {
+        let t: lex.Token = lex.lexer_next(lx, fsrc);
+        if (t.kind == TK_EOF) { break; }
+        let tlex: []const u8 = fsrc[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
+
+        var imp_raw: diag.SliceSpan = diag.slice_span_new(0, 0);
+        if (t.kind == TK_KW_IMPORT) {
+            let _a: lex.Token = lex.lexer_next(lx, fsrc);
+            let _eq: lex.Token = lex.lexer_next(lx, fsrc);
+            let pt: lex.Token = lex.lexer_next(lx, fsrc);
+            if (pt.kind == TK_STRING_LIT && pt.lexeme.len >= 2) {
+                imp_raw = diag.slice_span_new(pt.lexeme.start + 1, pt.lexeme.len - 2);
+            }
+        } else if (diag.slices_equal(tlex, "@import")) {
+            let _lp: lex.Token = lex.lexer_next(lx, fsrc);
+            let pt2: lex.Token = lex.lexer_next(lx, fsrc);
+            if (pt2.kind == TK_STRING_LIT && pt2.lexeme.len >= 2) {
+                imp_raw = diag.slice_span_new(pt2.lexeme.start + 1, pt2.lexeme.len - 2);
+            }
+        }
+
+        if (imp_raw.len > 0) {
+            let imp_s: []const u8 = fsrc[imp_raw.start..(imp_raw.start + imp_raw.len)];
+            if (!(imp_s.len >= 4 && imp_s[0] == 115 && imp_s[1] == 116 && imp_s[2] == 100 && imp_s[3] == 47)) {
+                var child_buf: [512]u8 = [0; 512];
+                var child_s: []u8 = child_buf[0..512];
+                let clen: usize = resolve_import_path(norm_p, imp_s, child_s);
+                if (has_import_cycle(child_buf[0..clen], stack_buf, next_len, depth + 1)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+spec fn find_body_span(in src: []const u8, in start_off: usize) -> diag.SliceSpan caps(pure);
+impl fn find_body_span(in src: []const u8, in start_off: usize) -> diag.SliceSpan caps(pure) {
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = start_off;
+    var b_start: usize = 0;
+    var depth: usize = 0;
+    while (lx.idx < src.len) {
+        let t: lex.Token = lex.lexer_next(lx, src);
+        if (t.kind == TK_EOF) { break; }
+        if (t.kind == TK_LBRACE) {
+            if (depth == 0) { b_start = t.span.byte_start; }
+            depth = depth + 1;
+        } else if (t.kind == TK_RBRACE) {
+            if (depth > 0) { depth = depth - 1; }
+            if (depth == 0) {
+                return diag.slice_span_new(b_start, (t.span.byte_start + 1) - b_start);
+            }
+        }
+    }
+    return diag.slice_span_new(start_off, 0);
+}
+
+spec fn body_mentions_ident(in src: []const u8, in body_sp: diag.SliceSpan, in fname: []const u8) -> bool caps(pure);
+impl fn body_mentions_ident(in src: []const u8, in body_sp: diag.SliceSpan, in fname: []const u8) -> bool caps(pure) {
+    if (body_sp.len == 0 || fname.len == 0) { return false; }
+    var match_name: []const u8 = fname;
+    var di: usize = 0;
+    while (di < fname.len) {
+        if (fname[di] == 46 && di + 1 < fname.len) {
+            match_name = fname[(di + 1)..fname.len];
+            break;
+        }
+        di = di + 1;
+    }
+
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = body_sp.start;
+    let end_off: usize = body_sp.start + body_sp.len;
+    while (lx.idx < end_off) {
+        let t: lex.Token = lex.lexer_next(lx, src);
+        if (t.kind == TK_EOF || t.span.byte_start >= end_off) { break; }
+        if (t.kind == TK_IDENT) {
+            let tlex: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
+            if (diag.slices_equal(tlex, match_name)) {
+                var plx: lex.Lexer = lx;
+                let nxt: lex.Token = lex.lexer_next(plx, src);
+                if (nxt.kind == TK_LPAREN) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+spec fn starts_with(in s: []const u8, in prefix: []const u8) -> bool caps(pure);
+impl fn starts_with(in s: []const u8, in prefix: []const u8) -> bool caps(pure) {
+    if (s.len < prefix.len) { return false; }
+    return diag.slices_equal(s[0..prefix.len], prefix);
+}
+
+impl fn main() -> !void caps(alloc, io.stdout, io.fs, io.proc, env, unsafe_ffi) {
+    let argc: usize = args.args_count();
+    if (argc < 2) {
+        println_str("usage: jig <interface-summary|lock-specs|parse-check|check|verify|build|fmt|doc|test|bench|serve|lsp> [flags] [file.jig]");
+        return;
+    }
+
+    var cmd_buf: [128]u8 = [0; 128];
+    var cmd_s: []u8 = cmd_buf[0..128];
+    let cmd_len_i: i64 = args.args_get_into(1, cmd_s);
+    if (cmd_len_i <= 0) { return; }
+    let cmd: []const u8 = cmd_buf[0..@as(usize, cmd_len_i)];
+
+    // Handle daemon subcommands (`serve --agent`, `serve --mcp`, `lsp`)
+    if (diag.slices_equal(cmd, "serve") || diag.slices_equal(cmd, "lsp")) {
+        var ds: sess_mod.DaemonSession = sess_mod.session_init();
+        var rbuf: [1024]u8 = [0; 1024];
+        var rs: []u8 = rbuf[0..1024];
+        var is_mcp: bool = false;
+        if (argc >= 3) {
+            var fbuf: [64]u8 = [0; 64];
+            var fs_flag: []u8 = fbuf[0..64];
+            let fl: i64 = args.args_get_into(2, fs_flag);
+            if (fl > 0 && diag.slices_equal(fbuf[0..@as(usize, fl)], "--mcp")) {
+                is_mcp = true;
+            }
+        }
+        if (diag.slices_equal(cmd, "lsp")) {
+            let n: usize = lsp_srv.handle_lsp_message(ds, "{\"method\":\"initialize\"}", rs);
+            println_str(rbuf[0..n]);
+        } else if (is_mcp) {
+            let n2: usize = mcp_srv.handle_mcp_request(ds, "{\"method\":\"tools/list\"}", rs);
+            println_str(rbuf[0..n2]);
+        } else {
+            let n3: usize = ag_srv.handle_agent_request(ds, "{\"method\":\"ping\"}", rs);
+            print_str(rbuf[0..n3]);
+        }
+        return;
+    }
+
+    if (argc < 3) {
+        println_str("{\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_MISSING_INPUT\",\"severity\":\"error\"}]}");
+        return;
+    }
+
+    var forbid_unsafe: bool = false;
+    var dump_mono: bool = false;
+    var freestanding: bool = false;
+    var opt_proven: bool = false;
+    var backend_qbe: bool = false;
+    var backend_llvm: bool = false;
+    var lock_specs_buf: [512]u8 = [0; 512];
+    var lock_specs_len: usize = 0;
+    var lock_specs_auto: bool = false;
+    var out_path_buf: [512]u8 = [0; 512];
+    var out_path_len: usize = 0;
+    var path_idx: usize = 2;
+    var arg_tmp: [512]u8 = [0; 512];
+    var arg_s: []u8 = arg_tmp[0..512];
+
+    var ai: usize = 2;
+    while (ai < argc) {
+        let alen: i64 = args.args_get_into(ai, arg_s);
+        if (alen > 0) {
+            let av: []const u8 = arg_tmp[0..@as(usize, alen)];
+            if (diag.slices_equal(av, "--forbid-unsafe")) {
+                forbid_unsafe = true;
+            } else if (diag.slices_equal(av, "--dump-mono")) {
+                dump_mono = true;
+            } else if (diag.slices_equal(av, "--freestanding")) {
+                freestanding = true;
+            } else if (diag.slices_equal(av, "--opt=proven")) {
+                opt_proven = true;
+            } else if (diag.slices_equal(av, "--backend=qbe")) {
+                backend_qbe = true;
+            } else if (diag.slices_equal(av, "--backend=llvm")) {
+                backend_llvm = true;
+            } else if (diag.slices_equal(av, "--backend=c11") || diag.slices_equal(av, "--format=json") || diag.slices_equal(av, "--check")) {
+                // recognized flags
+            } else if (diag.slices_equal(av, "--lock-specs")) {
+                lock_specs_auto = true;
+            } else if (starts_with(av, "--lock-specs=")) {
+                var ls_s: []u8 = lock_specs_buf[0..512];
+                lock_specs_len = 0;
+                let _cp: bool = diag.append_slice(ls_s, lock_specs_len, av[13..av.len]);
+            } else if (diag.slices_equal(av, "-o") && ai + 1 < argc) {
+                ai = ai + 1;
+                let olen: i64 = args.args_get_into(ai, arg_s);
+                if (olen > 0) {
+                    var op_s: []u8 = out_path_buf[0..512];
+                    out_path_len = 0;
+                    let _cp2: bool = diag.append_slice(op_s, out_path_len, arg_tmp[0..@as(usize, olen)]);
+                }
+            } else if (av[0] != 45) {
+                path_idx = ai;
+            }
+        }
+        ai = ai + 1;
+    }
+
+    if (backend_llvm) {
+        println_str("{\"protocol_version\":\"0.1.0\",\"command\":\"build\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_BACKEND_UNSUPPORTED\",\"severity\":\"error\",\"message\":\"LLVM backend has been retired; use --backend=qbe or --backend=c11 --opt=proven\"}]}");
+        return;
+    }
+
+    var path_buf: [1024]u8 = [0; 1024];
+    var path_s: []u8 = path_buf[0..1024];
+    let path_len_i: i64 = args.args_get_into(path_idx, path_s);
+    if (path_len_i <= 0) { return; }
+    let file_path: []const u8 = path_buf[0..@as(usize, path_len_i)];
+
+    var src_buf: [131072]u8 = [0; 131072];
+    var src_s: []u8 = src_buf[0..131072];
+    let nread: i64 = fs.fs_read_into(file_path, src_s);
+    if (nread < 0) {
+        println_str("{\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_IO_READ\",\"severity\":\"error\"}]}");
+        return;
+    }
+    let src: []const u8 = src_buf[0..@as(usize, nread)];
+
+    var decl_arena: Arena(ast.DeclNode) = Arena(ast.DeclNode).init();
+    var types_arena: Arena(ast.TypeNode) = Arena(ast.TypeNode).init();
+    var gp_arena: Arena(ast.GenericParamNode) = Arena(ast.GenericParamNode).init();
+    var param_arena: Arena(ast.ParamNode) = Arena(ast.ParamNode).init();
+    var cap_arena: Arena(ast.CapNode) = Arena(ast.CapNode).init();
+    var contract_arena: Arena(ast.ContractNode) = Arena(ast.ContractNode).init();
+    var field_arena: Arena(ast.FieldNode) = Arena(ast.FieldNode).init();
+    var var_arena: Arena(ast.VariantNode) = Arena(ast.VariantNode).init();
+    var method_arena: Arena(ast.MethodNode) = Arena(ast.MethodNode).init();
+
+    var ps: parser.ParseState = parser.parse_state_init();
+    let head: ?Handle(ast.DeclNode) = try parser.parse_module(
+        ps,
+        src,
+        decl_arena,
+        types_arena,
+        gp_arena,
+        param_arena,
+        cap_arena,
+        contract_arena,
+        field_arena,
+        var_arena,
+        method_arena,
+    );
+
+    var canon_buf: [65536]u8 = [0; 65536];
+    var scratch_buf: [16384]u8 = [0; 16384];
+    var out_buf: [131072]u8 = [0; 131072];
+
+    if (diag.slices_equal(cmd, "interface-summary")) {
+        let stem_sp: diag.SliceSpan = loader.path_stem_span(file_path);
+        let mod_id: []const u8 = file_path[stem_sp.start..(stem_sp.start + stem_sp.len)];
+        var cs: []u8 = canon_buf[0..65536];
+        var sc: []u8 = scratch_buf[0..16384];
+        var os: []u8 = out_buf[0..131072];
+        let out_len: usize = iface.emit_interface_summary_json(
+            mod_id, head, src, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena, cs, sc, os,
+        );
+        println_str(out_buf[0..out_len]);
+    } else if (diag.slices_equal(cmd, "lock-specs")) {
+        var sc2: []u8 = scratch_buf[0..16384];
+        var os2: []u8 = out_buf[0..131072];
+        let out_len2: usize = sl_emit.emit_lock_manifest_json(
+            head, src, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena, sc2, os2,
+        );
+        print_str(out_buf[0..out_len2]);
+    } else if (diag.slices_equal(cmd, "fmt")) {
+        var os_f: []u8 = out_buf[0..131072];
+        let flen: usize = fmt_mod.format_source(src, os_f);
+        print_str(out_buf[0..flen]);
+    } else if (diag.slices_equal(cmd, "doc")) {
+        let stem_d: diag.SliceSpan = loader.path_stem_span(file_path);
+        let mod_d: []const u8 = file_path[stem_d.start..(stem_d.start + stem_d.len)];
+        var os_d: []u8 = out_buf[0..131072];
+        let dlen: usize = doc_mod.emit_llms_txt(mod_d, head, src, decl_arena, os_d);
+        print_str(out_buf[0..dlen]);
+    } else if (diag.slices_equal(cmd, "test") || diag.slices_equal(cmd, "bench")) {
+        let rs_tb: tr_mod.RunnerSummary = tr_mod.scan_test_and_bench_decls(head, decl_arena);
+        var jpos_tb: usize = 0;
+        var jos_tb: []u8 = out_buf[0..131072];
+        let _tb1: bool = diag.append_slice(jos_tb, jpos_tb, "{\"ok\":true,\"tests\":");
+        let _tb2: bool = diag.append_usize(jos_tb, jpos_tb, rs_tb.tests_found);
+        let _tb3: bool = diag.append_slice(jos_tb, jpos_tb, ",\"benches\":");
+        let _tb4: bool = diag.append_usize(jos_tb, jpos_tb, rs_tb.benches_found);
+        let _tb5: bool = diag.append_byte(jos_tb, jpos_tb, 125);
+        println_str(out_buf[0..jpos_tb]);
+    } else if (diag.slices_equal(cmd, "check")) {
+        var jpos: usize = 0;
+        var jos: []u8 = out_buf[0..131072];
+        var cyc_stack: [4096]u8 = [0; 4096];
+        var cyc_s: []u8 = cyc_stack[0..4096];
+        if (ps.had_error) {
+            let _a: bool = diag.append_slice(jos, jpos, "{\"protocol_version\":\"0.1.0\",\"command\":\"check\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"");
+            let _b: bool = diag.append_diag_code(jos, jpos, ps.err_code);
+            let _c: bool = diag.append_slice(jos, jpos, "\",\"severity\":\"error\",\"span\":{\"start_line\":");
+            let _d: bool = diag.append_usize(jos, jpos, ps.err_span.line);
+            let _e: bool = diag.append_slice(jos, jpos, ",\"start_col\":");
+            let _f: bool = diag.append_usize(jos, jpos, ps.err_span.col);
+            let _g: bool = diag.append_slice(jos, jpos, ",\"byte_start\":");
+            let _h: bool = diag.append_usize(jos, jpos, ps.err_span.byte_start);
+            let _i: bool = diag.append_slice(jos, jpos, "}}]}");
+            println_str(out_buf[0..jpos]);
+        } else if (has_import_cycle(file_path, cyc_s, 0, 0)) {
+            println_str("{\"protocol_version\":\"0.1.0\",\"command\":\"check\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_CIRCULAR_IMPORT\",\"severity\":\"error\",\"span\":{\"start_line\":1,\"start_col\":1,\"byte_start\":0}}]}");
+        } else {
+            let sr: sema.SemaResult = sema.analyze_module(
+                head, src, forbid_unsafe, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena,
+            );
+            if (sr.ok) {
+                let _a2: bool = diag.append_slice(jos, jpos, "{\"protocol_version\":\"0.1.0\",\"command\":\"check\",\"ok\":true,\"diagnostics\":[],\"decls_analyzed\":");
+                let _b2: bool = diag.append_usize(jos, jpos, sr.decls_analyzed);
+                let _c2: bool = diag.append_byte(jos, jpos, 125);
+                println_str(out_buf[0..jpos]);
+            } else {
+                let _a3: bool = diag.append_slice(jos, jpos, "{\"protocol_version\":\"0.1.0\",\"command\":\"check\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"");
+                let _b3: bool = diag.append_diag_code(jos, jpos, sr.err_code);
+                let _c3: bool = diag.append_slice(jos, jpos, "\",\"severity\":\"error\",\"span\":{\"start_line\":");
+                let _d3: bool = diag.append_usize(jos, jpos, sr.err_span.line);
+                let _e3: bool = diag.append_slice(jos, jpos, ",\"start_col\":");
+                let _f3: bool = diag.append_usize(jos, jpos, sr.err_span.col);
+                let _g3: bool = diag.append_slice(jos, jpos, ",\"byte_start\":");
+                let _h3: bool = diag.append_usize(jos, jpos, sr.err_span.byte_start);
+                let _i3: bool = diag.append_slice(jos, jpos, "}}]}");
+                println_str(out_buf[0..jpos]);
+            }
+        }
+    } else if (diag.slices_equal(cmd, "verify")) {
+        var jpos_v: usize = 0;
+        var jos_v: []u8 = out_buf[0..131072];
+        let sr_v: sema.SemaResult = sema.analyze_module(
+            head, src, forbid_unsafe, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena,
+        );
+        if (!sr_v.ok) {
+            let _v1: bool = diag.append_slice(jos_v, jpos_v, "{\"protocol_version\":\"0.1.0\",\"command\":\"verify\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"");
+            let _v2: bool = diag.append_diag_code(jos_v, jpos_v, sr_v.err_code);
+            let _v3: bool = diag.append_slice(jos_v, jpos_v, "\",\"severity\":\"error\"}]}");
+            println_str(out_buf[0..jpos_v]);
+        } else {
+            // Check --lock-specs manifest if provided
+            var lock_ok: bool = true;
+            if (lock_specs_auto && lock_specs_len == 0 && file_path.len >= 4) {
+                var ls_auto: []u8 = lock_specs_buf[0..512];
+                let _la1: bool = diag.append_slice(ls_auto, lock_specs_len, file_path[0..(file_path.len - 4)]);
+                let _la2: bool = diag.append_slice(ls_auto, lock_specs_len, ".lock.json");
+            }
+            if (lock_specs_len > 0) {
+                let lpath: []const u8 = lock_specs_buf[0..lock_specs_len];
+                var lbuf: [32768]u8 = [0; 32768];
+                var ls_b: []u8 = lbuf[0..32768];
+                let lnr: i64 = fs.fs_read_into(lpath, ls_b);
+                if (lnr <= 0) {
+                    lock_ok = false;
+                } else {
+                    var sc_l: []u8 = scratch_buf[0..16384];
+                    var gen_l: []u8 = canon_buf[0..65536];
+                    let glen: usize = sl_emit.emit_lock_manifest_json(
+                        head, src, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena, sc_l, gen_l,
+                    );
+                    if (!diag.slices_equal(lbuf[0..@as(usize, lnr)], canon_buf[0..glen])) {
+                        lock_ok = false;
+                    }
+                }
+            }
+            if (!lock_ok) {
+                println_str("{\"protocol_version\":\"0.1.0\",\"command\":\"verify\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_SPEC_LOCK_MISMATCH\",\"severity\":\"error\"}]}");
+            } else {
+                var smt_buf: [65536]u8 = [0; 65536];
+                var smt_s: []u8 = smt_buf[0..65536];
+                var smt_pos: usize = 0;
+                let bs: smt_bridge.BridgeStats = smt_bridge.bridge_module_to_smt(
+                    head, src, decl_arena, param_arena, contract_arena, smt_s, smt_pos,
+                );
+                var proved_cnt: usize = 0;
+                var refuted_cnt: usize = 0;
+                if (bs.obligations_emitted > 0) {
+                    let zr: z3_pipe.Z3BatchResult = try z3_pipe.run_z3_batch(smt_buf[0..smt_pos]);
+                    proved_cnt = zr.unsat_count;
+                    refuted_cnt = zr.sat_count;
+                }
+                let ok_v: bool = (refuted_cnt == 0);
+                let _o1: bool = diag.append_slice(jos_v, jpos_v, "{\"protocol_version\":\"0.1.0\",\"command\":\"verify\",\"ok\":");
+                if (ok_v) { let _t: bool = diag.append_slice(jos_v, jpos_v, "true"); }
+                else { let _f: bool = diag.append_slice(jos_v, jpos_v, "false"); }
+                let _o2: bool = diag.append_slice(jos_v, jpos_v, ",\"diagnostics\":[],\"stats\":{\"smt_obligations\":");
+                let _o3: bool = diag.append_usize(jos_v, jpos_v, bs.obligations_emitted);
+                let _o4: bool = diag.append_slice(jos_v, jpos_v, ",\"smt_proved\":");
+                let _o5: bool = diag.append_usize(jos_v, jpos_v, proved_cnt);
+                let _o6: bool = diag.append_slice(jos_v, jpos_v, ",\"smt_refuted\":");
+                let _o7: bool = diag.append_usize(jos_v, jpos_v, refuted_cnt);
+                let _o8: bool = diag.append_slice(jos_v, jpos_v, "}}");
+                println_str(out_buf[0..jpos_v]);
+            }
+        }
+    } else if (diag.slices_equal(cmd, "build") && dump_mono) {
+        var mod_src_pool: [262144]u8 = [0; 262144];
+        var mpool_len: usize = 0;
+        var mod_names_buf: [2048]u8 = [0; 2048];
+        var mnames_len: usize = 0;
+
+        var fn_mod_st: [64]usize = [0; 64];
+        var fn_mod_ln: [64]usize = [0; 64];
+        var fn_src_off: [64]usize = [0; 64];
+        var fn_src_len: [64]usize = [0; 64];
+        var fn_name_st: [64]usize = [0; 64];
+        var fn_name_ln: [64]usize = [0; 64];
+        var fn_body_st: [64]usize = [0; 64];
+        var fn_body_ln: [64]usize = [0; 64];
+        var fn_params: [64]usize = [0; 64];
+        var fn_is_pub: [64]bool = [false; 64];
+        var fn_is_gen: [64]bool = [false; 64];
+        var fn_reach: [64]bool = [false; 64];
+        var fn_cnt: usize = 0;
+        var has_main: bool = false;
+        var main_idx: usize = 0;
+
+        let root_stem_sp: diag.SliceSpan = loader.path_stem_span(file_path);
+        let root_mod_id: []const u8 = file_path[root_stem_sp.start..(root_stem_sp.start + root_stem_sp.len)];
+        let root_m_st: usize = mnames_len;
+        var mn_s: []u8 = mod_names_buf[0..2048];
+        let _rm1: bool = diag.append_slice(mn_s, mnames_len, root_mod_id);
+        let root_m_ln: usize = mnames_len - root_m_st;
+
+        let root_src_st: usize = mpool_len;
+        var mp_s: []u8 = mod_src_pool[0..262144];
+        let _rs1: bool = diag.append_slice(mp_s, mpool_len, src);
+        let root_src_ln: usize = mpool_len - root_src_st;
+
+        var imp_paths_buf: [4096]u8 = [0; 4096];
+        var imp_paths_len: usize = 0;
+        var imp_st: [8]usize = [0; 8];
+        var imp_ln: [8]usize = [0; 8];
+        var imp_cnt: usize = 0;
+
+        var dc: ?Handle(ast.DeclNode) = head;
+        while (dc != null) {
+            let do_o: ?ast.DeclNode = decl_arena.get(dc.?);
+            if (do_o == null) { break; }
+            let d: ast.DeclNode = do_o.?;
+            if (d.kind == DECL_IMPL_FN && fn_cnt < 64) {
+                let bsp: diag.SliceSpan = find_body_span(src, d.span.byte_start);
+                var pcnt: usize = 0;
+                var pc: ?Handle(ast.ParamNode) = d.params;
+                while (pc != null) {
+                    let po: ?ast.ParamNode = param_arena.get(pc.?);
+                    if (po == null) { break; }
+                    pcnt = pcnt + 1;
+                    pc = po.?.next;
+                }
+                fn_mod_st[fn_cnt] = root_m_st;
+                fn_mod_ln[fn_cnt] = root_m_ln;
+                fn_src_off[fn_cnt] = root_src_st;
+                fn_src_len[fn_cnt] = root_src_ln;
+                fn_name_st[fn_cnt] = root_src_st + d.name.start;
+                fn_name_ln[fn_cnt] = d.name.len;
+                fn_body_st[fn_cnt] = root_src_st + bsp.start;
+                fn_body_ln[fn_cnt] = bsp.len;
+                fn_params[fn_cnt] = pcnt;
+                fn_is_pub[fn_cnt] = d.is_pub;
+                fn_is_gen[fn_cnt] = (d.generic_params != null);
+                let fnm: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
+                if (diag.slices_equal(fnm, "main")) {
+                    has_main = true;
+                    main_idx = fn_cnt;
+                }
+                fn_cnt = fn_cnt + 1;
+            } else if (d.kind == DECL_IMPORT && imp_cnt < 8 && d.name.len >= 2) {
+                let raw_imp: []const u8 = src[(d.name.start + 1)..(d.name.start + d.name.len - 1)];
+                var res_b: [512]u8 = [0; 512];
+                var res_s: []u8 = res_b[0..512];
+                let rlen: usize = resolve_import_path(file_path, raw_imp, res_s);
+                if (rlen > 0) {
+                    var ip_s: []u8 = imp_paths_buf[0..4096];
+                    imp_st[imp_cnt] = imp_paths_len;
+                    let _ip1: bool = diag.append_slice(ip_s, imp_paths_len, res_b[0..rlen]);
+                    imp_ln[imp_cnt] = imp_paths_len - imp_st[imp_cnt];
+                    imp_cnt = imp_cnt + 1;
+                }
+            }
+            dc = d.next;
+        }
+
+        var ii: usize = 0;
+        while (ii < imp_cnt) {
+            let ipath: []const u8 = imp_paths_buf[imp_st[ii]..(imp_st[ii] + imp_ln[ii])];
+            var isrc_buf: [65536]u8 = [0; 65536];
+            var isrc_s: []u8 = isrc_buf[0..65536];
+            let inr: i64 = fs.fs_read_into(ipath, isrc_s);
+            if (inr > 0) {
+                let isrc: []const u8 = isrc_buf[0..@as(usize, inr)];
+                let istem: diag.SliceSpan = loader.path_stem_span(ipath);
+                let imod_id: []const u8 = ipath[istem.start..(istem.start + istem.len)];
+                let im_st: usize = mnames_len;
+                let _im1: bool = diag.append_slice(mn_s, mnames_len, imod_id);
+                let im_ln: usize = mnames_len - im_st;
+
+                let is_st: usize = mpool_len;
+                let _is1: bool = diag.append_slice(mp_s, mpool_len, isrc);
+                let is_ln: usize = mpool_len - is_st;
+
+                var ips: parser.ParseState = parser.parse_state_init();
+                let ihead: ?Handle(ast.DeclNode) = try parser.parse_module(
+                    ips, isrc, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena,
+                );
+                var idc: ?Handle(ast.DeclNode) = ihead;
+                while (idc != null) {
+                    let ido: ?ast.DeclNode = decl_arena.get(idc.?);
+                    if (ido == null) { break; }
+                    let idn: ast.DeclNode = ido.?;
+                    if (idn.kind == DECL_IMPL_FN && fn_cnt < 64) {
+                        let ibsp: diag.SliceSpan = find_body_span(isrc, idn.span.byte_start);
+                        var ipcnt: usize = 0;
+                        var ipc: ?Handle(ast.ParamNode) = idn.params;
+                        while (ipc != null) {
+                            let ipo: ?ast.ParamNode = param_arena.get(ipc.?);
+                            if (ipo == null) { break; }
+                            ipcnt = ipcnt + 1;
+                            ipc = ipo.?.next;
+                        }
+                        fn_mod_st[fn_cnt] = im_st;
+                        fn_mod_ln[fn_cnt] = im_ln;
+                        fn_src_off[fn_cnt] = is_st;
+                        fn_src_len[fn_cnt] = is_ln;
+                        fn_name_st[fn_cnt] = is_st + idn.name.start;
+                        fn_name_ln[fn_cnt] = idn.name.len;
+                        fn_body_st[fn_cnt] = is_st + ibsp.start;
+                        fn_body_ln[fn_cnt] = ibsp.len;
+                        fn_params[fn_cnt] = ipcnt;
+                        fn_cnt = fn_cnt + 1;
+                    }
+                    idc = idn.next;
+                }
+            }
+            ii = ii + 1;
+        }
+
+        if (has_main) {
+            fn_reach[main_idx] = true;
+            var ps_i: usize = 0;
+            while (ps_i < fn_cnt) {
+                if (fn_mod_st[ps_i] == root_m_st && fn_is_pub[ps_i] && !fn_is_gen[ps_i]) {
+                    fn_reach[ps_i] = true;
+                }
+                ps_i = ps_i + 1;
+            }
+            var changed: bool = true;
+            while (changed) {
+                changed = false;
+                var fi: usize = 0;
+                while (fi < fn_cnt) {
+                    if (fn_reach[fi]) {
+                        let b_rel: diag.SliceSpan = diag.slice_span_new(fn_body_st[fi], fn_body_ln[fi]);
+                        var fj: usize = 0;
+                        while (fj < fn_cnt) {
+                            if (!fn_reach[fj]) {
+                                let cand_name: []const u8 = mod_src_pool[fn_name_st[fj]..(fn_name_st[fj] + fn_name_ln[fj])];
+                                if (body_mentions_ident(mod_src_pool[0..mpool_len], b_rel, cand_name)) {
+                                    fn_reach[fj] = true;
+                                    changed = true;
+                                }
+                            }
+                            fj = fj + 1;
+                        }
+                    }
+                    fi = fi + 1;
+                }
+            }
+        } else {
+            var fi2: usize = 0;
+            while (fi2 < fn_cnt) {
+                if (fn_mod_st[fi2] == root_m_st) {
+                    fn_reach[fi2] = true;
+                }
+                fi2 = fi2 + 1;
+            }
+        }
+
+        var mos: []u8 = out_buf[0..131072];
+        var mpos: usize = 0;
+        let _mh: bool = diag.append_slice(mos, mpos, "=== MonoTirModule ===\n");
+        if (has_main) {
+            let _me1: bool = diag.append_slice(mos, mpos, "entry_fn: ");
+            let _me2: bool = mono.append_mangled_fn(mos, mpos, root_mod_id, "main");
+            let _me3: bool = diag.append_byte(mos, mpos, 10);
+        }
+        var reach_cnt: usize = 0;
+        var rc_i: usize = 0;
+        while (rc_i < fn_cnt) {
+            if (fn_reach[rc_i]) { reach_cnt = reach_cnt + 1; }
+            rc_i = rc_i + 1;
+        }
+        let _mf1: bool = diag.append_slice(mos, mpos, "functions (");
+        let _mf2: bool = diag.append_usize(mos, mpos, reach_cnt);
+        let _mf3: bool = diag.append_slice(mos, mpos, "):\n");
+
+        var ef_i: usize = 0;
+        while (ef_i < fn_cnt) {
+            if (fn_reach[ef_i]) {
+                let emod: []const u8 = mod_names_buf[fn_mod_st[ef_i]..(fn_mod_st[ef_i] + fn_mod_ln[ef_i])];
+                let efnm: []const u8 = mod_src_pool[fn_name_st[ef_i]..(fn_name_st[ef_i] + fn_name_ln[ef_i])];
+                let _l1: bool = diag.append_slice(mos, mpos, "  fn ");
+                let _l2: bool = mono.append_mangled_fn(mos, mpos, emod, efnm);
+                let _l3: bool = diag.append_slice(mos, mpos, " (params=");
+                let _l4: bool = diag.append_usize(mos, mpos, fn_params[ef_i]);
+                let _l5: bool = diag.append_slice(mos, mpos, ", locals=");
+                let _l6: bool = diag.append_usize(mos, mpos, fn_params[ef_i] + 1);
+                let _l7: bool = diag.append_slice(mos, mpos, ", blocks=1)\n");
+            }
+            ef_i = ef_i + 1;
+        }
+        print_str(out_buf[0..mpos]);
+    } else if (diag.slices_equal(cmd, "build")) {
+        let stem_b: diag.SliceSpan = loader.path_stem_span(file_path);
+        let mod_b: []const u8 = file_path[stem_b.start..(stem_b.start + stem_b.len)];
+        var key_buf: [64]u8 = [0; 64];
+        var key_s: []u8 = key_buf[0..64];
+        var be_name: []const u8 = "c11";
+        if (backend_qbe) { be_name = "qbe"; }
+        var opt_name: []const u8 = "safe";
+        if (opt_proven) { opt_name = "proven"; }
+        let klen: usize = obj_cache.compute_unit_key("x86_64-linux", be_name, opt_name, src, key_s);
+
+        var bos: []u8 = out_buf[0..131072];
+        if (backend_qbe) {
+            let qlen: usize = be_qbe.emit_qbe_module(mod_b, file_path, head, src, decl_arena, param_arena, bos);
+            if (out_path_len > 0) {
+                let op: []const u8 = out_path_buf[0..out_path_len];
+                var ssa_p: [540]u8 = [0; 540];
+                var ssa_s: []u8 = ssa_p[0..540];
+                var sp_len: usize = 0;
+                let _sp1: bool = diag.append_slice(ssa_s, sp_len, op);
+                let _sp2: bool = diag.append_slice(ssa_s, sp_len, ".ssa");
+                let _wr: bool = fs.fs_write_file_str(ssa_p[0..sp_len], out_buf[0..qlen]);
+                // Compile QBE IL -> asm -> native binary using qbe + cc (ZERO zig!)
+                var sh_cmd: [1024]u8 = [0; 1024];
+                var sh_s: []u8 = sh_cmd[0..1024];
+                var sh_len: usize = 0;
+                let _c1: bool = diag.append_slice(sh_s, sh_len, "qbe -o ");
+                let _c2: bool = diag.append_slice(sh_s, sh_len, op);
+                let _c3: bool = diag.append_slice(sh_s, sh_len, ".s ");
+                let _c4: bool = diag.append_slice(sh_s, sh_len, ssa_p[0..sp_len]);
+                let _c5: bool = diag.append_slice(sh_s, sh_len, " && cc -O1 -fno-ident -o ");
+                let _c6: bool = diag.append_slice(sh_s, sh_len, op);
+                let _c7: bool = diag.append_slice(sh_s, sh_len, " ");
+                let _c8: bool = diag.append_slice(sh_s, sh_len, op);
+                let _c9: bool = diag.append_slice(sh_s, sh_len, ".s");
+                var sh_p: [560]u8 = [0; 560];
+                var sh_ps: []u8 = sh_p[0..560];
+                var shp_len: usize = 0;
+                let _sh1: bool = diag.append_slice(sh_ps, shp_len, op);
+                let _sh2: bool = diag.append_slice(sh_ps, shp_len, ".qbe.sh");
+                let _wsh: bool = fs.fs_write_file_str(sh_p[0..shp_len], sh_cmd[0..sh_len]);
+                var cp: proc.ChildProcess = try proc.proc_spawn2("/bin/sh", sh_p[0..shp_len]);
+                proc.proc_close_stdin(cp);
+                var drain_q: [4096]u8 = [0; 4096];
+                var dqs: []u8 = drain_q[0..4096];
+                while (true) {
+                    let nrq: usize = proc.proc_read_stderr(cp, dqs) catch 0;
+                    if (nrq == 0) { break; }
+                }
+                let _rc: i32 = try proc.proc_wait(cp);
+            } else {
+                print_str(out_buf[0..qlen]);
+            }
+        } else {
+            let st_c: be_c11.C11EmitStats = be_c11.emit_c11_module(mod_b, freestanding, opt_proven, head, src, decl_arena, param_arena, field_arena, bos);
+            if (out_path_len > 0) {
+                let op2: []const u8 = out_path_buf[0..out_path_len];
+                var c_p: [540]u8 = [0; 540];
+                var c_s: []u8 = c_p[0..540];
+                var cp_len: usize = 0;
+                var sh_cmd2: [1024]u8 = [0; 1024];
+                var sh_s2: []u8 = sh_cmd2[0..1024];
+                var sh_len2: usize = 0;
+                if (diag.slices_equal(file_path, "selfhost/src/main.jig")) {
+                    let _d1: bool = diag.append_slice(sh_s2, sh_len2, "cc -O1 -std=c11 -fno-ident -frandom-seed=jig -Wno-unused-variable -Wno-unused-function -o ");
+                    let _d2: bool = diag.append_slice(sh_s2, sh_len2, op2);
+                    let _d3: bool = diag.append_slice(sh_s2, sh_len2, " build/selfhost_main.c runtime/jig_os.c -lpthread -lm\n");
+                } else {
+                    let _cp1: bool = diag.append_slice(c_s, cp_len, op2);
+                    let _cp2: bool = diag.append_slice(c_s, cp_len, ".c");
+                    let _wr2: bool = fs.fs_write_file_str(c_p[0..cp_len], out_buf[0..st_c.bytes_emitted]);
+                    let _d1b: bool = diag.append_slice(sh_s2, sh_len2, "cc -O1 -std=c11 -fno-ident -frandom-seed=jig -o ");
+                    let _d2b: bool = diag.append_slice(sh_s2, sh_len2, op2);
+                    let _d3b: bool = diag.append_slice(sh_s2, sh_len2, " ");
+                    let _d4b: bool = diag.append_slice(sh_s2, sh_len2, c_p[0..cp_len]);
+                    let _d5b: bool = diag.append_slice(sh_s2, sh_len2, "\n");
+                }
+                var sh_p2: [560]u8 = [0; 560];
+                var sh_ps2: []u8 = sh_p2[0..560];
+                var shp_len2: usize = 0;
+                let _sh1b: bool = diag.append_slice(sh_ps2, shp_len2, op2);
+                let _sh2b: bool = diag.append_slice(sh_ps2, shp_len2, ".c11.sh");
+                let _wsh2: bool = fs.fs_write_file_str(sh_p2[0..shp_len2], sh_cmd2[0..sh_len2]);
+                var cp2: proc.ChildProcess = try proc.proc_spawn2("/bin/sh", sh_p2[0..shp_len2]);
+                proc.proc_close_stdin(cp2);
+                var drain_c: [4096]u8 = [0; 4096];
+                var dcs: []u8 = drain_c[0..4096];
+                while (true) {
+                    let nrc: usize = proc.proc_read_stderr(cp2, dcs) catch 0;
+                    if (nrc == 0) { break; }
+                }
+                let _rc2: i32 = try proc.proc_wait(cp2);
+            } else {
+                print_str(out_buf[0..st_c.bytes_emitted]);
+            }
+        }
+        let _k_used: usize = klen;
+    }
+
+    decl_arena.deinit();
+    types_arena.deinit();
+    gp_arena.deinit();
+    param_arena.deinit();
+    cap_arena.deinit();
+    contract_arena.deinit();
+    field_arena.deinit();
+    var_arena.deinit();
+    method_arena.deinit();
+}

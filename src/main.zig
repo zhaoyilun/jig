@@ -28,6 +28,42 @@ const c_translate = @import("c_translate.zig");
 const fmt_mod = @import("fmt.zig");
 const docgen = @import("docgen.zig");
 
+fn loadTransitiveSummaries(
+    allocator: std.mem.Allocator,
+    base_path: []const u8,
+    root_mod: *const @import("ast.zig").Module,
+    out_map: *std.StringHashMap(iface_sum.ModuleInterfaceSummary),
+) anyerror!void {
+    const Entry = struct { path: []const u8, mod: @import("ast.zig").Module };
+    var queue = std.ArrayList(Entry).init(allocator);
+    defer queue.deinit();
+    var visited = std.StringHashMap(void).init(allocator);
+    defer visited.deinit();
+    try visited.put(base_path, {});
+    try queue.append(.{ .path = base_path, .mod = root_mod.* });
+
+    var qi: usize = 0;
+    while (qi < queue.items.len) : (qi += 1) {
+        const cur = queue.items[qi];
+        const cur_dir = std.fs.path.dirname(cur.path) orelse ".";
+        for (cur.mod.imports) |imp| {
+            const imp_path = loader.resolveImportPath(allocator, cur_dir, imp.path) catch continue;
+            const imp_src = std.fs.cwd().readFileAlloc(allocator, imp_path, 8 * 1024 * 1024) catch continue;
+            var dummy_diags = diag.DiagList.init(allocator);
+            var ip = parser.Parser.init(allocator, imp_path, imp_src, &dummy_diags) catch continue;
+            const imod = ip.parseModule() catch continue;
+            const isum = iface_sum.buildSummary(allocator, &imod) catch continue;
+            if (!out_map.contains(imp.alias)) {
+                try out_map.put(imp.alias, isum);
+            }
+            if (!visited.contains(imp_path)) {
+                try visited.put(imp_path, {});
+                try queue.append(.{ .path = imp_path, .mod = imod });
+            }
+        }
+    }
+}
+
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
@@ -507,18 +543,10 @@ pub fn main() !void {
         return;
     }
 
-    // Load opaque Module Interface Summaries for imports (NEVER merge imported ASTs!)
+    // Load opaque Module Interface Summaries for direct and transitive imports (NEVER merge imported ASTs!)
     var imported_summaries = std.StringHashMap(iface_sum.ModuleInterfaceSummary).init(allocator);
     const mod_dir = std.fs.path.dirname(file_path) orelse ".";
-    for (module.imports) |imp| {
-        const imp_path = try loader.resolveImportPath(allocator, mod_dir, imp.path);
-        const imp_src = std.fs.cwd().readFileAlloc(allocator, imp_path, 8 * 1024 * 1024) catch continue;
-        var dummy_diags = diag.DiagList.init(allocator);
-        var ip = try parser.Parser.init(allocator, imp_path, imp_src, &dummy_diags);
-        const imod = try ip.parseModule();
-        const isum = try iface_sum.buildSummary(allocator, &imod);
-        try imported_summaries.put(imp.alias, isum);
-    }
+    try loadTransitiveSummaries(allocator, file_path, &module, &imported_summaries);
 
     const cfg_backend: []const u8 = if (std.mem.eql(u8, backend_name, "auto"))
         (if (qbe_backend.isQbeAvailable(allocator)) "qbe" else "c11")
@@ -810,6 +838,10 @@ pub fn main() !void {
         } else if (std.mem.eql(u8, effective_backend, "c11")) {
             const typed = sem.asTypedModule();
             const mono_mod = try buildMonoFromGraph(allocator, file_path, &module, &typed, &diags);
+            if (std.posix.getenv("JIG_EMIT_C")) |emit_path| {
+                const full_c = try c11_backend.emitC11FromMono(allocator, &mono_mod, typed.pool);
+                try std.fs.cwd().writeFile(.{ .sub_path = emit_path, .data = full_c });
+            }
             if (emit_mode == .exe and !c11_backend.global_freestanding and module.imports.len > 0) {
                 var unit_infos = std.ArrayList(UnitCacheInfo).init(allocator);
                 var iface_map = std.StringHashMap([]const u8).init(allocator);
@@ -1033,15 +1065,7 @@ fn collectMonoUnits(
         try aliases.append(.{ .alias = imp.alias, .target_module_id = child_stem });
 
         var child_summaries = std.StringHashMap(iface_sum.ModuleInterfaceSummary).init(allocator);
-        const cdir = std.fs.path.dirname(child_path) orelse ".";
-        for (cmod.imports) |ci| {
-            const gcp = try loader.resolveImportPath(allocator, cdir, ci.path);
-            const gcs = std.fs.cwd().readFileAlloc(allocator, gcp, 8 * 1024 * 1024) catch continue;
-            var gd = diag.DiagList.init(allocator);
-            var gp = try parser.Parser.init(allocator, gcp, gcs, &gd);
-            const gmod = try gp.parseModule();
-            try child_summaries.put(ci.alias, try iface_sum.buildSummary(allocator, &gmod));
-        }
+        try loadTransitiveSummaries(allocator, child_path, &cmod, &child_summaries);
 
         const cmod_ptr = try allocator.create(@import("ast.zig").Module);
         cmod_ptr.* = cmod;

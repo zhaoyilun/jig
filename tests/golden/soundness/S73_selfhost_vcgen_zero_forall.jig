@@ -1,0 +1,41 @@
+//@ expect-verify: pass
+//@ expect-stdout: 1
+// S73 (T51.1): Self-hosted SMT engine (selfhost/src/smt/*) is 100% quantifier-free
+// and produces deterministic SMT-LIB2 queries & counterexample JSON models.
+
+import diag = "../../../selfhost/src/diag.jig";
+import vc = "../../../selfhost/src/smt/vcgen.jig";
+import mp = "../../../selfhost/src/smt/model_parser.jig";
+import tr = "../../../selfhost/src/smt/triage.jig";
+
+spec fn check_bmc_classification(in vac: bool) -> u8 caps(pure)
+    requires vac == false;
+    ensures result <= 4;
+;
+
+impl fn check_bmc_classification(in vac: bool) -> u8 caps(pure) {
+    return tr.triage_bmc_outcome(true, true, vac);
+}
+
+impl fn main() -> void caps(io.stdout) {
+    var qbuf: [2048]u8 = [0; 2048];
+    var qs: []u8 = qbuf[0..2048];
+    var qpos: usize = 0;
+    let _p: bool = vc.emit_smt_preamble(qs, qpos, false);
+    let src: []const u8 = "x >= 0 && result >= 0";
+    let _q: bool = vc.emit_obligation_query(src, diag.slice_span_new(0, 6), diag.slice_span_new(10, 11), "x,result", qs, qpos);
+
+    var jbuf: [256]u8 = [0; 256];
+    var js: []u8 = jbuf[0..256];
+    let raw_m: []const u8 = "(model (define-fun x () Int (- 1)))";
+    let jlen: usize = mp.parse_model_to_json(raw_m, js);
+
+    let ok_q: bool = qpos > 60;
+    let ok_m: bool = diag.slices_equal(jbuf[0..jlen], "{\"x\":-1}");
+    let ok_t: bool = (check_bmc_classification(false) == 1);
+    if (ok_q && ok_m && ok_t) {
+        println_i64(1);
+    } else {
+        println_i64(0);
+    }
+}

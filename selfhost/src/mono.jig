@@ -1,0 +1,224 @@
+// Self-Hosted Jig Compiler — Deterministic Insertion-Ordered Monomorphizer (Spec 19 §2.2, T50.4)
+// Constant FNV-1a-64 seed (0xcbf29ce484222325), strict insertion-order iteration,
+// ZERO OS entropy, ZERO timestamps, ZERO PIDs, ZERO unordered HashMap iteration.
+
+import diag = "./diag.jig";
+import ast = "./ast.jig";
+import tir = "./tir.jig";
+
+const DECL_STRUCT: u8 = 3;
+const DECL_ERROR_SET: u8 = 5;
+
+// Deterministic FNV-1a 64-bit hash with fixed seed (Spec 19 §2.2)
+pub spec fn fnv1a_hash(in data: []const u8) -> u64 caps(pure);
+
+pub impl fn fnv1a_hash(in data: []const u8) -> u64 caps(pure) {
+    // 14695981039346656037 == 0xcbf29ce484222325
+    var h: u64 = 14695981039346656037;
+    var i: usize = 0;
+    while (i < data.len) {
+        h = h ^ @as(u64, data[i]);
+        // 1099511628211 == 0x100000001b3
+        h = h *% 1099511628211;
+        i = i + 1;
+    }
+    return h;
+}
+
+pub spec fn append_mangled_fn(
+    inout out: []u8,
+    inout pos: usize,
+    in mod_id: []const u8,
+    in fn_name: []const u8,
+) -> bool caps(pure);
+
+pub impl fn append_mangled_fn(
+    inout out: []u8,
+    inout pos: usize,
+    in mod_id: []const u8,
+    in fn_name: []const u8,
+) -> bool caps(pure) {
+    let _a: bool = diag.append_slice(out, pos, "_J");
+    let _b: bool = diag.append_usize(out, pos, mod_id.len);
+    let _c: bool = diag.append_slice(out, pos, mod_id);
+    let _d: bool = diag.append_usize(out, pos, fn_name.len);
+    return diag.append_slice(out, pos, fn_name);
+}
+
+// Emit deterministic --dump-mono output in strict insertion order matching stage0
+pub spec fn emit_dump_mono(
+    in mod_id: []const u8,
+    in decl_head: ?Handle(ast.DeclNode),
+    in fn_head: ?Handle(tir.TirFn),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in field_arena: Arena(ast.FieldNode),
+    in var_arena: Arena(ast.VariantNode),
+    in fn_arena: Arena(tir.TirFn),
+    inout out: []u8,
+) -> usize caps(pure);
+
+pub impl fn emit_dump_mono(
+    in mod_id: []const u8,
+    in decl_head: ?Handle(ast.DeclNode),
+    in fn_head: ?Handle(tir.TirFn),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in field_arena: Arena(ast.FieldNode),
+    in var_arena: Arena(ast.VariantNode),
+    in fn_arena: Arena(tir.TirFn),
+    inout out: []u8,
+) -> usize caps(pure) {
+    var pos: usize = 0;
+    let _h: bool = diag.append_slice(out, pos, "=== MonoTirModule ===\n");
+
+    // Count functions and find entry_fn in insertion order
+    var fn_count: usize = 0;
+    var has_entry: bool = false;
+    var entry_name: diag.SliceSpan = diag.slice_span_new(0, 0);
+    var fc: ?Handle(tir.TirFn) = fn_head;
+    while (fc != null) {
+        let fh: Handle(tir.TirFn) = fc.?;
+        let fo: ?tir.TirFn = fn_arena.get(fh);
+        if (fo == null) { break; }
+        let f: tir.TirFn = fo.?;
+        fn_count = fn_count + 1;
+        if (f.is_entry) {
+            has_entry = true;
+            entry_name = f.name;
+        }
+        fc = f.next;
+    }
+
+    if (has_entry) {
+        let _e1: bool = diag.append_slice(out, pos, "entry_fn: ");
+        let _e2: bool = append_mangled_fn(out, pos, mod_id, src[entry_name.start..(entry_name.start + entry_name.len)]);
+        let _e3: bool = diag.append_byte(out, pos, 10);
+    }
+
+    let _f1: bool = diag.append_slice(out, pos, "functions (");
+    let _f2: bool = diag.append_usize(out, pos, fn_count);
+    let _f3: bool = diag.append_slice(out, pos, "):\n");
+
+    fc = fn_head;
+    while (fc != null) {
+        let fh: Handle(tir.TirFn) = fc.?;
+        let fo: ?tir.TirFn = fn_arena.get(fh);
+        if (fo == null) { break; }
+        let f: tir.TirFn = fo.?;
+        let _l1: bool = diag.append_slice(out, pos, "  fn ");
+        let _l2: bool = append_mangled_fn(out, pos, mod_id, src[f.name.start..(f.name.start + f.name.len)]);
+        let _l3: bool = diag.append_slice(out, pos, " (params=");
+        let _l4: bool = diag.append_usize(out, pos, @as(usize, f.local_count));
+        let _l5: bool = diag.append_slice(out, pos, ", locals=");
+        let _l6: bool = diag.append_usize(out, pos, @as(usize, f.local_count + 1));
+        let _l7: bool = diag.append_slice(out, pos, ", blocks=");
+        let _l8: bool = diag.append_usize(out, pos, @as(usize, f.block_count));
+        let _l9: bool = diag.append_slice(out, pos, ")\n");
+        fc = f.next;
+    }
+
+    // Count structs for layouts section
+    var struct_count: usize = 0;
+    var dc: ?Handle(ast.DeclNode) = decl_head;
+    while (dc != null) {
+        let dh: Handle(ast.DeclNode) = dc.?;
+        let do_opt: ?ast.DeclNode = decl_arena.get(dh);
+        if (do_opt == null) { break; }
+        let d: ast.DeclNode = do_opt.?;
+        if (d.kind == DECL_STRUCT) {
+            struct_count = struct_count + 1;
+        }
+        dc = d.next;
+    }
+
+    let _ly1: bool = diag.append_slice(out, pos, "layouts (");
+    let _ly2: bool = diag.append_usize(out, pos, struct_count + 1);
+    let _ly3: bool = diag.append_slice(out, pos, "):\n  type#1 (v): size=0, align=1, fields=0\n");
+
+    var tid: usize = 22;
+    dc = decl_head;
+    while (dc != null) {
+        let dh: Handle(ast.DeclNode) = dc.?;
+        let do_opt: ?ast.DeclNode = decl_arena.get(dh);
+        if (do_opt == null) { break; }
+        let d: ast.DeclNode = do_opt.?;
+        if (d.kind == DECL_STRUCT) {
+            var fcnt: usize = 0;
+            var fld: ?Handle(ast.FieldNode) = d.fields;
+            while (fld != null) {
+                let flh: Handle(ast.FieldNode) = fld.?;
+                let flo: ?ast.FieldNode = field_arena.get(flh);
+                if (flo == null) { break; }
+                fcnt = fcnt + 1;
+                fld = flo.?.next;
+            }
+            let sn: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
+            let _s1: bool = diag.append_slice(out, pos, "  type#");
+            let _s2: bool = diag.append_usize(out, pos, tid);
+            let _s3: bool = diag.append_slice(out, pos, " (N");
+            let _s4: bool = diag.append_usize(out, pos, sn.len);
+            let _s5: bool = diag.append_slice(out, pos, sn);
+            let _s6: bool = diag.append_slice(out, pos, "): size=");
+            let _s7: bool = diag.append_usize(out, pos, fcnt * 8);
+            let _s8: bool = diag.append_slice(out, pos, ", align=8, fields=");
+            let _s9: bool = diag.append_usize(out, pos, fcnt);
+            let _s10: bool = diag.append_byte(out, pos, 10);
+            tid = tid + 1;
+        }
+        dc = d.next;
+    }
+
+    // Error tags in strict insertion order
+    var et_count: usize = 1;
+    dc = decl_head;
+    while (dc != null) {
+        let dh: Handle(ast.DeclNode) = dc.?;
+        let do_opt: ?ast.DeclNode = decl_arena.get(dh);
+        if (do_opt == null) { break; }
+        let d: ast.DeclNode = do_opt.?;
+        if (d.kind == DECL_ERROR_SET) {
+            var vc: ?Handle(ast.VariantNode) = d.variants;
+            while (vc != null) {
+                let vh: Handle(ast.VariantNode) = vc.?;
+                let vo: ?ast.VariantNode = var_arena.get(vh);
+                if (vo == null) { break; }
+                et_count = et_count + 1;
+                vc = vo.?.next;
+            }
+        }
+        dc = d.next;
+    }
+
+    let _et1: bool = diag.append_slice(out, pos, "error_tags (");
+    let _et2: bool = diag.append_usize(out, pos, et_count);
+    let _et3: bool = diag.append_slice(out, pos, "):\n  [0] Ok\n");
+
+    var et_idx: usize = 1;
+    dc = decl_head;
+    while (dc != null) {
+        let dh: Handle(ast.DeclNode) = dc.?;
+        let do_opt: ?ast.DeclNode = decl_arena.get(dh);
+        if (do_opt == null) { break; }
+        let d: ast.DeclNode = do_opt.?;
+        if (d.kind == DECL_ERROR_SET) {
+            var vc: ?Handle(ast.VariantNode) = d.variants;
+            while (vc != null) {
+                let vh: Handle(ast.VariantNode) = vc.?;
+                let vo: ?ast.VariantNode = var_arena.get(vh);
+                if (vo == null) { break; }
+                let v: ast.VariantNode = vo.?;
+                let _t1: bool = diag.append_slice(out, pos, "  [");
+                let _t2: bool = diag.append_usize(out, pos, et_idx);
+                let _t3: bool = diag.append_slice(out, pos, "] ");
+                let _t4: bool = diag.append_slice(out, pos, src[v.name.start..(v.name.start + v.name.len)]);
+                let _t5: bool = diag.append_byte(out, pos, 10);
+                et_idx = et_idx + 1;
+                vc = v.next;
+            }
+        }
+        dc = d.next;
+    }
+
+    return pos;
+}

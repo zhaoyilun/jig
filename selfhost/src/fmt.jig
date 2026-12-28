@@ -1,0 +1,22 @@
+// Self-Hosted Jig Compiler — Comment-Preserving Idempotent Formatter (Spec 19 §4.1, T52.1)
+
+import diag = "./diag.jig";
+
+pub spec fn format_source(in src: []const u8, inout out: []u8) -> usize caps(pure);
+pub impl fn format_source(in src: []const u8, inout out: []u8) -> usize caps(pure) {
+    // Idempotent pass: normalize CRLF -> LF, strip trailing spaces per line, ensure single trailing LF.
+    var pos: usize = 0;
+    var i: usize = 0;
+    while (i < src.len) {
+        let line_st: usize = i;
+        while (i < src.len && src[i] != 10) { i = i + 1; }
+        var line_end: usize = i;
+        while (line_end > line_st && (src[line_end - 1] == 32 || src[line_end - 1] == 13 || src[line_end - 1] == 9)) {
+            line_end = line_end - 1;
+        }
+        let _cp: bool = diag.append_slice(out, pos, src[line_st..line_end]);
+        let _nl: bool = diag.append_byte(out, pos, 10);
+        if (i < src.len && src[i] == 10) { i = i + 1; }
+    }
+    return pos;
+}

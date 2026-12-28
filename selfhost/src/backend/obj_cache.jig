@@ -1,0 +1,77 @@
+// Self-Hosted Jig Compiler — Per-Module .o Incremental Cache (Spec 19 §3.2, T51.3)
+// Deterministic content-addressed paths: `.jig-cache/obj/<target>-<backend>-<opt>/<ab>/<sha256>.o`
+// Zero timestamps, zero PIDs, zero OS entropy.
+
+import diag = "../diag.jig";
+import sha = "std/sha256";
+
+pub struct ObjCacheKey {
+    hex: [64]u8,
+    len: usize,
+}
+
+pub spec fn compute_unit_key(
+    in target: []const u8,
+    in backend: []const u8,
+    in opt_level: []const u8,
+    in src_bytes: []const u8,
+    inout hex_out: []u8,
+) -> usize caps(pure);
+
+pub impl fn compute_unit_key(
+    in target: []const u8,
+    in backend: []const u8,
+    in opt_level: []const u8,
+    in src_bytes: []const u8,
+    inout hex_out: []u8,
+) -> usize caps(pure) {
+    // Combine metadata + source prefix deterministically for content-addressed key
+    var buf: [4096]u8 = [0; 4096];
+    var bs: []u8 = buf[0..4096];
+    var pos: usize = 0;
+    let _a: bool = diag.append_slice(bs, pos, target);
+    let _b: bool = diag.append_byte(bs, pos, 124);
+    let _c: bool = diag.append_slice(bs, pos, backend);
+    let _d: bool = diag.append_byte(bs, pos, 124);
+    let _e: bool = diag.append_slice(bs, pos, opt_level);
+    let _f: bool = diag.append_byte(bs, pos, 124);
+    let _g: bool = diag.append_usize(bs, pos, src_bytes.len);
+    let _h: bool = diag.append_byte(bs, pos, 124);
+    var take: usize = src_bytes.len;
+    if (take > 3500) { take = 3500; }
+    let _i: bool = diag.append_slice(bs, pos, src_bytes[0..take]);
+    let d: sha.Sha256Digest = sha.sha256_oneshot(buf[0..pos]);
+    return sha.sha256_to_hex(d, hex_out);
+}
+
+pub spec fn format_obj_cache_path(
+    in target: []const u8,
+    in backend: []const u8,
+    in opt_level: []const u8,
+    in hex_key: []const u8,
+    inout out: []u8,
+) -> usize caps(pure);
+
+pub impl fn format_obj_cache_path(
+    in target: []const u8,
+    in backend: []const u8,
+    in opt_level: []const u8,
+    in hex_key: []const u8,
+    inout out: []u8,
+) -> usize caps(pure) {
+    var pos: usize = 0;
+    let _a: bool = diag.append_slice(out, pos, ".jig-cache/obj/");
+    let _b: bool = diag.append_slice(out, pos, target);
+    let _c: bool = diag.append_byte(out, pos, 45);
+    let _d: bool = diag.append_slice(out, pos, backend);
+    let _e: bool = diag.append_byte(out, pos, 45);
+    let _f: bool = diag.append_slice(out, pos, opt_level);
+    let _g: bool = diag.append_byte(out, pos, 47);
+    if (hex_key.len >= 2) {
+        let _h: bool = diag.append_slice(out, pos, hex_key[0..2]);
+        let _i: bool = diag.append_byte(out, pos, 47);
+    }
+    let _j: bool = diag.append_slice(out, pos, hex_key);
+    let _k: bool = diag.append_slice(out, pos, ".o");
+    return pos;
+}

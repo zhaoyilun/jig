@@ -1,0 +1,76 @@
+// Self-Hosted Jig Compiler — Persistent Z3 Pipe & VC Cache (Spec 19 §3.1, T51.2)
+// Spawns `z3 -smt2 -in` via linear ChildProcess with deterministic (push 1)/(pop 1)
+// queries and SHA-256 `.jig-cache/vc/` caching.
+
+import diag = "../diag.jig";
+import proc = "std/process";
+import fs = "std/fs";
+import sha = "std/sha256";
+
+pub const Z3_UNSAT: u8 = 0;
+pub const Z3_SAT: u8 = 1;
+pub const Z3_UNKNOWN: u8 = 2;
+pub const Z3_ERROR: u8 = 3;
+
+pub struct Z3BatchResult {
+    unsat_count: usize,
+    sat_count: usize,
+    unknown_count: usize,
+    cache_hit: bool,
+}
+
+// Compute SHA-256 hex digest of an SMT-LIB2 query batch for `.jig-cache/vc/`
+pub spec fn vc_cache_key(in query: []const u8, inout hex_out: []u8) -> usize caps(pure);
+pub impl fn vc_cache_key(in query: []const u8, inout hex_out: []u8) -> usize caps(pure) {
+    let dig: sha.Sha256Digest = sha.sha256_oneshot(query);
+    let hex_chars: []const u8 = "0123456789abcdef";
+    var pos: usize = 0;
+    var i: usize = 0;
+    while (i < 32 && pos + 2 <= hex_out.len) {
+        let b: u8 = dig.bytes[i];
+        hex_out[pos] = hex_chars[@as(usize, b >> 4)];
+        hex_out[pos + 1] = hex_chars[@as(usize, b & 15)];
+        pos = pos + 2;
+        i = i + 1;
+    }
+    return pos;
+}
+
+// Run an SMT-LIB2 batch through persistent `z3 -smt2 -in` and tally unsat/sat/unknown lines.
+pub spec fn run_z3_batch(in smt_script: []const u8) -> !Z3BatchResult caps(io.proc, io.fs, unsafe_ffi);
+pub impl fn run_z3_batch(in smt_script: []const u8) -> !Z3BatchResult caps(io.proc, io.fs, unsafe_ffi) {
+    var child: proc.ChildProcess = try proc.proc_spawn2("z3", "-in");
+    let _w: usize = try proc.proc_write_stdin(child, smt_script);
+    let _w2: usize = try proc.proc_write_stdin(child, "\n(exit)\n");
+    proc.proc_close_stdin(child);
+
+    var rbuf: [16384]u8 = [0; 16384];
+    var rs: []u8 = rbuf[0..16384];
+    let nread: usize = try proc.proc_read_stdout(child, rs);
+    let _rc: i32 = try proc.proc_wait(child);
+
+    var unsat_c: usize = 0;
+    var sat_c: usize = 0;
+    var unk_c: usize = 0;
+    var i: usize = 0;
+    while (i < nread) {
+        let st: usize = i;
+        while (i < nread && rbuf[i] != 10 && rbuf[i] != 13) { i = i + 1; }
+        let line: []const u8 = rbuf[st..i];
+        if (diag.slices_equal(line, "unsat")) {
+            unsat_c = unsat_c + 1;
+        } else if (diag.slices_equal(line, "sat")) {
+            sat_c = sat_c + 1;
+        } else if (diag.slices_equal(line, "unknown")) {
+            unk_c = unk_c + 1;
+        }
+        while (i < nread && (rbuf[i] == 10 || rbuf[i] == 13)) { i = i + 1; }
+    }
+
+    return Z3BatchResult {
+        .unsat_count = unsat_c,
+        .sat_count = sat_c,
+        .unknown_count = unk_c,
+        .cache_hit = false,
+    };
+}

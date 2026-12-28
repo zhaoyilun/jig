@@ -237,11 +237,15 @@ const jig_mono_rt_c: []const u8 =
     \\static inline void print_i64(int64_t v) { (void)v; }
     \\static inline void println_str(const char* s) { (void)s; }
     \\static inline void print_str(const char* s) { (void)s; }
+    \\static inline void jig_println_str_slice(const uint8_t* s) { (void)s; }
+    \\static inline void jig_print_str_slice(const uint8_t* s) { (void)s; }
     \\#else
     \\static inline void println_i64(int64_t v) { printf("%lld\n", (long long)v); }
     \\static inline void print_i64(int64_t v) { printf("%lld", (long long)v); }
     \\static inline void println_str(const char* s) { puts(s ? s : ""); }
     \\static inline void print_str(const char* s) { if (s) fputs(s, stdout); }
+    \\static inline void jig_println_str_slice(const uint8_t* s) { if (s) { const uint8_t* p = *(const uint8_t* const*)s; size_t n = *(const size_t*)(s + sizeof(void*)); if (p && n) fwrite(p, 1, n, stdout); } fputc('\n', stdout); }
+    \\static inline void jig_print_str_slice(const uint8_t* s) { if (s) { const uint8_t* p = *(const uint8_t* const*)s; size_t n = *(const size_t*)(s + sizeof(void*)); if (p && n) fwrite(p, 1, n, stdout); } }
     \\#endif
     \\#define JIG_DEF_I(name, T, minv) \
     \\  static inline T jig_m_add_##name(T a, T b) { T r; if (__builtin_add_overflow(a, b, &r)) jig_m_panic("integer overflow"); return r; } \
@@ -1271,6 +1275,16 @@ fn emitCall(ctx: *Ctx, w: anytype, f: *const tir.TirFn, c: anytype) !void {
         }
     }
 
+    if ((std.mem.eql(u8, c.callee_name, "println_str") or std.mem.eql(u8, c.callee_name, "print_str")) and c.args.len == 1) {
+        const arg0 = c.args[0];
+        if (arg0 != .const_str and isAggType(operandType(f, arg0), ctx.pool)) {
+            const av0 = try emitOperand(ctx, w, f, arg0);
+            const helper = if (std.mem.eql(u8, c.callee_name, "println_str")) "jig_println_str_slice" else "jig_print_str_slice";
+            try w.print("    {s}((const uint8_t*)({s}));\n", .{ helper, av0 });
+            return;
+        }
+    }
+
     const sym = try sanitizeSym(ctx.allocator, c.callee_name);
     const callee_opt = ctx.fn_map.get(c.callee_name);
     const callee_sret = if (callee_opt) |cf| usesHiddenSret(cf, ctx.mono_mod, ctx.pool) else false;
@@ -1300,9 +1314,41 @@ fn emitCall(ctx: *Ctx, w: anytype, f: *const tir.TirFn, c: anytype) !void {
                         else => {},
                     }
                 }
+                if (isAggType(ml.ty, ctx.pool) and arg == .null_val) {
+                    const asz = @max(ctx.typeSize(ml.ty), 8);
+                    const nt = ctx.freshTmp();
+                    try w.print("    uint8_t _null_arg_{d}[{d}] = {{0}};\n", .{ nt, asz });
+                    try arg_strs.append(try std.fmt.allocPrint(ctx.allocator, "(const uint8_t*)_null_arg_{d}", .{nt}));
+                    continue;
+                }
                 const av = try emitOperand(ctx, w, f, arg);
                 if (isAggType(ml.ty, ctx.pool)) {
-                    try arg_strs.append(try std.fmt.allocPrint(ctx.allocator, "(const uint8_t*)({s})", .{av}));
+                    const arg_ty = operandType(f, arg);
+                    if (ctx.pool.get(ml.ty) == .slice and arg == .const_str) {
+                        const raw_s = arg.const_str;
+                        const dec_len: usize = if (@import("../lexer.zig").decodeStringLiteral(ctx.allocator, raw_s)) |dec| dec.len else |_| (if (raw_s.len >= 2 and raw_s[0] == '"' and raw_s[raw_s.len - 1] == '"') raw_s.len - 2 else raw_s.len);
+                        const nt = ctx.freshTmp();
+                        try w.print("    _Alignas(8) uint8_t _str_arg_{d}[{d}] = {{0}}; *(const uint8_t**)_str_arg_{d} = (const uint8_t*)({s}); *(size_t*)(_str_arg_{d} + {d}) = {d}u;\n", .{
+                            nt, types.active_target.ptr_bytes * 2, nt, av, nt, types.active_target.ptr_bytes, dec_len,
+                        });
+                        try arg_strs.append(try std.fmt.allocPrint(ctx.allocator, "(const uint8_t*)_str_arg_{d}", .{nt}));
+                    } else if (ctx.pool.get(ml.ty) == .slice and arg == .const_bytes) {
+                        const raw_b = arg.const_bytes;
+                        const nt = ctx.freshTmp();
+                        try w.print("    _Alignas(8) uint8_t _bytes_arg_{d}[{d}] = {{0}}; *(const uint8_t**)_bytes_arg_{d} = (const uint8_t*)({s}); *(size_t*)(_bytes_arg_{d} + {d}) = {d}u;\n", .{
+                            nt, types.active_target.ptr_bytes * 2, nt, av, nt, types.active_target.ptr_bytes, raw_b.len,
+                        });
+                        try arg_strs.append(try std.fmt.allocPrint(ctx.allocator, "(const uint8_t*)_bytes_arg_{d}", .{nt}));
+                    } else if (ctx.pool.get(ml.ty) == .optional and !isAggType(arg_ty, ctx.pool)) {
+                        const asz = @max(ctx.typeSize(ml.ty), 16);
+                        const nt = ctx.freshTmp();
+                        try w.print("    uint8_t _opt_arg_{d}[{d}] = {{0}}; *(int64_t*)_opt_arg_{d} = 1LL; *({s}*)(_opt_arg_{d} + 8) = ({s})({s});\n", .{
+                            nt, asz, nt, cScalarType(arg_ty, ctx.pool), nt, cScalarType(arg_ty, ctx.pool), av,
+                        });
+                        try arg_strs.append(try std.fmt.allocPrint(ctx.allocator, "(const uint8_t*)_opt_arg_{d}", .{nt}));
+                    } else {
+                        try arg_strs.append(try std.fmt.allocPrint(ctx.allocator, "(const uint8_t*)({s})", .{av}));
+                    }
                 } else {
                     try arg_strs.append(try std.fmt.allocPrint(ctx.allocator, "({s})({s})", .{ cScalarType(ml.ty, ctx.pool), av }));
                 }

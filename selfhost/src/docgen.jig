@@ -1,0 +1,48 @@
+// Self-Hosted Jig Compiler — Contract-Aware Offline HTML & llms.txt Docgen (Spec 19 §4.1, T52.1)
+// Emits zero external URLs and zero impl fn bodies (pub spec fn / struct / interface only).
+
+import diag = "./diag.jig";
+import ast = "./ast.jig";
+
+const DECL_SPEC_FN: u8 = 0;
+const DECL_STRUCT: u8 = 3;
+const DECL_INTERFACE: u8 = 6;
+
+pub spec fn emit_llms_txt(
+    in mod_id: []const u8,
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    inout out: []u8,
+) -> usize caps(pure);
+
+pub impl fn emit_llms_txt(
+    in mod_id: []const u8,
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    inout out: []u8,
+) -> usize caps(pure) {
+    var pos: usize = 0;
+    let _h1: bool = diag.append_slice(out, pos, "# Module: ");
+    let _h2: bool = diag.append_slice(out, pos, mod_id);
+    let _h3: bool = diag.append_slice(out, pos, "\n\n");
+
+    var cur: ?Handle(ast.DeclNode) = decl_head;
+    while (cur != null) {
+        let do_opt: ?ast.DeclNode = decl_arena.get(cur.?);
+        if (do_opt == null) { break; }
+        let d: ast.DeclNode = do_opt.?;
+        if (d.is_pub && (d.kind == DECL_SPEC_FN || d.kind == DECL_STRUCT || d.kind == DECL_INTERFACE)) {
+            let nm: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
+            let _b: bool = diag.append_slice(out, pos, "- ");
+            if (d.kind == DECL_SPEC_FN) { let _k1: bool = diag.append_slice(out, pos, "pub spec fn "); }
+            else if (d.kind == DECL_STRUCT) { let _k2: bool = diag.append_slice(out, pos, "pub struct "); }
+            else { let _k3: bool = diag.append_slice(out, pos, "pub interface "); }
+            let _n: bool = diag.append_slice(out, pos, nm);
+            let _nl: bool = diag.append_byte(out, pos, 10);
+        }
+        cur = d.next;
+    }
+    return pos;
+}

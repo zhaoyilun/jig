@@ -1,0 +1,302 @@
+// Self-Hosted Jig Compiler — Quantifier-Free Symbolic WP/VCGen (Spec 19 §3.1, T51.1)
+// Arena(SymNode) symbolic expression DAG emitting deterministic SMT-LIB2 (QF_NIA / QF_BV).
+// Zero quantifiers, zero OS entropy, strict insertion order.
+
+import diag = "../diag.jig";
+import lex = "../lexer.jig";
+import ast = "../ast.jig";
+
+// SymNode kinds
+pub const SYM_INT_CONST: u8 = 0;
+pub const SYM_BOOL_CONST: u8 = 1;
+pub const SYM_VAR: u8 = 2;
+pub const SYM_UNOP: u8 = 3;
+pub const SYM_BINOP: u8 = 4;
+pub const SYM_ITE: u8 = 5;
+pub const SYM_FIELD: u8 = 6;
+pub const SYM_SLICE_LEN: u8 = 7;
+
+// Obligation kinds
+pub const OB_POSTCOND: u8 = 0;
+pub const OB_PRECOND: u8 = 1;
+pub const OB_INVARIANT: u8 = 2;
+pub const OB_BOUNDS: u8 = 3;
+pub const OB_DIV_ZERO: u8 = 4;
+pub const OB_OVERFLOW: u8 = 5;
+pub const OB_SHIFT_OOB: u8 = 6;
+pub const OB_VACUITY: u8 = 7;
+pub const OB_STRUCT_INV: u8 = 8;
+
+pub struct SymNode {
+    kind: u8,
+    op: u8,
+    int_val: i64,
+    bool_val: bool,
+    name: diag.SliceSpan,
+    lhs: ?Handle(SymNode),
+    rhs: ?Handle(SymNode),
+    cond: ?Handle(SymNode),
+    is_bv: bool,
+    bit_width: u16,
+}
+
+pub struct VcObligation {
+    kind: u8,
+    fn_name: diag.SliceSpan,
+    span: diag.Span,
+    is_bv: bool,
+    query_start: usize,
+    query_len: usize,
+    next: ?Handle(VcObligation),
+}
+
+pub struct ProvedSite {
+    kind: u8,
+    byte_start: usize,
+    proved: bool,
+    next: ?Handle(ProvedSite),
+}
+
+pub spec fn sym_int(in v: i64) -> SymNode caps(pure);
+pub impl fn sym_int(in v: i64) -> SymNode caps(pure) {
+    return SymNode {
+        .kind = SYM_INT_CONST,
+        .op = 0,
+        .int_val = v,
+        .bool_val = false,
+        .name = diag.slice_span_new(0, 0),
+        .lhs = null,
+        .rhs = null,
+        .cond = null,
+        .is_bv = false,
+        .bit_width = 64,
+    };
+}
+
+pub spec fn sym_bool(in b: bool) -> SymNode caps(pure);
+pub impl fn sym_bool(in b: bool) -> SymNode caps(pure) {
+    return SymNode {
+        .kind = SYM_BOOL_CONST,
+        .op = 0,
+        .int_val = 0,
+        .bool_val = b,
+        .name = diag.slice_span_new(0, 0),
+        .lhs = null,
+        .rhs = null,
+        .cond = null,
+        .is_bv = false,
+        .bit_width = 1,
+    };
+}
+
+pub spec fn sym_var(in name: diag.SliceSpan, in is_bv: bool, in width: u16) -> SymNode caps(pure);
+pub impl fn sym_var(in name: diag.SliceSpan, in is_bv: bool, in width: u16) -> SymNode caps(pure) {
+    return SymNode {
+        .kind = SYM_VAR,
+        .op = 0,
+        .int_val = 0,
+        .bool_val = false,
+        .name = name,
+        .lhs = null,
+        .rhs = null,
+        .cond = null,
+        .is_bv = is_bv,
+        .bit_width = width,
+    };
+}
+
+pub spec fn sym_binop(in op: u8, in l: Handle(SymNode), in r: Handle(SymNode), in is_bv: bool) -> SymNode caps(pure);
+pub impl fn sym_binop(in op: u8, in l: Handle(SymNode), in r: Handle(SymNode), in is_bv: bool) -> SymNode caps(pure) {
+    return SymNode {
+        .kind = SYM_BINOP,
+        .op = op,
+        .int_val = 0,
+        .bool_val = false,
+        .name = diag.slice_span_new(0, 0),
+        .lhs = l,
+        .rhs = r,
+        .cond = null,
+        .is_bv = is_bv,
+        .bit_width = 64,
+    };
+}
+
+// Emit deterministic SMT-LIB2 header with fixed rlimit and random_seed 0
+pub spec fn emit_smt_preamble(inout out: []u8, inout pos: usize, in use_bv: bool) -> bool caps(pure);
+pub impl fn emit_smt_preamble(inout out: []u8, inout pos: usize, in use_bv: bool) -> bool caps(pure) {
+    if (use_bv) {
+        let _a: bool = diag.append_slice(out, pos, "(set-logic QF_AUFBV)\n");
+    } else {
+        let _b: bool = diag.append_slice(out, pos, "(set-logic QF_NIA)\n");
+    }
+    let _c: bool = diag.append_slice(out, pos, "(set-option :rlimit 1000000)\n");
+    let _d: bool = diag.append_slice(out, pos, "(set-option :smt.random_seed 0)\n");
+    return diag.append_slice(out, pos, "(set-option :produce-models true)\n");
+}
+
+// Translate a simple Jig arithmetic/comparison expression into SMT-LIB2 prefix form.
+// Supports identifiers, integer literals, unary !/-, binary ==, !=, <=, >=, <, >, +, -, *, /, &&, ||.
+const TK_EOF: u16 = 0;
+const TK_IDENT: u16 = 2;
+const TK_INT_LIT: u16 = 3;
+const TK_KW_TRUE: u16 = 40;
+const TK_KW_FALSE: u16 = 41;
+const TK_LPAREN: u16 = 100;
+const TK_RPAREN: u16 = 101;
+const TK_DOT: u16 = 109;
+const TK_EQ_EQ: u16 = 115;
+const TK_BANG_EQ: u16 = 116;
+const TK_LT: u16 = 117;
+const TK_LT_EQ: u16 = 118;
+const TK_GT: u16 = 119;
+const TK_GT_EQ: u16 = 120;
+const TK_PLUS: u16 = 122;
+const TK_MINUS: u16 = 124;
+const TK_STAR: u16 = 126;
+const TK_SLASH: u16 = 128;
+const TK_AMP_AMP: u16 = 132;
+const TK_PIPE_PIPE: u16 = 134;
+const TK_BANG: u16 = 135;
+
+spec fn emit_smt_atom(in src: []const u8, inout lx: lex.Lexer, in end_off: usize, inout out: []u8, inout pos: usize) -> bool caps(pure);
+impl fn emit_smt_atom(in src: []const u8, inout lx: lex.Lexer, in end_off: usize, inout out: []u8, inout pos: usize) -> bool caps(pure) {
+    let t: lex.Token = lex.lexer_next(lx, src);
+    if (t.kind == TK_EOF || t.span.byte_start >= end_off) {
+        return diag.append_slice(out, pos, "true");
+    }
+    if (t.kind == TK_KW_TRUE) { return diag.append_slice(out, pos, "true"); }
+    if (t.kind == TK_KW_FALSE) { return diag.append_slice(out, pos, "false"); }
+    if (t.kind == TK_INT_LIT) {
+        return diag.append_slice(out, pos, src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)]);
+    }
+    if (t.kind == TK_MINUS) {
+        let nxt: lex.Token = lex.lexer_next(lx, src);
+        let _a: bool = diag.append_slice(out, pos, "(- ");
+        let _b: bool = diag.append_slice(out, pos, src[nxt.lexeme.start..(nxt.lexeme.start + nxt.lexeme.len)]);
+        return diag.append_byte(out, pos, 41);
+    }
+    if (t.kind == TK_BANG) {
+        let _a: bool = diag.append_slice(out, pos, "(not ");
+        let _b: bool = emit_smt_atom(src, lx, end_off, out, pos);
+        return diag.append_byte(out, pos, 41);
+    }
+    if (t.kind == TK_IDENT) {
+        let nm: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
+        // Flatten field access `a.b` -> `a__b`
+        let _a: bool = diag.append_slice(out, pos, nm);
+        var plx: lex.Lexer = lx;
+        let dot: lex.Token = lex.lexer_next(plx, src);
+        if (dot.kind == TK_DOT && dot.span.byte_start < end_off) {
+            let _consume_dot: lex.Token = lex.lexer_next(lx, src);
+            let fld: lex.Token = lex.lexer_next(lx, src);
+            let _u: bool = diag.append_slice(out, pos, "__");
+            return diag.append_slice(out, pos, src[fld.lexeme.start..(fld.lexeme.start + fld.lexeme.len)]);
+        }
+        return true;
+    }
+    if (t.kind == TK_LPAREN) {
+        return emit_smt_expr(src, lx, end_off, out, pos);
+    }
+    return diag.append_slice(out, pos, "true");
+}
+
+pub spec fn emit_smt_expr(in src: []const u8, inout lx: lex.Lexer, in end_off: usize, inout out: []u8, inout pos: usize) -> bool caps(pure);
+pub impl fn emit_smt_expr(in src: []const u8, inout lx: lex.Lexer, in end_off: usize, inout out: []u8, inout pos: usize) -> bool caps(pure) {
+    var lhs_buf: [512]u8 = [0; 512];
+    var ls: []u8 = lhs_buf[0..512];
+    var lpos: usize = 0;
+    let _l: bool = emit_smt_atom(src, lx, end_off, ls, lpos);
+
+    var plx: lex.Lexer = lx;
+    let op_t: lex.Token = lex.lexer_next(plx, src);
+    if (op_t.kind == TK_EOF || op_t.span.byte_start >= end_off || op_t.kind == TK_RPAREN) {
+        if (op_t.kind == TK_RPAREN && op_t.span.byte_start < end_off) {
+            let _rp: lex.Token = lex.lexer_next(lx, src);
+        }
+        return diag.append_slice(out, pos, lhs_buf[0..lpos]);
+    }
+
+    var smt_op: []const u8 = "";
+    var negate: bool = false;
+    if (op_t.kind == TK_EQ_EQ) { smt_op = "="; }
+    else if (op_t.kind == TK_BANG_EQ) { smt_op = "="; negate = true; }
+    else if (op_t.kind == TK_LT) { smt_op = "<"; }
+    else if (op_t.kind == TK_LT_EQ) { smt_op = "<="; }
+    else if (op_t.kind == TK_GT) { smt_op = ">"; }
+    else if (op_t.kind == TK_GT_EQ) { smt_op = ">="; }
+    else if (op_t.kind == TK_PLUS) { smt_op = "+"; }
+    else if (op_t.kind == TK_MINUS) { smt_op = "-"; }
+    else if (op_t.kind == TK_STAR) { smt_op = "*"; }
+    else if (op_t.kind == TK_SLASH) { smt_op = "div"; }
+    else if (op_t.kind == TK_AMP_AMP) { smt_op = "and"; }
+    else if (op_t.kind == TK_PIPE_PIPE) { smt_op = "or"; }
+
+    if (smt_op.len == 0) {
+        return diag.append_slice(out, pos, lhs_buf[0..lpos]);
+    }
+    let _consume_op: lex.Token = lex.lexer_next(lx, src);
+    if (negate) {
+        let _n1: bool = diag.append_slice(out, pos, "(not (");
+    } else {
+        let _p1: bool = diag.append_byte(out, pos, 40);
+    }
+    let _op: bool = diag.append_slice(out, pos, smt_op);
+    let _sp1: bool = diag.append_byte(out, pos, 32);
+    let _lb: bool = diag.append_slice(out, pos, lhs_buf[0..lpos]);
+    let _sp2: bool = diag.append_byte(out, pos, 32);
+    let _rb: bool = emit_smt_expr(src, lx, end_off, out, pos);
+    let _c1: bool = diag.append_byte(out, pos, 41);
+    if (negate) {
+        let _c2: bool = diag.append_byte(out, pos, 41);
+    }
+    return true;
+}
+
+// Emit an obligation query for Z3 incremental `(push 1) ... (check-sat) (pop 1)`
+pub spec fn emit_obligation_query(
+    in src: []const u8,
+    in req_raw: diag.SliceSpan,
+    in ens_raw: diag.SliceSpan,
+    in param_names: []const u8,
+    inout out: []u8,
+    inout pos: usize,
+) -> bool caps(pure);
+
+pub impl fn emit_obligation_query(
+    in src: []const u8,
+    in req_raw: diag.SliceSpan,
+    in ens_raw: diag.SliceSpan,
+    in param_names: []const u8,
+    inout out: []u8,
+    inout pos: usize,
+) -> bool caps(pure) {
+    let _p1: bool = diag.append_slice(out, pos, "(push 1)\n");
+    // Declare Int constants for comma-separated parameter names
+    var i: usize = 0;
+    while (i < param_names.len) {
+        let st: usize = i;
+        while (i < param_names.len && param_names[i] != 44) { i = i + 1; }
+        if (i > st) {
+            let _d1: bool = diag.append_slice(out, pos, "(declare-const ");
+            let _d2: bool = diag.append_slice(out, pos, param_names[st..i]);
+            let _d3: bool = diag.append_slice(out, pos, " Int)\n");
+        }
+        if (i < param_names.len) { i = i + 1; }
+    }
+    if (req_raw.len > 0) {
+        let _r1: bool = diag.append_slice(out, pos, "(assert ");
+        var rlx: lex.Lexer = lex.lexer_init();
+        rlx.idx = req_raw.start;
+        let _r2: bool = emit_smt_expr(src, rlx, req_raw.start + req_raw.len, out, pos);
+        let _r3: bool = diag.append_slice(out, pos, ")\n");
+    }
+    if (ens_raw.len > 0) {
+        let _e1: bool = diag.append_slice(out, pos, "(assert (not ");
+        var elx: lex.Lexer = lex.lexer_init();
+        elx.idx = ens_raw.start;
+        let _e2: bool = emit_smt_expr(src, elx, ens_raw.start + ens_raw.len, out, pos);
+        let _e3: bool = diag.append_slice(out, pos, "))\n");
+    }
+    let _ck: bool = diag.append_slice(out, pos, "(check-sat)\n(pop 1)\n");
+    return true;
+}

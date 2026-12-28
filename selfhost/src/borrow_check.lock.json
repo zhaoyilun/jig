@@ -1,0 +1,21 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "place_local": "6db7d85a0fe69c1586c67bb8bf8e11ae8f805ef1aa3b4e2a9e19a2bf6a3e5799",
+    "place_field": "e4d742afdd12899936982c1ba6e2a806ff7a03eab0e9711550f5e4308149166a",
+    "classify_place_overlap": "54bf9f86d137bace07c3bf9ff7467c65f2f20e4c7261f6a9d959efe7bc20fef2",
+    "overlap_is_reflexive": "39803b511384109d6ddb72677c63e4fd3b7d1e8f98e3ad9e99273dc92433c334",
+    "overlap_is_symmetric": "ef110f953a5cf8afa5328813b13b47a4c0cb33995ca0d1072c25b7aa822248af",
+    "disjoint_fields_never_overlap": "58e9f7531804fb3b200fcb2c7051dfffd784934500c314ec089665da4335b35a",
+    "disjoint_locals_never_overlap": "806f060d1ec919f8d2e1eab89eb7f4af94511134eba0f278d8803f47fd86df2e",
+    "linear_init": "1465cb8cf58e11f503bafece762553a1953f15578ece7c1a052d1054269c399a",
+    "check_sink_linearity": "f4e433049ba707d8e14ebf16e3de8588baab4938b47afc0ee6b43edae0dd3280",
+    "try_move_value": "2091fb5623e8cf585b138ef7ffb9eb35646374b090cc54fe524e7b5ee0891798",
+    "check_mut_borrow": "bc0f2243740c8204bdfd1a027e938945a5c673e3f5933d62ad23542b2bd3ac4f",
+    "is_param_provably_disjoint": "4dec6cf977d907a29d4f60420070a6aeebdddb62d1609fec36e52a8837c5953f"
+  },
+  "layouts": {
+    "struct:PlaceKey": "bc1acacc500b1a18c6e5217d594191f6155845302569aa49ec1784ed486fc2bb",
+    "struct:LinearState": "89f82b9d77f2ddab583adc7155f60aadc1a74d84cbbd28667b1e47e69e0b330e"
+  }
+}

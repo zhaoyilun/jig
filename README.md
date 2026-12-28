@@ -63,3 +63,19 @@ jig lsp
 - **Runtime bundling & POSIX TCP**: `runtime/jig_os.c` embedded via `build_options` (runs `stdlib/clock.jig` from `/tmp`), `runtime/jig_ffi.h` slice ABI, live `AF_INET` TCP/poll `PING -> +PONG` verified with `0` stray PIDs
 - **Daemon / LSP / MCP / Stress**: `test_agent_daemon.py` (`22.05 ms`), `test_lsp.py`, `test_mcp.py`, and `stress_daemon.py` (RSS drift `+0.04 MB`, `p99=0.62 ms`, `0` stray PIDs) all pass
 - **LLVM-18 boundary**: `llvm-18-dev` / `llvm-config-18` is not installed in this environment; `-Denable-llvm=true` remains strictly gated with zero fake/mocked output.
+
+## v5.0 Verified Self-Hosting & Three-Stage Bootstrap (Waves 13–20)
+- **Zero-LLVM Native Compilation**: LLVM backend permanently retired (`--backend=llvm` emits `E_BACKEND_UNSUPPORTED`; `0` LLVM references in `build.zig` and `src/`). Native backends: `c11` (with borrow-driven C99 `restrict` and Z3 proof-guided `--opt=proven` check elision + per-module `.o` incremental cache) and `qbe` (x86_64, aarch64, riscv64, plus `wasm32-wasi` & `freestanding-c11` with `0` libc symbols).
+- **Three-Stage PATH-Jailed Fixed-Point Bootstrap (`S71`, `S72`)**: `python3 tools/bootstrap_verify.py --backends=c11,qbe` builds `stage0 -> build/jig-stage1`, then engages a strict zero-`zig` PATH jail (renaming `zig-out/` away) to build `build/jig-stage2` and `build/jig-stage3` with bit-for-bit identical output (`cmp -s build/jig-stage2 build/jig-stage3` exit `0`, SHA-256 `a165f529b4699107cb66fb22384a38a4f764570ef0157d75b18fe0b8f666c5e6`).
+- **Self-Hosted Core Verification (`S70`, `S73`)**: Zero quantifiers (`forall`/`exists`) in both `src/smt/vcgen.zig` and `selfhost/src/smt/`; `./build/jig-stage2 verify --forbid-unsafe --lock-specs` verifies `selfhost/src/{types,borrow_check,spec_lock}.jig` with `0` refuted.
+- **Full Regression & Ecosystem Gates**:
+  - `zig build test --summary all`: `55/55` passed (0 leaks)
+  - `python3 tools/golden_runner.py`: `185/185` passed (`S01`–`S74`, 0 failed)
+  - `python3 tools/diff_backends.py --backends=zig,c11,qbe`: `56/56` passed (0 failed)
+  - `python3 tools/diff_selfhost.py`: `frontend` (`260` corpus, `255/255` `interface-summary`, `194/194` `spec_lock`, `3/3` syntax parity) & `middle` (`65/65` `expect-error`, `52/52` `--dump-mono`) 100% PASS
+  - `python3 tools/test_resp_kv.py`: `8/8` passed (64-client concurrent Poller server: `50,000` pipelined reqs in `0.087s`, `572,915 req/s`, `0` errors, `0` FD leaks)
+  - `python3 tools/test_c_interop.py`: `4/4` passed (`translate-c` zlib, `jig.toml` `[build]`, static/shared `.a`/`.so`/`.h`, `asm volatile`)
+  - `python3 tools/test_cross_targets.py`: ALL PASSED (8 cross-target checks + `S63` 10-module incremental `.o` cache: `recompiled_units=1`, `cache_hits=9`)
+  - `python3 tools/test_wave18_ecosystem.py`: `5/5` passed (`fmt` 41/41, `doc` 28 offline HTML pages + `llms.txt`, `bench`, `LSP` p99=`0.37ms`, `MCP`)
+  - `python3 tools/stress_daemon.py` (`S74`): `5,000` cycles, RSS drift `+0.05 MB` (`<5.0 MB`), p99 `0.54 ms` (`<50.0 ms`), `0` stray PIDs
+- **Frozen Zig-Host Tag**: `v5.0-last-zig-host` tagged at `be72e62`.

@@ -1,0 +1,1117 @@
+// Self-Hosted Jig Compiler — Full Recursive-Descent Parser (Spec 19 §1.1, T49.2)
+// Parses full Jig v4+ grammar into Arena/Handle-indexed AST nodes with exact spans.
+// Zero raw pointers, zero GC, strict determinism.
+
+import diag = "./diag.jig";
+import lex = "./lexer.jig";
+import ast = "./ast.jig";
+
+const TK_EOF: u16 = 0;
+const TK_INVALID: u16 = 1;
+const TK_IDENT: u16 = 2;
+const TK_INT_LIT: u16 = 3;
+const TK_FLOAT_LIT: u16 = 4;
+const TK_STRING_LIT: u16 = 5;
+const TK_DOC_COMMENT: u16 = 6;
+const TK_KW_SPEC: u16 = 10;
+const TK_KW_IMPL: u16 = 11;
+const TK_KW_EXTERN: u16 = 12;
+const TK_KW_FN: u16 = 13;
+const TK_KW_CAPS: u16 = 14;
+const TK_KW_REQUIRES: u16 = 15;
+const TK_KW_ENSURES: u16 = 16;
+const TK_KW_INVARIANT: u16 = 17;
+const TK_KW_IN: u16 = 18;
+const TK_KW_INOUT: u16 = 19;
+const TK_KW_SINK: u16 = 20;
+const TK_KW_STRUCT: u16 = 21;
+const TK_KW_ENUM: u16 = 22;
+const TK_KW_MATCH: u16 = 23;
+const TK_KW_FOR: u16 = 24;
+const TK_KW_CATCH: u16 = 25;
+const TK_KW_NULL: u16 = 26;
+const TK_KW_COMPTIME: u16 = 27;
+const TK_KW_CONST: u16 = 28;
+const TK_KW_LET: u16 = 29;
+const TK_KW_VAR: u16 = 30;
+const TK_KW_PUB: u16 = 31;
+const TK_KW_IMPORT: u16 = 32;
+const TK_KW_UNSAFE: u16 = 33;
+const TK_KW_IF: u16 = 34;
+const TK_KW_ELSE: u16 = 35;
+const TK_KW_WHILE: u16 = 36;
+const TK_KW_RETURN: u16 = 37;
+const TK_KW_BREAK: u16 = 38;
+const TK_KW_CONTINUE: u16 = 39;
+const TK_KW_TRUE: u16 = 40;
+const TK_KW_FALSE: u16 = 41;
+const TK_KW_ASSERT: u16 = 42;
+const TK_KW_RESULT: u16 = 43;
+const TK_KW_OLD: u16 = 44;
+const TK_KW_ANYTYPE: u16 = 45;
+const TK_KW_ERROR: u16 = 46;
+const TK_KW_TRY: u16 = 47;
+const TK_KW_INTERFACE: u16 = 48;
+const TK_KW_TEST: u16 = 49;
+const TK_KW_BENCH: u16 = 50;
+const TK_KW_PROJECT: u16 = 51;
+const TK_KW_YIELD: u16 = 52;
+const TK_KW_WITH: u16 = 53;
+const TK_KW_LINEAR: u16 = 54;
+const TK_KW_DEFER: u16 = 55;
+const TK_KW_ERRDEFER: u16 = 56;
+const TK_KW_UNION: u16 = 57;
+const TK_KW_PACKED: u16 = 58;
+const TK_KW_ALIGN: u16 = 59;
+const TK_KW_ASM: u16 = 60;
+const TK_KW_VOLATILE: u16 = 61;
+const TK_BUILTIN: u16 = 70; // @as, @borrows, @cfg, @embedFile, etc.
+const TK_KW_BORROWS: u16 = 71; // @borrows
+const TK_KW_CFG: u16 = 72; // @cfg
+const TK_LPAREN: u16 = 100;
+const TK_RPAREN: u16 = 101;
+const TK_LBRACE: u16 = 102;
+const TK_RBRACE: u16 = 103;
+const TK_LBRACKET: u16 = 104;
+const TK_RBRACKET: u16 = 105;
+const TK_COMMA: u16 = 106;
+const TK_COLON: u16 = 107;
+const TK_SEMICOLON: u16 = 108;
+const TK_DOT: u16 = 109;
+const TK_DOT_DOT: u16 = 110;
+const TK_DOT_DOT_DOT: u16 = 111;
+const TK_ARROW: u16 = 112;
+const TK_FAT_ARROW: u16 = 113;
+const TK_EQ: u16 = 114;
+const TK_EQ_EQ: u16 = 115;
+const TK_BANG: u16 = 116;
+const TK_BANG_EQ: u16 = 117;
+const TK_LT: u16 = 118;
+const TK_LT_EQ: u16 = 119;
+const TK_GT: u16 = 120;
+const TK_GT_EQ: u16 = 121;
+const TK_PLUS: u16 = 122;
+const TK_PLUS_EQ: u16 = 123;
+const TK_MINUS: u16 = 124;
+const TK_MINUS_EQ: u16 = 125;
+const TK_STAR: u16 = 126;
+const TK_STAR_EQ: u16 = 127;
+const TK_SLASH: u16 = 128;
+const TK_SLASH_EQ: u16 = 129;
+const TK_PERCENT: u16 = 130;
+const TK_AMP: u16 = 131;
+const TK_AMP_AMP: u16 = 132;
+const TK_PIPE: u16 = 133;
+const TK_PIPE_PIPE: u16 = 134;
+const TK_CARET: u16 = 135;
+const TK_TILDE: u16 = 136;
+const TK_LT_LT: u16 = 137;
+const TK_GT_GT: u16 = 138;
+const TK_PLUS_PCT: u16 = 139;
+const TK_MINUS_PCT: u16 = 140;
+const TK_STAR_PCT: u16 = 141;
+const TK_QUESTION: u16 = 142;
+const PASS_IN: u8 = 0;
+const PASS_INOUT: u8 = 1;
+const PASS_SINK: u8 = 2;
+const PASS_VALUE: u8 = 3;
+const TY_PRIMITIVE: u8 = 0;
+const TY_NAMED: u8 = 1;
+const TY_SLICE: u8 = 2;
+const TY_OPTIONAL: u8 = 3;
+const TY_ERROR_UNION: u8 = 4;
+const TY_ARRAY: u8 = 5;
+const TY_ARENA: u8 = 6;
+const TY_HANDLE: u8 = 7;
+const TY_ANYOPAQUE: u8 = 8;
+const TY_RAW_PTR_SINGLE: u8 = 9;
+const TY_RAW_PTR_MANY: u8 = 10;
+const TY_RAW_PTR_SENTINEL: u8 = 11;
+const CONTRACT_REQUIRES: u8 = 0;
+const CONTRACT_ENSURES: u8 = 1;
+const CONTRACT_INVARIANT: u8 = 2;
+const DECL_SPEC_FN: u8 = 0;
+const DECL_IMPL_FN: u8 = 1;
+const DECL_EXTERN_FN: u8 = 2;
+const DECL_STRUCT: u8 = 3;
+const DECL_ENUM: u8 = 4;
+const DECL_ERROR_SET: u8 = 5;
+const DECL_INTERFACE: u8 = 6;
+const DECL_CONST: u8 = 7;
+const DECL_GLOBAL_VAR: u8 = 8;
+const DECL_TEST: u8 = 9;
+const DECL_BENCH: u8 = 10;
+const DECL_IMPORT: u8 = 11;
+const EXPR_INT: u8 = 0;
+const EXPR_FLOAT: u8 = 1;
+const EXPR_BOOL: u8 = 2;
+const EXPR_STRING: u8 = 3;
+const EXPR_IDENT: u8 = 4;
+const EXPR_BINARY: u8 = 5;
+const EXPR_UNARY: u8 = 6;
+const EXPR_CALL: u8 = 7;
+const EXPR_FIELD: u8 = 8;
+const EXPR_INDEX: u8 = 9;
+const EXPR_TRY: u8 = 10;
+const EXPR_BUILTIN: u8 = 11;
+const STMT_LET: u8 = 0;
+const STMT_VAR: u8 = 1;
+const STMT_ASSIGN: u8 = 2;
+const STMT_RETURN: u8 = 3;
+const STMT_IF: u8 = 4;
+const STMT_WHILE: u8 = 5;
+const STMT_DEFER: u8 = 6;
+const STMT_ERRDEFER: u8 = 7;
+const STMT_UNSAFE: u8 = 8;
+const STMT_EXPR: u8 = 9;
+const STMT_ASSERT: u8 = 10;
+const DIAG_NONE: u16 = 0;
+const DIAG_PARSE_UNEXPECTED: u16 = 1;
+const DIAG_LEX_INVALID_CHAR: u16 = 2;
+const DIAG_LEX_UNTERMINATED_STR: u16 = 3;
+const DIAG_CIRCULAR_IMPORT: u16 = 4;
+const DIAG_IMPORT_NOT_FOUND: u16 = 5;
+const DIAG_SPEC_LOCK_MISMATCH: u16 = 6;
+const DIAG_PKG_LOCK_MISMATCH: u16 = 7;
+const DIAG_PKG_MANIFEST_INVALID: u16 = 8;
+const DIAG_CAP_MISSING: u16 = 9;
+const DIAG_UNSAFE_REQUIRED: u16 = 10;
+const DIAG_FORBIDDEN_UNSAFE: u16 = 11;
+const DIAG_MUT_ALIAS: u16 = 12;
+const DIAG_UNCONSUMED_LINEAR: u16 = 13;
+const DIAG_USE_AFTER_SINK: u16 = 14;
+const DIAG_REF_ESCAPE_RETURN: u16 = 15;
+const DIAG_NOT_SENDABLE: u16 = 16;
+const DIAG_COMPTIME_STEP_LIMIT: u16 = 17;
+const DIAG_EMBED_PATH_ESCAPE: u16 = 18;
+const DIAG_TYPE_MISMATCH: u16 = 19;
+const DIAG_UNDECLARED_IDENT: u16 = 20;
+const DIAG_DUP_DECL: u16 = 21;
+const DIAG_SPEC_IMPL_MISMATCH: u16 = 22;
+const DIAG_LISKOV_VIOLATION: u16 = 23;
+const DIAG_RAW_PTR_UNSAFE: u16 = 24;
+
+pub struct ParseState {
+    lx: lex.Lexer,
+    buf: [8]lex.Token,
+    buf_len: usize,
+    had_error: bool,
+    err_code: u16,
+    err_span: diag.Span,
+    decl_count: usize,
+}
+
+pub spec fn parse_state_init() -> ParseState caps(pure)
+    ensures result.buf_len == 0 && !result.had_error && result.decl_count == 0;
+;
+
+pub impl fn parse_state_init() -> ParseState caps(pure) {
+    let empty_tok: lex.Token = lex.token_eof();
+    return ParseState {
+        .lx = lex.lexer_init(),
+        .buf = [empty_tok; 8],
+        .buf_len = 0,
+        .had_error = false,
+        .err_code = DIAG_NONE,
+        .err_span = diag.span_empty(),
+        .decl_count = 0,
+    };
+}
+
+spec fn fill_lookahead(inout ps: ParseState, in src: []const u8, in want: usize) -> void caps(pure)
+    requires want <= 8;
+    requires ps.buf_len <= 8;
+    requires ps.lx.idx <= src.len;
+    ensures ps.buf_len <= 8;
+    ensures ps.lx.idx <= src.len;
+;
+
+impl fn fill_lookahead(inout ps: ParseState, in src: []const u8, in want: usize) -> void caps(pure) {
+    while (ps.buf_len < want)
+        invariant ps.buf_len <= 8;
+        invariant ps.lx.idx <= src.len;
+    {
+        var tok: lex.Token = lex.lexer_next(ps.lx, src);
+        while (tok.kind == TK_DOC_COMMENT)
+            invariant ps.lx.idx <= src.len;
+        {
+            tok = lex.lexer_next(ps.lx, src);
+        }
+        ps.buf[ps.buf_len] = tok;
+        ps.buf_len = ps.buf_len + 1;
+    }
+}
+
+pub spec fn peek_at(inout ps: ParseState, in src: []const u8, in k: usize) -> lex.Token caps(pure)
+    requires k < 8;
+    requires ps.buf_len <= 8;
+    requires ps.lx.idx <= src.len;
+    ensures ps.buf_len <= 8;
+    ensures ps.lx.idx <= src.len;
+;
+
+pub impl fn peek_at(inout ps: ParseState, in src: []const u8, in k: usize) -> lex.Token caps(pure) {
+    fill_lookahead(ps, src, k + 1);
+    return ps.buf[k];
+}
+
+pub spec fn advance_tok(inout ps: ParseState, in src: []const u8) -> lex.Token caps(pure)
+    requires ps.buf_len <= 8;
+    requires ps.lx.idx <= src.len;
+    ensures ps.buf_len <= 8;
+    ensures ps.lx.idx <= src.len;
+;
+
+pub impl fn advance_tok(inout ps: ParseState, in src: []const u8) -> lex.Token caps(pure) {
+    fill_lookahead(ps, src, 1);
+    let tok: lex.Token = ps.buf[0];
+    var i: usize = 1;
+    while (i < ps.buf_len)
+        invariant i >= 1 && i <= 8;
+        invariant ps.buf_len <= 8;
+    {
+        ps.buf[i - 1] = ps.buf[i];
+        i = i + 1;
+    }
+    if (ps.buf_len > 0) {
+        ps.buf_len = ps.buf_len - 1;
+    }
+    return tok;
+}
+
+spec fn record_error(inout ps: ParseState, in code: u16, in sp: diag.Span) -> void caps(pure);
+impl fn record_error(inout ps: ParseState, in code: u16, in sp: diag.Span) -> void caps(pure) {
+    if (!ps.had_error) {
+        ps.had_error = true;
+        ps.err_code = code;
+        ps.err_span = sp;
+    }
+}
+
+spec fn match_kind(inout ps: ParseState, in src: []const u8, in kind: u16) -> bool caps(pure)
+    requires ps.buf_len <= 8 && ps.lx.idx <= src.len;
+    ensures ps.buf_len <= 8 && ps.lx.idx <= src.len;
+;
+
+impl fn match_kind(inout ps: ParseState, in src: []const u8, in kind: u16) -> bool caps(pure) {
+    let t: lex.Token = peek_at(ps, src, 0);
+    if (t.kind == kind) {
+        let _d: lex.Token = advance_tok(ps, src);
+        return true;
+    }
+    return false;
+}
+
+spec fn expect_kind(inout ps: ParseState, in src: []const u8, in kind: u16) -> lex.Token caps(pure)
+    requires ps.buf_len <= 8 && ps.lx.idx <= src.len;
+    ensures ps.buf_len <= 8 && ps.lx.idx <= src.len;
+;
+
+impl fn expect_kind(inout ps: ParseState, in src: []const u8, in kind: u16) -> lex.Token caps(pure) {
+    let t: lex.Token = peek_at(ps, src, 0);
+    if (t.kind == kind) {
+        return advance_tok(ps, src);
+    }
+    record_error(ps, DIAG_PARSE_UNEXPECTED, t.span);
+    return t;
+}
+
+spec fn parse_uint_lexeme(in src: []const u8, in sp: diag.SliceSpan) -> usize caps(pure);
+impl fn parse_uint_lexeme(in src: []const u8, in sp: diag.SliceSpan) -> usize caps(pure) {
+    var acc: usize = 0;
+    var i: usize = sp.start;
+    let end: usize = sp.start + sp.len;
+    if (end > src.len) {
+        return 0;
+    }
+    while (i < end)
+        invariant i <= end;
+    {
+        let c: u8 = src[i];
+        if (c >= 48 && c <= 57) {
+            acc = acc * 10 + @as(usize, c - 48);
+        }
+        i = i + 1;
+    }
+    return acc;
+}
+
+spec fn trim_span(in src: []const u8, in start_in: usize, in end_in: usize) -> diag.SliceSpan caps(pure);
+impl fn trim_span(in src: []const u8, in start_in: usize, in end_in: usize) -> diag.SliceSpan caps(pure) {
+    var s: usize = start_in;
+    var e: usize = end_in;
+    if (e > src.len) { e = src.len; }
+    if (s > e) { s = e; }
+    while (s < e && (src[s] == 32 || src[s] == 9 || src[s] == 10 || src[s] == 13))
+        invariant s <= e;
+    {
+        s = s + 1;
+    }
+    while (e > s && (src[e - 1] == 32 || src[e - 1] == 9 || src[e - 1] == 10 || src[e - 1] == 13))
+        invariant s <= e;
+    {
+        e = e - 1;
+    }
+    return diag.slice_span_new(s, e - s);
+}
+
+spec fn skip_balanced(inout ps: ParseState, in src: []const u8, in open_k: u16, in close_k: u16) -> void caps(pure)
+    requires ps.buf_len <= 8 && ps.lx.idx <= src.len;
+    ensures ps.buf_len <= 8 && ps.lx.idx <= src.len;
+;
+
+impl fn skip_balanced(inout ps: ParseState, in src: []const u8, in open_k: u16, in close_k: u16) -> void caps(pure) {
+    if (!match_kind(ps, src, open_k)) {
+        return;
+    }
+    var depth: usize = 1;
+    while (depth > 0)
+        invariant ps.buf_len <= 8 && ps.lx.idx <= src.len;
+    {
+        let t: lex.Token = advance_tok(ps, src);
+        if (t.kind == TK_EOF) {
+            record_error(ps, DIAG_PARSE_UNEXPECTED, t.span);
+            return;
+        }
+        if (t.kind == TK_INVALID) {
+            record_error(ps, DIAG_LEX_INVALID_CHAR, t.span);
+        }
+        if (t.kind == open_k) {
+            depth = depth + 1;
+        } else if (t.kind == close_k) {
+            depth = depth - 1;
+        }
+    }
+}
+
+spec fn skip_until_semi_or_lbrace(inout ps: ParseState, in src: []const u8) -> usize caps(pure)
+    requires ps.buf_len <= 8 && ps.lx.idx <= src.len;
+    ensures ps.buf_len <= 8 && ps.lx.idx <= src.len;
+;
+
+impl fn skip_until_semi_or_lbrace(inout ps: ParseState, in src: []const u8) -> usize caps(pure) {
+    var paren: usize = 0;
+    var brack: usize = 0;
+    var last_end: usize = 0;
+    while (true)
+        invariant ps.buf_len <= 8 && ps.lx.idx <= src.len;
+    {
+        let t: lex.Token = peek_at(ps, src, 0);
+        if (t.kind == TK_EOF) {
+            return last_end;
+        }
+        if (paren == 0 && brack == 0 && (t.kind == TK_SEMICOLON || t.kind == TK_LBRACE)) {
+            return last_end;
+        }
+        let c: lex.Token = advance_tok(ps, src);
+        last_end = c.span.byte_end;
+        if (c.kind == TK_LPAREN) { paren = paren + 1; }
+        else if (c.kind == TK_RPAREN && paren > 0) { paren = paren - 1; }
+        else if (c.kind == TK_LBRACKET) { brack = brack + 1; }
+        else if (c.kind == TK_RBRACKET && brack > 0) { brack = brack - 1; }
+    }
+    return last_end;
+}
+
+// Parse a TypeExpr into Arena(ast.TypeNode), matching src/parser.zig parseTypeExpr.
+pub spec fn parse_type_expr(
+    inout ps: ParseState,
+    in src: []const u8,
+    inout types_arena: Arena(ast.TypeNode),
+) -> !Handle(ast.TypeNode) caps(alloc)
+    requires ps.buf_len <= 8 && ps.lx.idx <= src.len;
+;
+
+pub impl fn parse_type_expr(
+    inout ps: ParseState,
+    in src: []const u8,
+    inout types_arena: Arena(ast.TypeNode),
+) -> !Handle(ast.TypeNode) caps(alloc) {
+    let tok: lex.Token = peek_at(ps, src, 0);
+
+    // Optional: ?T
+    if (tok.kind == TK_QUESTION) {
+        let _q: lex.Token = advance_tok(ps, src);
+        let inn: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+        return try types_arena.alloc(ast.type_node_make(TY_OPTIONAL, false, diag.slice_span_new(0, 0), diag.slice_span_new(0, 0), 0, false, inn, tok.span));
+    }
+
+    // Anonymous error union: !T
+    if (tok.kind == TK_BANG) {
+        let _b: lex.Token = advance_tok(ps, src);
+        let inn: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+        return try types_arena.alloc(ast.type_node_make(TY_ERROR_UNION, false, diag.slice_span_new(0, 0), diag.slice_span_new(0, 0), 0, false, inn, tok.span));
+    }
+
+    // Single raw pointer: *[const] T
+    if (tok.kind == TK_STAR) {
+        let _s: lex.Token = advance_tok(ps, src);
+        let is_c: bool = match_kind(ps, src, TK_KW_CONST);
+        let inn: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+        return try types_arena.alloc(ast.type_node_make(TY_RAW_PTR_SINGLE, is_c, diag.slice_span_new(0, 0), diag.slice_span_new(0, 0), 0, false, inn, tok.span));
+    }
+
+    // Slice []T, Array [N]T, Many-ptr [*]T, Sentinel-ptr [*:0]T
+    if (tok.kind == TK_LBRACKET) {
+        let _lb: lex.Token = advance_tok(ps, src);
+        let t1: lex.Token = peek_at(ps, src, 0);
+        if (t1.kind == TK_RBRACKET) {
+            let _rb: lex.Token = advance_tok(ps, src);
+            let is_c: bool = match_kind(ps, src, TK_KW_CONST);
+            let inn: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+            return try types_arena.alloc(ast.type_node_make(TY_SLICE, is_c, diag.slice_span_new(0, 0), diag.slice_span_new(0, 0), 0, false, inn, tok.span));
+        }
+        if (t1.kind == TK_STAR) {
+            let _st: lex.Token = advance_tok(ps, src);
+            var pk: u8 = TY_RAW_PTR_MANY;
+            if (match_kind(ps, src, TK_COLON)) {
+                let _zero: lex.Token = advance_tok(ps, src);
+                pk = TY_RAW_PTR_SENTINEL;
+            }
+            let _rb2: lex.Token = expect_kind(ps, src, TK_RBRACKET);
+            let is_c2: bool = match_kind(ps, src, TK_KW_CONST);
+            let inn2: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+            return try types_arena.alloc(ast.type_node_make(pk, is_c2, diag.slice_span_new(0, 0), diag.slice_span_new(0, 0), 0, false, inn2, tok.span));
+        }
+        // Array [N]T or [N_PARAM]T
+        var alen: usize = 0;
+        var has_alen: bool = false;
+        if (t1.kind == TK_INT_LIT) {
+            let nt: lex.Token = advance_tok(ps, src);
+            alen = parse_uint_lexeme(src, nt.lexeme);
+            has_alen = true;
+        } else {
+            let _id: lex.Token = advance_tok(ps, src);
+        }
+        let _rb3: lex.Token = expect_kind(ps, src, TK_RBRACKET);
+        let inn3: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+        return try types_arena.alloc(ast.type_node_make(TY_ARRAY, false, diag.slice_span_new(0, 0), diag.slice_span_new(0, 0), alen, has_alen, inn3, tok.span));
+    }
+
+    // Named / Primitive / Arena(T) / Handle(T) / ErrorSet!T / mod.Type / Generic(Args)
+    var id_tok: lex.Token = peek_at(ps, src, 0);
+    if (id_tok.kind == TK_KW_ANYTYPE) {
+        id_tok = advance_tok(ps, src);
+    } else {
+        id_tok = expect_kind(ps, src, TK_IDENT);
+    }
+    let id_end: usize = id_tok.lexeme.start + id_tok.lexeme.len;
+    var name_span: diag.SliceSpan = id_tok.lexeme;
+
+    // Qualified name mod.Type
+    if (peek_at(ps, src, 0).kind == TK_DOT) {
+        let _dot: lex.Token = advance_tok(ps, src);
+        let sub: lex.Token = expect_kind(ps, src, TK_IDENT);
+        let sub_end: usize = sub.lexeme.start + sub.lexeme.len;
+        if (sub_end >= id_tok.lexeme.start) {
+            name_span = diag.slice_span_new(id_tok.lexeme.start, sub_end - id_tok.lexeme.start);
+        }
+    }
+
+    // Check Arena(T) and Handle(T)
+    if (id_end <= src.len) {
+        let id_slice: []const u8 = src[id_tok.lexeme.start..id_end];
+        if (diag.slices_equal(id_slice, "Arena") && peek_at(ps, src, 0).kind == TK_LPAREN) {
+            let _lp: lex.Token = advance_tok(ps, src);
+            let inn_a: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+            let _rp: lex.Token = expect_kind(ps, src, TK_RPAREN);
+            return try types_arena.alloc(ast.type_node_make(TY_ARENA, false, name_span, diag.slice_span_new(0, 0), 0, false, inn_a, id_tok.span));
+        }
+        if (diag.slices_equal(id_slice, "Handle") && peek_at(ps, src, 0).kind == TK_LPAREN) {
+            let _lp2: lex.Token = advance_tok(ps, src);
+            let inn_h: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+            let _rp2: lex.Token = expect_kind(ps, src, TK_RPAREN);
+            return try types_arena.alloc(ast.type_node_make(TY_HANDLE, false, name_span, diag.slice_span_new(0, 0), 0, false, inn_h, id_tok.span));
+        }
+        if (diag.slices_equal(id_slice, "anyopaque")) {
+            return try types_arena.alloc(ast.type_node_make(TY_ANYOPAQUE, false, name_span, diag.slice_span_new(0, 0), 0, false, null, id_tok.span));
+        }
+    }
+
+    // Named error union: ErrSet!Payload
+    if (peek_at(ps, src, 0).kind == TK_BANG) {
+        let _bg: lex.Token = advance_tok(ps, src);
+        let inn_e: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+        return try types_arena.alloc(ast.type_node_make(TY_ERROR_UNION, false, diag.slice_span_new(0, 0), name_span, 0, false, inn_e, id_tok.span));
+    }
+
+    // Generic type arguments: TypeName(Arg1, Arg2)
+    if (peek_at(ps, src, 0).kind == TK_LPAREN) {
+        skip_balanced(ps, src, TK_LPAREN, TK_RPAREN);
+    }
+
+    return try types_arena.alloc(ast.type_node_make(TY_NAMED, false, name_span, diag.slice_span_new(0, 0), 0, false, null, id_tok.span));
+}
+
+spec fn looks_like_generic_params(inout ps: ParseState, in src: []const u8) -> bool caps(pure)
+    requires ps.buf_len <= 8 && ps.lx.idx <= src.len;
+    ensures ps.buf_len <= 8 && ps.lx.idx <= src.len;
+;
+
+impl fn looks_like_generic_params(inout ps: ParseState, in src: []const u8) -> bool caps(pure) {
+    if (peek_at(ps, src, 0).kind != TK_LPAREN) {
+        return false;
+    }
+    var probe: ParseState = ps;
+    let _lp: lex.Token = advance_tok(probe, src);
+    var depth: usize = 1;
+    while (depth > 0 && peek_at(probe, src, 0).kind != TK_EOF) {
+        let t: lex.Token = advance_tok(probe, src);
+        if (t.kind == TK_LPAREN) {
+            depth = depth + 1;
+        } else if (t.kind == TK_RPAREN) {
+            depth = depth - 1;
+        }
+    }
+    return peek_at(probe, src, 0).kind == TK_LPAREN;
+}
+
+spec fn parse_generic_params(
+    inout ps: ParseState,
+    in src: []const u8,
+    inout gp_arena: Arena(ast.GenericParamNode),
+) -> !?Handle(ast.GenericParamNode) caps(alloc)
+    requires ps.buf_len <= 8 && ps.lx.idx <= src.len;
+;
+
+impl fn parse_generic_params(
+    inout ps: ParseState,
+    in src: []const u8,
+    inout gp_arena: Arena(ast.GenericParamNode),
+) -> !?Handle(ast.GenericParamNode) caps(alloc) {
+    let _lp: lex.Token = expect_kind(ps, src, TK_LPAREN);
+    var head: ?Handle(ast.GenericParamNode) = null;
+    var tail: ?Handle(ast.GenericParamNode) = null;
+    while (peek_at(ps, src, 0).kind != TK_RPAREN && peek_at(ps, src, 0).kind != TK_EOF) {
+        var is_c: bool = false;
+        if (match_kind(ps, src, TK_KW_CONST)) {
+            is_c = true;
+        }
+        let gname: lex.Token = expect_kind(ps, src, TK_IDENT);
+        let _col: lex.Token = expect_kind(ps, src, TK_COLON);
+        let giface: lex.Token = expect_kind(ps, src, TK_IDENT);
+        var iface_sp: diag.SliceSpan = giface.lexeme;
+        if (is_c) {
+            iface_sp = diag.slice_span_new(0, 0);
+        }
+        let h: Handle(ast.GenericParamNode) = try gp_arena.alloc(ast.gp_node_make(gname.lexeme, iface_sp, is_c, null));
+        if (head == null) {
+            head = h;
+            tail = h;
+        } else {
+            let th: Handle(ast.GenericParamNode) = tail.?;
+            let prev_opt: ?ast.GenericParamNode = gp_arena.get(th);
+            if (prev_opt != null) {
+                let pv: ast.GenericParamNode = prev_opt.?;
+                let _ok: bool = gp_arena.set(th, ast.gp_node_make(pv.name, pv.iface_name, pv.is_const, h));
+            }
+            tail = h;
+        }
+        if (!match_kind(ps, src, TK_COMMA)) {
+            break;
+        }
+    }
+    let _rp: lex.Token = expect_kind(ps, src, TK_RPAREN);
+    return head;
+}
+
+spec fn parse_param_list(
+    inout ps: ParseState,
+    in src: []const u8,
+    inout types_arena: Arena(ast.TypeNode),
+    inout param_arena: Arena(ast.ParamNode),
+) -> !?Handle(ast.ParamNode) caps(alloc)
+    requires ps.buf_len <= 8 && ps.lx.idx <= src.len;
+;
+
+impl fn parse_param_list(
+    inout ps: ParseState,
+    in src: []const u8,
+    inout types_arena: Arena(ast.TypeNode),
+    inout param_arena: Arena(ast.ParamNode),
+) -> !?Handle(ast.ParamNode) caps(alloc) {
+    let _lp: lex.Token = expect_kind(ps, src, TK_LPAREN);
+    var head: ?Handle(ast.ParamNode) = null;
+    var tail: ?Handle(ast.ParamNode) = null;
+    while (peek_at(ps, src, 0).kind != TK_RPAREN && peek_at(ps, src, 0).kind != TK_EOF) {
+        if (match_kind(ps, src, TK_DOT_DOT_DOT)) {
+            let _c: bool = match_kind(ps, src, TK_COMMA);
+            break;
+        }
+        var mode: u8 = PASS_VALUE;
+        let mt: lex.Token = peek_at(ps, src, 0);
+        if (mt.kind == TK_KW_IN) {
+            let _a: lex.Token = advance_tok(ps, src);
+            mode = PASS_IN;
+        } else if (mt.kind == TK_KW_INOUT) {
+            let _a2: lex.Token = advance_tok(ps, src);
+            mode = PASS_INOUT;
+        } else if (mt.kind == TK_KW_SINK) {
+            let _a3: lex.Token = advance_tok(ps, src);
+            mode = PASS_SINK;
+        }
+        let pname: lex.Token = expect_kind(ps, src, TK_IDENT);
+        let _col: lex.Token = expect_kind(ps, src, TK_COLON);
+        let pty: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+        let h: Handle(ast.ParamNode) = try param_arena.alloc(ast.param_node_make(mode, pname.lexeme, pty, null));
+        if (head == null) {
+            head = h;
+            tail = h;
+        } else {
+            let th: Handle(ast.ParamNode) = tail.?;
+            let prev_opt: ?ast.ParamNode = param_arena.get(th);
+            if (prev_opt != null) {
+                let pv: ast.ParamNode = prev_opt.?;
+                let _ok: bool = param_arena.set(th, ast.param_node_make(pv.mode, pv.name, pv.ty, h));
+            }
+            tail = h;
+        }
+        if (!match_kind(ps, src, TK_COMMA)) {
+            break;
+        }
+    }
+    let _rp: lex.Token = expect_kind(ps, src, TK_RPAREN);
+    return head;
+}
+
+spec fn parse_caps_list(
+    inout ps: ParseState,
+    in src: []const u8,
+    inout cap_arena: Arena(ast.CapNode),
+) -> !?Handle(ast.CapNode) caps(alloc)
+    requires ps.buf_len <= 8 && ps.lx.idx <= src.len;
+;
+
+impl fn parse_caps_list(
+    inout ps: ParseState,
+    in src: []const u8,
+    inout cap_arena: Arena(ast.CapNode),
+) -> !?Handle(ast.CapNode) caps(alloc) {
+    let _lp: lex.Token = expect_kind(ps, src, TK_LPAREN);
+    var head: ?Handle(ast.CapNode) = null;
+    var tail: ?Handle(ast.CapNode) = null;
+    while (peek_at(ps, src, 0).kind != TK_RPAREN && peek_at(ps, src, 0).kind != TK_EOF) {
+        let first: lex.Token = advance_tok(ps, src);
+        var end_b: usize = first.span.byte_end;
+        while (peek_at(ps, src, 0).kind == TK_DOT) {
+            let _d: lex.Token = advance_tok(ps, src);
+            let seg: lex.Token = advance_tok(ps, src);
+            end_b = seg.span.byte_end;
+        }
+        let cname: diag.SliceSpan = diag.slice_span_new(first.span.byte_start, end_b - first.span.byte_start);
+        let h: Handle(ast.CapNode) = try cap_arena.alloc(ast.cap_node_make(cname, null));
+        if (head == null) {
+            head = h;
+            tail = h;
+        } else {
+            let th: Handle(ast.CapNode) = tail.?;
+            let prev_opt: ?ast.CapNode = cap_arena.get(th);
+            if (prev_opt != null) {
+                let pv: ast.CapNode = prev_opt.?;
+                let _ok: bool = cap_arena.set(th, ast.cap_node_make(pv.name, h));
+            }
+            tail = h;
+        }
+        if (!match_kind(ps, src, TK_COMMA)) {
+            break;
+        }
+    }
+    let _rp: lex.Token = expect_kind(ps, src, TK_RPAREN);
+    return head;
+}
+
+spec fn parse_contracts(
+    inout ps: ParseState,
+    in src: []const u8,
+    inout contract_arena: Arena(ast.ContractNode),
+) -> !?Handle(ast.ContractNode) caps(alloc)
+    requires ps.buf_len <= 8 && ps.lx.idx <= src.len;
+;
+
+impl fn parse_contracts(
+    inout ps: ParseState,
+    in src: []const u8,
+    inout contract_arena: Arena(ast.ContractNode),
+) -> !?Handle(ast.ContractNode) caps(alloc) {
+    var head: ?Handle(ast.ContractNode) = null;
+    var tail: ?Handle(ast.ContractNode) = null;
+    while (true) {
+        let t: lex.Token = peek_at(ps, src, 0);
+        var ckind: u8 = 255;
+        if (t.kind == TK_KW_REQUIRES) { ckind = CONTRACT_REQUIRES; }
+        else if (t.kind == TK_KW_ENSURES) { ckind = CONTRACT_ENSURES; }
+        else if (t.kind == TK_KW_INVARIANT) { ckind = CONTRACT_INVARIANT; }
+        if (ckind == 255) {
+            break;
+        }
+        let _kw: lex.Token = advance_tok(ps, src);
+        let expr_start: usize = peek_at(ps, src, 0).span.byte_start;
+        let _end_pos: usize = skip_until_semi_or_lbrace(ps, src);
+        let semi: lex.Token = expect_kind(ps, src, TK_SEMICOLON);
+        let raw: diag.SliceSpan = trim_span(src, expr_start, semi.span.byte_start);
+        let h: Handle(ast.ContractNode) = try contract_arena.alloc(ast.contract_node_make(ckind, raw, null));
+        if (head == null) {
+            head = h;
+            tail = h;
+        } else {
+            let th: Handle(ast.ContractNode) = tail.?;
+            let prev_opt: ?ast.ContractNode = contract_arena.get(th);
+            if (prev_opt != null) {
+                let pv: ast.ContractNode = prev_opt.?;
+                let _ok: bool = contract_arena.set(th, ast.contract_node_make(pv.kind, pv.raw_text, h));
+            }
+            tail = h;
+        }
+    }
+    return head;
+}
+
+// Parse an entire Jig module into linked DeclNode arena handles.
+pub spec fn parse_module(
+    inout ps: ParseState,
+    in src: []const u8,
+    inout decl_arena: Arena(ast.DeclNode),
+    inout types_arena: Arena(ast.TypeNode),
+    inout gp_arena: Arena(ast.GenericParamNode),
+    inout param_arena: Arena(ast.ParamNode),
+    inout cap_arena: Arena(ast.CapNode),
+    inout contract_arena: Arena(ast.ContractNode),
+    inout field_arena: Arena(ast.FieldNode),
+    inout var_arena: Arena(ast.VariantNode),
+    inout method_arena: Arena(ast.MethodNode),
+) -> !?Handle(ast.DeclNode) caps(alloc)
+    requires ps.buf_len <= 8 && ps.lx.idx <= src.len;
+;
+
+pub impl fn parse_module(
+    inout ps: ParseState,
+    in src: []const u8,
+    inout decl_arena: Arena(ast.DeclNode),
+    inout types_arena: Arena(ast.TypeNode),
+    inout gp_arena: Arena(ast.GenericParamNode),
+    inout param_arena: Arena(ast.ParamNode),
+    inout cap_arena: Arena(ast.CapNode),
+    inout contract_arena: Arena(ast.ContractNode),
+    inout field_arena: Arena(ast.FieldNode),
+    inout var_arena: Arena(ast.VariantNode),
+    inout method_arena: Arena(ast.MethodNode),
+) -> !?Handle(ast.DeclNode) caps(alloc) {
+    var head: ?Handle(ast.DeclNode) = null;
+    var tail: ?Handle(ast.DeclNode) = null;
+
+    while (peek_at(ps, src, 0).kind != TK_EOF) {
+        // Optional @cfg(...) attribute before declaration
+        while (peek_at(ps, src, 0).kind == TK_KW_CFG) {
+            let _cfg: lex.Token = advance_tok(ps, src);
+            skip_balanced(ps, src, TK_LPAREN, TK_RPAREN);
+        }
+        if (peek_at(ps, src, 0).kind == TK_EOF) {
+            break;
+        }
+
+        let start_tok: lex.Token = peek_at(ps, src, 0);
+        if (start_tok.kind == TK_INVALID) {
+            let _inv: lex.Token = advance_tok(ps, src);
+            record_error(ps, DIAG_LEX_INVALID_CHAR, start_tok.span);
+            break;
+        }
+
+        let is_pub: bool = match_kind(ps, src, TK_KW_PUB);
+        let tok: lex.Token = peek_at(ps, src, 0);
+        var maybe_decl: ?Handle(ast.DeclNode) = null;
+
+        if (tok.kind == TK_KW_IMPORT) {
+            let _imp: lex.Token = advance_tok(ps, src);
+            let alias_tok: lex.Token = expect_kind(ps, src, TK_IDENT);
+            let _eq: lex.Token = expect_kind(ps, src, TK_EQ);
+            let path_tok: lex.Token = expect_kind(ps, src, TK_STRING_LIT);
+            let _semi: lex.Token = expect_kind(ps, src, TK_SEMICOLON);
+            maybe_decl = try decl_arena.alloc(ast.decl_node_make(DECL_IMPORT, is_pub, false, false, false, path_tok.lexeme, alias_tok.lexeme, null, null, null, null, null, null, null, null, diag.slice_span_new(0, 0), false, null, start_tok.span, null));
+        } else if (tok.kind == TK_KW_SPEC || tok.kind == TK_KW_IMPL || tok.kind == TK_KW_PROJECT) {
+            let is_spec: bool = (tok.kind == TK_KW_SPEC);
+            let _kw: lex.Token = advance_tok(ps, src);
+            let _fn: lex.Token = expect_kind(ps, src, TK_KW_FN);
+            let fname: lex.Token = expect_kind(ps, src, TK_IDENT);
+            var fname_sp: diag.SliceSpan = fname.lexeme;
+            if (match_kind(ps, src, TK_DOT)) {
+                let mname: lex.Token = expect_kind(ps, src, TK_IDENT);
+                if (mname.lexeme.start + mname.lexeme.len >= fname.lexeme.start) {
+                    fname_sp = diag.slice_span_new(fname.lexeme.start, (mname.lexeme.start + mname.lexeme.len) - fname.lexeme.start);
+                }
+            }
+            var gps: ?Handle(ast.GenericParamNode) = null;
+            if (looks_like_generic_params(ps, src)) {
+                gps = try parse_generic_params(ps, src, gp_arena);
+            }
+            let params: ?Handle(ast.ParamNode) = try parse_param_list(ps, src, types_arena, param_arena);
+            let _arr: lex.Token = expect_kind(ps, src, TK_ARROW);
+            let rty: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+            if (peek_at(ps, src, 0).kind == TK_KW_BORROWS) {
+                let _br: lex.Token = advance_tok(ps, src);
+                skip_balanced(ps, src, TK_LPAREN, TK_RPAREN);
+            }
+            var clist: ?Handle(ast.CapNode) = null;
+            if (match_kind(ps, src, TK_KW_CAPS)) {
+                clist = try parse_caps_list(ps, src, cap_arena);
+            }
+            if (is_spec) {
+                let ctrs: ?Handle(ast.ContractNode) = try parse_contracts(ps, src, contract_arena);
+                let _semi2: lex.Token = expect_kind(ps, src, TK_SEMICOLON);
+                maybe_decl = try decl_arena.alloc(ast.decl_node_make(DECL_SPEC_FN, is_pub, false, false, false, fname_sp, diag.slice_span_new(0, 0), gps, params, rty, clist, ctrs, null, null, null, diag.slice_span_new(0, 0), false, null, fname.span, null));
+            } else {
+                let ictrs: ?Handle(ast.ContractNode) = try parse_contracts(ps, src, contract_arena);
+                skip_balanced(ps, src, TK_LBRACE, TK_RBRACE);
+                maybe_decl = try decl_arena.alloc(ast.decl_node_make(DECL_IMPL_FN, is_pub, false, false, false, fname_sp, diag.slice_span_new(0, 0), gps, params, rty, clist, ictrs, null, null, null, diag.slice_span_new(0, 0), false, null, fname.span, null));
+            }
+        } else if (tok.kind == TK_KW_EXTERN && (peek_at(ps, src, 1).kind == TK_KW_FN || peek_at(ps, src, 1).kind == TK_STRING_LIT)) {
+            let _ex: lex.Token = advance_tok(ps, src);
+            if (peek_at(ps, src, 0).kind == TK_STRING_LIT) {
+                let _abi: lex.Token = advance_tok(ps, src);
+            }
+            let _fn2: lex.Token = expect_kind(ps, src, TK_KW_FN);
+            let ename: lex.Token = expect_kind(ps, src, TK_IDENT);
+            let eparams: ?Handle(ast.ParamNode) = try parse_param_list(ps, src, types_arena, param_arena);
+            let _earr: lex.Token = expect_kind(ps, src, TK_ARROW);
+            let erty: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+            var eclist: ?Handle(ast.CapNode) = null;
+            if (match_kind(ps, src, TK_KW_CAPS)) {
+                eclist = try parse_caps_list(ps, src, cap_arena);
+            }
+            let _esemi: lex.Token = expect_kind(ps, src, TK_SEMICOLON);
+            maybe_decl = try decl_arena.alloc(ast.decl_node_make(DECL_EXTERN_FN, is_pub, false, true, false, ename.lexeme, diag.slice_span_new(0, 0), null, eparams, erty, eclist, null, null, null, null, diag.slice_span_new(0, 0), false, null, ename.span, null));
+        } else if (tok.kind == TK_KW_STRUCT || tok.kind == TK_KW_LINEAR || tok.kind == TK_KW_PACKED || (tok.kind == TK_KW_EXTERN && (peek_at(ps, src, 1).kind == TK_KW_STRUCT || peek_at(ps, src, 1).kind == TK_KW_UNION)) || tok.kind == TK_KW_UNION) {
+            var is_lin: bool = false;
+            var is_ext: bool = false;
+            var is_pkd: bool = false;
+            if (match_kind(ps, src, TK_KW_LINEAR)) { is_lin = true; }
+            if (match_kind(ps, src, TK_KW_EXTERN)) { is_ext = true; }
+            if (match_kind(ps, src, TK_KW_PACKED)) {
+                is_pkd = true;
+                if (peek_at(ps, src, 0).kind == TK_LPAREN) {
+                    skip_balanced(ps, src, TK_LPAREN, TK_RPAREN);
+                }
+            }
+            if (!match_kind(ps, src, TK_KW_STRUCT)) {
+                let _u: lex.Token = expect_kind(ps, src, TK_KW_UNION);
+            }
+            if (peek_at(ps, src, 0).kind == TK_LPAREN) {
+                skip_balanced(ps, src, TK_LPAREN, TK_RPAREN);
+            }
+            let sname: lex.Token = expect_kind(ps, src, TK_IDENT);
+            var sgps: ?Handle(ast.GenericParamNode) = null;
+            if (peek_at(ps, src, 0).kind == TK_LPAREN) {
+                sgps = try parse_generic_params(ps, src, gp_arena);
+            }
+            if (match_kind(ps, src, TK_KW_ALIGN)) {
+                skip_balanced(ps, src, TK_LPAREN, TK_RPAREN);
+            }
+            var has_inv: bool = false;
+            var inv_sp: diag.SliceSpan = diag.slice_span_new(0, 0);
+            if (match_kind(ps, src, TK_KW_INVARIANT)) {
+                has_inv = true;
+                let istart: usize = peek_at(ps, src, 0).span.byte_start;
+                let iend: usize = skip_until_semi_or_lbrace(ps, src);
+                let _opt_semi: bool = match_kind(ps, src, TK_SEMICOLON);
+                inv_sp = trim_span(src, istart, iend);
+            }
+            let _slb: lex.Token = expect_kind(ps, src, TK_LBRACE);
+            var fhead: ?Handle(ast.FieldNode) = null;
+            var ftail: ?Handle(ast.FieldNode) = null;
+            while (peek_at(ps, src, 0).kind != TK_RBRACE && peek_at(ps, src, 0).kind != TK_EOF) {
+                let _fpub: bool = match_kind(ps, src, TK_KW_PUB);
+                let fname_t: lex.Token = expect_kind(ps, src, TK_IDENT);
+                let _fcol: lex.Token = expect_kind(ps, src, TK_COLON);
+                let fty: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+                if (match_kind(ps, src, TK_KW_ALIGN)) {
+                    skip_balanced(ps, src, TK_LPAREN, TK_RPAREN);
+                }
+                let _fcom: bool = match_kind(ps, src, TK_COMMA);
+                let fh: Handle(ast.FieldNode) = try field_arena.alloc(ast.field_node_make(fname_t.lexeme, fty, null));
+                if (fhead == null) {
+                    fhead = fh;
+                    ftail = fh;
+                } else {
+                    let fth: Handle(ast.FieldNode) = ftail.?;
+                    let fp_opt: ?ast.FieldNode = field_arena.get(fth);
+                    if (fp_opt != null) {
+                        let fpv: ast.FieldNode = fp_opt.?;
+                        let _ok: bool = field_arena.set(fth, ast.field_node_make(fpv.name, fpv.ty, fh));
+                    }
+                    ftail = fh;
+                }
+            }
+            let _srb: lex.Token = expect_kind(ps, src, TK_RBRACE);
+            maybe_decl = try decl_arena.alloc(ast.decl_node_make(DECL_STRUCT, is_pub, is_lin, is_ext, is_pkd, sname.lexeme, diag.slice_span_new(0, 0), sgps, null, null, null, null, fhead, null, null, inv_sp, has_inv, null, sname.span, null));
+        } else if (tok.kind == TK_KW_ENUM) {
+            let _ek: lex.Token = advance_tok(ps, src);
+            let ename2: lex.Token = expect_kind(ps, src, TK_IDENT);
+            var egps: ?Handle(ast.GenericParamNode) = null;
+            if (peek_at(ps, src, 0).kind == TK_LPAREN) {
+                if (peek_at(ps, src, 2).kind == TK_COLON || (peek_at(ps, src, 1).kind == TK_KW_CONST && peek_at(ps, src, 3).kind == TK_COLON)) {
+                    egps = try parse_generic_params(ps, src, gp_arena);
+                } else {
+                    skip_balanced(ps, src, TK_LPAREN, TK_RPAREN);
+                }
+            }
+            if (match_kind(ps, src, TK_COLON)) {
+                let _bk: lex.Token = advance_tok(ps, src);
+            }
+            let _elb: lex.Token = expect_kind(ps, src, TK_LBRACE);
+            var vhead: ?Handle(ast.VariantNode) = null;
+            var vtail: ?Handle(ast.VariantNode) = null;
+            while (peek_at(ps, src, 0).kind != TK_RBRACE && peek_at(ps, src, 0).kind != TK_EOF) {
+                let vname: lex.Token = expect_kind(ps, src, TK_IDENT);
+                var pty_opt: ?Handle(ast.TypeNode) = null;
+                if (match_kind(ps, src, TK_LPAREN)) {
+                    pty_opt = try parse_type_expr(ps, src, types_arena);
+                    let _vrp: lex.Token = expect_kind(ps, src, TK_RPAREN);
+                } else if (match_kind(ps, src, TK_COLON)) {
+                    pty_opt = try parse_type_expr(ps, src, types_arena);
+                }
+                var has_d: bool = false;
+                var dval: i64 = 0;
+                if (match_kind(ps, src, TK_EQ)) {
+                    let dt: lex.Token = advance_tok(ps, src);
+                    if (dt.kind == TK_INT_LIT) {
+                        has_d = true;
+                        dval = @as(i64, parse_uint_lexeme(src, dt.lexeme));
+                    }
+                }
+                let _vcom: bool = match_kind(ps, src, TK_COMMA);
+                let vh: Handle(ast.VariantNode) = try var_arena.alloc(ast.variant_node_make(vname.lexeme, pty_opt, has_d, dval, null));
+                if (vhead == null) {
+                    vhead = vh;
+                    vtail = vh;
+                } else {
+                    let vth: Handle(ast.VariantNode) = vtail.?;
+                    let vp_opt: ?ast.VariantNode = var_arena.get(vth);
+                    if (vp_opt != null) {
+                        let vpv: ast.VariantNode = vp_opt.?;
+                        let _ok: bool = var_arena.set(vth, ast.variant_node_make(vpv.name, vpv.payload_ty, vpv.has_discr, vpv.discr_val, vh));
+                    }
+                    vtail = vh;
+                }
+            }
+            let _erb: lex.Token = expect_kind(ps, src, TK_RBRACE);
+            maybe_decl = try decl_arena.alloc(ast.decl_node_make(DECL_ENUM, is_pub, false, false, false, ename2.lexeme, diag.slice_span_new(0, 0), egps, null, null, null, null, null, vhead, null, diag.slice_span_new(0, 0), false, null, ename2.span, null));
+        } else if (tok.kind == TK_KW_ERROR) {
+            let _errk: lex.Token = advance_tok(ps, src);
+            let ername: lex.Token = expect_kind(ps, src, TK_IDENT);
+            let _erlb: lex.Token = expect_kind(ps, src, TK_LBRACE);
+            var thead: ?Handle(ast.VariantNode) = null;
+            var ttail: ?Handle(ast.VariantNode) = null;
+            while (peek_at(ps, src, 0).kind != TK_RBRACE && peek_at(ps, src, 0).kind != TK_EOF) {
+                let tname: lex.Token = expect_kind(ps, src, TK_IDENT);
+                let _tcom: bool = match_kind(ps, src, TK_COMMA);
+                let th: Handle(ast.VariantNode) = try var_arena.alloc(ast.variant_node_make(tname.lexeme, null, false, 0, null));
+                if (thead == null) {
+                    thead = th;
+                    ttail = th;
+                } else {
+                    let tth: Handle(ast.VariantNode) = ttail.?;
+                    let tp_opt: ?ast.VariantNode = var_arena.get(tth);
+                    if (tp_opt != null) {
+                        let tpv: ast.VariantNode = tp_opt.?;
+                        let _ok: bool = var_arena.set(tth, ast.variant_node_make(tpv.name, null, false, 0, th));
+                    }
+                    ttail = th;
+                }
+            }
+            let _errb: lex.Token = expect_kind(ps, src, TK_RBRACE);
+            maybe_decl = try decl_arena.alloc(ast.decl_node_make(DECL_ERROR_SET, is_pub, false, false, false, ername.lexeme, diag.slice_span_new(0, 0), null, null, null, null, null, null, thead, null, diag.slice_span_new(0, 0), false, null, ername.span, null));
+        } else if (tok.kind == TK_KW_INTERFACE) {
+            let _ik: lex.Token = advance_tok(ps, src);
+            let iname: lex.Token = expect_kind(ps, src, TK_IDENT);
+            let _ilb: lex.Token = expect_kind(ps, src, TK_LBRACE);
+            var mhead: ?Handle(ast.MethodNode) = null;
+            var mtail: ?Handle(ast.MethodNode) = null;
+            while (peek_at(ps, src, 0).kind != TK_RBRACE && peek_at(ps, src, 0).kind != TK_EOF) {
+                let _mfn: lex.Token = expect_kind(ps, src, TK_KW_FN);
+                let mname: lex.Token = expect_kind(ps, src, TK_IDENT);
+                let mparams: ?Handle(ast.ParamNode) = try parse_param_list(ps, src, types_arena, param_arena);
+                let _marr: lex.Token = expect_kind(ps, src, TK_ARROW);
+                let mrty: Handle(ast.TypeNode) = try parse_type_expr(ps, src, types_arena);
+                if (peek_at(ps, src, 0).kind == TK_KW_BORROWS) {
+                    let _mbr: lex.Token = advance_tok(ps, src);
+                    skip_balanced(ps, src, TK_LPAREN, TK_RPAREN);
+                }
+                if (match_kind(ps, src, TK_KW_CAPS)) {
+                    skip_balanced(ps, src, TK_LPAREN, TK_RPAREN);
+                }
+                let _mctrs: ?Handle(ast.ContractNode) = try parse_contracts(ps, src, contract_arena);
+                let _msemi: lex.Token = expect_kind(ps, src, TK_SEMICOLON);
+                let mh: Handle(ast.MethodNode) = try method_arena.alloc(ast.method_node_make(mname.lexeme, mparams, mrty, null));
+                if (mhead == null) {
+                    mhead = mh;
+                    mtail = mh;
+                } else {
+                    let mth: Handle(ast.MethodNode) = mtail.?;
+                    let mp_opt: ?ast.MethodNode = method_arena.get(mth);
+                    if (mp_opt != null) {
+                        let mpv: ast.MethodNode = mp_opt.?;
+                        let _ok: bool = method_arena.set(mth, ast.method_node_make(mpv.name, mpv.params, mpv.ret_ty, mh));
+                    }
+                    mtail = mh;
+                }
+            }
+            let _irb: lex.Token = expect_kind(ps, src, TK_RBRACE);
+            maybe_decl = try decl_arena.alloc(ast.decl_node_make(DECL_INTERFACE, is_pub, false, false, false, iname.lexeme, diag.slice_span_new(0, 0), null, null, null, null, null, null, null, mhead, diag.slice_span_new(0, 0), false, null, iname.span, null));
+        } else if (tok.kind == TK_KW_CONST) {
+            let _ck: lex.Token = advance_tok(ps, src);
+            let cname: lex.Token = expect_kind(ps, src, TK_IDENT);
+            var cty_opt: ?Handle(ast.TypeNode) = null;
+            if (match_kind(ps, src, TK_COLON)) {
+                cty_opt = try parse_type_expr(ps, src, types_arena);
+            }
+            let _ceq: lex.Token = expect_kind(ps, src, TK_EQ);
+            let _cend: usize = skip_until_semi_or_lbrace(ps, src);
+            let _csemi: lex.Token = expect_kind(ps, src, TK_SEMICOLON);
+            maybe_decl = try decl_arena.alloc(ast.decl_node_make(DECL_CONST, is_pub, false, false, false, cname.lexeme, diag.slice_span_new(0, 0), null, null, null, null, null, null, null, null, diag.slice_span_new(0, 0), false, cty_opt, cname.span, null));
+        } else if (tok.kind == TK_KW_UNSAFE || tok.kind == TK_KW_VAR) {
+            let _uk: bool = match_kind(ps, src, TK_KW_UNSAFE);
+            let _vk: lex.Token = expect_kind(ps, src, TK_KW_VAR);
+            let vname2: lex.Token = expect_kind(ps, src, TK_IDENT);
+            let _vend: usize = skip_until_semi_or_lbrace(ps, src);
+            let _vsemi: lex.Token = expect_kind(ps, src, TK_SEMICOLON);
+            maybe_decl = try decl_arena.alloc(ast.decl_node_make(DECL_GLOBAL_VAR, is_pub, false, false, false, vname2.lexeme, diag.slice_span_new(0, 0), null, null, null, null, null, null, null, null, diag.slice_span_new(0, 0), false, null, vname2.span, null));
+        } else if (tok.kind == TK_KW_TEST || tok.kind == TK_KW_BENCH) {
+            let is_test: bool = (tok.kind == TK_KW_TEST);
+            let _tk: lex.Token = advance_tok(ps, src);
+            let tstr: lex.Token = expect_kind(ps, src, TK_STRING_LIT);
+            if (match_kind(ps, src, TK_KW_CAPS)) {
+                skip_balanced(ps, src, TK_LPAREN, TK_RPAREN);
+            }
+            skip_balanced(ps, src, TK_LBRACE, TK_RBRACE);
+            var dkind: u8 = DECL_BENCH;
+            if (is_test) { dkind = DECL_TEST; }
+            maybe_decl = try decl_arena.alloc(ast.decl_node_make(dkind, false, false, false, false, tstr.lexeme, diag.slice_span_new(0, 0), null, null, null, null, null, null, null, null, diag.slice_span_new(0, 0), false, null, tstr.span, null));
+        } else if (tok.kind == TK_KW_PROJECT) {
+            let _pk2: lex.Token = advance_tok(ps, src);
+            let _pname2: lex.Token = expect_kind(ps, src, TK_IDENT);
+            let _pend: usize = skip_until_semi_or_lbrace(ps, src);
+            skip_balanced(ps, src, TK_LBRACE, TK_RBRACE);
+        } else {
+            record_error(ps, DIAG_PARSE_UNEXPECTED, tok.span);
+            let _skip: lex.Token = advance_tok(ps, src);
+            break;
+        }
+
+        if (maybe_decl != null) {
+            let dh: Handle(ast.DeclNode) = maybe_decl.?;
+            ps.decl_count = ps.decl_count + 1;
+            if (head == null) {
+                head = dh;
+                tail = dh;
+            } else {
+                let dth: Handle(ast.DeclNode) = tail.?;
+                let dp_opt: ?ast.DeclNode = decl_arena.get(dth);
+                if (dp_opt != null) {
+                    let dpv: ast.DeclNode = dp_opt.?;
+                    let _ok: bool = decl_arena.set(dth, ast.decl_node_make(dpv.kind, dpv.is_pub, dpv.is_linear, dpv.is_extern, dpv.is_packed, dpv.name, dpv.alias, dpv.generic_params, dpv.params, dpv.ret_ty, dpv.cap_list, dpv.contracts, dpv.fields, dpv.variants, dpv.methods, dpv.invariant_raw, dpv.has_invariant, dpv.const_ty, dpv.span, dh));
+                }
+                tail = dh;
+            }
+        }
+    }
+    return head;
+}

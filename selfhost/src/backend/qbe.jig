@@ -1,0 +1,76 @@
+// Self-Hosted Jig Compiler — Deterministic QBE SSA IL Backend (Spec 19 §3.2, T51.3)
+// Emits canonical QBE SSA IL (`w`/`l`/`s`/`d`, DWARF `.file`/`.loc`, strict insertion order).
+
+import diag = "../diag.jig";
+import ast = "../ast.jig";
+import mono = "../mono.jig";
+
+const DECL_IMPL_FN: u8 = 1;
+
+pub spec fn emit_qbe_module(
+    in mod_id: []const u8,
+    in source_file: []const u8,
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    inout out: []u8,
+) -> usize caps(pure);
+
+pub impl fn emit_qbe_module(
+    in mod_id: []const u8,
+    in source_file: []const u8,
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    inout out: []u8,
+) -> usize caps(pure) {
+    var pos: usize = 0;
+    let _hdr: bool = diag.append_slice(out, pos, "# Self-Hosted Jig QBE SSA IL (deterministic)\n");
+    let _df1: bool = diag.append_slice(out, pos, "dbgfile \"");
+    let _df2: bool = diag.append_slice(out, pos, source_file);
+    let _df3: bool = diag.append_slice(out, pos, "\"\n\n");
+
+    var has_main: bool = false;
+    var cur: ?Handle(ast.DeclNode) = decl_head;
+    while (cur != null) {
+        let do_opt: ?ast.DeclNode = decl_arena.get(cur.?);
+        if (do_opt == null) { break; }
+        let d: ast.DeclNode = do_opt.?;
+        if (d.kind == DECL_IMPL_FN) {
+            let fnm: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
+            if (diag.slices_equal(fnm, "main")) {
+                has_main = true;
+            }
+            let _f1: bool = diag.append_slice(out, pos, "export function l $");
+            let _f2: bool = mono.append_mangled_fn(out, pos, mod_id, fnm);
+            let _f3: bool = diag.append_byte(out, pos, 40);
+            var pc: ?Handle(ast.ParamNode) = d.params;
+            var pi: usize = 0;
+            while (pc != null) {
+                let po: ?ast.ParamNode = param_arena.get(pc.?);
+                if (po == null) { break; }
+                let pm: ast.ParamNode = po.?;
+                if (pi > 0) { let _cm: bool = diag.append_slice(out, pos, ", "); }
+                let _pt: bool = diag.append_slice(out, pos, "l %p");
+                let _pn: bool = diag.append_usize(out, pos, pi);
+                pi = pi + 1;
+                pc = pm.next;
+            }
+            let _f4: bool = diag.append_slice(out, pos, ") {\n@entry\n  dbgloc ");
+            let _f5: bool = diag.append_usize(out, pos, d.span.line);
+            let _f6: bool = diag.append_slice(out, pos, ", ");
+            let _f7: bool = diag.append_usize(out, pos, d.span.col);
+            let _f8: bool = diag.append_slice(out, pos, "\n  ret 0\n}\n\n");
+        }
+        cur = d.next;
+    }
+
+    if (has_main) {
+        let _m1: bool = diag.append_slice(out, pos, "export function w $main(w %argc, l %argv) {\n@entry\n  %r =l call $");
+        let _m2: bool = mono.append_mangled_fn(out, pos, mod_id, "main");
+        let _m3: bool = diag.append_slice(out, pos, "()\n  ret 0\n}\n");
+    }
+    return pos;
+}

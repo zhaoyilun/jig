@@ -1,0 +1,38 @@
+// Self-Hosted Jig Compiler — ExVerus k=3 BMC Triage & Vacuity Gate (Spec 19 §3.1, T51.2)
+// Classifies SMT refutations into deterministic diagnostic codes and distinguishes
+// true bugs (k=3 BMC counterexample) from non-inductive loop invariants.
+
+import vc = "./vcgen.jig";
+
+pub const TRIAGE_PROVED: u8 = 0;
+pub const TRIAGE_TRUE_BUG: u8 = 1;
+pub const TRIAGE_NON_INDUCTIVE: u8 = 2;
+pub const TRIAGE_VACUOUS: u8 = 3;
+pub const TRIAGE_TIMEOUT: u8 = 4;
+
+pub const BMC_MAX_UNROLL: u8 = 3;
+
+pub spec fn classify_obligation_error(in ob_kind: u8) -> []const u8 caps(pure);
+pub impl fn classify_obligation_error(in ob_kind: u8) -> []const u8 caps(pure) {
+    if (ob_kind == vc.OB_POSTCOND) { return "E_SMT_POSTCONDITION_FAILED"; }
+    if (ob_kind == vc.OB_PRECOND) { return "E_SMT_PRECONDITION_UNPROVEN"; }
+    if (ob_kind == vc.OB_INVARIANT) { return "E_SMT_INVARIANT_FAILED"; }
+    if (ob_kind == vc.OB_BOUNDS) { return "E_SMT_BOUNDS_FAILED"; }
+    if (ob_kind == vc.OB_DIV_ZERO) { return "E_SMT_DIV_BY_ZERO"; }
+    if (ob_kind == vc.OB_OVERFLOW) { return "E_SMT_OVERFLOW"; }
+    if (ob_kind == vc.OB_SHIFT_OOB) { return "E_SMT_SHIFT_OOB"; }
+    if (ob_kind == vc.OB_VACUITY) { return "E_SMT_VACUOUS_SPEC"; }
+    if (ob_kind == vc.OB_STRUCT_INV) { return "E_SMT_STRUCT_INVARIANT_FAILED"; }
+    return "E_SMT_POSTCONDITION_FAILED";
+}
+
+pub spec fn triage_bmc_outcome(in base_sat: bool, in bmc_k3_sat: bool, in vacuous: bool) -> u8 caps(pure)
+    ensures result <= 4;
+;
+
+pub impl fn triage_bmc_outcome(in base_sat: bool, in bmc_k3_sat: bool, in vacuous: bool) -> u8 caps(pure) {
+    if (vacuous) { return TRIAGE_VACUOUS; }
+    if (!base_sat) { return TRIAGE_PROVED; }
+    if (bmc_k3_sat) { return TRIAGE_TRUE_BUG; }
+    return TRIAGE_NON_INDUCTIVE;
+}

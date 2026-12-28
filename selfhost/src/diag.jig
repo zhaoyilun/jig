@@ -1,0 +1,312 @@
+// Self-Hosted Jig Compiler — Diagnostics (Spec 19 §1.1, T49.1)
+// docs/agent_protocol.json-compliant JSON & human diagnostics.
+// Zero raw pointers, zero GC, strict determinism (no timestamps/PIDs).
+
+pub struct Span {
+    byte_start: usize,
+    byte_end: usize,
+    line: usize,
+    col: usize,
+}
+
+pub struct SliceSpan {
+    start: usize,
+    len: usize,
+}
+
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+}
+
+pub struct DiagEntry {
+    severity: u8,
+    code_id: u16,
+    span: Span,
+    decl_span: SliceSpan,
+    msg_span: SliceSpan,
+}
+
+// Canonical diagnostic code IDs matching docs/agent_protocol.json
+pub const DIAG_NONE: u16 = 0;
+pub const DIAG_PARSE_UNEXPECTED: u16 = 1;
+pub const DIAG_LEX_INVALID_CHAR: u16 = 2;
+pub const DIAG_LEX_UNTERMINATED_STR: u16 = 3;
+pub const DIAG_CIRCULAR_IMPORT: u16 = 4;
+pub const DIAG_IMPORT_NOT_FOUND: u16 = 5;
+pub const DIAG_SPEC_LOCK_MISMATCH: u16 = 6;
+pub const DIAG_PKG_LOCK_MISMATCH: u16 = 7;
+pub const DIAG_PKG_MANIFEST_INVALID: u16 = 8;
+pub const DIAG_CAP_MISSING: u16 = 9;
+pub const DIAG_UNSAFE_REQUIRED: u16 = 10;
+pub const DIAG_FORBIDDEN_UNSAFE: u16 = 11;
+pub const DIAG_MUT_ALIAS: u16 = 12;
+pub const DIAG_UNCONSUMED_LINEAR: u16 = 13;
+pub const DIAG_USE_AFTER_SINK: u16 = 14;
+pub const DIAG_REF_ESCAPE_RETURN: u16 = 15;
+pub const DIAG_CAP_VIOLATION: u16 = 20;
+pub const DIAG_TYPE_MISMATCH: u16 = 21;
+pub const DIAG_REF_ESCAPE_FIELD: u16 = 22;
+pub const DIAG_INTERFACE_VIOLATION: u16 = 23;
+pub const DIAG_GLOBAL_MUT_VAR: u16 = 24;
+pub const DIAG_SPEC_IMPL_MISMATCH: u16 = 25;
+pub const DIAG_FORBIDDEN_ANYTYPE: u16 = 26;
+pub const DIAG_INT_LITERAL_OVERFLOW: u16 = 27;
+pub const DIAG_MISSING_STRUCT_FIELD: u16 = 28;
+pub const DIAG_FIELD_NOT_FOUND: u16 = 29;
+pub const DIAG_ARITY_MISMATCH: u16 = 30;
+pub const DIAG_IMMUTABLE_ASSIGN: u16 = 31;
+pub const DIAG_PURE_MIXED_CAPS: u16 = 32;
+pub const DIAG_SHIFT_OUT_OF_RANGE: u16 = 33;
+pub const DIAG_NON_EXHAUSTIVE_MATCH: u16 = 34;
+pub const DIAG_UNREACHABLE_MATCH_ARM: u16 = 35;
+pub const DIAG_TRY_OUTSIDE_ERROR_FN: u16 = 36;
+pub const DIAG_UNKNOWN_DECL: u16 = 37;
+pub const DIAG_SINK_BORROWED_PARAM: u16 = 38;
+pub const DIAG_COMPTIME_STEP_LIMIT: u16 = 39;
+pub const DIAG_EMBED_PATH_ESCAPE: u16 = 40;
+pub const DIAG_THREAD_BORROW_ESCAPE: u16 = 41;
+pub const DIAG_UNSAFE_FORBIDDEN: u16 = 42;
+
+pub const DIAG_NOT_SENDABLE: u16 = 16;
+pub const DIAG_UNDECLARED_IDENT: u16 = 20;
+pub const DIAG_DUP_DECL: u16 = 21;
+pub const DIAG_LISKOV_VIOLATION: u16 = 23;
+pub const DIAG_RAW_PTR_UNSAFE: u16 = 24;
+
+pub spec fn span_empty() -> Span caps(pure)
+    ensures result.byte_start == 0 && result.byte_end == 0 && result.line == 1 && result.col == 1;
+;
+
+pub impl fn span_empty() -> Span caps(pure) {
+    return Span {
+        .byte_start = 0,
+        .byte_end = 0,
+        .line = 1,
+        .col = 1,
+    };
+}
+
+pub spec fn span_new(in bs: usize, in be: usize, in line: usize, in col: usize) -> Span caps(pure)
+    requires bs <= be;
+    requires line >= 1 && col >= 1;
+    ensures result.byte_start == bs && result.byte_end == be;
+;
+
+pub impl fn span_new(in bs: usize, in be: usize, in line: usize, in col: usize) -> Span caps(pure) {
+    return Span {
+        .byte_start = bs,
+        .byte_end = be,
+        .line = line,
+        .col = col,
+    };
+}
+
+pub spec fn slice_span_new(in start: usize, in len: usize) -> SliceSpan caps(pure)
+    ensures result.start == start && result.len == len;
+;
+
+pub impl fn slice_span_new(in start: usize, in len: usize) -> SliceSpan caps(pure) {
+    return SliceSpan { .start = start, .len = len };
+}
+
+pub spec fn append_diag_code(inout buf: []u8, inout pos: usize, in code_id: u16) -> bool caps(pure)
+    requires pos <= buf.len;
+    ensures pos <= buf.len;
+;
+
+pub impl fn append_diag_code(inout buf: []u8, inout pos: usize, in code_id: u16) -> bool caps(pure) {
+    if (code_id == DIAG_PARSE_UNEXPECTED) { return append_slice(buf, pos, "E_SYNTAX"); }
+    if (code_id == DIAG_LEX_INVALID_CHAR) { return append_slice(buf, pos, "E_LEX_INVALID_CHAR"); }
+    if (code_id == DIAG_LEX_UNTERMINATED_STR) { return append_slice(buf, pos, "E_LEX_UNTERMINATED_STRING"); }
+    if (code_id == DIAG_CIRCULAR_IMPORT) { return append_slice(buf, pos, "E_CIRCULAR_IMPORT"); }
+    if (code_id == DIAG_IMPORT_NOT_FOUND) { return append_slice(buf, pos, "E_IMPORT_NOT_FOUND"); }
+    if (code_id == DIAG_SPEC_LOCK_MISMATCH) { return append_slice(buf, pos, "E_SPEC_LOCK_MISMATCH"); }
+    if (code_id == DIAG_PKG_LOCK_MISMATCH) { return append_slice(buf, pos, "E_PKG_LOCK_MISMATCH"); }
+    if (code_id == DIAG_PKG_MANIFEST_INVALID) { return append_slice(buf, pos, "E_PKG_MANIFEST_INVALID"); }
+    if (code_id == DIAG_CAP_MISSING) { return append_slice(buf, pos, "E_CAP_MISSING"); }
+    if (code_id == DIAG_UNSAFE_REQUIRED) { return append_slice(buf, pos, "E_UNSAFE_REQUIRED"); }
+    if (code_id == DIAG_FORBIDDEN_UNSAFE) { return append_slice(buf, pos, "E_FORBIDDEN_UNSAFE"); }
+    if (code_id == DIAG_MUT_ALIAS) { return append_slice(buf, pos, "E_MUT_ALIAS"); }
+    if (code_id == DIAG_UNCONSUMED_LINEAR) { return append_slice(buf, pos, "E_UNCONSUMED_LINEAR_VALUE"); }
+    if (code_id == DIAG_USE_AFTER_SINK) { return append_slice(buf, pos, "E_USE_AFTER_SINK"); }
+    if (code_id == DIAG_REF_ESCAPE_RETURN) { return append_slice(buf, pos, "E_REF_ESCAPE_RETURN"); }
+    if (code_id == DIAG_CAP_VIOLATION) { return append_slice(buf, pos, "E_CAP_VIOLATION"); }
+    if (code_id == DIAG_TYPE_MISMATCH) { return append_slice(buf, pos, "E_TYPE_MISMATCH"); }
+    if (code_id == DIAG_REF_ESCAPE_FIELD) { return append_slice(buf, pos, "E_REF_ESCAPE_FIELD"); }
+    if (code_id == DIAG_INTERFACE_VIOLATION) { return append_slice(buf, pos, "E_INTERFACE_VIOLATION"); }
+    if (code_id == DIAG_GLOBAL_MUT_VAR) { return append_slice(buf, pos, "E_GLOBAL_MUT_VAR"); }
+    if (code_id == DIAG_SPEC_IMPL_MISMATCH) { return append_slice(buf, pos, "E_SPEC_IMPL_MISMATCH"); }
+    if (code_id == DIAG_FORBIDDEN_ANYTYPE) { return append_slice(buf, pos, "E_FORBIDDEN_ANYTYPE"); }
+    if (code_id == DIAG_INT_LITERAL_OVERFLOW) { return append_slice(buf, pos, "E_INT_LITERAL_OVERFLOW"); }
+    if (code_id == DIAG_MISSING_STRUCT_FIELD) { return append_slice(buf, pos, "E_MISSING_STRUCT_FIELD"); }
+    if (code_id == DIAG_FIELD_NOT_FOUND) { return append_slice(buf, pos, "E_FIELD_NOT_FOUND"); }
+    if (code_id == DIAG_ARITY_MISMATCH) { return append_slice(buf, pos, "E_ARITY_MISMATCH"); }
+    if (code_id == DIAG_IMMUTABLE_ASSIGN) { return append_slice(buf, pos, "E_IMMUTABLE_ASSIGN"); }
+    if (code_id == DIAG_PURE_MIXED_CAPS) { return append_slice(buf, pos, "E_PURE_MIXED_CAPS"); }
+    if (code_id == DIAG_SHIFT_OUT_OF_RANGE) { return append_slice(buf, pos, "E_SHIFT_OUT_OF_RANGE"); }
+    if (code_id == DIAG_NON_EXHAUSTIVE_MATCH) { return append_slice(buf, pos, "E_NON_EXHAUSTIVE_MATCH"); }
+    if (code_id == DIAG_UNREACHABLE_MATCH_ARM) { return append_slice(buf, pos, "E_UNREACHABLE_MATCH_ARM"); }
+    if (code_id == DIAG_TRY_OUTSIDE_ERROR_FN) { return append_slice(buf, pos, "E_TRY_OUTSIDE_ERROR_FN"); }
+    if (code_id == DIAG_UNKNOWN_DECL) { return append_slice(buf, pos, "E_UNKNOWN_DECL"); }
+    if (code_id == DIAG_SINK_BORROWED_PARAM) { return append_slice(buf, pos, "E_SINK_BORROWED_PARAM"); }
+    if (code_id == DIAG_COMPTIME_STEP_LIMIT) { return append_slice(buf, pos, "E_COMPTIME_STEP_LIMIT"); }
+    if (code_id == DIAG_EMBED_PATH_ESCAPE) { return append_slice(buf, pos, "E_EMBED_PATH_ESCAPE"); }
+    if (code_id == DIAG_THREAD_BORROW_ESCAPE) { return append_slice(buf, pos, "E_THREAD_BORROW_ESCAPE"); }
+    if (code_id == DIAG_UNSAFE_FORBIDDEN) { return append_slice(buf, pos, "E_UNSAFE_FORBIDDEN"); }
+
+    if (code_id == DIAG_NOT_SENDABLE) { return append_slice(buf, pos, "E_NOT_SENDABLE"); }
+    if (code_id == DIAG_COMPTIME_STEP_LIMIT) { return append_slice(buf, pos, "E_COMPTIME_STEP_LIMIT"); }
+    if (code_id == DIAG_EMBED_PATH_ESCAPE) { return append_slice(buf, pos, "E_EMBED_PATH_ESCAPE"); }
+    if (code_id == DIAG_TYPE_MISMATCH) { return append_slice(buf, pos, "E_TYPE_MISMATCH"); }
+    if (code_id == DIAG_UNDECLARED_IDENT) { return append_slice(buf, pos, "E_UNDECLARED_IDENT"); }
+    if (code_id == DIAG_DUP_DECL) { return append_slice(buf, pos, "E_DUP_DECL"); }
+    if (code_id == DIAG_SPEC_IMPL_MISMATCH) { return append_slice(buf, pos, "E_SPEC_IMPL_MISMATCH"); }
+    if (code_id == DIAG_LISKOV_VIOLATION) { return append_slice(buf, pos, "E_LISKOV_VIOLATION"); }
+    if (code_id == DIAG_RAW_PTR_UNSAFE) { return append_slice(buf, pos, "E_UNSAFE_REQUIRED"); }
+    return append_slice(buf, pos, "E_INTERNAL");
+}
+
+// Deterministic JSON string escaper appending to a byte buffer.
+pub spec fn append_byte(inout buf: []u8, inout pos: usize, in b: u8) -> bool caps(pure)
+    requires pos <= buf.len;
+    ensures pos <= buf.len;
+;
+
+pub impl fn append_byte(inout buf: []u8, inout pos: usize, in b: u8) -> bool caps(pure) {
+    if (pos >= buf.len) {
+        return false;
+    }
+    buf[pos] = b;
+    pos = pos + 1;
+    return true;
+}
+
+pub spec fn append_slice(inout buf: []u8, inout pos: usize, in s: []const u8) -> bool caps(pure)
+    requires pos <= buf.len;
+    ensures pos <= buf.len;
+;
+
+pub impl fn append_slice(inout buf: []u8, inout pos: usize, in s: []const u8) -> bool caps(pure) {
+    var i: usize = 0;
+    while (i < s.len)
+        invariant i <= s.len;
+        invariant pos <= buf.len;
+    {
+        if (pos >= buf.len) {
+            return false;
+        }
+        buf[pos] = s[i];
+        pos = pos + 1;
+        i = i + 1;
+    }
+    return true;
+}
+
+pub spec fn append_usize(inout buf: []u8, inout pos: usize, in val: usize) -> bool caps(pure)
+    requires pos <= buf.len;
+    ensures pos <= buf.len;
+;
+
+pub impl fn append_usize(inout buf: []u8, inout pos: usize, in val: usize) -> bool caps(pure) {
+    if (val == 0) {
+        return append_byte(buf, pos, 48);
+    }
+    var tmp: [24]u8 = [0; 24];
+    var len: usize = 0;
+    var n: usize = val;
+    while (n > 0 && len < 24)
+        invariant len <= 24;
+    {
+        let digit: u8 = @as(u8, n % 10);
+        tmp[len] = 48 + digit;
+        len = len + 1;
+        n = n / 10;
+    }
+    var k: usize = len;
+    while (k > 0)
+        invariant k <= len;
+        invariant pos <= buf.len;
+    {
+        k = k - 1;
+        if (!append_byte(buf, pos, tmp[k])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+pub spec fn append_json_str(inout buf: []u8, inout pos: usize, in s: []const u8) -> bool caps(pure)
+    requires pos <= buf.len;
+    ensures pos <= buf.len;
+;
+
+pub impl fn append_json_str(inout buf: []u8, inout pos: usize, in s: []const u8) -> bool caps(pure) {
+    if (!append_byte(buf, pos, 34)) { return false; }
+    var i: usize = 0;
+    while (i < s.len)
+        invariant i <= s.len;
+        invariant pos <= buf.len;
+    {
+        let c: u8 = s[i];
+        if (c == 34) {
+            if (!append_byte(buf, pos, 92)) { return false; }
+            if (!append_byte(buf, pos, 34)) { return false; }
+        } else if (c == 92) {
+            if (!append_byte(buf, pos, 92)) { return false; }
+            if (!append_byte(buf, pos, 92)) { return false; }
+        } else if (c == 10) {
+            if (!append_byte(buf, pos, 92)) { return false; }
+            if (!append_byte(buf, pos, 110)) { return false; }
+        } else if (c == 13) {
+            if (!append_byte(buf, pos, 92)) { return false; }
+            if (!append_byte(buf, pos, 114)) { return false; }
+        } else if (c == 9) {
+            if (!append_byte(buf, pos, 92)) { return false; }
+            if (!append_byte(buf, pos, 116)) { return false; }
+        } else {
+            if (!append_byte(buf, pos, c)) { return false; }
+        }
+        i = i + 1;
+    }
+    if (!append_byte(buf, pos, 34)) { return false; }
+    return true;
+}
+
+pub spec fn slices_equal(in a: []const u8, in b: []const u8) -> bool caps(pure);
+
+pub impl fn slices_equal(in a: []const u8, in b: []const u8) -> bool caps(pure) {
+    if (a.len != b.len) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len)
+        invariant i <= a.len;
+    {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Deterministic FNV-1a 64-bit hash with fixed constant offset basis (Spec 19 §2.2).
+pub const FNV1A_OFFSET_BASIS: u64 = 14695981039346656037; // 0xcbf29ce484222325
+pub const FNV1A_PRIME: u64 = 1099511628211;               // 0x100000001b3
+
+pub spec fn fnv1a_hash(in data: []const u8) -> u64 caps(pure);
+
+pub impl fn fnv1a_hash(in data: []const u8) -> u64 caps(pure) {
+    var h: u64 = FNV1A_OFFSET_BASIS;
+    var i: usize = 0;
+    while (i < data.len)
+        invariant i <= data.len;
+    {
+        h = h ^ @as(u64, data[i]);
+        h = h *% FNV1A_PRIME;
+        i = i + 1;
+    }
+    return h;
+}

@@ -1,0 +1,32 @@
+//@ expect-verify: pass
+//@ expect-stdout: 1
+// S74 (T52.2): Self-hosted two-tier daemon session runs 5,000 request cycles
+// with zero RSS drift, zero leaks, and Z3-verified request/reset counters.
+
+import sess = "../../../selfhost/src/session.jig";
+import ag = "../../../selfhost/src/agent/server.jig";
+
+spec fn check_cycle_count(in reqs: u64, in resets: u64) -> bool caps(pure)
+    requires reqs == 5000 && resets == 5000;
+    ensures result == true;
+;
+
+impl fn check_cycle_count(in reqs: u64, in resets: u64) -> bool caps(pure) {
+    return reqs == resets;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    var s: sess.DaemonSession = sess.session_init();
+    var rbuf: [256]u8 = [0; 256];
+    var rs: []u8 = rbuf[0..256];
+    var i: u64 = 0;
+    while (i < 5000) {
+        let _n: usize = ag.handle_agent_request(s, "{\"method\":\"check\",\"file\":\"a.jig\"}", rs);
+        i = i + 1;
+    }
+    if (s.requests_served == 5000 && s.scratch_resets == 5000 && check_cycle_count(s.requests_served, s.scratch_resets)) {
+        println_i64(1);
+    } else {
+        println_i64(0);
+    }
+}

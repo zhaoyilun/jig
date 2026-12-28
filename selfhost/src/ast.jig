@@ -1,0 +1,444 @@
+// Self-Hosted Jig Compiler — Arena/Handle-Indexed AST (Spec 19 §1.2, T49.1)
+// Zero raw pointers, zero GC: all recursive syntax nodes live in generational Arena(T)
+// and reference children via value-typed Handle(T) and zero-copy SliceSpan offsets.
+
+import diag = "./diag.jig";
+
+// Pass modes for function parameters
+pub const PASS_IN: u8 = 0;
+pub const PASS_INOUT: u8 = 1;
+pub const PASS_SINK: u8 = 2;
+pub const PASS_VALUE: u8 = 3;
+
+// TypeExpr node kinds
+pub const TY_PRIMITIVE: u8 = 0;
+pub const TY_NAMED: u8 = 1;
+pub const TY_SLICE: u8 = 2;
+pub const TY_OPTIONAL: u8 = 3;
+pub const TY_ERROR_UNION: u8 = 4;
+pub const TY_ARRAY: u8 = 5;
+pub const TY_ARENA: u8 = 6;
+pub const TY_HANDLE: u8 = 7;
+pub const TY_ANYOPAQUE: u8 = 8;
+pub const TY_RAW_PTR_SINGLE: u8 = 9;
+pub const TY_RAW_PTR_MANY: u8 = 10;
+pub const TY_RAW_PTR_SENTINEL: u8 = 11;
+
+// Contract clause kinds
+pub const CONTRACT_REQUIRES: u8 = 0;
+pub const CONTRACT_ENSURES: u8 = 1;
+pub const CONTRACT_INVARIANT: u8 = 2;
+
+// Decl kinds
+pub const DECL_SPEC_FN: u8 = 0;
+pub const DECL_IMPL_FN: u8 = 1;
+pub const DECL_EXTERN_FN: u8 = 2;
+pub const DECL_STRUCT: u8 = 3;
+pub const DECL_ENUM: u8 = 4;
+pub const DECL_ERROR_SET: u8 = 5;
+pub const DECL_INTERFACE: u8 = 6;
+pub const DECL_CONST: u8 = 7;
+pub const DECL_GLOBAL_VAR: u8 = 8;
+pub const DECL_TEST: u8 = 9;
+pub const DECL_BENCH: u8 = 10;
+pub const DECL_IMPORT: u8 = 11;
+
+// Expr node kinds
+pub const EXPR_INT: u8 = 0;
+pub const EXPR_FLOAT: u8 = 1;
+pub const EXPR_BOOL: u8 = 2;
+pub const EXPR_STRING: u8 = 3;
+pub const EXPR_IDENT: u8 = 4;
+pub const EXPR_BINARY: u8 = 5;
+pub const EXPR_UNARY: u8 = 6;
+pub const EXPR_CALL: u8 = 7;
+pub const EXPR_FIELD: u8 = 8;
+pub const EXPR_INDEX: u8 = 9;
+pub const EXPR_TRY: u8 = 10;
+pub const EXPR_BUILTIN: u8 = 11;
+
+// Stmt node kinds
+pub const STMT_LET: u8 = 0;
+pub const STMT_VAR: u8 = 1;
+pub const STMT_ASSIGN: u8 = 2;
+pub const STMT_RETURN: u8 = 3;
+pub const STMT_IF: u8 = 4;
+pub const STMT_WHILE: u8 = 5;
+pub const STMT_DEFER: u8 = 6;
+pub const STMT_ERRDEFER: u8 = 7;
+pub const STMT_UNSAFE: u8 = 8;
+pub const STMT_EXPR: u8 = 9;
+pub const STMT_ASSERT: u8 = 10;
+
+pub struct TypeNode {
+    kind: u8,
+    is_const: bool,
+    name: diag.SliceSpan,
+    err_name: diag.SliceSpan,
+    array_len: usize,
+    has_array_len: bool,
+    inner: ?Handle(TypeNode),
+    next: ?Handle(TypeNode),
+    span: diag.Span,
+}
+
+pub struct ExprNode {
+    kind: u8,
+    op: u16,
+    lexeme: diag.SliceSpan,
+    lhs: ?Handle(ExprNode),
+    rhs: ?Handle(ExprNode),
+    next: ?Handle(ExprNode),
+    span: diag.Span,
+}
+
+pub struct StmtNode {
+    kind: u8,
+    name: diag.SliceSpan,
+    expr: ?Handle(ExprNode),
+    ty: ?Handle(TypeNode),
+    body: ?Handle(StmtNode),
+    else_body: ?Handle(StmtNode),
+    next: ?Handle(StmtNode),
+    span: diag.Span,
+}
+
+pub struct GenericParamNode {
+    name: diag.SliceSpan,
+    iface_name: diag.SliceSpan,
+    is_const: bool,
+    next: ?Handle(GenericParamNode),
+}
+
+pub struct ParamNode {
+    mode: u8,
+    name: diag.SliceSpan,
+    ty: Handle(TypeNode),
+    next: ?Handle(ParamNode),
+}
+
+pub struct CapNode {
+    name: diag.SliceSpan,
+    next: ?Handle(CapNode),
+}
+
+pub struct ContractNode {
+    kind: u8,
+    raw_text: diag.SliceSpan,
+    next: ?Handle(ContractNode),
+}
+
+pub struct FieldNode {
+    name: diag.SliceSpan,
+    ty: Handle(TypeNode),
+    next: ?Handle(FieldNode),
+}
+
+pub struct VariantNode {
+    name: diag.SliceSpan,
+    payload_ty: ?Handle(TypeNode),
+    has_discr: bool,
+    discr_val: i64,
+    next: ?Handle(VariantNode),
+}
+
+pub struct MethodNode {
+    name: diag.SliceSpan,
+    params: ?Handle(ParamNode),
+    ret_ty: Handle(TypeNode),
+    next: ?Handle(MethodNode),
+}
+
+pub struct DeclNode {
+    kind: u8,
+    is_pub: bool,
+    is_linear: bool,
+    is_extern: bool,
+    is_packed: bool,
+    name: diag.SliceSpan,
+    alias: diag.SliceSpan,
+    generic_params: ?Handle(GenericParamNode),
+    params: ?Handle(ParamNode),
+    ret_ty: ?Handle(TypeNode),
+    cap_list: ?Handle(CapNode),
+    contracts: ?Handle(ContractNode),
+    fields: ?Handle(FieldNode),
+    variants: ?Handle(VariantNode),
+    methods: ?Handle(MethodNode),
+    invariant_raw: diag.SliceSpan,
+    has_invariant: bool,
+    const_ty: ?Handle(TypeNode),
+    body: ?Handle(StmtNode),
+    span: diag.Span,
+    next: ?Handle(DeclNode),
+}
+
+pub spec fn append_pass_mode(inout buf: []u8, inout pos: usize, in mode: u8) -> bool caps(pure)
+    requires pos <= buf.len;
+    ensures pos <= buf.len;
+;
+
+pub impl fn append_pass_mode(inout buf: []u8, inout pos: usize, in mode: u8) -> bool caps(pure) {
+    if (mode == PASS_INOUT) { return diag.append_slice(buf, pos, "inout"); }
+    if (mode == PASS_SINK) { return diag.append_slice(buf, pos, "sink"); }
+    if (mode == PASS_VALUE) { return diag.append_slice(buf, pos, "value"); }
+    return diag.append_slice(buf, pos, "in");
+}
+
+pub spec fn append_contract_prefix(inout buf: []u8, inout pos: usize, in kind: u8) -> bool caps(pure)
+    requires pos <= buf.len;
+    ensures pos <= buf.len;
+;
+
+pub impl fn append_contract_prefix(inout buf: []u8, inout pos: usize, in kind: u8) -> bool caps(pure) {
+    if (kind == CONTRACT_ENSURES) { return diag.append_slice(buf, pos, "ensures "); }
+    if (kind == CONTRACT_INVARIANT) { return diag.append_slice(buf, pos, "invariant "); }
+    return diag.append_slice(buf, pos, "requires ");
+}
+
+// Format a TypeNode canonically matching src/ast.zig TypeExpr.formatCanonical byte-for-byte.
+pub spec fn format_type_canonical(
+    in types_arena: Arena(TypeNode),
+    in th: Handle(TypeNode),
+    in src: []const u8,
+    inout buf: []u8,
+    inout pos: usize,
+) -> bool caps(pure)
+    requires pos <= buf.len;
+    ensures pos <= buf.len;
+;
+
+pub impl fn format_type_canonical(
+    in types_arena: Arena(TypeNode),
+    in th: Handle(TypeNode),
+    in src: []const u8,
+    inout buf: []u8,
+    inout pos: usize,
+) -> bool caps(pure) {
+    let node_opt: ?TypeNode = types_arena.get(th);
+    if (node_opt == null) {
+        return false;
+    }
+    let tn: TypeNode = node_opt.?;
+    if (tn.kind == TY_PRIMITIVE || tn.kind == TY_NAMED) {
+        let end: usize = tn.name.start + tn.name.len;
+        if (end <= src.len) {
+            return diag.append_slice(buf, pos, src[tn.name.start..end]);
+        }
+        return false;
+    }
+    if (tn.kind == TY_SLICE) {
+        if (!diag.append_slice(buf, pos, "[]")) { return false; }
+        if (tn.is_const) {
+            if (!diag.append_slice(buf, pos, "const ")) { return false; }
+        }
+        if (tn.inner != null) {
+            return format_type_canonical(types_arena, tn.inner.?, src, buf, pos);
+        }
+        return true;
+    }
+    if (tn.kind == TY_OPTIONAL) {
+        if (!diag.append_byte(buf, pos, 63)) { return false; }
+        if (tn.inner != null) {
+            return format_type_canonical(types_arena, tn.inner.?, src, buf, pos);
+        }
+        return true;
+    }
+    if (tn.kind == TY_ERROR_UNION) {
+        if (tn.err_name.len > 0) {
+            let eend: usize = tn.err_name.start + tn.err_name.len;
+            if (eend <= src.len) {
+                if (!diag.append_slice(buf, pos, src[tn.err_name.start..eend])) { return false; }
+            }
+        }
+        if (!diag.append_byte(buf, pos, 33)) { return false; }
+        if (tn.inner != null) {
+            return format_type_canonical(types_arena, tn.inner.?, src, buf, pos);
+        }
+        return true;
+    }
+    if (tn.kind == TY_ARRAY) {
+        if (!diag.append_byte(buf, pos, 91)) { return false; }
+        if (tn.has_array_len) {
+            if (!diag.append_usize(buf, pos, tn.array_len)) { return false; }
+        }
+        if (!diag.append_byte(buf, pos, 93)) { return false; }
+        if (tn.inner != null) {
+            return format_type_canonical(types_arena, tn.inner.?, src, buf, pos);
+        }
+        return true;
+    }
+    if (tn.kind == TY_ARENA) {
+        if (!diag.append_slice(buf, pos, "Arena(")) { return false; }
+        if (tn.inner != null) {
+            if (!format_type_canonical(types_arena, tn.inner.?, src, buf, pos)) { return false; }
+        }
+        return diag.append_byte(buf, pos, 41);
+    }
+    if (tn.kind == TY_HANDLE) {
+        if (!diag.append_slice(buf, pos, "Handle(")) { return false; }
+        if (tn.inner != null) {
+            if (!format_type_canonical(types_arena, tn.inner.?, src, buf, pos)) { return false; }
+        }
+        return diag.append_byte(buf, pos, 41);
+    }
+    if (tn.kind == TY_ANYOPAQUE) {
+        return diag.append_slice(buf, pos, "anyopaque");
+    }
+    if (tn.kind == TY_RAW_PTR_SINGLE || tn.kind == TY_RAW_PTR_MANY || tn.kind == TY_RAW_PTR_SENTINEL) {
+        if (tn.kind == TY_RAW_PTR_SINGLE) {
+            if (!diag.append_byte(buf, pos, 42)) { return false; }
+        } else if (tn.kind == TY_RAW_PTR_MANY) {
+            if (!diag.append_slice(buf, pos, "[*]")) { return false; }
+        } else {
+            if (!diag.append_slice(buf, pos, "[*:0]")) { return false; }
+        }
+        if (tn.is_const) {
+            if (!diag.append_slice(buf, pos, "const ")) { return false; }
+        }
+        if (tn.inner != null) {
+            return format_type_canonical(types_arena, tn.inner.?, src, buf, pos);
+        }
+        return true;
+    }
+    return false;
+}
+
+pub spec fn type_node_make(
+    in kind: u8,
+    in is_const: bool,
+    in name: diag.SliceSpan,
+    in err_name: diag.SliceSpan,
+    in array_len: usize,
+    in has_array_len: bool,
+    in inner: ?Handle(TypeNode),
+    in span: diag.Span,
+) -> TypeNode caps(pure);
+
+pub impl fn type_node_make(
+    in kind: u8,
+    in is_const: bool,
+    in name: diag.SliceSpan,
+    in err_name: diag.SliceSpan,
+    in array_len: usize,
+    in has_array_len: bool,
+    in inner: ?Handle(TypeNode),
+    in span: diag.Span,
+) -> TypeNode caps(pure) {
+    return TypeNode {
+        .kind = kind,
+        .is_const = is_const,
+        .name = name,
+        .err_name = err_name,
+        .array_len = array_len,
+        .has_array_len = has_array_len,
+        .inner = inner,
+        .next = null,
+        .span = span,
+    };
+}
+
+pub spec fn gp_node_make(in name: diag.SliceSpan, in iface_name: diag.SliceSpan, in is_const: bool, in next: ?Handle(GenericParamNode)) -> GenericParamNode caps(pure);
+pub impl fn gp_node_make(in name: diag.SliceSpan, in iface_name: diag.SliceSpan, in is_const: bool, in next: ?Handle(GenericParamNode)) -> GenericParamNode caps(pure) {
+    return GenericParamNode { .name = name, .iface_name = iface_name, .is_const = is_const, .next = next };
+}
+
+pub spec fn param_node_make(in mode: u8, in name: diag.SliceSpan, in ty: Handle(TypeNode), in next: ?Handle(ParamNode)) -> ParamNode caps(pure);
+pub impl fn param_node_make(in mode: u8, in name: diag.SliceSpan, in ty: Handle(TypeNode), in next: ?Handle(ParamNode)) -> ParamNode caps(pure) {
+    return ParamNode { .mode = mode, .name = name, .ty = ty, .next = next };
+}
+
+pub spec fn cap_node_make(in name: diag.SliceSpan, in next: ?Handle(CapNode)) -> CapNode caps(pure);
+pub impl fn cap_node_make(in name: diag.SliceSpan, in next: ?Handle(CapNode)) -> CapNode caps(pure) {
+    return CapNode { .name = name, .next = next };
+}
+
+pub spec fn contract_node_make(in kind: u8, in raw_text: diag.SliceSpan, in next: ?Handle(ContractNode)) -> ContractNode caps(pure);
+pub impl fn contract_node_make(in kind: u8, in raw_text: diag.SliceSpan, in next: ?Handle(ContractNode)) -> ContractNode caps(pure) {
+    return ContractNode { .kind = kind, .raw_text = raw_text, .next = next };
+}
+
+pub spec fn field_node_make(in name: diag.SliceSpan, in ty: Handle(TypeNode), in next: ?Handle(FieldNode)) -> FieldNode caps(pure);
+pub impl fn field_node_make(in name: diag.SliceSpan, in ty: Handle(TypeNode), in next: ?Handle(FieldNode)) -> FieldNode caps(pure) {
+    return FieldNode { .name = name, .ty = ty, .next = next };
+}
+
+pub spec fn variant_node_make(in name: diag.SliceSpan, in payload_ty: ?Handle(TypeNode), in has_discr: bool, in discr_val: i64, in next: ?Handle(VariantNode)) -> VariantNode caps(pure);
+pub impl fn variant_node_make(in name: diag.SliceSpan, in payload_ty: ?Handle(TypeNode), in has_discr: bool, in discr_val: i64, in next: ?Handle(VariantNode)) -> VariantNode caps(pure) {
+    return VariantNode { .name = name, .payload_ty = payload_ty, .has_discr = has_discr, .discr_val = discr_val, .next = next };
+}
+
+pub spec fn method_node_make(in name: diag.SliceSpan, in params: ?Handle(ParamNode), in ret_ty: Handle(TypeNode), in next: ?Handle(MethodNode)) -> MethodNode caps(pure);
+pub impl fn method_node_make(in name: diag.SliceSpan, in params: ?Handle(ParamNode), in ret_ty: Handle(TypeNode), in next: ?Handle(MethodNode)) -> MethodNode caps(pure) {
+    return MethodNode { .name = name, .params = params, .ret_ty = ret_ty, .next = next };
+}
+
+pub spec fn decl_node_make(
+    in kind: u8,
+    in is_pub: bool,
+    in is_linear: bool,
+    in is_extern: bool,
+    in is_packed: bool,
+    in name: diag.SliceSpan,
+    in alias: diag.SliceSpan,
+    in generic_params: ?Handle(GenericParamNode),
+    in params: ?Handle(ParamNode),
+    in ret_ty: ?Handle(TypeNode),
+    in cap_list: ?Handle(CapNode),
+    in contracts: ?Handle(ContractNode),
+    in fields: ?Handle(FieldNode),
+    in variants: ?Handle(VariantNode),
+    in methods: ?Handle(MethodNode),
+    in invariant_raw: diag.SliceSpan,
+    in has_invariant: bool,
+    in const_ty: ?Handle(TypeNode),
+    in span: diag.Span,
+    in next: ?Handle(DeclNode),
+) -> DeclNode caps(pure);
+
+pub impl fn decl_node_make(
+    in kind: u8,
+    in is_pub: bool,
+    in is_linear: bool,
+    in is_extern: bool,
+    in is_packed: bool,
+    in name: diag.SliceSpan,
+    in alias: diag.SliceSpan,
+    in generic_params: ?Handle(GenericParamNode),
+    in params: ?Handle(ParamNode),
+    in ret_ty: ?Handle(TypeNode),
+    in cap_list: ?Handle(CapNode),
+    in contracts: ?Handle(ContractNode),
+    in fields: ?Handle(FieldNode),
+    in variants: ?Handle(VariantNode),
+    in methods: ?Handle(MethodNode),
+    in invariant_raw: diag.SliceSpan,
+    in has_invariant: bool,
+    in const_ty: ?Handle(TypeNode),
+    in span: diag.Span,
+    in next: ?Handle(DeclNode),
+) -> DeclNode caps(pure) {
+    return DeclNode {
+        .kind = kind,
+        .is_pub = is_pub,
+        .is_linear = is_linear,
+        .is_extern = is_extern,
+        .is_packed = is_packed,
+        .name = name,
+        .alias = alias,
+        .generic_params = generic_params,
+        .params = params,
+        .ret_ty = ret_ty,
+        .cap_list = cap_list,
+        .contracts = contracts,
+        .fields = fields,
+        .variants = variants,
+        .methods = methods,
+        .invariant_raw = invariant_raw,
+        .has_invariant = has_invariant,
+        .const_ty = const_ty,
+        .body = null,
+        .span = span,
+        .next = next,
+    };
+}

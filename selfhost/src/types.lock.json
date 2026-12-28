@@ -1,0 +1,28 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "cap_empty": "42251afeec26e469ea76a539b828c92b7b92592276cd546d452b1c480b1ee4bd",
+    "cap_union": "ab8460f457fbd946dfdfb67c90e11235bf82823441b6f4e9f83f0bc444a258ae",
+    "cap_is_subset": "70af1291b4f0ad25b96fe683e636549c0527a566624bbb1e1d6add20427e7a3a",
+    "cap_subset_refl": "0cc7021d90d80f0c6c83939672c70a116caa936d3aa78b594e120903e551d9ef",
+    "cap_subset_trans": "e9ecedcde12a622e809389ac5f14afd1c1c29a62a1081256de25d89baf28cf0b",
+    "cap_union_upper_bound": "d481a6723dae364d52d634df91614ac98f5cb908c64ed4ea4926c81adfd39a66",
+    "int_effective_bits": "0114a29d66e84a6e813be64bc07b2dd1c5225ac70ebb2341706be9d737bdb0c1",
+    "int_byte_size": "2f7ee78e9d82cef2c5fb60cfaf09694ccf83dfb8edf40318403551405ead5493",
+    "target_host_64": "e00076a16e660f74b8b4094f5a70461b6e9d337e8b51cbcaed099ec3835178f8",
+    "target_wasm32": "4fad05f75357a1183a5d01fc9d2ad6859f14aac4f84c282e6395db48e06573ec",
+    "type_pool_init": "6dda4fabf0e1b858df12555e50b3aa77b6f153e3d68c7ffc8fe1262748693cfc",
+    "is_primitive_id": "cd64afe7126c94d4acf8a2985db81439a1f73087ad869d451bdce2bf3e4a68f0",
+    "is_int_id": "46dea76ad8c21492c88b1bde004a50c57e54fbf7161264029eaa5146c5808786",
+    "is_signed_int_id": "6181403e3dad0d4f5d8c866e50aa63967c45ffe78af815caa7e509007d3a83ab",
+    "type_pool_alloc_id": "bf69132f469fa05bf7625f1fb90f100f5ea2b043e3bd77027f96c4378cdd6b47",
+    "is_sendable_kind": "57441c11645fd51efef27f0b4f1539ab2dac1bc45ede3fcb801a70a59028d2c0",
+    "align_up": "60fe8e4b4a01af5f76030946c4f799f276a2796cfb51d34aef2e946d2987a48f"
+  },
+  "layouts": {
+    "struct:CapSet": "5aadc77b2c9606f0ea48c23d625d45a4dc51d59f242f896dfee768322f7ad02e",
+    "struct:IntMeta": "96544eb9cc68fa4711c6dabdaa24fa102e404a086b401da8c1530fa0429c3f77",
+    "struct:TargetSpec": "368e12ae767bad5a836ac0e26f81791949b4adcefc310f475fefe9c8ae04ecf9",
+    "struct:TypePool": "ab9ca9b2eb1c0f0cbbb416ef47b8926ee064b221f701cafec574bc3d62779c8b"
+  }
+}

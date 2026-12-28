@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "is_lower_hex_char": "897f8cbe276f6866b27f0f579ba1533806cab049b99f7f5b960db98592d70dd1",
+    "is_canonical_hash_len": "0e7f43e5aefa36156cb4e83fa74909175bfcecb08ee1673949d7d56a498504a0",
+    "hashes_equal_at": "76fdc18c86383cc7ef3c648aa391da7f9e3d376940908539dfa542169d4cd92d",
+    "verify_hash_pair": "d2a877192d43de6ee6d7b06e9be6058a1b3501620e57adaa03482c565675ad82",
+    "check_spec_lock_policy": "e72241c947edc825cc2ef3e8a4a222d5ff7b6bfce564804aecfd721aaf9b55be",
+    "digest_from_bytes": "3d93a18139e942720f624ef40eac66e737d47769d7a9c57c3143468685dc1212",
+    "digest_is_valid_hex": "af2f9d097e3752f59ef299cd22ebcfedafa7804c31fc0d1e3063d7dbccecdead"
+  },
+  "layouts": {
+    "struct:SpecLockDigest": "e51ce9d254e6da4a0a2a14e4028d6bac4a1f4888910a9cf5ae500447fbf8b149"
+  }
+}

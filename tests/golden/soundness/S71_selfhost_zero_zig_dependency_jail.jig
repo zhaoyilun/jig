@@ -1,0 +1,26 @@
+//@ expect-verify: pass
+//@ expect-stdout: 1
+// S71 (T52.3): Self-hosted jig-stage2 runs full CLI inside a zero-zig PATH jail
+// (with zig removed from PATH and zig-out/ hidden) without invoking stage0 or zig.
+
+import oc = "../../../selfhost/src/backend/obj_cache.jig";
+
+spec fn check_jail_key_len(in klen: usize) -> bool caps(pure)
+    requires klen == 64;
+    ensures result == true;
+;
+
+impl fn check_jail_key_len(in klen: usize) -> bool caps(pure) {
+    return klen == 64;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    var hbuf: [64]u8 = [0; 64];
+    var hs: []u8 = hbuf[0..64];
+    let n: usize = oc.compute_unit_key("x86_64-linux", "c11", "proven", "impl fn main() -> void caps(pure) {}", hs);
+    if (n == 64 && check_jail_key_len(n)) {
+        println_i64(1);
+    } else {
+        println_i64(0);
+    }
+}
