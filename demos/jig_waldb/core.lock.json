@@ -1,0 +1,11 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "wal_frame_total_len": "b3fb92cc818b9a2cd91d0a5cbae2ac8113a016923b9be655b605245b5b2b0838",
+    "wal_encode_header": "6db7ec693869b62b0559feee9a08edf85c1c501741c3edd16c7ceddfe65ba198",
+    "wal_decode_header": "2e461cd81fb6e656cadf74a7f9f6e2cd51729c8505f457721a9ed605ef477468"
+  },
+  "layouts": {
+    "struct:WalHeader": "6764643e8a28a34756fcaef76bcc339e9d12db8e533ca1e942010b005487060f"
+  }
+}

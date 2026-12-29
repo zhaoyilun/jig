@@ -1,0 +1,184 @@
+// demos/jig_serve/main.jig
+// Verified Secure HTTPS Static File Server:
+//   - Z3-verified path traversal guard (rejects "../../etc/passwd" with 403 Forbidden)
+//   - Linear TlsServerCtx + EventLoop + SHA-256 ETag + MIME detection + linear File I/O
+import core = "./core.jig";
+import ev = "std/event_loop";
+import tls = "std/tls";
+import net = "std/net";
+import fs = "std/fs";
+import path = "std/path";
+import sha = "std/sha256";
+import http = "std/http";
+import https = "std/https";
+import fmt = "std/fmt";
+import env = "std/env";
+import cli = "std/cli";
+
+impl fn parse_i32(in s: []const u8) -> i32 caps(pure) {
+    let n: usize = s.len;
+    var v: i32 = 0;
+    var i: usize = 0;
+    while (i < n) {
+        let b: u8 = s[i];
+        if (b >= 48 && b <= 57) { v = v * 10 + @as(i32, b - 48); }
+        i = i + 1;
+    }
+    return v;
+}
+
+impl fn append_mime(inout out: []u8, in pos: usize, in id: i32) -> usize caps(pure) {
+    if (id == 1) { return http.http_append_bytes(out, pos, "text/html; charset=utf-8"); }
+    if (id == 2) { return http.http_append_bytes(out, pos, "application/json"); }
+    if (id == 3) { return http.http_append_bytes(out, pos, "text/plain; charset=utf-8"); }
+    if (id == 4) { return http.http_append_bytes(out, pos, "text/css"); }
+    return http.http_append_bytes(out, pos, "application/octet-stream");
+}
+
+impl fn send_error(in s: tls.TlsStream, in status: []const u8, in msg: []const u8) -> void caps(io.net, unsafe_ffi) {
+    var out: [512]u8 = [0; 512];
+    var lbuf: [32]u8 = [0; 32];
+    let ll: usize = fmt.fmt_u64(@as(u64, msg.len), lbuf[0..32]);
+    var pos: usize = 0;
+    pos = http.http_append_bytes(out[0..512], pos, status);
+    pos = http.http_append_bytes(out[0..512], pos, "\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: ");
+    pos = http.http_append_bytes(out[0..512], pos, lbuf[0..ll]);
+    pos = http.http_append_bytes(out[0..512], pos, "\r\n\r\n");
+    pos = http.http_append_bytes(out[0..512], pos, msg);
+    tls.tls_write_all(s, out[0..pos]) catch {};
+}
+
+impl fn serve_one(in ctx: tls.TlsServerCtx, in cfd: i32, in root_dir: []const u8) -> bool caps(io.net, io.fs, unsafe_ffi) {
+    let s: tls.TlsStream = tls.tls_accept_fd(ctx, cfd) catch { return false; };
+    var rbuf: [1024]u8 = [0; 1024];
+    let rn: usize = tls.tls_read(s, rbuf[0..1024]) catch {
+        tls.tls_close(s);
+        return false;
+    };
+    if (rn > 0) {
+        let le: usize = https.https_find_line_end(rbuf[0..rn], rn);
+        let rl: http.HttpRequestLine = http.http_parse_request_line(rbuf[0..le]);
+        let raw_target: []const u8 = rbuf[rl.target_start..(rl.target_start + rl.target_len)];
+
+        var rel: []const u8 = "index.html";
+        if (raw_target.len > 1 && raw_target[0] == 47) {
+            rel = raw_target[1..raw_target.len];
+        } else if (raw_target.len == 1 && raw_target[0] == 47) {
+            rel = "index.html";
+        } else {
+            rel = raw_target;
+        }
+
+        if (!core.is_safe_rel_path(rel)) {
+            send_error(s, "HTTP/1.1 403 Forbidden", "Forbidden: path traversal blocked by Z3-verified guard");
+        } else {
+            var full_buf: [512]u8 = [0; 512];
+            let flen: usize = path.path_join_into(root_dir, rel, full_buf[0..512]);
+            let fpath: []const u8 = full_buf[0..flen];
+
+            var fbuf: [4096]u8 = [0; 4096];
+            let nread: i64 = fs.fs_read_into(fpath, fbuf[0..4096]);
+            if (nread < 0) {
+                send_error(s, "HTTP/1.1 404 Not Found", "Not Found");
+            } else {
+                let body: []const u8 = fbuf[0..@as(usize, nread)];
+                let digest: sha.Sha256Digest = sha.sha256_oneshot(body);
+                var etag_hex: [64]u8 = [0; 64];
+                let elen: usize = sha.sha256_to_hex(digest, etag_hex[0..64]);
+                let mid: i32 = core.mime_type_id(rel);
+
+                var hdr: [1024]u8 = [0; 1024];
+                var lbuf: [32]u8 = [0; 32];
+                let ll: usize = fmt.fmt_u64(@as(u64, body.len), lbuf[0..32]);
+                var pos: usize = 0;
+                pos = http.http_append_bytes(hdr[0..1024], pos, "HTTP/1.1 200 OK\r\nContent-Type: ");
+                pos = append_mime(hdr[0..1024], pos, mid);
+                pos = http.http_append_bytes(hdr[0..1024], pos, "\r\nETag: \"");
+                pos = http.http_append_bytes(hdr[0..1024], pos, etag_hex[0..elen]);
+                pos = http.http_append_bytes(hdr[0..1024], pos, "\"\r\nConnection: close\r\nContent-Length: ");
+                pos = http.http_append_bytes(hdr[0..1024], pos, lbuf[0..ll]);
+                pos = http.http_append_bytes(hdr[0..1024], pos, "\r\n\r\n");
+
+                tls.tls_write_all(s, hdr[0..pos]) catch {};
+                if (body.len > 0) {
+                    tls.tls_write_all(s, body) catch {};
+                }
+            }
+        }
+    }
+    tls.tls_close(s);
+    return true;
+}
+
+impl fn main() -> i64 caps(io.stdout, io.net, io.fs, env, clock, unsafe_ffi) {
+    if (!tls.tls_available()) { return 1; }
+
+    var cbuf: [256]u8 = [0; 256];
+    var kbuf: [256]u8 = [0; 256];
+    var rbuf: [256]u8 = [0; 256];
+    let clen: i64 = env.env_get_into("JIG_TLS_CERT", cbuf[0..256]);
+    let klen: i64 = env.env_get_into("JIG_TLS_KEY", kbuf[0..256]);
+    let rlen: i64 = env.env_get_into("JIG_SERVE_ROOT", rbuf[0..256]);
+    if (clen <= 0 || klen <= 0 || rlen <= 0) { return 2; }
+
+    var max_reqs: i32 = 4;
+    var mbuf: [16]u8 = [0; 16];
+    let mlen: i64 = env.env_get_into("JIG_MAX_REQS", mbuf[0..16]);
+    if (mlen > 0) { max_reqs = parse_i32(mbuf[0..@as(usize, mlen)]); }
+
+    let ctx: tls.TlsServerCtx = tls.tls_server_ctx_create(
+        cbuf[0..@as(usize, clen)],
+        kbuf[0..@as(usize, klen)]
+    ) catch { return 3; };
+
+    var loop: ev.EventLoop = ev.loop_create() catch {
+        tls.tls_server_ctx_destroy(ctx);
+        return 4;
+    };
+    var listener: net.TcpListener = net.tcp_listener_listen_v6(0) catch {
+        ev.loop_deinit(loop);
+        tls.tls_server_ctx_destroy(ctx);
+        return 5;
+    };
+    net.tcp_listener_set_nonblocking(listener, true) catch {
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        tls.tls_server_ctx_destroy(ctx);
+        return 6;
+    };
+    ev.loop_watch_fd(loop, listener.fd, 1, ev.interest_read()) catch {
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        tls.tls_server_ctx_destroy(ctx);
+        return 7;
+    };
+
+    let port: i32 = net.tcp_listener_local_port(listener);
+    println_i64(@as(i64, port));
+    cli.stdout_flush();
+
+    let root_dir: []const u8 = rbuf[0..@as(usize, rlen)];
+    var tokens: [8]u64 = [0; 8];
+    var flags: [8]i32 = [0; 8];
+    var handled: i32 = 0;
+    var ticks: i64 = 0;
+
+    while (handled < max_reqs && ticks < 200) {
+        let tk: ev.LoopTick = ev.loop_poll_once(loop, tokens[0..8], flags[0..8], 100) catch { break; };
+        if (tk.io_count > 0 && tokens[0] == 1) {
+            let cfd: i32 = net.tcp_accept_fd(listener, 50);
+            if (cfd >= 0) {
+                if (serve_one(ctx, cfd, root_dir)) {
+                    handled = handled + 1;
+                }
+            }
+        }
+        ticks = ticks + 1;
+    }
+
+    ev.loop_unwatch_fd(loop, listener.fd) catch {};
+    net.tcp_listener_close(listener);
+    ev.loop_deinit(loop);
+    tls.tls_server_ctx_destroy(ctx);
+    return 0;
+}

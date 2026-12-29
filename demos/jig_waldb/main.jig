@@ -1,0 +1,199 @@
+// demos/jig_waldb/main.jig
+// Verified Append-Only WAL Database Engine:
+//   - Z3-verified WAL frame header codec + IEEE CRC32 integrity verification
+//   - Crash recovery: replays valid WAL records on startup and safely ignores truncated/corrupt tail frames
+//   - Linear File I/O + CLI interface: put <k> <v> | del <k> | get <k> | stats
+import core = "./core.jig";
+import crypto = "std/crypto";
+import fs = "std/fs";
+import cli = "std/cli";
+import env = "std/env";
+import mem = "std/mem";
+
+impl fn copy_bytes(inout dst: []u8, in off: usize, in src: []const u8) -> void caps(pure) {
+    let n: usize = src.len;
+    var i: usize = 0;
+    while (i < n && off + i < dst.len) {
+        dst[off + i] = src[i];
+        i = i + 1;
+    }
+}
+
+impl fn slot_eq(in kpool: []const u8, in klen: usize, in slot: usize, in key: []const u8) -> bool caps(pure) {
+    if (klen != key.len || klen > 32) { return false; }
+    let base: usize = slot * 32;
+    var i: usize = 0;
+    while (i < klen) {
+        if (kpool[base + i] != key[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+impl fn apply_record(
+    inout used: [32]u8,
+    inout klens: [32]usize,
+    inout vlens: [32]usize,
+    inout kpool: [1024]u8,
+    inout vpool: [2048]u8,
+    in op: u8,
+    in key: []const u8,
+    in val: []const u8
+) -> void caps(pure) {
+    var slot: usize = 32;
+    var i: usize = 0;
+    while (i < 32) {
+        if (used[i] != 0 && slot_eq(kpool[0..1024], klens[i], i, key)) {
+            slot = i;
+            break;
+        }
+        i = i + 1;
+    }
+    if (op == 2) {
+        if (slot < 32) {
+            used[slot] = 0;
+            klens[slot] = 0;
+            vlens[slot] = 0;
+        }
+        return;
+    }
+    if (slot == 32) {
+        var f: usize = 0;
+        while (f < 32) {
+            if (used[f] == 0) { slot = f; break; }
+            f = f + 1;
+        }
+    }
+    if (slot < 32 && key.len <= 32 && val.len <= 64) {
+        used[slot] = 1;
+        klens[slot] = key.len;
+        vlens[slot] = val.len;
+        copy_bytes(kpool[0..1024], slot * 32, key);
+        copy_bytes(vpool[0..2048], slot * 64, val);
+    }
+}
+
+impl fn compute_record_crc(in op: u8, in key: []const u8, in val: []const u8) -> u32 caps(pure) {
+    var payload: [128]u8 = [0; 128];
+    payload[0] = op;
+    copy_bytes(payload[0..128], 1, key);
+    copy_bytes(payload[0..128], 1 + key.len, val);
+    return crypto.crc32_ieee(payload[0..(1 + key.len + val.len)]);
+}
+
+impl fn append_wal_frame(in wal_path: []const u8, in op: u8, in key: []const u8, in val: []const u8) -> bool caps(io.fs, unsafe_ffi) {
+    if (key.len < 1 || key.len > 32 || val.len > 64) { return false; }
+    let crc: u32 = compute_record_crc(op, key, val);
+    var frame: [128]u8 = [0; 128];
+    if (!core.wal_encode_header(op, key.len, val.len, crc, frame[0..128])) {
+        return false;
+    }
+    copy_bytes(frame[0..128], 10, key);
+    copy_bytes(frame[0..128], 10 + key.len, val);
+    let total: usize = core.wal_frame_total_len(key.len, val.len);
+    return fs.fs_append_str(wal_path, frame[0..total]);
+}
+
+impl fn main() -> i64 caps(env, io.fs, io.stdout, unsafe_ffi) {
+    var path_buf: [256]u8 = [0; 256];
+    let plen: i64 = env.env_get_into("JIG_WAL_PATH", path_buf[0..256]);
+    if (plen <= 0) { return 1; }
+    let wal_path: []const u8 = path_buf[0..@as(usize, plen)];
+
+    var used: [32]u8 = [0; 32];
+    var klens: [32]usize = [0; 32];
+    var vlens: [32]usize = [0; 32];
+    var kpool: [1024]u8 = [0; 1024];
+    var vpool: [2048]u8 = [0; 2048];
+
+    // 1. Crash-safe WAL replay
+    var wal_buf: [8192]u8 = [0; 8192];
+    let wlen_i: i64 = fs.fs_read_into(wal_path, wal_buf[0..8192]);
+    var replayed: i64 = 0;
+    var corrupt_tail: i64 = 0;
+    if (wlen_i > 0) {
+        let wlen: usize = @as(usize, wlen_i);
+        var pos: usize = 0;
+        while (pos < wlen) {
+            let hdr: core.WalHeader = core.wal_decode_header(wal_buf[pos..wlen]);
+            if (!hdr.valid) {
+                corrupt_tail = 1;
+                break;
+            }
+            let total: usize = core.wal_frame_total_len(hdr.klen, hdr.vlen);
+            if (pos + total > wlen) {
+                corrupt_tail = 1;
+                break;
+            }
+            let key: []const u8 = wal_buf[(pos + 10)..(pos + 10 + hdr.klen)];
+            let val: []const u8 = wal_buf[(pos + 10 + hdr.klen)..(pos + total)];
+            let expect_crc: u32 = compute_record_crc(hdr.op, key, val);
+            if (expect_crc != hdr.crc) {
+                corrupt_tail = 1;
+                break;
+            }
+            apply_record(used, klens, vlens, kpool, vpool, hdr.op, key, val);
+            replayed = replayed + 1;
+            pos = pos + total;
+        }
+    }
+
+    // 2. Execute CLI command: put <k> <v> | del <k> | get <k> | stats
+    let argc: i64 = cli.cli_argc();
+    if (argc < 2) { return 2; }
+    var a1: [64]u8 = [0; 64];
+    var a2: [64]u8 = [0; 64];
+    var a3: [64]u8 = [0; 64];
+    let n1: i64 = cli.cli_argv_into(1, a1[0..64]);
+    if (n1 <= 0) { return 3; }
+    let cmd: []const u8 = a1[0..@as(usize, n1)];
+
+    if (mem.mem_eql(cmd, "put") && argc >= 4) {
+        let n2: i64 = cli.cli_argv_into(2, a2[0..64]);
+        let n3: i64 = cli.cli_argv_into(3, a3[0..64]);
+        if (n2 <= 0 || n3 < 0) { return 4; }
+        let k: []const u8 = a2[0..@as(usize, n2)];
+        let v: []const u8 = a3[0..@as(usize, n3)];
+        if (!append_wal_frame(wal_path, 1, k, v)) { return 5; }
+        let _w: i64 = cli.stdout_write_bytes("OK\n");
+        return 0;
+    } else if (mem.mem_eql(cmd, "del") && argc >= 3) {
+        let n2: i64 = cli.cli_argv_into(2, a2[0..64]);
+        if (n2 <= 0) { return 6; }
+        let k: []const u8 = a2[0..@as(usize, n2)];
+        if (!append_wal_frame(wal_path, 2, k, "")) { return 7; }
+        let _w: i64 = cli.stdout_write_bytes("OK\n");
+        return 0;
+    } else if (mem.mem_eql(cmd, "get") && argc >= 3) {
+        let n2: i64 = cli.cli_argv_into(2, a2[0..64]);
+        if (n2 <= 0) { return 8; }
+        let k: []const u8 = a2[0..@as(usize, n2)];
+        var i: usize = 0;
+        while (i < 32) {
+            if (used[i] != 0 && slot_eq(kpool[0..1024], klens[i], i, k)) {
+                let vb: usize = i * 64;
+                let _w0: i64 = cli.stdout_write_bytes(vpool[vb..(vb + vlens[i])]);
+                let _w1: i64 = cli.stdout_write_bytes("\n");
+                return 0;
+            }
+            i = i + 1;
+        }
+        let _w2: i64 = cli.stdout_write_bytes("NOT_FOUND\n");
+        return 0;
+    } else if (mem.mem_eql(cmd, "stats")) {
+        var active: i64 = 0;
+        var i: usize = 0;
+        while (i < 32) {
+            if (used[i] != 0) { active = active + 1; }
+            i = i + 1;
+        }
+        let _w0: i64 = cli.stdout_write_bytes("replayed=");
+        println_i64(replayed);
+        let _w1: i64 = cli.stdout_write_bytes("active=");
+        println_i64(active);
+        let _w2: i64 = cli.stdout_write_bytes("corrupt_tail=");
+        println_i64(corrupt_tail);
+        return 0;
+    }
+    return 9;
+}

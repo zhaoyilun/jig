@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "rp_init": "8e72fa0a0ad55a71eb5d413d7b0c8f6892f74c5d5ff2efc87e0be9215c7e0137",
+    "rp_can_retry": "41df930c559fff767f6ef1c8dcdda2b27c496b0a7f9bd683ce03ac26a63281b7",
+    "rp_next_delay_ms": "669a3fef8d3bb479e9f52cd07e48b03b69294d6003a7826ca2a659955fc6be0f",
+    "rp_record_failure": "d6537b2fa9254df46ab56b0f39a2752bf261276723cca79dcdf55cd916bf59d8",
+    "rp_record_success": "ef2d10e965fc93f2d6e186275c02bea9c5e6ef6a3f530c12d413a0dc2bc6d3e4",
+    "job_init": "322307fc1491770602a6e4139b08a9685accb95dd5656ab181447dc4a0e23f7b",
+    "job_should_run": "3dd9ac1a725b1aad4e7004c873d013a3a430997c51e875c058dcc48f3661267f",
+    "job_record_run": "cf5fdf6b735d6a68c935b98c6a6d583c492cbc2ab84c94e45dfb8a2ca32288d5"
+  },
+  "layouts": {
+    "struct:RetryPolicy": "71ed02361a938628cba7da4b74b109d8211627045f9bef8bfc7a5dba1ddd16e7",
+    "struct:CronJobState": "fa57e6493d0543beed4819bc021223a01af58a97fdd8a5b21fbc50cacad52b8d"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "kv_meta_init": "2907ea0212889c8f0145c4831ab3b1b31cfa40c4e7dd33db0552dfa61f2b6411",
+    "kv_find_free": "6c219fb30c09a35a762117aab2b1e618dfb8fcba13433f0cd33074b7ff744804",
+    "kv_is_expired": "1016a7cf0bdbd62847a74d863a4e90a61cab6e00e7b6af43db080d1644e345c0",
+    "kv_mark_used": "f1354bddd8d1cc6cd818907302999b8da7a382fb529365737d3889ed7fb70225",
+    "kv_delete_slot": "360d71554efc24f536a216c2cc4b7e32dcaedc40e04484bd6b46711f0a8a4883",
+    "kv_evict_expired": "b0a47ca286fea86107969db6f67d36dcd2dc573df78c2f8284872d382f18b14e",
+    "ascii_upper": "d42ed03ebeb8af6a24be6557320a16f87674594aadd0a9b15565a39daa0257cc",
+    "cmd_eq_ci": "34078e2e39f21a390640de597a1abf9932af9e9c5a5afb0c816e5b76d7b7c3fb",
+    "resp_classify_cmd": "6e6984d28cbb635d685dd380e6ec5bc34ea6af15d67a7052a8f232e84ddc14ca"
+  },
+  "layouts": {
+    "struct:KvMeta32": "035026099bdfc6c9a14bc9486e71a07a67f1ee1aef4420e2d88b60e67935c626"
+  }
+}

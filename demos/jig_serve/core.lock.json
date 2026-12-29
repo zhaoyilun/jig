@@ -1,0 +1,12 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "is_safe_rel_path": "46d93a1d2da8047cf2cdb746bcf79fa53dcee86e823dfa4ab5c8c4c3b8c1dd89",
+    "ends_with": "055aa0a4cac952cc7b9c431c82bdb650ebd148e23ff49b0c85ed13202178e4bf",
+    "mime_type_id": "2e39fc175136432dd9829a1bd787acdb2e0f64ba87dadaff368783cd2f9b5910",
+    "range_clamp": "ab6c4eb57b64a74977a6d49ac9316e4d24c51eba25000ec1d0dbd5881e8aacf8"
+  },
+  "layouts": {
+    "struct:RangeSpan": "b98a40bc7479f1dda82476b0f96b0053b3c8914011be88776ed60bedacd1cc57"
+  }
+}

@@ -1,0 +1,133 @@
+// demos/jig_redis/core.jig
+// Pure Z3-verified core for Verified Mini-Redis:
+//   - KvMeta32: 32-slot bounded key-slot allocator & TTL expiry state machine
+//   - resp_classify_cmd: bounded RESP command classifier (0..7)
+
+pub struct KvMeta32
+    invariant self.count <= 32;
+{
+    used: [32]u8,
+    expires_ms: [32]i64,
+    count: usize,
+}
+
+pub spec fn kv_meta_init() -> KvMeta32 caps(pure)
+    ensures result.count == 0;
+;
+pub impl fn kv_meta_init() -> KvMeta32 caps(pure) {
+    return KvMeta32 {
+        .used = [0; 32],
+        .expires_ms = [0; 32],
+        .count = 0,
+    };
+}
+
+pub spec fn kv_find_free(in m: KvMeta32) -> usize caps(pure)
+    ensures result <= 32;
+;
+pub impl fn kv_find_free(in m: KvMeta32) -> usize caps(pure) {
+    var i: usize = 0;
+    while (i < 32)
+        invariant i <= 32;
+    {
+        if (m.used[i] == 0) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 32;
+}
+
+pub spec fn kv_is_expired(in m: KvMeta32, in slot: usize, in now_ms: i64) -> bool caps(pure)
+    requires slot < 32;
+;
+pub impl fn kv_is_expired(in m: KvMeta32, in slot: usize, in now_ms: i64) -> bool caps(pure) {
+    if (m.used[slot] == 0) { return false; }
+    if (m.expires_ms[slot] <= 0) { return false; }
+    return now_ms >= m.expires_ms[slot];
+}
+
+pub spec fn kv_mark_used(inout m: KvMeta32, in slot: usize, in exp_ms: i64) -> void caps(pure)
+    requires slot < 32;
+    ensures m.used[slot] == 1 && m.expires_ms[slot] == exp_ms && m.count <= 32;
+;
+pub impl fn kv_mark_used(inout m: KvMeta32, in slot: usize, in exp_ms: i64) -> void caps(pure) {
+    if (m.used[slot] == 0) {
+        if (m.count < 32) {
+            m.count = m.count + 1;
+        }
+    }
+    m.used[slot] = 1;
+    m.expires_ms[slot] = exp_ms;
+}
+
+pub spec fn kv_delete_slot(inout m: KvMeta32, in slot: usize) -> bool caps(pure)
+    requires slot < 32;
+    ensures m.used[slot] == 0 && m.expires_ms[slot] == 0 && m.count <= 32;
+;
+pub impl fn kv_delete_slot(inout m: KvMeta32, in slot: usize) -> bool caps(pure) {
+    if (m.used[slot] == 0) { return false; }
+    m.used[slot] = 0;
+    m.expires_ms[slot] = 0;
+    if (m.count > 0) {
+        m.count = m.count - 1;
+    }
+    return true;
+}
+
+pub spec fn kv_evict_expired(inout m: KvMeta32, in now_ms: i64) -> usize caps(pure)
+    ensures result <= 32 && m.count <= 32;
+;
+pub impl fn kv_evict_expired(inout m: KvMeta32, in now_ms: i64) -> usize caps(pure) {
+    var evicted: usize = 0;
+    var i: usize = 0;
+    while (i < 32)
+        invariant i <= 32 && evicted <= i && m.count <= 32;
+    {
+        if (m.used[i] != 0 && m.expires_ms[i] > 0 && now_ms >= m.expires_ms[i]) {
+            m.used[i] = 0;
+            m.expires_ms[i] = 0;
+            if (m.count > 0) {
+                m.count = m.count - 1;
+            }
+            evicted = evicted + 1;
+        }
+        i = i + 1;
+    }
+    return evicted;
+}
+
+pub spec fn ascii_upper(in b: u8) -> u8 caps(pure);
+pub impl fn ascii_upper(in b: u8) -> u8 caps(pure) {
+    if (b >= 97 && b <= 122) { return b - 32; }
+    return b;
+}
+
+pub spec fn cmd_eq_ci(in a: []const u8, in upper: []const u8) -> bool caps(pure);
+pub impl fn cmd_eq_ci(in a: []const u8, in upper: []const u8) -> bool caps(pure) {
+    let n: usize = a.len;
+    if (n != upper.len) { return false; }
+    var i: usize = 0;
+    while (i < n)
+        invariant i <= n && n == a.len && n == upper.len;
+    {
+        if (ascii_upper(a[i]) != upper[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Returns: 1=PING, 2=SET, 3=GET, 4=DEL, 5=INCR, 6=INFO, 7=SHUTDOWN, 0=UNKNOWN
+pub spec fn resp_classify_cmd(in cmd: []const u8) -> i32 caps(pure)
+    ensures result >= 0 && result <= 7;
+;
+pub impl fn resp_classify_cmd(in cmd: []const u8) -> i32 caps(pure) {
+    if (cmd_eq_ci(cmd, "PING")) { return 1; }
+    if (cmd_eq_ci(cmd, "SET")) { return 2; }
+    if (cmd_eq_ci(cmd, "GET")) { return 3; }
+    if (cmd_eq_ci(cmd, "DEL")) { return 4; }
+    if (cmd_eq_ci(cmd, "INCR")) { return 5; }
+    if (cmd_eq_ci(cmd, "INFO")) { return 6; }
+    if (cmd_eq_ci(cmd, "SHUTDOWN")) { return 7; }
+    return 0;
+}

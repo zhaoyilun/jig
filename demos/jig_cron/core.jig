@@ -1,0 +1,107 @@
+// demos/jig_cron/core.jig
+// Pure Z3-verified core for Verified Cron & Signed HTTPS Webhook Scheduler:
+//   - RetryPolicy: bounded exponential backoff (base_delay_ms <= delay <= max_delay_ms)
+//   - CronJobState: bounded run scheduler
+
+pub struct RetryPolicy
+    invariant self.max_retries > 0
+        && self.base_delay_ms > 0
+        && self.max_delay_ms >= self.base_delay_ms
+        && self.attempts <= self.max_retries;
+{
+    base_delay_ms: i64,
+    max_delay_ms: i64,
+    max_retries: u32,
+    attempts: u32,
+}
+
+pub spec fn rp_init(in base_ms: i64, in max_ms: i64, in max_retries: u32) -> RetryPolicy caps(pure)
+    requires base_ms > 0 && max_ms >= base_ms && max_retries > 0;
+    ensures result.attempts == 0 && result.base_delay_ms == base_ms && result.max_delay_ms == max_ms;
+;
+pub impl fn rp_init(in base_ms: i64, in max_ms: i64, in max_retries: u32) -> RetryPolicy caps(pure) {
+    return RetryPolicy {
+        .base_delay_ms = base_ms,
+        .max_delay_ms = max_ms,
+        .max_retries = max_retries,
+        .attempts = 0,
+    };
+}
+
+pub spec fn rp_can_retry(in rp: RetryPolicy) -> bool caps(pure)
+    ensures result == (rp.attempts < rp.max_retries);
+;
+pub impl fn rp_can_retry(in rp: RetryPolicy) -> bool caps(pure) {
+    return rp.attempts < rp.max_retries;
+}
+
+pub spec fn rp_next_delay_ms(in rp: RetryPolicy) -> i64 caps(pure)
+    ensures result >= rp.base_delay_ms && result <= rp.max_delay_ms;
+;
+pub impl fn rp_next_delay_ms(in rp: RetryPolicy) -> i64 caps(pure) {
+    var d: i64 = rp.base_delay_ms;
+    var step: u32 = 0;
+    while (step < rp.attempts)
+        invariant step <= rp.attempts && d >= rp.base_delay_ms && d <= rp.max_delay_ms;
+    {
+        if (rp.max_delay_ms - d <= d) {
+            d = rp.max_delay_ms;
+        } else {
+            d = d + d;
+        }
+        step = step + 1;
+    }
+    return d;
+}
+
+pub spec fn rp_record_failure(inout rp: RetryPolicy) -> void caps(pure)
+    ensures rp.attempts <= rp.max_retries;
+;
+pub impl fn rp_record_failure(inout rp: RetryPolicy) -> void caps(pure) {
+    if (rp.attempts < rp.max_retries) {
+        rp.attempts = rp.attempts + 1;
+    }
+}
+
+pub spec fn rp_record_success(inout rp: RetryPolicy) -> void caps(pure)
+    ensures rp.attempts == 0;
+;
+pub impl fn rp_record_success(inout rp: RetryPolicy) -> void caps(pure) {
+    rp.attempts = 0;
+}
+
+pub struct CronJobState
+    invariant self.interval_ms > 0 && self.max_runs > 0 && self.runs <= self.max_runs;
+{
+    interval_ms: i64,
+    max_runs: u32,
+    runs: u32,
+}
+
+pub spec fn job_init(in interval_ms: i64, in max_runs: u32) -> CronJobState caps(pure)
+    requires interval_ms > 0 && max_runs > 0;
+    ensures result.runs == 0 && result.interval_ms == interval_ms && result.max_runs == max_runs;
+;
+pub impl fn job_init(in interval_ms: i64, in max_runs: u32) -> CronJobState caps(pure) {
+    return CronJobState {
+        .interval_ms = interval_ms,
+        .max_runs = max_runs,
+        .runs = 0,
+    };
+}
+
+pub spec fn job_should_run(in j: CronJobState) -> bool caps(pure)
+    ensures result == (j.runs < j.max_runs);
+;
+pub impl fn job_should_run(in j: CronJobState) -> bool caps(pure) {
+    return j.runs < j.max_runs;
+}
+
+pub spec fn job_record_run(inout j: CronJobState) -> void caps(pure)
+    ensures j.runs <= j.max_runs;
+;
+pub impl fn job_record_run(inout j: CronJobState) -> void caps(pure) {
+    if (j.runs < j.max_runs) {
+        j.runs = j.runs + 1;
+    }
+}

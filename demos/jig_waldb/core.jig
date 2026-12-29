@@ -1,0 +1,86 @@
+// demos/jig_waldb/core.jig
+// Pure Z3-verified core for Verified Append-Only WAL Database Engine:
+//   - Fixed 10-byte WAL frame header: [magic 'J','W'][op: 1=PUT,2=DEL][klen: 1..32][vlen: 0..64 (hi,lo)][crc32: 4B]
+//   - Statically verified header encode/decode with zero overflow & strict bounds
+
+pub struct WalHeader
+    invariant !self.valid || ((self.op == 1 || self.op == 2) && self.klen >= 1 && self.klen <= 32 && self.vlen <= 64);
+{
+    op: u8,
+    klen: usize,
+    vlen: usize,
+    crc: u32,
+    valid: bool,
+}
+
+pub spec fn wal_frame_total_len(in klen: usize, in vlen: usize) -> usize caps(pure)
+    requires klen >= 1 && klen <= 32 && vlen <= 64;
+    ensures result == 10 + klen + vlen && result <= 106;
+;
+pub impl fn wal_frame_total_len(in klen: usize, in vlen: usize) -> usize caps(pure) {
+    return 10 + klen + vlen;
+}
+
+pub spec fn wal_encode_header(
+    in op: u8,
+    in klen: usize,
+    in vlen: usize,
+    in crc: u32,
+    inout out: []u8
+) -> bool caps(pure)
+    requires out.len >= 10;
+;
+pub impl fn wal_encode_header(
+    in op: u8,
+    in klen: usize,
+    in vlen: usize,
+    in crc: u32,
+    inout out: []u8
+) -> bool caps(pure) {
+    if ((op != 1 && op != 2) || klen < 1 || klen > 32 || vlen > 64) {
+        return false;
+    }
+    out[0] = 74; // 'J'
+    out[1] = 87; // 'W'
+    out[2] = op;
+    out[3] = @as(u8, klen);
+    out[4] = @as(u8, vlen / 256);
+    out[5] = @as(u8, vlen % 256);
+    out[6] = @as(u8, (crc / 16777216) % 256);
+    out[7] = @as(u8, (crc / 65536) % 256);
+    out[8] = @as(u8, (crc / 256) % 256);
+    out[9] = @as(u8, crc % 256);
+    return true;
+}
+
+pub spec fn wal_decode_header(in buf: []const u8) -> WalHeader caps(pure)
+    ensures !result.valid || (buf.len >= 10 && result.klen >= 1 && result.klen <= 32 && result.vlen <= 64);
+;
+pub impl fn wal_decode_header(in buf: []const u8) -> WalHeader caps(pure) {
+    if (buf.len < 10) {
+        return WalHeader { .op = 0, .klen = 0, .vlen = 0, .crc = 0, .valid = false };
+    }
+    if (buf[0] != 74 || buf[1] != 87) {
+        return WalHeader { .op = 0, .klen = 0, .vlen = 0, .crc = 0, .valid = false };
+    }
+    let op: u8 = buf[2];
+    if (op != 1 && op != 2) {
+        return WalHeader { .op = 0, .klen = 0, .vlen = 0, .crc = 0, .valid = false };
+    }
+    let klen: usize = @as(usize, buf[3]);
+    let vlen: usize = @as(usize, buf[4]) * 256 + @as(usize, buf[5]);
+    if (klen < 1 || klen > 32 || vlen > 64) {
+        return WalHeader { .op = 0, .klen = 0, .vlen = 0, .crc = 0, .valid = false };
+    }
+    let crc: u32 = @as(u32, buf[6]) * 16777216
+        + @as(u32, buf[7]) * 65536
+        + @as(u32, buf[8]) * 256
+        + @as(u32, buf[9]);
+    return WalHeader {
+        .op = op,
+        .klen = klen,
+        .vlen = vlen,
+        .crc = crc,
+        .valid = true,
+    };
+}

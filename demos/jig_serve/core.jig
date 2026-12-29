@@ -1,0 +1,79 @@
+// demos/jig_serve/core.jig
+// Pure Z3-verified core for Verified Secure HTTPS Static File Server:
+//   - is_safe_rel_path: statically prevents path traversal ("..", leading '/', '\', NUL, >128B)
+//   - mime_type_id: bounded MIME classifier (0..4)
+//   - range_clamp: bounded byte-range clamping (out_start <= out_end <= file_size)
+
+pub struct RangeSpan
+    invariant self.start <= self.end;
+{
+    start: usize,
+    end: usize,
+    valid: bool,
+}
+
+pub spec fn is_safe_rel_path(in p: []const u8) -> bool caps(pure)
+    ensures !result || (p.len > 0 && p.len <= 128 && p[0] != 47);
+;
+pub impl fn is_safe_rel_path(in p: []const u8) -> bool caps(pure) {
+    let n: usize = p.len;
+    if (n == 0 || n > 128) { return false; }
+    if (p[0] == 47) { return false; } // leading '/'
+    var i: usize = 0;
+    while (i < n)
+        invariant i <= n && n == p.len;
+    {
+        let b: u8 = p[i];
+        // Reject NUL (0), backslash (92), control chars (< 32)
+        if (b < 32 || b == 92) { return false; }
+        // Reject ".." anywhere in path
+        if (b == 46 && i + 1 < n && p[i + 1] == 46) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+pub spec fn ends_with(in s: []const u8, in suf: []const u8) -> bool caps(pure);
+pub impl fn ends_with(in s: []const u8, in suf: []const u8) -> bool caps(pure) {
+    let slen: usize = s.len;
+    let flen: usize = suf.len;
+    if (flen > slen) { return false; }
+    let off: usize = slen - flen;
+    var i: usize = 0;
+    while (i < flen)
+        invariant i <= flen && off + flen == slen && slen == s.len && flen == suf.len;
+    {
+        if (s[off + i] != suf[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// 0=application/octet-stream, 1=text/html, 2=application/json, 3=text/plain, 4=text/css
+pub spec fn mime_type_id(in path: []const u8) -> i32 caps(pure)
+    ensures result >= 0 && result <= 4;
+;
+pub impl fn mime_type_id(in path: []const u8) -> i32 caps(pure) {
+    if (ends_with(path, ".html")) { return 1; }
+    if (ends_with(path, ".json")) { return 2; }
+    if (ends_with(path, ".txt")) { return 3; }
+    if (ends_with(path, ".css")) { return 4; }
+    return 0;
+}
+
+pub spec fn range_clamp(in req_start: usize, in req_end: usize, in file_size: usize) -> RangeSpan caps(pure)
+    ensures result.start <= result.end && result.end <= file_size;
+;
+pub impl fn range_clamp(in req_start: usize, in req_end: usize, in file_size: usize) -> RangeSpan caps(pure) {
+    if (file_size == 0 || req_start >= file_size) {
+        return RangeSpan { .start = 0, .end = 0, .valid = false };
+    }
+    var end_pos: usize = req_end;
+    if (end_pos > file_size) { end_pos = file_size; }
+    if (end_pos < req_start) {
+        return RangeSpan { .start = 0, .end = 0, .valid = false };
+    }
+    return RangeSpan { .start = req_start, .end = end_pos, .valid = true };
+}
