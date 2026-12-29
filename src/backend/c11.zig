@@ -183,10 +183,14 @@ const jig_mono_rt_c: []const u8 =
     \\#define JIG_COLD_NORETURN __attribute__((cold, noreturn, noinline))
     \\#define JIG_UNLIKELY(x) __builtin_expect(!!(x), 0)
     \\#define JIG_ASSUME(cond) do { if (!(cond)) __builtin_unreachable(); } while (0)
+    \\#define JIG_ATTR_PURE __attribute__((pure))
+    \\#define JIG_ATTR_CONST __attribute__((const))
     \\#else
     \\#define JIG_COLD_NORETURN _Noreturn
     \\#define JIG_UNLIKELY(x) (x)
     \\#define JIG_ASSUME(cond) ((void)(cond))
+    \\#define JIG_ATTR_PURE
+    \\#define JIG_ATTR_CONST
     \\#endif
     \\#ifdef JIG_FREESTANDING
     \\static JIG_COLD_NORETURN void jig_m_panic(const char* msg) {
@@ -244,6 +248,18 @@ const jig_mono_rt_c: []const u8 =
     \\}
     \\static inline void jig_m_check_subslice(int64_t start, int64_t end, int64_t len) {
     \\    if (JIG_UNLIKELY((uint64_t)start > (uint64_t)end || (uint64_t)end > (uint64_t)len)) jig_m_panic("subslice out of bounds");
+    \\}
+    \\static inline int64_t jig_m_assume_bounds(int64_t idx, int64_t len) {
+    \\    JIG_ASSUME((uint64_t)idx < (uint64_t)len);
+    \\    return idx;
+    \\}
+    \\static inline int64_t jig_m_assume_nonzero_i64(int64_t d) {
+    \\    JIG_ASSUME(d != 0);
+    \\    return d;
+    \\}
+    \\static inline uint64_t jig_m_assume_nonzero_u64(uint64_t d) {
+    \\    JIG_ASSUME(d != 0u);
+    \\    return d;
     \\}
     \\#ifdef JIG_FREESTANDING
     \\static inline void println_i64(int64_t v) { (void)v; }
@@ -426,6 +442,7 @@ const Ctx = struct {
     pool: *const types.TypePool,
     fn_map: std.StringHashMap(*const tir.TirFn),
     hoisted_slices: std.AutoHashMap(tir.LocalId, HoistedSliceInfo),
+    promoted_scalars: std.AutoHashMap(tir.LocalId, void),
     tmp_counter: usize = 0,
     stats: CodegenStats = .{},
 
@@ -687,6 +704,162 @@ pub fn emitC11FromMono(
 /// Emits a single C11 translation unit for `unit_source_file` (or the whole module when null).
 /// When `unit_source_file != null`, non-entry functions use external linkage so each module
 /// compiles independently to a cached `.o` file (T44.1).
+
+fn isScalarLocalSafeToPromote(
+    f: *const tir.TirFn,
+    loc: tir.LocalDecl,
+    pool: *const types.TypePool,
+    fn_map: *const std.StringHashMap(*const tir.TirFn),
+) bool {
+    if (loc.pass_mode == .inout) return false;
+    if (isAggType(loc.ty, pool)) return false;
+    switch (pool.get(loc.ty)) {
+        .void_type, .never_type, .anyopaque_type => return false,
+        else => {},
+    }
+    const id = loc.id;
+    for (f.blocks) |bb| {
+        for (bb.stmts) |st| {
+            switch (st) {
+                .asm_stmt => return false,
+                .assign => |a| {
+                    if (a.dst.local == id and a.dst.projections.len > 0) return false;
+                    if (a.src == .addr_of and a.src.addr_of.place.local == id) return false;
+                },
+                else => {},
+            }
+        }
+        switch (bb.terminator) {
+            .call => |c| {
+                const callee_opt = fn_map.get(c.callee_name);
+                if (callee_opt) |cf| {
+                    for (c.args, 0..) |arg, ai| {
+                        const mentions = switch (arg) {
+                            .copy, .move_sink => |pl| pl.local == id,
+                            else => false,
+                        };
+                        if (!mentions) continue;
+                        var pi: usize = 0;
+                        for (cf.locals) |cloc| {
+                            if (cloc.kind != .param) continue;
+                            if (pi == ai) {
+                                if (cloc.pass_mode == .inout) return false;
+                                break;
+                            }
+                            pi += 1;
+                        }
+                    }
+                } else {
+                    if (c.dst) |dst| {
+                        if (dst.local == id) return false;
+                    }
+                    for (c.args) |arg| {
+                        switch (arg) {
+                            .copy, .move_sink => |pl| if (pl.local == id) return false,
+                            else => {},
+                        }
+                    }
+                }
+            },
+            else => {},
+        }
+    }
+    return true;
+}
+
+const PureAttr = enum { none, pure, const_fn };
+
+fn placeIndexProvedOrSafe(f: *const tir.TirFn, p: tir.Place) bool {
+    for (p.projections) |proj| {
+        switch (proj) {
+            .index => |ix| {
+                if (ix.bounds_hoisted) continue;
+                if (global_opt_level == .proven and
+                    global_proved_sites.isProved(f.name, ix.span.file, @intCast(ix.span.byte_start), .bounds_check))
+                {
+                    continue;
+                }
+                return false;
+            },
+            else => {},
+        }
+    }
+    return true;
+}
+
+fn operandTrapFree(f: *const tir.TirFn, op: tir.Operand) bool {
+    return switch (op) {
+        .copy, .move_sink => |pl| placeIndexProvedOrSafe(f, pl),
+        else => true,
+    };
+}
+
+fn classifyPureAttr(f: *const tir.TirFn, mono_mod: *const mono.MonoTirModule, pool: *const types.TypePool) PureAttr {
+    if (global_opt_level == .debug) return .none;
+    if (isEntryFn(f, mono_mod)) return .none;
+    if (usesHiddenSret(f, mono_mod, pool)) return .none;
+    if (f.has_unsafe or !f.caps.isPure()) return .none;
+    switch (pool.get(f.ret_ty)) {
+        .void_type, .never_type, .anyopaque_type => return .none,
+        else => {},
+    }
+    var has_agg_param = false;
+    for (f.locals) |loc| {
+        if (loc.kind != .param) continue;
+        if (loc.pass_mode == .inout) return .none;
+        if (pool.get(loc.ty) == .raw_ptr) return .none;
+        if (isAggType(loc.ty, pool)) has_agg_param = true;
+    }
+    for (f.blocks) |bb| {
+        for (bb.stmts) |st| {
+            switch (st) {
+                .asm_stmt, .ptr_store, .assert_stmt => return .none,
+                .assign => |a| {
+                    if (!placeIndexProvedOrSafe(f, a.dst)) return .none;
+                    switch (a.src) {
+                        .use => |op| if (!operandTrapFree(f, op)) return .none,
+                        .unary => |u| if (!operandTrapFree(f, u.operand)) return .none,
+                        .cast => |c| if (!operandTrapFree(f, c.operand)) return .none,
+                        .bit_cast => |bc| if (!operandTrapFree(f, bc.operand)) return .none,
+                        .bit_builtin => |bbu| if (!operandTrapFree(f, bbu.operand)) return .none,
+                        .slice_len => |pl| if (!placeIndexProvedOrSafe(f, pl)) return .none,
+                        .binary => |b| {
+                            if (!operandTrapFree(f, b.left) or !operandTrapFree(f, b.right)) return .none;
+                            switch (b.op) {
+                                .add, .sub, .mul => {
+                                    const proved_ovf = b.overflow_proved_local or
+                                        (global_opt_level == .proven and
+                                            global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .arith_overflow));
+                                    if (!proved_ovf) return .none;
+                                },
+                                .div, .mod => {
+                                    if (global_opt_level != .proven) return .none;
+                                    const is_u = isUnsignedType(b.ty, pool);
+                                    const div_ok = global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .div_by_zero);
+                                    const ov_ok = if (is_u) true else global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .arith_overflow);
+                                    if (!div_ok or !ov_ok) return .none;
+                                },
+                                .shl, .shr => return .none,
+                                else => {},
+                            }
+                        },
+                        .subslice, .opt_unwrap, .err_unwrap_val, .ptr_deref => return .none,
+                        else => {},
+                    }
+                },
+            }
+        }
+        switch (bb.terminator) {
+            .branch => |br| if (!operandTrapFree(f, br.cond)) return .none,
+            .switch_int => |sw| if (!operandTrapFree(f, sw.discr)) return .none,
+            .ret => |rv| if (rv.value) |op| if (!operandTrapFree(f, op)) return .none,
+            .goto => {},
+            else => return .none,
+        }
+    }
+    return if (has_agg_param) .pure else .const_fn;
+}
+
 pub fn emitC11UnitFromMono(
     allocator: std.mem.Allocator,
     mono_mod: *const mono.MonoTirModule,
@@ -700,9 +873,11 @@ pub fn emitC11UnitFromMono(
         .pool = pool,
         .fn_map = std.StringHashMap(*const tir.TirFn).init(allocator),
         .hoisted_slices = std.AutoHashMap(tir.LocalId, HoistedSliceInfo).init(allocator),
+        .promoted_scalars = std.AutoHashMap(tir.LocalId, void).init(allocator),
     };
     defer ctx.fn_map.deinit();
     defer ctx.hoisted_slices.deinit();
+    defer ctx.promoted_scalars.deinit();
     for (mono_mod.functions) |*f| {
         try ctx.fn_map.put(f.name, f);
     }
@@ -784,7 +959,18 @@ pub fn emitC11UnitFromMono(
         }
 
         ctx.hoisted_slices.clearRetainingCapacity();
+        ctx.promoted_scalars.clearRetainingCapacity();
         for (f.locals) |loc| {
+            if (isScalarLocalSafeToPromote(f, loc, pool, &ctx.fn_map)) {
+                try ctx.promoted_scalars.put(loc.id, {});
+                const ct = cScalarType(loc.ty, pool);
+                if (loc.kind == .param) {
+                    try w.print("    {s} _v{d} = _p{d};\n", .{ ct, loc.id, loc.id });
+                } else {
+                    try w.print("    {s} _v{d} = 0;\n", .{ ct, loc.id });
+                }
+                continue;
+            }
             if (loc.kind == .param and loc.pass_mode == .inout) {
                 if (borrow_check.isParamProvablyDisjoint(f, loc, pool)) {
                     try w.print("    uint8_t* restrict _s{d} = _p{d};\n", .{ loc.id, loc.id });
@@ -836,8 +1022,14 @@ pub fn emitC11UnitFromMono(
             for (bb.stmts) |st| {
                 switch (st) {
                     .assign => |a| {
-                        const dst_addr = try emitPlaceAddr(&ctx, w, f, a.dst);
                         const dst_ty = placeResolvedType(f, a.dst);
+                        if (a.dst.projections.len == 0 and ctx.promoted_scalars.contains(a.dst.local)) {
+                            const rv = try emitRvalue(&ctx, w, f, a.src);
+                            const ct = cScalarType(dst_ty, pool);
+                            try w.print("    _v{d} = ({s})({s});\n", .{ a.dst.local, ct, rv });
+                            continue;
+                        }
+                        const dst_addr = try emitPlaceAddr(&ctx, w, f, a.dst);
                         switch (a.src) {
                             .aggregate_struct => |ag| {
                                 const lay = ctx.layoutOf(ag.ty);
@@ -1128,6 +1320,11 @@ fn emitFnProto(w: anytype, ctx: *Ctx, f: *const tir.TirFn, count_stats: bool, is
     const sym = try sanitizeSym(ctx.allocator, f.name);
     const has_sret = usesHiddenSret(f, ctx.mono_mod, ctx.pool);
     const linkage: []const u8 = if (is_external) "" else "static ";
+    const pure_attr: []const u8 = switch (classifyPureAttr(f, ctx.mono_mod, ctx.pool)) {
+        .const_fn => "JIG_ATTR_CONST ",
+        .pure => "JIG_ATTR_PURE ",
+        .none => "",
+    };
     if (has_sret) {
         if (!f.has_unsafe) {
             try w.print("{s}void {s}(uint8_t* restrict _sret", .{ linkage, sym });
@@ -1135,7 +1332,7 @@ fn emitFnProto(w: anytype, ctx: *Ctx, f: *const tir.TirFn, count_stats: bool, is
             try w.print("{s}void {s}(uint8_t* _sret", .{ linkage, sym });
         }
     } else {
-        try w.print("{s}{s} {s}(", .{ linkage, cScalarType(f.ret_ty, ctx.pool), sym });
+        try w.print("{s}{s}{s} {s}(", .{ linkage, pure_attr, cScalarType(f.ret_ty, ctx.pool), sym });
     }
     var pi: usize = if (has_sret) 1 else 0;
     for (f.locals) |loc| {
@@ -1510,9 +1707,13 @@ fn emitCall(ctx: *Ctx, w: anytype, f: *const tir.TirFn, c: anytype) !void {
         if (c.dst != null) try w.writeAll(");\n") else try w.writeAll("); }\n");
     } else if (c.dst) |dst| {
         const d_ty = placeResolvedType(f, dst);
-        const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
         const ct = cScalarType(d_ty, ctx.pool);
-        try w.print("    *({s}*)({s}) = ({s}){s}(", .{ ct, dst_addr, ct, sym });
+        if (dst.projections.len == 0 and ctx.promoted_scalars.contains(dst.local)) {
+            try w.print("    _v{d} = ({s}){s}(", .{ dst.local, ct, sym });
+        } else {
+            const dst_addr = try emitPlaceAddr(ctx, w, f, dst);
+            try w.print("    *({s}*)({s}) = ({s}){s}(", .{ ct, dst_addr, ct, sym });
+        }
         for (arg_strs.items, 0..) |as, idx| {
             if (idx > 0) try w.writeAll(", ");
             try w.writeAll(as);
@@ -1530,7 +1731,10 @@ fn emitCall(ctx: *Ctx, w: anytype, f: *const tir.TirFn, c: anytype) !void {
 
 fn emitPlaceAddr(ctx: *Ctx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![]const u8 {
     _ = w;
-    var addr = try std.fmt.allocPrint(ctx.allocator, "_s{d}", .{p.local});
+    var addr = if (ctx.promoted_scalars.contains(p.local))
+        try std.fmt.allocPrint(ctx.allocator, "((uint8_t*)&_v{d})", .{p.local})
+    else
+        try std.fmt.allocPrint(ctx.allocator, "_s{d}", .{p.local});
     var cur_ty = localType(f, p.local);
     for (p.projections, 0..) |proj, proj_idx| {
         switch (proj) {
@@ -1541,7 +1745,10 @@ fn emitPlaceAddr(ctx: *Ctx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![]co
             },
             .index => |ix| {
                 const idx_ty = localType(f, ix.idx_local);
-                const idx_expr = try std.fmt.allocPrint(ctx.allocator, "((int64_t)(*({s}*)_s{d}))", .{ cScalarType(idx_ty, ctx.pool), ix.idx_local });
+                const idx_expr = if (ctx.promoted_scalars.contains(ix.idx_local))
+                    try std.fmt.allocPrint(ctx.allocator, "((int64_t)_v{d})", .{ix.idx_local})
+                else
+                    try std.fmt.allocPrint(ctx.allocator, "((int64_t)(*({s}*)_s{d}))", .{ cScalarType(idx_ty, ctx.pool), ix.idx_local });
                 const elem_sz = @max(ctx.typeSize(ix.elem_ty), 1);
                 const can_elide_bounds = (global_opt_level == .proven and !f.has_unsafe and
                     global_proved_sites.isProved(f.name, ix.span.file, @intCast(ix.span.byte_start), .bounds_check));
@@ -1551,10 +1758,14 @@ fn emitPlaceAddr(ctx: *Ctx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![]co
                         if (hoisted) |hs| {
                             if (can_elide_bounds or ix.bounds_hoisted) {
                                 if (can_elide_bounds) ctx.stats.elided_bounds_checks += 1;
+                                const idx_assumed = if (can_elide_bounds)
+                                    try std.fmt.allocPrint(ctx.allocator, "jig_m_assume_bounds({s}, _sl{d})", .{ idx_expr, p.local })
+                                else
+                                    idx_expr;
                                 if (hs.is_scalar) {
-                                    addr = try std.fmt.allocPrint(ctx.allocator, "(_sd{d} + ({s}))", .{ p.local, idx_expr });
+                                    addr = try std.fmt.allocPrint(ctx.allocator, "(_sd{d} + ({s}))", .{ p.local, idx_assumed });
                                 } else {
-                                    addr = try std.fmt.allocPrint(ctx.allocator, "(_sd{d} + ({s}) * {d})", .{ p.local, idx_expr, elem_sz });
+                                    addr = try std.fmt.allocPrint(ctx.allocator, "(_sd{d} + ({s}) * {d})", .{ p.local, idx_assumed, elem_sz });
                                 }
                             } else {
                                 ctx.stats.retained_checks += 1;
@@ -1575,7 +1786,11 @@ fn emitPlaceAddr(ctx: *Ctx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![]co
                     .array => |ar| {
                         if (can_elide_bounds or ix.bounds_hoisted) {
                             if (can_elide_bounds) ctx.stats.elided_bounds_checks += 1;
-                            addr = try std.fmt.allocPrint(ctx.allocator, "((uint8_t*)({s}) + ({s}) * {d})", .{ addr, idx_expr, elem_sz });
+                            const idx_assumed = if (can_elide_bounds)
+                                try std.fmt.allocPrint(ctx.allocator, "jig_m_assume_bounds({s}, {d}LL)", .{ idx_expr, ar.len })
+                            else
+                                idx_expr;
+                            addr = try std.fmt.allocPrint(ctx.allocator, "((uint8_t*)({s}) + ({s}) * {d})", .{ addr, idx_assumed, elem_sz });
                         } else {
                             ctx.stats.retained_checks += 1;
                             addr = try std.fmt.allocPrint(ctx.allocator, "((uint8_t*)({s}) + jig_m_check_bounds({s}, {d}LL) * {d})", .{ addr, idx_expr, ar.len, elem_sz });
@@ -1642,6 +1857,9 @@ fn emitOperand(ctx: *Ctx, w: anytype, f: *const tir.TirFn, op: tir.Operand) ![]c
             return buf.toOwnedSlice();
         },
         .copy, .move_sink => |p| {
+            if (p.projections.len == 0 and ctx.promoted_scalars.contains(p.local)) {
+                return try std.fmt.allocPrint(ctx.allocator, "_v{d}", .{p.local});
+            }
             const addr = try emitPlaceAddr(ctx, w, f, p);
             const p_ty = placeResolvedType(f, p);
             if (isAggType(p_ty, ctx.pool)) return addr;
@@ -1755,7 +1973,10 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
                     const ov_ok = if (is_u) true else global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .arith_overflow);
                     if (global_opt_level == .proven and !f.has_unsafe and div_ok and ov_ok) {
                         ctx.stats.elided_div_checks += 1;
-                        break :blk try std.fmt.allocPrint(ctx.allocator, "(({s})(({s})({s}) / ({s})({s})))", .{ ct, ct, lr, ct, rr });
+                        if (is_u) {
+                            break :blk try std.fmt.allocPrint(ctx.allocator, "(({s})(({s})({s}) / ({s})jig_m_assume_nonzero_u64((uint64_t)({s}))))", .{ ct, ct, lr, ct, rr });
+                        }
+                        break :blk try std.fmt.allocPrint(ctx.allocator, "(({s})(({s})({s}) / ({s})jig_m_assume_nonzero_i64((int64_t)({s}))))", .{ ct, ct, lr, ct, rr });
                     }
                     ctx.stats.retained_checks += 1;
                     break :blk try std.fmt.allocPrint(ctx.allocator, "jig_m_div_{s}(({s})({s}), ({s})({s}))", .{ suf, ct, lr, ct, rr });
@@ -1767,7 +1988,10 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
                     const ov_ok = if (is_u) true else global_proved_sites.isProved(f.name, b.span.file, @intCast(b.span.byte_start), .arith_overflow);
                     if (global_opt_level == .proven and !f.has_unsafe and div_ok and ov_ok) {
                         ctx.stats.elided_div_checks += 1;
-                        break :blk try std.fmt.allocPrint(ctx.allocator, "(({s})(({s})({s}) % ({s})({s})))", .{ ct, ct, lr, ct, rr });
+                        if (is_u) {
+                            break :blk try std.fmt.allocPrint(ctx.allocator, "(({s})(({s})({s}) % ({s})jig_m_assume_nonzero_u64((uint64_t)({s}))))", .{ ct, ct, lr, ct, rr });
+                        }
+                        break :blk try std.fmt.allocPrint(ctx.allocator, "(({s})(({s})({s}) % ({s})jig_m_assume_nonzero_i64((int64_t)({s}))))", .{ ct, ct, lr, ct, rr });
                     }
                     ctx.stats.retained_checks += 1;
                     break :blk try std.fmt.allocPrint(ctx.allocator, "jig_m_mod_{s}(({s})({s}), ({s})({s}))", .{ suf, ct, lr, ct, rr });
