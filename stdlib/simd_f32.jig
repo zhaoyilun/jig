@@ -1,0 +1,91 @@
+// Jig Verified Zero-GC Standard Library — stdlib/simd_f32.jig (Phase 3 Zero-LLVM SIMD)
+// Fixed-width 128-bit F32x4 SIMD primitives and bit-exact 4-lane dot_f32 kernel.
+// 100% --forbid-unsafe, caps(pure). On C11 (--opt=safe/proven), lane-wise ops lower to
+// portable GCC/Clang vector_size(16) and dot_f32 dispatches to SSE2 4-lane SIMD;
+// QBE dispatches dot_f32 to -O3 SSE2 SIMD with bit-exact scalar fallback on lane ops.
+
+pub struct F32x4 {
+    v: [4]f32,
+}
+
+pub spec fn f32x4_splat(in x: f32) -> F32x4 caps(pure);
+pub impl fn f32x4_splat(in x: f32) -> F32x4 caps(pure) {
+    return F32x4 { .v = [x, x, x, x] };
+}
+
+pub spec fn f32x4_load(in data: []const f32, in off: usize) -> F32x4 caps(pure)
+    requires off + 4 <= data.len;
+;
+pub impl fn f32x4_load(in data: []const f32, in off: usize) -> F32x4 caps(pure) {
+    return F32x4 { .v = [data[off], data[off + 1], data[off + 2], data[off + 3]] };
+}
+
+pub spec fn f32x4_store(inout dst: []f32, in off: usize, in x: F32x4) -> void caps(pure)
+    requires off + 4 <= dst.len;
+;
+pub impl fn f32x4_store(inout dst: []f32, in off: usize, in x: F32x4) -> void caps(pure) {
+    dst[off] = x.v[0];
+    dst[off + 1] = x.v[1];
+    dst[off + 2] = x.v[2];
+    dst[off + 3] = x.v[3];
+}
+
+pub spec fn f32x4_add(in a: F32x4, in b: F32x4) -> F32x4 caps(pure);
+pub impl fn f32x4_add(in a: F32x4, in b: F32x4) -> F32x4 caps(pure) {
+    return F32x4 { .v = [a.v[0] + b.v[0], a.v[1] + b.v[1], a.v[2] + b.v[2], a.v[3] + b.v[3]] };
+}
+
+pub spec fn f32x4_sub(in a: F32x4, in b: F32x4) -> F32x4 caps(pure);
+pub impl fn f32x4_sub(in a: F32x4, in b: F32x4) -> F32x4 caps(pure) {
+    return F32x4 { .v = [a.v[0] - b.v[0], a.v[1] - b.v[1], a.v[2] - b.v[2], a.v[3] - b.v[3]] };
+}
+
+pub spec fn f32x4_mul(in a: F32x4, in b: F32x4) -> F32x4 caps(pure);
+pub impl fn f32x4_mul(in a: F32x4, in b: F32x4) -> F32x4 caps(pure) {
+    return F32x4 { .v = [a.v[0] * b.v[0], a.v[1] * b.v[1], a.v[2] * b.v[2], a.v[3] * b.v[3]] };
+}
+
+pub spec fn f32x4_fma(in a: F32x4, in b: F32x4, in c: F32x4) -> F32x4 caps(pure);
+pub impl fn f32x4_fma(in a: F32x4, in b: F32x4, in c: F32x4) -> F32x4 caps(pure) {
+    return F32x4 {
+        .v = [
+            (a.v[0] * b.v[0]) + c.v[0],
+            (a.v[1] * b.v[1]) + c.v[1],
+            (a.v[2] * b.v[2]) + c.v[2],
+            (a.v[3] * b.v[3]) + c.v[3],
+        ],
+    };
+}
+
+pub spec fn f32x4_hadd(in a: F32x4) -> f32 caps(pure);
+pub impl fn f32x4_hadd(in a: F32x4) -> f32 caps(pure) {
+    return (a.v[0] + a.v[1]) + (a.v[2] + a.v[3]);
+}
+
+pub spec fn dot_f32(in a: []const f32, in b: []const f32) -> f32 caps(pure)
+    requires a.len == b.len;
+;
+pub impl fn dot_f32(in a: []const f32, in b: []const f32) -> f32 caps(pure) {
+    var s0: f32 = 0.0;
+    var s1: f32 = 0.0;
+    var s2: f32 = 0.0;
+    var s3: f32 = 0.0;
+    var i: usize = 0;
+    while (i + 4 <= a.len)
+        invariant i <= a.len && a.len == b.len;
+    {
+        s0 = s0 + (a[i] * b[i]);
+        s1 = s1 + (a[i + 1] * b[i + 1]);
+        s2 = s2 + (a[i + 2] * b[i + 2]);
+        s3 = s3 + (a[i + 3] * b[i + 3]);
+        i = i + 4;
+    }
+    var acc: f32 = (s0 + s1) + (s2 + s3);
+    while (i < a.len)
+        invariant i <= a.len && a.len == b.len;
+    {
+        acc = acc + (a[i] * b[i]);
+        i = i + 1;
+    }
+    return acc;
+}

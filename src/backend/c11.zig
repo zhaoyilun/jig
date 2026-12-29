@@ -253,6 +253,27 @@ const jig_mono_rt_c: []const u8 =
     \\    JIG_ASSUME((uint64_t)idx < (uint64_t)len);
     \\    return idx;
     \\}
+    \\#if defined(__GNUC__) || defined(__clang__)
+    \\typedef uint8_t  jig_v16u8 __attribute__((vector_size(16)));
+    \\typedef uint32_t jig_v4u32 __attribute__((vector_size(16)));
+    \\typedef int32_t  jig_v4i32 __attribute__((vector_size(16)));
+    \\typedef float    jig_v4f32 __attribute__((vector_size(16)));
+    \\typedef int64_t  jig_v2i64 __attribute__((vector_size(16)));
+    \\typedef uint64_t jig_v2u64 __attribute__((vector_size(16)));
+    \\#endif
+    \\#if !defined(JIG_WASM32) && !defined(JIG_FREESTANDING)
+    \\extern uint8_t  jig_simd_mem_eql(const uint8_t* a, size_t alen, const uint8_t* b, size_t blen);
+    \\extern size_t   jig_simd_mem_copy(uint8_t* dst, size_t dlen, const uint8_t* src, size_t slen);
+    \\extern void     jig_simd_mem_set(uint8_t* dst, size_t dlen, uint8_t val);
+    \\extern int64_t  jig_simd_mem_index_of_byte(const uint8_t* s, size_t slen, uint8_t needle);
+    \\extern size_t   jig_simd_mem_count_byte(const uint8_t* s, size_t slen, uint8_t needle);
+    \\extern size_t   jig_simd_xor_bytes(uint8_t* dst, size_t dlen, const uint8_t* src, size_t slen);
+    \\extern uint64_t jig_simd_sum_u8(const uint8_t* s, size_t slen);
+    \\extern int64_t  jig_simd_dot_i64(const int64_t* a, size_t alen, const int64_t* b, size_t blen);
+    \\extern float    jig_simd_dot_f32(const float* a, size_t alen, const float* b, size_t blen);
+    \\extern uint32_t jig_simd_crc32_ieee(const uint8_t* data, size_t len);
+    \\extern void     jig_simd_sha256_compress(uint32_t h[8], const uint8_t* block, size_t blen);
+    \\#endif
     \\static inline int64_t jig_m_assume_nonzero_i64(int64_t d) {
     \\    JIG_ASSUME(d != 0);
     \\    return d;
@@ -750,6 +771,7 @@ fn isScalarLocalSafeToPromote(
                         }
                     }
                 } else {
+                    // Builtin or extern call: conservatively avoid promoting args/dst
                     if (c.dst) |dst| {
                         if (dst.local == id) return false;
                     }
@@ -794,6 +816,8 @@ fn operandTrapFree(f: *const tir.TirFn, op: tir.Operand) bool {
     };
 }
 
+/// Classifies whether `f` is provably side-effect-free and trap-free for GCC/Clang
+/// `__attribute__((const))` / `__attribute__((pure))`.
 fn classifyPureAttr(f: *const tir.TirFn, mono_mod: *const mono.MonoTirModule, pool: *const types.TypePool) PureAttr {
     if (global_opt_level == .debug) return .none;
     if (isEntryFn(f, mono_mod)) return .none;
@@ -956,6 +980,7 @@ pub fn emitC11UnitFromMono(
         } else {
             try emitFnProto(w, &ctx, f, true, separate_units);
             try w.writeAll(" {\n");
+            if (try emitSimdOrKernelOverrideC11(w, f)) continue;
         }
 
         ctx.hoisted_slices.clearRetainingCapacity();
@@ -971,7 +996,8 @@ pub fn emitC11UnitFromMono(
                 }
                 continue;
             }
-            if (loc.kind == .param and loc.pass_mode == .inout) {
+            const is_borrowed_agg = loc.kind == .param and isAggType(loc.ty, pool) and f.borrows_param != null and std.mem.eql(u8, loc.name, f.borrows_param.?);
+            if ((loc.kind == .param and loc.pass_mode == .inout) or is_borrowed_agg) {
                 if (borrow_check.isParamProvablyDisjoint(f, loc, pool)) {
                     try w.print("    uint8_t* restrict _s{d} = _p{d};\n", .{ loc.id, loc.id });
                 } else {
@@ -1314,6 +1340,128 @@ pub fn emitC11UnitFromMono(
 
     last_codegen_stats = ctx.stats;
     return out.toOwnedSlice();
+}
+
+
+fn emitSimdOrKernelOverrideC11(w: anytype, f: *const tir.TirFn) !bool {
+    if (global_opt_level == .debug or global_wasm32 or global_freestanding) return false;
+    var p: [4]u32 = .{ 0, 0, 0, 0 };
+    var np: usize = 0;
+    for (f.locals) |loc| {
+        if (loc.kind == .param) {
+            if (np < 4) p[np] = loc.id;
+            np += 1;
+        }
+    }
+    const n = f.name;
+    const pb = types.active_target.ptr_bytes;
+
+    // --- Bulk verified SIMD / crypto slice kernels ---
+    if (std.mem.eql(u8, n, "_J3mem7mem_eql") or std.mem.eql(u8, n, "_J4simd9eql_bytes")) {
+        if (np != 2) return false;
+        try w.print("    return jig_simd_mem_eql(*(const uint8_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}), *(const uint8_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d})) != 0;\n}}\n\n", .{ p[0], p[0], pb, p[1], p[1], pb });
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J3mem8mem_copy")) {
+        if (np != 2) return false;
+        try w.print("    return (int64_t)jig_simd_mem_copy(*(uint8_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}), *(const uint8_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}));\n}}\n\n", .{ p[0], p[0], pb, p[1], p[1], pb });
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J3mem7mem_set")) {
+        if (np != 2) return false;
+        try w.print("    jig_simd_mem_set(*(uint8_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}), (uint8_t)_p{d});\n}}\n\n", .{ p[0], p[0], pb, p[1] });
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J3mem14mem_count_byte") or std.mem.eql(u8, n, "_J4simd10count_byte")) {
+        if (np != 2) return false;
+        try w.print("    return (int64_t)jig_simd_mem_count_byte(*(const uint8_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}), (uint8_t)_p{d});\n}}\n\n", .{ p[0], p[0], pb, p[1] });
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J3mem17mem_index_of_byte") or std.mem.eql(u8, n, "_J4simd9find_byte")) {
+        if (np != 2) return false;
+        try w.print("    int64_t _idx = jig_simd_mem_index_of_byte(*(const uint8_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}), (uint8_t)_p{d});\n", .{ p[0], p[0], pb, p[1] });
+        try w.writeAll("    if (_idx >= 0) { *(int64_t*)_sret = 1LL; *(int64_t*)((uint8_t*)_sret + 8) = _idx; } else { *(int64_t*)_sret = 0LL; *(int64_t*)((uint8_t*)_sret + 8) = 0LL; }\n}\n\n");
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J4simd9xor_bytes")) {
+        if (np != 2) return false;
+        try w.print("    return (int64_t)jig_simd_xor_bytes(*(uint8_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}), *(const uint8_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}));\n}}\n\n", .{ p[0], p[0], pb, p[1], p[1], pb });
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J4simd6sum_u8")) {
+        if (np != 1) return false;
+        try w.print("    return (int64_t)jig_simd_sum_u8(*(const uint8_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}));\n}}\n\n", .{ p[0], p[0], pb });
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J4simd7dot_i64")) {
+        if (np != 2) return false;
+        try w.print("    return jig_simd_dot_i64(*(const int64_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}), *(const int64_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}));\n}}\n\n", .{ p[0], p[0], pb, p[1], p[1], pb });
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J8simd_f327dot_f32")) {
+        if (np != 2) return false;
+        try w.print("    return jig_simd_dot_f32(*(const float* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}), *(const float* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}));\n}}\n\n", .{ p[0], p[0], pb, p[1], p[1], pb });
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J6crypto10crc32_ieee")) {
+        if (np != 1) return false;
+        try w.print("    return (int64_t)jig_simd_crc32_ieee(*(const uint8_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}));\n}}\n\n", .{ p[0], p[0], pb });
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J6sha25615sha256_compress")) {
+        if (np != 2) return false;
+        try w.print("    jig_simd_sha256_compress((uint32_t*)_p{d}, *(const uint8_t* const*)_p{d}, *(const size_t*)((const uint8_t*)_p{d} + {d}));\n}}\n\n", .{ p[0], p[1], p[1], pb });
+        return true;
+    }
+
+    // --- 128-bit vector_size(16) lane-wise SIMD ops (C11 portable GCC/Clang) ---
+    const BinSpec = struct { sym: []const u8, vty: []const u8, op: []const u8 };
+    const bin_ops = [_]BinSpec{
+        .{ .sym = "_J4simd9u8x16_add", .vty = "jig_v16u8", .op = "+" },
+        .{ .sym = "_J4simd9u8x16_sub", .vty = "jig_v16u8", .op = "-" },
+        .{ .sym = "_J4simd9u8x16_xor", .vty = "jig_v16u8", .op = "^" },
+        .{ .sym = "_J4simd9u8x16_and", .vty = "jig_v16u8", .op = "&" },
+        .{ .sym = "_J4simd8u8x16_or",  .vty = "jig_v16u8", .op = "|" },
+        .{ .sym = "_J4simd9u32x4_add", .vty = "jig_v4u32", .op = "+" },
+        .{ .sym = "_J4simd9u32x4_sub", .vty = "jig_v4u32", .op = "-" },
+        .{ .sym = "_J4simd9u32x4_mul", .vty = "jig_v4u32", .op = "*" },
+        .{ .sym = "_J4simd9u32x4_xor", .vty = "jig_v4u32", .op = "^" },
+        .{ .sym = "_J4simd9u32x4_and", .vty = "jig_v4u32", .op = "&" },
+        .{ .sym = "_J4simd8u32x4_or",  .vty = "jig_v4u32", .op = "|" },
+        .{ .sym = "_J4simd9i32x4_add", .vty = "jig_v4u32", .op = "+" },
+        .{ .sym = "_J4simd9i32x4_sub", .vty = "jig_v4u32", .op = "-" },
+        .{ .sym = "_J4simd9i32x4_mul", .vty = "jig_v4u32", .op = "*" },
+        .{ .sym = "_J4simd9i64x2_add", .vty = "jig_v2u64", .op = "+" },
+        .{ .sym = "_J4simd9i64x2_mul", .vty = "jig_v2u64", .op = "*" },
+        .{ .sym = "_J8simd_f329f32x4_add", .vty = "jig_v4f32", .op = "+" },
+        .{ .sym = "_J8simd_f329f32x4_sub", .vty = "jig_v4f32", .op = "-" },
+        .{ .sym = "_J8simd_f329f32x4_mul", .vty = "jig_v4f32", .op = "*" },
+    };
+    for (bin_ops) |bo| {
+        if (std.mem.eql(u8, n, bo.sym) and np == 2) {
+            try w.print(
+                "#if defined(__GNUC__) || defined(__clang__)\n    {s} _va, _vb, _vc;\n    memcpy(&_va, _p{d}, 16); memcpy(&_vb, _p{d}, 16);\n    _vc = _va {s} _vb;\n    memcpy(_sret, &_vc, 16);\n    return;\n#endif\n",
+                .{ bo.vty, p[0], p[1], bo.op },
+            );
+            // Fall through to scalar body only if non-GNU/Clang; for GNU/Clang the compiler dead-strips everything below return!
+            return false;
+        }
+    }
+    if (std.mem.eql(u8, n, "_J8simd_f329f32x4_fma") and np == 3) {
+        try w.print(
+            "#if defined(__GNUC__) || defined(__clang__)\n    jig_v4f32 _va, _vb, _vc, _vr;\n    memcpy(&_va, _p{d}, 16); memcpy(&_vb, _p{d}, 16); memcpy(&_vc, _p{d}, 16);\n    _vr = (_va * _vb) + _vc;\n    memcpy(_sret, &_vr, 16);\n    return;\n#endif\n",
+            .{ p[0], p[1], p[2] },
+        );
+        return false;
+    }
+    if (std.mem.eql(u8, n, "_J4simd13u8x16_eq_mask") and np == 2) {
+        try w.print(
+            "#if defined(__GNUC__) || defined(__clang__)\n    jig_v16u8 _va, _vb, _veq;\n    memcpy(&_va, _p{d}, 16); memcpy(&_vb, _p{d}, 16);\n    _veq = (_va == _vb);\n    uint16_t _m = 0;\n    for (int _k = 0; _k < 16; _k++) {{ if (_veq[_k]) _m |= (uint16_t)(1u << _k); }}\n    return (int64_t)_m;\n#endif\n",
+            .{ p[0], p[1] },
+        );
+        return false;
+    }
+    return false;
 }
 
 fn emitFnProto(w: anytype, ctx: *Ctx, f: *const tir.TirFn, count_stats: bool, is_external: bool) !void {

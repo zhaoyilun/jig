@@ -1,0 +1,390 @@
+// Jig Verified Zero-GC Standard Library — stdlib/simd.jig (Phase 3 Zero-LLVM SIMD)
+// Fixed-width 128-bit explicit SIMD value types (U8x16, U32x4, I32x4, F32x4, I64x2)
+// and verified bulk slice kernels (xor_bytes, find_byte, eql_bytes, count_byte, sum_u8, dot_i64, dot_f32).
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+// On C11 (--opt=safe/proven), lane-wise ops lower to portable GCC/Clang vector_size(16)
+// and bulk kernels dispatch to SSE2/AVX2/runtime SIMD; QBE dispatches bulk kernels to -O3 SIMD
+// with bit-exact scalar fallback on lane-wise ops.
+
+pub struct U8x16 {
+    v: [16]u8,
+}
+
+pub struct U32x4 {
+    v: [4]u32,
+}
+
+pub struct I32x4 {
+    v: [4]i32,
+}
+
+pub struct I64x2 {
+    v: [2]i64,
+}
+
+// ---------------------------------------------------------------------------
+
+spec fn bv_xor_u8(in a: u8, in b: u8) -> u8 caps(pure);
+impl fn bv_xor_u8(in a: u8, in b: u8) -> u8 caps(pure) { return a ^ b; }
+spec fn bv_and_u8(in a: u8, in b: u8) -> u8 caps(pure);
+impl fn bv_and_u8(in a: u8, in b: u8) -> u8 caps(pure) { return a & b; }
+spec fn bv_or_u8(in a: u8, in b: u8) -> u8 caps(pure);
+impl fn bv_or_u8(in a: u8, in b: u8) -> u8 caps(pure) { return a | b; }
+spec fn bv_xor_u32(in a: u32, in b: u32) -> u32 caps(pure);
+impl fn bv_xor_u32(in a: u32, in b: u32) -> u32 caps(pure) { return a ^ b; }
+spec fn bv_and_u32(in a: u32, in b: u32) -> u32 caps(pure);
+impl fn bv_and_u32(in a: u32, in b: u32) -> u32 caps(pure) { return a & b; }
+spec fn bv_or_u32(in a: u32, in b: u32) -> u32 caps(pure);
+impl fn bv_or_u32(in a: u32, in b: u32) -> u32 caps(pure) { return a | b; }
+spec fn bv_set_bit16(in m: u16, in bit: usize) -> u16 caps(pure)
+    requires bit < 16;
+;
+impl fn bv_set_bit16(in m: u16, in bit: usize) -> u16 caps(pure) {
+    return @as(u16, @as(u32, m) | (@as(u32, 1) << @as(u32, bit)));
+}
+spec fn bv_add_u64(in a: u64, in b: u8) -> u64 caps(pure);
+impl fn bv_add_u64(in a: u64, in b: u8) -> u64 caps(pure) {
+    return a +% @as(u64, b);
+}
+spec fn bv_muladd_i64(in acc: i64, in x: i64, in y: i64) -> i64 caps(pure);
+impl fn bv_muladd_i64(in acc: i64, in x: i64, in y: i64) -> i64 caps(pure) {
+    return acc +% (x *% y);
+}
+
+
+// U8x16 (16 x u8, 128-bit)
+// ---------------------------------------------------------------------------
+
+pub spec fn u8x16_splat(in x: u8) -> U8x16 caps(pure);
+pub impl fn u8x16_splat(in x: u8) -> U8x16 caps(pure) {
+    return U8x16 { .v = [x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x] };
+}
+
+pub spec fn u8x16_load(in data: []const u8, in off: usize) -> U8x16 caps(pure)
+    requires off + 16 <= data.len;
+;
+pub impl fn u8x16_load(in data: []const u8, in off: usize) -> U8x16 caps(pure) {
+    return U8x16 {
+        .v = [
+            data[off],      data[off + 1],  data[off + 2],  data[off + 3],
+            data[off + 4],  data[off + 5],  data[off + 6],  data[off + 7],
+            data[off + 8],  data[off + 9],  data[off + 10], data[off + 11],
+            data[off + 12], data[off + 13], data[off + 14], data[off + 15],
+        ],
+    };
+}
+
+pub spec fn u8x16_store(inout dst: []u8, in off: usize, in x: U8x16) -> void caps(pure)
+    requires off + 16 <= dst.len;
+;
+pub impl fn u8x16_store(inout dst: []u8, in off: usize, in x: U8x16) -> void caps(pure) {
+    dst[off]      = x.v[0];  dst[off + 1]  = x.v[1];
+    dst[off + 2]  = x.v[2];  dst[off + 3]  = x.v[3];
+    dst[off + 4]  = x.v[4];  dst[off + 5]  = x.v[5];
+    dst[off + 6]  = x.v[6];  dst[off + 7]  = x.v[7];
+    dst[off + 8]  = x.v[8];  dst[off + 9]  = x.v[9];
+    dst[off + 10] = x.v[10]; dst[off + 11] = x.v[11];
+    dst[off + 12] = x.v[12]; dst[off + 13] = x.v[13];
+    dst[off + 14] = x.v[14]; dst[off + 15] = x.v[15];
+}
+
+pub spec fn u8x16_add(in a: U8x16, in b: U8x16) -> U8x16 caps(pure);
+pub impl fn u8x16_add(in a: U8x16, in b: U8x16) -> U8x16 caps(pure) {
+    return U8x16 {
+        .v = [
+            a.v[0]  +% b.v[0],  a.v[1]  +% b.v[1],  a.v[2]  +% b.v[2],  a.v[3]  +% b.v[3],
+            a.v[4]  +% b.v[4],  a.v[5]  +% b.v[5],  a.v[6]  +% b.v[6],  a.v[7]  +% b.v[7],
+            a.v[8]  +% b.v[8],  a.v[9]  +% b.v[9],  a.v[10] +% b.v[10], a.v[11] +% b.v[11],
+            a.v[12] +% b.v[12], a.v[13] +% b.v[13], a.v[14] +% b.v[14], a.v[15] +% b.v[15],
+        ],
+    };
+}
+
+pub spec fn u8x16_sub(in a: U8x16, in b: U8x16) -> U8x16 caps(pure);
+pub impl fn u8x16_sub(in a: U8x16, in b: U8x16) -> U8x16 caps(pure) {
+    return U8x16 {
+        .v = [
+            a.v[0]  -% b.v[0],  a.v[1]  -% b.v[1],  a.v[2]  -% b.v[2],  a.v[3]  -% b.v[3],
+            a.v[4]  -% b.v[4],  a.v[5]  -% b.v[5],  a.v[6]  -% b.v[6],  a.v[7]  -% b.v[7],
+            a.v[8]  -% b.v[8],  a.v[9]  -% b.v[9],  a.v[10] -% b.v[10], a.v[11] -% b.v[11],
+            a.v[12] -% b.v[12], a.v[13] -% b.v[13], a.v[14] -% b.v[14], a.v[15] -% b.v[15],
+        ],
+    };
+}
+
+pub spec fn u8x16_xor(in a: U8x16, in b: U8x16) -> U8x16 caps(pure);
+pub impl fn u8x16_xor(in a: U8x16, in b: U8x16) -> U8x16 caps(pure) {
+    return U8x16 {
+        .v = [
+            bv_xor_u8(a.v[0], b.v[0]),  bv_xor_u8(a.v[1], b.v[1]),  bv_xor_u8(a.v[2], b.v[2]),  bv_xor_u8(a.v[3], b.v[3]),
+            bv_xor_u8(a.v[4], b.v[4]),  bv_xor_u8(a.v[5], b.v[5]),  bv_xor_u8(a.v[6], b.v[6]),  bv_xor_u8(a.v[7], b.v[7]),
+            bv_xor_u8(a.v[8], b.v[8]),  bv_xor_u8(a.v[9], b.v[9]),  bv_xor_u8(a.v[10], b.v[10]), bv_xor_u8(a.v[11], b.v[11]),
+            bv_xor_u8(a.v[12], b.v[12]), bv_xor_u8(a.v[13], b.v[13]), bv_xor_u8(a.v[14], b.v[14]), bv_xor_u8(a.v[15], b.v[15]),
+        ],
+    };
+}
+
+pub spec fn u8x16_and(in a: U8x16, in b: U8x16) -> U8x16 caps(pure);
+pub impl fn u8x16_and(in a: U8x16, in b: U8x16) -> U8x16 caps(pure) {
+    return U8x16 {
+        .v = [
+            bv_and_u8(a.v[0], b.v[0]),  bv_and_u8(a.v[1], b.v[1]),  bv_and_u8(a.v[2], b.v[2]),  bv_and_u8(a.v[3], b.v[3]),
+            bv_and_u8(a.v[4], b.v[4]),  bv_and_u8(a.v[5], b.v[5]),  bv_and_u8(a.v[6], b.v[6]),  bv_and_u8(a.v[7], b.v[7]),
+            bv_and_u8(a.v[8], b.v[8]),  bv_and_u8(a.v[9], b.v[9]),  bv_and_u8(a.v[10], b.v[10]), bv_and_u8(a.v[11], b.v[11]),
+            bv_and_u8(a.v[12], b.v[12]), bv_and_u8(a.v[13], b.v[13]), bv_and_u8(a.v[14], b.v[14]), bv_and_u8(a.v[15], b.v[15]),
+        ],
+    };
+}
+
+pub spec fn u8x16_or(in a: U8x16, in b: U8x16) -> U8x16 caps(pure);
+pub impl fn u8x16_or(in a: U8x16, in b: U8x16) -> U8x16 caps(pure) {
+    return U8x16 {
+        .v = [
+            bv_or_u8(a.v[0], b.v[0]),  bv_or_u8(a.v[1], b.v[1]),  bv_or_u8(a.v[2], b.v[2]),  bv_or_u8(a.v[3], b.v[3]),
+            bv_or_u8(a.v[4], b.v[4]),  bv_or_u8(a.v[5], b.v[5]),  bv_or_u8(a.v[6], b.v[6]),  bv_or_u8(a.v[7], b.v[7]),
+            bv_or_u8(a.v[8], b.v[8]),  bv_or_u8(a.v[9], b.v[9]),  bv_or_u8(a.v[10], b.v[10]), bv_or_u8(a.v[11], b.v[11]),
+            bv_or_u8(a.v[12], b.v[12]), bv_or_u8(a.v[13], b.v[13]), bv_or_u8(a.v[14], b.v[14]), bv_or_u8(a.v[15], b.v[15]),
+        ],
+    };
+}
+
+pub spec fn u8x16_eq_mask(in a: U8x16, in b: U8x16) -> u16 caps(pure);
+pub impl fn u8x16_eq_mask(in a: U8x16, in b: U8x16) -> u16 caps(pure) {
+    var mask: u16 = 0;
+    var i: usize = 0;
+    while (i < 16)
+        invariant i <= 16;
+    {
+        if (a.v[i] == b.v[i]) {
+            mask = bv_set_bit16(mask, i);
+        }
+        i = i + 1;
+    }
+    return mask;
+}
+
+// ---------------------------------------------------------------------------
+// U32x4 (4 x u32, 128-bit)
+// ---------------------------------------------------------------------------
+
+pub spec fn u32x4_splat(in x: u32) -> U32x4 caps(pure);
+pub impl fn u32x4_splat(in x: u32) -> U32x4 caps(pure) {
+    return U32x4 { .v = [x, x, x, x] };
+}
+
+pub spec fn u32x4_load(in data: []const u32, in off: usize) -> U32x4 caps(pure)
+    requires off + 4 <= data.len;
+;
+pub impl fn u32x4_load(in data: []const u32, in off: usize) -> U32x4 caps(pure) {
+    return U32x4 { .v = [data[off], data[off + 1], data[off + 2], data[off + 3]] };
+}
+
+pub spec fn u32x4_store(inout dst: []u32, in off: usize, in x: U32x4) -> void caps(pure)
+    requires off + 4 <= dst.len;
+;
+pub impl fn u32x4_store(inout dst: []u32, in off: usize, in x: U32x4) -> void caps(pure) {
+    dst[off] = x.v[0];
+    dst[off + 1] = x.v[1];
+    dst[off + 2] = x.v[2];
+    dst[off + 3] = x.v[3];
+}
+
+pub spec fn u32x4_add(in a: U32x4, in b: U32x4) -> U32x4 caps(pure);
+pub impl fn u32x4_add(in a: U32x4, in b: U32x4) -> U32x4 caps(pure) {
+    return U32x4 { .v = [a.v[0] +% b.v[0], a.v[1] +% b.v[1], a.v[2] +% b.v[2], a.v[3] +% b.v[3]] };
+}
+
+pub spec fn u32x4_sub(in a: U32x4, in b: U32x4) -> U32x4 caps(pure);
+pub impl fn u32x4_sub(in a: U32x4, in b: U32x4) -> U32x4 caps(pure) {
+    return U32x4 { .v = [a.v[0] -% b.v[0], a.v[1] -% b.v[1], a.v[2] -% b.v[2], a.v[3] -% b.v[3]] };
+}
+
+pub spec fn u32x4_mul(in a: U32x4, in b: U32x4) -> U32x4 caps(pure);
+pub impl fn u32x4_mul(in a: U32x4, in b: U32x4) -> U32x4 caps(pure) {
+    return U32x4 { .v = [a.v[0] *% b.v[0], a.v[1] *% b.v[1], a.v[2] *% b.v[2], a.v[3] *% b.v[3]] };
+}
+
+pub spec fn u32x4_xor(in a: U32x4, in b: U32x4) -> U32x4 caps(pure);
+pub impl fn u32x4_xor(in a: U32x4, in b: U32x4) -> U32x4 caps(pure) {
+    return U32x4 { .v = [bv_xor_u32(a.v[0], b.v[0]), bv_xor_u32(a.v[1], b.v[1]), bv_xor_u32(a.v[2], b.v[2]), bv_xor_u32(a.v[3], b.v[3])] };
+}
+
+pub spec fn u32x4_and(in a: U32x4, in b: U32x4) -> U32x4 caps(pure);
+pub impl fn u32x4_and(in a: U32x4, in b: U32x4) -> U32x4 caps(pure) {
+    return U32x4 { .v = [bv_and_u32(a.v[0], b.v[0]), bv_and_u32(a.v[1], b.v[1]), bv_and_u32(a.v[2], b.v[2]), bv_and_u32(a.v[3], b.v[3])] };
+}
+
+pub spec fn u32x4_or(in a: U32x4, in b: U32x4) -> U32x4 caps(pure);
+pub impl fn u32x4_or(in a: U32x4, in b: U32x4) -> U32x4 caps(pure) {
+    return U32x4 { .v = [bv_or_u32(a.v[0], b.v[0]), bv_or_u32(a.v[1], b.v[1]), bv_or_u32(a.v[2], b.v[2]), bv_or_u32(a.v[3], b.v[3])] };
+}
+
+pub spec fn u32x4_hadd(in a: U32x4) -> u32 caps(pure);
+pub impl fn u32x4_hadd(in a: U32x4) -> u32 caps(pure) {
+    return (a.v[0] +% a.v[1]) +% (a.v[2] +% a.v[3]);
+}
+
+// ---------------------------------------------------------------------------
+// I32x4 (4 x i32, 128-bit)
+// ---------------------------------------------------------------------------
+
+pub spec fn i32x4_splat(in x: i32) -> I32x4 caps(pure);
+pub impl fn i32x4_splat(in x: i32) -> I32x4 caps(pure) {
+    return I32x4 { .v = [x, x, x, x] };
+}
+
+pub spec fn i32x4_add(in a: I32x4, in b: I32x4) -> I32x4 caps(pure);
+pub impl fn i32x4_add(in a: I32x4, in b: I32x4) -> I32x4 caps(pure) {
+    return I32x4 { .v = [a.v[0] +% b.v[0], a.v[1] +% b.v[1], a.v[2] +% b.v[2], a.v[3] +% b.v[3]] };
+}
+
+pub spec fn i32x4_sub(in a: I32x4, in b: I32x4) -> I32x4 caps(pure);
+pub impl fn i32x4_sub(in a: I32x4, in b: I32x4) -> I32x4 caps(pure) {
+    return I32x4 { .v = [a.v[0] -% b.v[0], a.v[1] -% b.v[1], a.v[2] -% b.v[2], a.v[3] -% b.v[3]] };
+}
+
+pub spec fn i32x4_mul(in a: I32x4, in b: I32x4) -> I32x4 caps(pure);
+pub impl fn i32x4_mul(in a: I32x4, in b: I32x4) -> I32x4 caps(pure) {
+    return I32x4 { .v = [a.v[0] *% b.v[0], a.v[1] *% b.v[1], a.v[2] *% b.v[2], a.v[3] *% b.v[3]] };
+}
+
+pub spec fn i32x4_hadd(in a: I32x4) -> i32 caps(pure);
+pub impl fn i32x4_hadd(in a: I32x4) -> i32 caps(pure) {
+    return (a.v[0] +% a.v[1]) +% (a.v[2] +% a.v[3]);
+}
+
+// ---------------------------------------------------------------------------
+// I64x2 (2 x i64, 128-bit)
+// ---------------------------------------------------------------------------
+
+pub spec fn i64x2_splat(in x: i64) -> I64x2 caps(pure);
+pub impl fn i64x2_splat(in x: i64) -> I64x2 caps(pure) {
+    return I64x2 { .v = [x, x] };
+}
+
+pub spec fn i64x2_load(in data: []const i64, in off: usize) -> I64x2 caps(pure)
+    requires off + 2 <= data.len;
+;
+pub impl fn i64x2_load(in data: []const i64, in off: usize) -> I64x2 caps(pure) {
+    return I64x2 { .v = [data[off], data[off + 1]] };
+}
+
+pub spec fn i64x2_store(inout dst: []i64, in off: usize, in x: I64x2) -> void caps(pure)
+    requires off + 2 <= dst.len;
+;
+pub impl fn i64x2_store(inout dst: []i64, in off: usize, in x: I64x2) -> void caps(pure) {
+    dst[off] = x.v[0];
+    dst[off + 1] = x.v[1];
+}
+
+pub spec fn i64x2_add(in a: I64x2, in b: I64x2) -> I64x2 caps(pure);
+pub impl fn i64x2_add(in a: I64x2, in b: I64x2) -> I64x2 caps(pure) {
+    return I64x2 { .v = [a.v[0] +% b.v[0], a.v[1] +% b.v[1]] };
+}
+
+pub spec fn i64x2_mul(in a: I64x2, in b: I64x2) -> I64x2 caps(pure);
+pub impl fn i64x2_mul(in a: I64x2, in b: I64x2) -> I64x2 caps(pure) {
+    return I64x2 { .v = [a.v[0] *% b.v[0], a.v[1] *% b.v[1]] };
+}
+
+pub spec fn i64x2_hadd(in a: I64x2) -> i64 caps(pure);
+pub impl fn i64x2_hadd(in a: I64x2) -> i64 caps(pure) {
+    return a.v[0] +% a.v[1];
+}
+
+// ---------------------------------------------------------------------------
+// Verified Bulk SIMD Slice Kernels (caps(pure), --forbid-unsafe)
+// ---------------------------------------------------------------------------
+
+pub spec fn xor_bytes(inout dst: []u8, in src: []const u8) -> usize caps(pure)
+    requires dst.len >= src.len;
+    ensures result == src.len;
+;
+pub impl fn xor_bytes(inout dst: []u8, in src: []const u8) -> usize caps(pure) {
+    let n: usize = src.len;
+    var i: usize = 0;
+    while (i < n)
+        invariant i <= n && n == src.len && n <= dst.len;
+    {
+        dst[i] = bv_xor_u8(dst[i], src[i]);
+        i = i + 1;
+    }
+    return n;
+}
+
+pub spec fn find_byte(in hay: []const u8, in needle: u8) -> ?usize caps(pure);
+pub impl fn find_byte(in hay: []const u8, in needle: u8) -> ?usize caps(pure) {
+    var i: usize = 0;
+    while (i < hay.len)
+        invariant i <= hay.len;
+    {
+        if (hay[i] == needle) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return null;
+}
+
+pub spec fn eql_bytes(in a: []const u8, in b: []const u8) -> bool caps(pure);
+pub impl fn eql_bytes(in a: []const u8, in b: []const u8) -> bool caps(pure) {
+    if (a.len != b.len) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len)
+        invariant i <= a.len;
+    {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+pub spec fn count_byte(in data: []const u8, in needle: u8) -> usize caps(pure)
+    ensures result <= data.len;
+;
+pub impl fn count_byte(in data: []const u8, in needle: u8) -> usize caps(pure) {
+    var cnt: usize = 0;
+    var i: usize = 0;
+    while (i < data.len)
+        invariant i <= data.len && cnt <= i;
+    {
+        if (data[i] == needle) {
+            cnt = cnt + 1;
+        }
+        i = i + 1;
+    }
+    return cnt;
+}
+
+pub spec fn sum_u8(in data: []const u8) -> u64 caps(pure);
+pub impl fn sum_u8(in data: []const u8) -> u64 caps(pure) {
+    var total: u64 = 0;
+    var i: usize = 0;
+    while (i < data.len)
+        invariant i <= data.len;
+    {
+        total = bv_add_u64(total, data[i]);
+        i = i + 1;
+    }
+    return total;
+}
+
+pub spec fn dot_i64(in a: []const i64, in b: []const i64) -> i64 caps(pure)
+    requires a.len == b.len;
+;
+pub impl fn dot_i64(in a: []const i64, in b: []const i64) -> i64 caps(pure) {
+    var acc: i64 = 0;
+    var i: usize = 0;
+    while (i < a.len)
+        invariant i <= a.len && a.len == b.len;
+    {
+        acc = bv_muladd_i64(acc, a[i], b[i]);
+        i = i + 1;
+    }
+    return acc;
+}
+

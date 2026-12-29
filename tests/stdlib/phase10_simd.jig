@@ -1,0 +1,149 @@
+// Jig Standard Library Test — Phase 10: Explicit SIMD & Verified Hot Kernels
+// Verifies 3-backend (zig / c11 / qbe) bit-exact parity across U8x16, U32x4, I32x4, I64x2, F32x4,
+// bulk SIMD slice kernels, mem, crc32_ieee, and sha256_compress (SHA-NI / AVX2 / SSE2 / scalar).
+
+import simd = "std/simd";
+import sf32 = "std/simd_f32";
+import mem = "std/mem";
+import crypto = "std/crypto";
+import sha = "std/sha256";
+import io = "std/io";
+
+pub spec fn main() -> i32 caps(io.stdout);
+pub impl fn main() -> i32 caps(io.stdout) {
+    // 1. U8x16 lane ops + eq_mask
+    var buf_a: [32]u8 = [0; 32];
+    var buf_b: [32]u8 = [0; 32];
+    var i: usize = 0;
+    while (i < 32) {
+        buf_a[i] = @as(u8, (i * 7 + 3) & 255);
+        buf_b[i] = @as(u8, (i * 5 + 1) & 255);
+        i = i + 1;
+    }
+    buf_b[0] = buf_a[0];
+    buf_b[5] = buf_a[5];
+    buf_b[15] = buf_a[15];
+
+    let va: simd.U8x16 = simd.u8x16_load(buf_a[0..32], 0);
+    let vb: simd.U8x16 = simd.u8x16_load(buf_b[0..32], 0);
+    let vadd: simd.U8x16 = simd.u8x16_add(va, vb);
+    let vsub: simd.U8x16 = simd.u8x16_sub(vadd, vb);
+    let vxor: simd.U8x16 = simd.u8x16_xor(va, vb);
+    let vand: simd.U8x16 = simd.u8x16_and(va, vb);
+    let vor: simd.U8x16 = simd.u8x16_or(va, vb);
+    let eqm: u16 = simd.u8x16_eq_mask(va, vb);
+    let eq_self: u16 = simd.u8x16_eq_mask(va, vsub);
+    if (eq_self != 65535) { return 1; }
+    if ((eqm & 1) == 0 || (eqm & 32) == 0 || (eqm & 32768) == 0) { return 2; }
+    var out16: [16]u8 = [0; 16];
+    var out_sl: []u8 = out16[0..16];
+    simd.u8x16_store(out_sl, 0, simd.u8x16_xor(vxor, vb));
+    if (!simd.eql_bytes(out16[0..16], buf_a[0..16])) { return 3; }
+    if (vand.v[3] != (va.v[3] & vb.v[3])) { return 4; }
+    if (vor.v[3] != (va.v[3] | vb.v[3])) { return 5; }
+
+    // 2. U32x4 / I32x4 / I64x2
+    let vu1: simd.U32x4 = simd.u32x4_splat(100);
+    let u2_arr: [4]u32 = [1, 2, 3, 4];
+    let vu2: simd.U32x4 = simd.u32x4_load(u2_arr[0..4], 0);
+    let vu3: simd.U32x4 = simd.u32x4_add(simd.u32x4_mul(vu1, vu2), vu2);
+    if (simd.u32x4_hadd(vu3) != 1010) { return 6; }
+
+    let s1: simd.I32x4 = simd.i32x4_add(simd.i32x4_splat(10), simd.i32x4_splat(-5));
+    let s2: simd.I32x4 = simd.i32x4_splat(3);
+    if (simd.i32x4_hadd(simd.i32x4_mul(s1, s2)) != 60) { return 7; }
+
+    let q1_arr: [2]i64 = [1000000, -500000];
+    let q2_arr: [2]i64 = [3, 2];
+    let q1: simd.I64x2 = simd.i64x2_load(q1_arr[0..2], 0);
+    let q2: simd.I64x2 = simd.i64x2_load(q2_arr[0..2], 0);
+    if (simd.i64x2_hadd(simd.i64x2_mul(q1, q2)) != 2000000) { return 8; }
+
+    // 3. F32x4 + dot_f32 (bit-exact across all backends)
+    let fa_arr: [4]f32 = [1.0, 2.0, 3.0, 4.0];
+    let fb_arr: [4]f32 = [2.0, 3.0, 4.0, 5.0];
+    let fa: sf32.F32x4 = sf32.f32x4_load(fa_arr[0..4], 0);
+    let fb: sf32.F32x4 = sf32.f32x4_load(fb_arr[0..4], 0);
+    let fc: sf32.F32x4 = sf32.f32x4_splat(1.0);
+    let fr: sf32.F32x4 = sf32.f32x4_fma(fa, fb, fc);
+    let fsum: f32 = sf32.f32x4_hadd(fr);
+    if (fsum != 44.0) { return 9; }
+
+    var fv1: [73]f32 = [0.0; 73];
+    var fv2: [73]f32 = [0.0; 73];
+    var fi: usize = 0;
+    var fval1: f32 = 1.0;
+    var fval2: f32 = 2.0;
+    while (fi < 73) {
+        fv1[fi] = fval1;
+        fv2[fi] = fval2;
+        fval1 = fval1 + @as(f32, 0.25);
+        fval2 = fval2 - @as(f32, 0.125);
+        fi = fi + 1;
+    }
+    let df32: f32 = sf32.dot_f32(fv1[0..73], fv2[0..73]);
+
+    // 4. Bulk byte kernels (length 73 exercises AVX2 32B + SSE2 16B + scalar tail)
+    var big_a: [73]u8 = [0; 73];
+    var big_b: [73]u8 = [0; 73];
+    var bi: usize = 0;
+    while (bi < 73) {
+        big_a[bi] = @as(u8, (bi * 13 + 7) & 255);
+        big_b[bi] = @as(u8, (bi * 29 + 11) & 255);
+        bi = bi + 1;
+    }
+    big_a[41] = 0x5A;
+    big_a[70] = 0x5A;
+    let cnt: usize = simd.count_byte(big_a[0..73], 0x5A);
+    let cnt_mem: usize = mem.mem_count_byte(big_a[0..73], 0x5A);
+    if (cnt != cnt_mem || cnt < 2) { return 10; }
+
+    let pos_opt: ?usize = simd.find_byte(big_a[0..73], 0x5A);
+    let pos_mem: ?usize = mem.mem_index_of_byte(big_a[0..73], 0x5A);
+    var pos_v: usize = 999;
+    if (pos_opt == null) { return 11; }
+    pos_v = pos_opt.?;
+    if (pos_mem == null) { return 12; }
+    let pos_m: usize = pos_mem.?;
+    if (pos_v != pos_m) { return 13; }
+
+    let sum_before: u64 = simd.sum_u8(big_a[0..73]);
+    var copy_buf: [73]u8 = [0; 73];
+    var copy_sl: []u8 = copy_buf[0..73];
+    let copied: usize = mem.mem_copy(copy_sl, big_a[0..73]);
+    if (copied != 73 || !mem.mem_eql(copy_buf[0..73], big_a[0..73])) { return 14; }
+    let x1: usize = simd.xor_bytes(copy_sl, big_b[0..73]);
+    let x2: usize = simd.xor_bytes(copy_sl, big_b[0..73]);
+    if (x1 != 73 || x2 != 73 || !simd.eql_bytes(copy_buf[0..73], big_a[0..73])) { return 15; }
+
+    // 5. dot_i64
+    var iv1: [73]i64 = [0; 73];
+    var iv2: [73]i64 = [0; 73];
+    var ii: usize = 0;
+    while (ii < 73) {
+        iv1[ii] = @as(i64, ii) * 3 - 50;
+        iv2[ii] = @as(i64, ii) * 7 + 11;
+        ii = ii + 1;
+    }
+    let di64: i64 = simd.dot_i64(iv1[0..73], iv2[0..73]);
+
+    // 6. CRC32 (IEEE standard check value "123456789" == 0xcbf43926 = 3421780262)
+    let check_str: []const u8 = "123456789";
+    let crc_std: u32 = crypto.crc32_ieee(check_str);
+    if (crc_std != 3421780262) { return 16; }
+    let crc_big: u32 = crypto.crc32_ieee(big_a[0..73]);
+
+    // 7. SHA-256 (FIPS 180-4 "abc" -> ba7816bf...)
+    let d_abc: sha.Sha256Digest = sha.sha256_oneshot("abc");
+    if (d_abc.bytes[0] != 0xba || d_abc.bytes[1] != 0x78 || d_abc.bytes[2] != 0x16 || d_abc.bytes[3] != 0xbf) {
+        return 17;
+    }
+    let d_big: sha.Sha256Digest = sha.sha256_oneshot(big_a[0..73]);
+
+    io.write_line_i64(@as(i64, sum_before));
+    io.write_line_i64(di64);
+    io.write_line_i64(@as(i64, @bitCast(u32, df32)));
+    io.write_line_i64(@as(i64, crc_big));
+    io.write_line_i64(@as(i64, d_big.bytes[0]) * 256 + @as(i64, d_big.bytes[31]));
+    return 0;
+}

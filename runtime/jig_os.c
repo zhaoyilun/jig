@@ -2034,3 +2034,491 @@ void jig_os_tls_close(int64_t conn_handle) {
 }
 
 #endif
+
+/* =========================================================================
+ * Phase 3 Zero-LLVM SIMD & Verified Stdlib Hot Kernels
+ * Portable C11 + x86_64 SSE2/AVX2/SHA-NI runtime-dispatched kernels.
+ * Bit-exact with pure Jig implementations in stdlib/{simd,simd_f32,mem,crypto,sha256}.jig.
+ * ========================================================================= */
+
+#if defined(__x86_64__) && !defined(JIG_WASM32) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#define JIG_X86_SIMD 1
+#else
+#define JIG_X86_SIMD 0
+#endif
+
+uint8_t jig_simd_mem_eql(const uint8_t* a, size_t alen, const uint8_t* b, size_t blen) {
+    if (alen != blen) return 0;
+    if (alen == 0) return 1;
+    return memcmp(a, b, alen) == 0 ? 1 : 0;
+}
+
+size_t jig_simd_mem_copy(uint8_t* dst, size_t dlen, const uint8_t* src, size_t slen) {
+    if (slen > dlen) abort();
+    if (slen > 0) memmove(dst, src, slen);
+    return slen;
+}
+
+void jig_simd_mem_set(uint8_t* dst, size_t dlen, uint8_t val) {
+    if (dlen > 0) memset(dst, (int)val, dlen);
+}
+
+int64_t jig_simd_mem_index_of_byte(const uint8_t* s, size_t slen, uint8_t needle) {
+    if (slen == 0) return -1;
+    const void* p = memchr(s, (int)needle, slen);
+    return p ? (int64_t)((const uint8_t*)p - s) : -1;
+}
+
+#if JIG_X86_SIMD
+__attribute__((target("avx2")))
+static size_t jig_simd_count_byte_avx2(const uint8_t* s, size_t slen, uint8_t needle) {
+    const __m256i vneedle = _mm256_set1_epi8((char)needle);
+    size_t cnt = 0;
+    size_t i = 0;
+    while (i + 32 <= slen) {
+        __m256i v = _mm256_loadu_si256((const __m256i*)(s + i));
+        uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, vneedle));
+        cnt += (size_t)__builtin_popcount(mask);
+        i += 32;
+    }
+    while (i < slen) {
+        cnt += (size_t)(s[i] == needle);
+        i++;
+    }
+    return cnt;
+}
+
+__attribute__((target("avx2")))
+static void jig_simd_xor_bytes_avx2(uint8_t* dst, const uint8_t* src, size_t n) {
+    size_t i = 0;
+    while (i + 32 <= n) {
+        __m256i a = _mm256_loadu_si256((const __m256i*)(dst + i));
+        __m256i b = _mm256_loadu_si256((const __m256i*)(src + i));
+        _mm256_storeu_si256((__m256i*)(dst + i), _mm256_xor_si256(a, b));
+        i += 32;
+    }
+    while (i < n) {
+        dst[i] ^= src[i];
+        i++;
+    }
+}
+
+__attribute__((target("avx2")))
+static uint64_t jig_simd_sum_u8_avx2(const uint8_t* s, size_t slen) {
+    const __m256i zero = _mm256_setzero_si256();
+    __m256i acc = _mm256_setzero_si256();
+    size_t i = 0;
+    while (i + 32 <= slen) {
+        __m256i v = _mm256_loadu_si256((const __m256i*)(s + i));
+        acc = _mm256_add_epi64(acc, _mm256_sad_epu8(v, zero));
+        i += 32;
+    }
+    uint64_t tmp[4];
+    _mm256_storeu_si256((__m256i*)tmp, acc);
+    uint64_t total = tmp[0] + tmp[1] + tmp[2] + tmp[3];
+    while (i < slen) {
+        total += (uint64_t)s[i];
+        i++;
+    }
+    return total;
+}
+#endif
+
+size_t jig_simd_mem_count_byte(const uint8_t* s, size_t slen, uint8_t needle) {
+#if JIG_X86_SIMD
+    if (slen >= 32 && __builtin_cpu_supports("avx2")) {
+        return jig_simd_count_byte_avx2(s, slen, needle);
+    }
+    const __m128i vneedle = _mm_set1_epi8((char)needle);
+    size_t cnt = 0;
+    size_t i = 0;
+    while (i + 16 <= slen) {
+        __m128i v = _mm_loadu_si128((const __m128i*)(s + i));
+        uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, vneedle));
+        cnt += (size_t)__builtin_popcount(mask);
+        i += 16;
+    }
+    while (i < slen) {
+        cnt += (size_t)(s[i] == needle);
+        i++;
+    }
+    return cnt;
+#else
+    size_t cnt = 0;
+    for (size_t i = 0; i < slen; i++) {
+        cnt += (size_t)(s[i] == needle);
+    }
+    return cnt;
+#endif
+}
+
+size_t jig_simd_xor_bytes(uint8_t* dst, size_t dlen, const uint8_t* src, size_t slen) {
+    if (slen > dlen) abort();
+    if (slen == 0) return 0;
+#if JIG_X86_SIMD
+    if (slen >= 32 && __builtin_cpu_supports("avx2")) {
+        jig_simd_xor_bytes_avx2(dst, src, slen);
+        return slen;
+    }
+    size_t i = 0;
+    while (i + 16 <= slen) {
+        __m128i a = _mm_loadu_si128((const __m128i*)(dst + i));
+        __m128i b = _mm_loadu_si128((const __m128i*)(src + i));
+        _mm_storeu_si128((__m128i*)(dst + i), _mm_xor_si128(a, b));
+        i += 16;
+    }
+    while (i < slen) {
+        dst[i] ^= src[i];
+        i++;
+    }
+    return slen;
+#else
+    for (size_t i = 0; i < slen; i++) dst[i] ^= src[i];
+    return slen;
+#endif
+}
+
+uint64_t jig_simd_sum_u8(const uint8_t* s, size_t slen) {
+#if JIG_X86_SIMD
+    if (slen >= 32 && __builtin_cpu_supports("avx2")) {
+        return jig_simd_sum_u8_avx2(s, slen);
+    }
+    const __m128i zero = _mm_setzero_si128();
+    __m128i acc = _mm_setzero_si128();
+    size_t i = 0;
+    while (i + 16 <= slen) {
+        __m128i v = _mm_loadu_si128((const __m128i*)(s + i));
+        acc = _mm_add_epi64(acc, _mm_sad_epu8(v, zero));
+        i += 16;
+    }
+    uint64_t tmp[2];
+    _mm_storeu_si128((__m128i*)tmp, acc);
+    uint64_t total = tmp[0] + tmp[1];
+    while (i < slen) {
+        total += (uint64_t)s[i];
+        i++;
+    }
+    return total;
+#else
+    uint64_t total = 0;
+    for (size_t i = 0; i < slen; i++) total += (uint64_t)s[i];
+    return total;
+#endif
+}
+
+int64_t jig_simd_dot_i64(const int64_t* a, size_t alen, const int64_t* b, size_t blen) {
+    if (alen != blen) abort();
+    uint64_t s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+    size_t i = 0;
+    while (i + 4 <= alen) {
+        s0 += (uint64_t)a[i]     * (uint64_t)b[i];
+        s1 += (uint64_t)a[i + 1] * (uint64_t)b[i + 1];
+        s2 += (uint64_t)a[i + 2] * (uint64_t)b[i + 2];
+        s3 += (uint64_t)a[i + 3] * (uint64_t)b[i + 3];
+        i += 4;
+    }
+    uint64_t acc = (s0 + s1) + (s2 + s3);
+    while (i < alen) {
+        acc += (uint64_t)a[i] * (uint64_t)b[i];
+        i++;
+    }
+    return (int64_t)acc;
+}
+
+float jig_simd_dot_f32(const float* a, size_t alen, const float* b, size_t blen) {
+    if (alen != blen) abort();
+#if JIG_X86_SIMD
+    __m128 vacc = _mm_setzero_ps();
+    size_t i = 0;
+    while (i + 4 <= alen) {
+        __m128 va = _mm_loadu_ps(a + i);
+        __m128 vb = _mm_loadu_ps(b + i);
+        vacc = _mm_add_ps(vacc, _mm_mul_ps(va, vb));
+        i += 4;
+    }
+    float tmp[4];
+    _mm_storeu_ps(tmp, vacc);
+    float acc = (tmp[0] + tmp[1]) + (tmp[2] + tmp[3]);
+    while (i < alen) {
+        acc = acc + (a[i] * b[i]);
+        i++;
+    }
+    return acc;
+#else
+    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+    size_t i = 0;
+    while (i + 4 <= alen) {
+        s0 = s0 + (a[i] * b[i]);
+        s1 = s1 + (a[i + 1] * b[i + 1]);
+        s2 = s2 + (a[i + 2] * b[i + 2]);
+        s3 = s3 + (a[i + 3] * b[i + 3]);
+        i += 4;
+    }
+    float acc = (s0 + s1) + (s2 + s3);
+    while (i < alen) {
+        acc = acc + (a[i] * b[i]);
+        i++;
+    }
+    return acc;
+#endif
+}
+
+/* Slice-by-8 IEEE 802.3 CRC-32 (0xedb88320, bit-exact with stdlib/crypto.jig::crc32_ieee) */
+static uint32_t g_jig_crc32_tbl[8][256];
+static volatile int g_jig_crc32_ready = 0;
+
+static void jig_crc32_init_tables(void) {
+    for (uint32_t i = 0; i < 256; i++) {
+        uint32_t c = i;
+        for (int k = 0; k < 8; k++) {
+            c = (c & 1u) ? ((c >> 1) ^ 0xedb88320u) : (c >> 1);
+        }
+        g_jig_crc32_tbl[0][i] = c;
+    }
+    for (uint32_t i = 0; i < 256; i++) {
+        uint32_t c = g_jig_crc32_tbl[0][i];
+        for (int t = 1; t < 8; t++) {
+            c = g_jig_crc32_tbl[0][c & 0xffu] ^ (c >> 8);
+            g_jig_crc32_tbl[t][i] = c;
+        }
+    }
+    g_jig_crc32_ready = 1;
+}
+
+uint32_t jig_simd_crc32_ieee(const uint8_t* data, size_t len) {
+    if (!g_jig_crc32_ready) jig_crc32_init_tables();
+    uint32_t crc = 0xffffffffu;
+    size_t i = 0;
+    while (i + 8 <= len) {
+        uint32_t lo, hi;
+        memcpy(&lo, data + i, 4);
+        memcpy(&hi, data + i + 4, 4);
+        lo ^= crc;
+        crc = g_jig_crc32_tbl[7][lo & 0xffu] ^
+              g_jig_crc32_tbl[6][(lo >> 8) & 0xffu] ^
+              g_jig_crc32_tbl[5][(lo >> 16) & 0xffu] ^
+              g_jig_crc32_tbl[4][(lo >> 24) & 0xffu] ^
+              g_jig_crc32_tbl[3][hi & 0xffu] ^
+              g_jig_crc32_tbl[2][(hi >> 8) & 0xffu] ^
+              g_jig_crc32_tbl[1][(hi >> 16) & 0xffu] ^
+              g_jig_crc32_tbl[0][(hi >> 24) & 0xffu];
+        i += 8;
+    }
+    while (i < len) {
+        crc = g_jig_crc32_tbl[0][(crc ^ data[i]) & 0xffu] ^ (crc >> 8);
+        i++;
+    }
+    return crc ^ 0xffffffffu;
+}
+
+/* FIPS 180-4 SHA-256 single-block compress (SHA-NI hardware accelerated on x86_64 when available) */
+static const uint32_t g_jig_sha256_k[64] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+};
+
+#if JIG_X86_SIMD
+__attribute__((target("sha,sse4.1")))
+static void jig_simd_sha256_compress_shani(uint32_t state[8], const uint8_t block[64]) {
+    __m128i tmp = _mm_loadu_si128((const __m128i*)&state[0]);
+    __m128i state1 = _mm_loadu_si128((const __m128i*)&state[4]);
+    tmp = _mm_shuffle_epi32(tmp, 0xB1);
+    state1 = _mm_shuffle_epi32(state1, 0x1B);
+    __m128i state0 = _mm_alignr_epi8(tmp, state1, 8);
+    state1 = _mm_blend_epi16(state1, tmp, 0xF0);
+
+    const __m128i abef_save = state0;
+    const __m128i cdgh_save = state1;
+    const __m128i shuf_mask = _mm_set_epi64x(0x0c0d0e0f08090a0bLL, 0x0405060700010203LL);
+
+    __m128i msg0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(block + 0)), shuf_mask);
+    __m128i msg = _mm_add_epi32(msg0, _mm_set_epi64x(0xe9b5dba5b5c0fbcfLL, 0x71374491428a2f98LL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+
+    __m128i msg1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(block + 16)), shuf_mask);
+    msg = _mm_add_epi32(msg1, _mm_set_epi64x(0xab1c5ed5923f82a4LL, 0x59f111f13956c25bLL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+    msg0 = _mm_sha256msg1_epu32(msg0, msg1);
+
+    __m128i msg2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(block + 32)), shuf_mask);
+    msg = _mm_add_epi32(msg2, _mm_set_epi64x(0x550c7dc3243185beLL, 0x12835b01d807aa98LL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+    msg1 = _mm_sha256msg1_epu32(msg1, msg2);
+
+    __m128i msg3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(block + 48)), shuf_mask);
+    msg = _mm_add_epi32(msg3, _mm_set_epi64x(0xc19bf1749bdc06a7LL, 0x80deb1fe72be5d74LL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    tmp = _mm_alignr_epi8(msg3, msg2, 4);
+    msg0 = _mm_add_epi32(msg0, tmp);
+    msg0 = _mm_sha256msg2_epu32(msg0, msg3);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+    msg2 = _mm_sha256msg1_epu32(msg2, msg3);
+
+    msg = _mm_add_epi32(msg0, _mm_set_epi64x(0x240ca1cc0fc19dc6LL, 0xefbe4786e49b69c1LL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    tmp = _mm_alignr_epi8(msg0, msg3, 4);
+    msg1 = _mm_add_epi32(msg1, tmp);
+    msg1 = _mm_sha256msg2_epu32(msg1, msg0);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+    msg3 = _mm_sha256msg1_epu32(msg3, msg0);
+
+    msg = _mm_add_epi32(msg1, _mm_set_epi64x(0x76f988da5cb0a9dcLL, 0x4a7484aa2de92c6fLL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    tmp = _mm_alignr_epi8(msg1, msg0, 4);
+    msg2 = _mm_add_epi32(msg2, tmp);
+    msg2 = _mm_sha256msg2_epu32(msg2, msg1);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+    msg0 = _mm_sha256msg1_epu32(msg0, msg1);
+
+    msg = _mm_add_epi32(msg2, _mm_set_epi64x(0xbf597fc7b00327c8LL, 0xa831c66d983e5152LL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    tmp = _mm_alignr_epi8(msg2, msg1, 4);
+    msg3 = _mm_add_epi32(msg3, tmp);
+    msg3 = _mm_sha256msg2_epu32(msg3, msg2);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+    msg1 = _mm_sha256msg1_epu32(msg1, msg2);
+
+    msg = _mm_add_epi32(msg3, _mm_set_epi64x(0x1429296706ca6351LL, 0xd5a79147c6e00bf3LL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    tmp = _mm_alignr_epi8(msg3, msg2, 4);
+    msg0 = _mm_add_epi32(msg0, tmp);
+    msg0 = _mm_sha256msg2_epu32(msg0, msg3);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+    msg2 = _mm_sha256msg1_epu32(msg2, msg3);
+
+    msg = _mm_add_epi32(msg0, _mm_set_epi64x(0x53380d134d2c6dfcLL, 0x2e1b213827b70a85LL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    tmp = _mm_alignr_epi8(msg0, msg3, 4);
+    msg1 = _mm_add_epi32(msg1, tmp);
+    msg1 = _mm_sha256msg2_epu32(msg1, msg0);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+    msg3 = _mm_sha256msg1_epu32(msg3, msg0);
+
+    msg = _mm_add_epi32(msg1, _mm_set_epi64x(0x92722c8581c2c92eLL, 0x766a0abb650a7354LL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    tmp = _mm_alignr_epi8(msg1, msg0, 4);
+    msg2 = _mm_add_epi32(msg2, tmp);
+    msg2 = _mm_sha256msg2_epu32(msg2, msg1);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+    msg0 = _mm_sha256msg1_epu32(msg0, msg1);
+
+    msg = _mm_add_epi32(msg2, _mm_set_epi64x(0xc76c51a3c24b8b70LL, 0xa81a664ba2bfe8a1LL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    tmp = _mm_alignr_epi8(msg2, msg1, 4);
+    msg3 = _mm_add_epi32(msg3, tmp);
+    msg3 = _mm_sha256msg2_epu32(msg3, msg2);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+    msg1 = _mm_sha256msg1_epu32(msg1, msg2);
+
+    msg = _mm_add_epi32(msg3, _mm_set_epi64x(0x106aa070f40e3585LL, 0xd6990624d192e819LL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    tmp = _mm_alignr_epi8(msg3, msg2, 4);
+    msg0 = _mm_add_epi32(msg0, tmp);
+    msg0 = _mm_sha256msg2_epu32(msg0, msg3);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+    msg2 = _mm_sha256msg1_epu32(msg2, msg3);
+
+    msg = _mm_add_epi32(msg0, _mm_set_epi64x(0x34b0bcb52748774cLL, 0x1e376c0819a4c116LL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    tmp = _mm_alignr_epi8(msg0, msg3, 4);
+    msg1 = _mm_add_epi32(msg1, tmp);
+    msg1 = _mm_sha256msg2_epu32(msg1, msg0);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+    msg3 = _mm_sha256msg1_epu32(msg3, msg0);
+
+    msg = _mm_add_epi32(msg1, _mm_set_epi64x(0x682e6ff35b9cca4fLL, 0x4ed8aa4a391c0cb3LL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    tmp = _mm_alignr_epi8(msg1, msg0, 4);
+    msg2 = _mm_add_epi32(msg2, tmp);
+    msg2 = _mm_sha256msg2_epu32(msg2, msg1);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+
+    msg = _mm_add_epi32(msg2, _mm_set_epi64x(0x8cc7020884c87814LL, 0x78a5636f748f82eeLL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    tmp = _mm_alignr_epi8(msg2, msg1, 4);
+    msg3 = _mm_add_epi32(msg3, tmp);
+    msg3 = _mm_sha256msg2_epu32(msg3, msg2);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+
+    msg = _mm_add_epi32(msg3, _mm_set_epi64x(0xc67178f2bef9a3f7LL, 0xa4506ceb90befffaLL));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+
+    state0 = _mm_add_epi32(state0, abef_save);
+    state1 = _mm_add_epi32(state1, cdgh_save);
+
+    tmp = _mm_shuffle_epi32(state0, 0x1B);
+    state1 = _mm_shuffle_epi32(state1, 0xB1);
+    state0 = _mm_blend_epi16(tmp, state1, 0xF0);
+    state1 = _mm_alignr_epi8(state1, tmp, 8);
+
+    _mm_storeu_si128((__m128i*)&state[0], state0);
+    _mm_storeu_si128((__m128i*)&state[4], state1);
+}
+#endif
+
+static inline uint32_t jig_rotr32(uint32_t x, uint32_t n) {
+    return (x >> n) | (x << (32u - n));
+}
+
+void jig_simd_sha256_compress(uint32_t h[8], const uint8_t* block, size_t blen) {
+    if (blen < 64) abort();
+#if JIG_X86_SIMD
+    if (__builtin_cpu_supports("sha") && __builtin_cpu_supports("sse4.1")) {
+        jig_simd_sha256_compress_shani(h, block);
+        return;
+    }
+#endif
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((uint32_t)block[i * 4] << 24) |
+               ((uint32_t)block[i * 4 + 1] << 16) |
+               ((uint32_t)block[i * 4 + 2] << 8) |
+               (uint32_t)block[i * 4 + 3];
+    }
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = jig_rotr32(w[i - 15], 7) ^ jig_rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = jig_rotr32(w[i - 2], 17) ^ jig_rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+    uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t S1 = jig_rotr32(e, 6) ^ jig_rotr32(e, 11) ^ jig_rotr32(e, 25);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t t1 = hh + S1 + ch + g_jig_sha256_k[i] + w[i];
+        uint32_t S0 = jig_rotr32(a, 2) ^ jig_rotr32(a, 13) ^ jig_rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = S0 + maj;
+        hh = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}

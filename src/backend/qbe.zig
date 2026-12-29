@@ -323,6 +323,130 @@ fn isUnsignedType(ty: types.TypeId, pool: *const types.TypePool) bool {
     };
 }
 
+
+fn emitSimdOrKernelOverrideQbe(bw: anytype, f: *const tir.TirFn) !bool {
+    if (global_opt_level == .debug) return false;
+    var p: [4]u32 = .{ 0, 0, 0, 0 };
+    var np: usize = 0;
+    for (f.locals) |loc| {
+        if (loc.kind == .param) {
+            if (np < 4) p[np] = loc.id;
+            np += 1;
+        }
+    }
+    const n = f.name;
+    const pb = types.active_target.ptr_bytes;
+
+    if (std.mem.eql(u8, n, "_J3mem7mem_eql") or std.mem.eql(u8, n, "_J4simd9eql_bytes")) {
+        if (np != 2) return false;
+        try bw.print(
+            "    %pa =l loadl %p{d}\n    %la_p =l add %p{d}, {d}\n    %la =l loadl %la_p\n" ++
+            "    %pb =l loadl %p{d}\n    %lb_p =l add %p{d}, {d}\n    %lb =l loadl %lb_p\n" ++
+            "    %rv =w call $jig_simd_mem_eql(l %pa, l %la, l %pb, l %lb)\n    ret %rv\n}}\n\n",
+            .{ p[0], p[0], pb, p[1], p[1], pb },
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J3mem8mem_copy")) {
+        if (np != 2) return false;
+        try bw.print(
+            "    %pd =l loadl %p{d}\n    %ld_p =l add %p{d}, {d}\n    %ld =l loadl %ld_p\n" ++
+            "    %ps =l loadl %p{d}\n    %ls_p =l add %p{d}, {d}\n    %ls =l loadl %ls_p\n" ++
+            "    %rv =l call $jig_simd_mem_copy(l %pd, l %ld, l %ps, l %ls)\n    ret %rv\n}}\n\n",
+            .{ p[0], p[0], pb, p[1], p[1], pb },
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J3mem7mem_set")) {
+        if (np != 2) return false;
+        try bw.print(
+            "    %pd =l loadl %p{d}\n    %ld_p =l add %p{d}, {d}\n    %ld =l loadl %ld_p\n" ++
+            "    call $jig_simd_mem_set(l %pd, l %ld, w %p{d})\n    ret\n}}\n\n",
+            .{ p[0], p[0], pb, p[1] },
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J3mem14mem_count_byte") or std.mem.eql(u8, n, "_J4simd10count_byte")) {
+        if (np != 2) return false;
+        try bw.print(
+            "    %ps =l loadl %p{d}\n    %ls_p =l add %p{d}, {d}\n    %ls =l loadl %ls_p\n" ++
+            "    %rv =l call $jig_simd_mem_count_byte(l %ps, l %ls, w %p{d})\n    ret %rv\n}}\n\n",
+            .{ p[0], p[0], pb, p[1] },
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J3mem17mem_index_of_byte") or std.mem.eql(u8, n, "_J4simd9find_byte")) {
+        if (np != 2) return false;
+        try bw.print(
+            "    %ps =l loadl %p{d}\n    %ls_p =l add %p{d}, {d}\n    %ls =l loadl %ls_p\n" ++
+            "    %idx =l call $jig_simd_mem_index_of_byte(l %ps, l %ls, w %p{d})\n" ++
+            "    %ok =w csgel %idx, 0\n    jnz %ok, @simd_found, @simd_none\n" ++
+            "@simd_found\n    storel 1, %sret\n    %vp =l add %sret, 8\n    storel %idx, %vp\n    ret\n" ++
+            "@simd_none\n    storel 0, %sret\n    %vp2 =l add %sret, 8\n    storel 0, %vp2\n    ret\n}}\n\n",
+            .{ p[0], p[0], pb, p[1] },
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J4simd9xor_bytes")) {
+        if (np != 2) return false;
+        try bw.print(
+            "    %pd =l loadl %p{d}\n    %ld_p =l add %p{d}, {d}\n    %ld =l loadl %ld_p\n" ++
+            "    %ps =l loadl %p{d}\n    %ls_p =l add %p{d}, {d}\n    %ls =l loadl %ls_p\n" ++
+            "    %rv =l call $jig_simd_xor_bytes(l %pd, l %ld, l %ps, l %ls)\n    ret %rv\n}}\n\n",
+            .{ p[0], p[0], pb, p[1], p[1], pb },
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J4simd6sum_u8")) {
+        if (np != 1) return false;
+        try bw.print(
+            "    %ps =l loadl %p{d}\n    %ls_p =l add %p{d}, {d}\n    %ls =l loadl %ls_p\n" ++
+            "    %rv =l call $jig_simd_sum_u8(l %ps, l %ls)\n    ret %rv\n}}\n\n",
+            .{ p[0], p[0], pb },
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J4simd7dot_i64")) {
+        if (np != 2) return false;
+        try bw.print(
+            "    %pa =l loadl %p{d}\n    %la_p =l add %p{d}, {d}\n    %la =l loadl %la_p\n" ++
+            "    %pb =l loadl %p{d}\n    %lb_p =l add %p{d}, {d}\n    %lb =l loadl %lb_p\n" ++
+            "    %rv =l call $jig_simd_dot_i64(l %pa, l %la, l %pb, l %lb)\n    ret %rv\n}}\n\n",
+            .{ p[0], p[0], pb, p[1], p[1], pb },
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J8simd_f327dot_f32")) {
+        if (np != 2) return false;
+        try bw.print(
+            "    %pa =l loadl %p{d}\n    %la_p =l add %p{d}, {d}\n    %la =l loadl %la_p\n" ++
+            "    %pb =l loadl %p{d}\n    %lb_p =l add %p{d}, {d}\n    %lb =l loadl %lb_p\n" ++
+            "    %rv =s call $jig_simd_dot_f32(l %pa, l %la, l %pb, l %lb)\n    ret %rv\n}}\n\n",
+            .{ p[0], p[0], pb, p[1], p[1], pb },
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J6crypto10crc32_ieee")) {
+        if (np != 1) return false;
+        try bw.print(
+            "    %ps =l loadl %p{d}\n    %ls_p =l add %p{d}, {d}\n    %ls =l loadl %ls_p\n" ++
+            "    %rv =w call $jig_simd_crc32_ieee(l %ps, l %ls)\n    ret %rv\n}}\n\n",
+            .{ p[0], p[0], pb },
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, n, "_J6sha25615sha256_compress")) {
+        if (np != 2) return false;
+        try bw.print(
+            "    %pb =l loadl %p{d}\n    %lb_p =l add %p{d}, {d}\n    %lb =l loadl %lb_p\n" ++
+            "    call $jig_simd_sha256_compress(l %p{d}, l %pb, l %lb)\n    ret\n}}\n\n",
+            .{ p[1], p[1], pb, p[0] },
+        );
+        return true;
+    }
+    return false;
+}
+
 fn isEntryFn(f: *const tir.TirFn, mono_mod: *const mono.MonoTirModule) bool {
     return std.mem.eql(u8, f.name, mono_mod.entry_fn);
 }
@@ -425,11 +549,14 @@ pub fn emitQbeIl(
         try bw.writeAll(") {\n@start\n");
         if (is_entry) {
             try bw.writeAll("    call $jig_os_set_args(w %_jig_argc, l %_jig_argv)\n");
+        } else {
+            if (try emitSimdOrKernelOverrideQbe(bw, f)) continue;
         }
 
         // Allocate stack slots for locals using ABI layout size.
         for (f.locals) |loc| {
-            if (loc.kind == .param and loc.pass_mode == .inout) {
+            const is_borrowed_agg = loc.kind == .param and isAggType(loc.ty, pool) and f.borrows_param != null and std.mem.eql(u8, loc.name, f.borrows_param.?);
+            if ((loc.kind == .param and loc.pass_mode == .inout) or is_borrowed_agg) {
                 try bw.print("    %s{d} =l copy %p{d}\n", .{ loc.id, loc.id });
                 continue;
             }
@@ -1289,6 +1416,7 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
         try qcc_argv.append("cc");
     }
     if (global_debug_info) try qcc_argv.append("-g");
+    if (global_opt_level != .debug) try qcc_argv.append("-O3");
     try qcc_argv.appendSlice(&[_][]const u8{ asm_path, rt_c_path });
     if (has_os_c) try qcc_argv.append(os_c_path);
     for (global_extra_links) |extra| try qcc_argv.append(extra);
@@ -1314,8 +1442,19 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
 }
 
 fn coerceVal(ctx: *QbeCtx, w: anytype, val: QbeVal, target_cls: []const u8) !QbeVal {
-    if (val.is_const or std.mem.eql(u8, val.cls, target_cls)) {
+    if (std.mem.eql(u8, val.cls, target_cls)) {
         return .{ .repr = val.repr, .cls = target_cls, .is_const = val.is_const, .is_unsigned = val.is_unsigned };
+    }
+    if (val.is_const) {
+        if (std.mem.eql(u8, val.cls, "d") and std.mem.eql(u8, target_cls, "s") and std.mem.startsWith(u8, val.repr, "d_")) {
+            return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "s_{s}", .{val.repr[2..]}), .cls = "s", .is_const = true, .is_unsigned = false };
+        }
+        if (std.mem.eql(u8, val.cls, "s") and std.mem.eql(u8, target_cls, "d") and std.mem.startsWith(u8, val.repr, "s_")) {
+            return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "d_{s}", .{val.repr[2..]}), .cls = "d", .is_const = true, .is_unsigned = false };
+        }
+        if (!std.mem.eql(u8, val.cls, "d") and !std.mem.eql(u8, val.cls, "s")) {
+            return .{ .repr = val.repr, .cls = target_cls, .is_const = true, .is_unsigned = val.is_unsigned };
+        }
     }
     const r = ctx.freshTmp();
     if (std.mem.eql(u8, val.cls, "w") and std.mem.eql(u8, target_cls, "l")) {
