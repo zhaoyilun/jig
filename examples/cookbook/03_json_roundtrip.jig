@@ -1,0 +1,37 @@
+// Cookbook 03: Zero-copy JSON lexing/DOM parsing + JsonWriter serialization
+import json = "std/json";
+import jw = "std/json_writer";
+import cli = "std/cli";
+
+impl fn main() -> i64 caps(io.stdout, unsafe_ffi) {
+    // 1. Serialize structured JSON into a stack buffer
+    var w: jw.JsonWriter = jw.jw_init();
+    jw.jw_begin_obj(w);
+    jw.jw_key(w, "lang");
+    jw.jw_str(w, "jig");
+    jw.jw_comma(w);
+    jw.jw_key(w, "verified");
+    jw.jw_bool(w, true);
+    jw.jw_comma(w);
+    jw.jw_key(w, "modules");
+    jw.jw_i64(w, 63);
+    jw.jw_end_obj(w);
+
+    let out_slice: []const u8 = w.buf[0..w.len];
+    let _w0: i64 = cli.stdout_write_bytes(out_slice);
+    let _w1: i64 = cli.stdout_write_bytes("\n");
+
+    // 2. Parse the generated JSON with zero-copy token scanner
+    var st: json.JsonState = json.json_state_init(64);
+    var tok_count: i64 = 0;
+    while (tok_count < 32) {
+        let tok: json.JsonToken = json.json_next_token(out_slice, st) catch { return 1; };
+        if (tok.kind == 0) { break; }
+        tok_count = tok_count + 1;
+    }
+    if (tok_count < 8) { return 2; }
+
+    let _w2: i64 = cli.stdout_write_bytes("tokens=");
+    println_i64(tok_count);
+    return 0;
+}

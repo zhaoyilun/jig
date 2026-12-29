@@ -1,0 +1,33 @@
+// Cookbook 01: Command-line arguments, flag parsing, and stdout/stderr I/O
+import cli = "std/cli";
+import mem = "std/mem";
+
+impl fn main() -> i64 caps(env, io.stdout, io.stderr, unsafe_ffi) {
+    let argc: i64 = cli.cli_argc();
+    let _w0: i64 = cli.stdout_write_bytes("argc=");
+    println_i64(argc);
+
+    var arg_buf: [256]u8 = [0; 256];
+    var verbose: bool = false;
+    var i: i64 = 1;
+    while (i < argc) {
+        let n: i64 = cli.cli_argv_into(i, arg_buf[0..256]);
+        if (n > 0) {
+            let arg: []const u8 = arg_buf[0..@as(usize, n)];
+            if (mem.mem_eql(arg, "--verbose")) {
+                verbose = true;
+            }
+            let _w1: i64 = cli.stdout_write_bytes("arg: ");
+            let _w2: i64 = cli.stdout_write_bytes(arg);
+            let _w3: i64 = cli.stdout_write_bytes("\n");
+        }
+        i = i + 1;
+    }
+
+    if (verbose) {
+        let _w4: i64 = cli.stdout_write_bytes("mode=verbose\n");
+    } else {
+        let _w5: i64 = cli.stdout_write_bytes("mode=default\n");
+    }
+    return 0;
+}

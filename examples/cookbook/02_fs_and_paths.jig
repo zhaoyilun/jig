@@ -1,0 +1,50 @@
+// Cookbook 02: Path manipulation and linear File I/O (create, write, seek, read, stat, unlink)
+import fs = "std/fs";
+import path = "std/path";
+import cli = "std/cli";
+import mem = "std/mem";
+
+impl fn main() -> i64 caps(io.fs, io.stdout, unsafe_ffi) {
+    var joined: [128]u8 = [0; 128];
+    let plen: usize = path.path_join_into("/tmp", "jig_cookbook_02.txt", joined[0..128]);
+    let file_path: []const u8 = joined[0..plen];
+
+    let base: path.PathSpan = path.path_basename_span(file_path);
+    let ext: path.PathSpan = path.path_extension_span(file_path);
+    let _w0: i64 = cli.stdout_write_bytes("basename=");
+    let _w1: i64 = cli.stdout_write_bytes(file_path[base.start..(base.start + base.len)]);
+    let _w2: i64 = cli.stdout_write_bytes(" ext=");
+    let _w3: i64 = cli.stdout_write_bytes(file_path[ext.start..(ext.start + ext.len)]);
+    let _w4: i64 = cli.stdout_write_bytes("\n");
+
+    // Write with linear File handle (mode 1 = write/create/truncate)
+    var wf: fs.File = fs.fs_open(file_path, 1) catch { return 1; };
+    fs.fs_write_all(wf, "hello jig filesystem\n") catch {
+        fs.fs_close(wf);
+        return 2;
+    };
+    fs.fs_close(wf);
+
+    // Stat + read back (mode 0 = read-only)
+    let st: fs.FileStat = fs.fs_stat(file_path) catch { return 3; };
+    if (st.size != 21) { return 4; }
+
+    var rf: fs.File = fs.fs_open(file_path, 0) catch { return 5; };
+    let _pos: u64 = fs.fs_seek(rf, 6, 0) catch {
+        fs.fs_close(rf);
+        return 6;
+    };
+    var buf: [32]u8 = [0; 32];
+    let n: usize = fs.fs_read(rf, buf[0..32]) catch {
+        fs.fs_close(rf);
+        return 7;
+    };
+    fs.fs_close(rf);
+
+    if (n != 15 || !mem.mem_eql(buf[0..3], "jig")) { return 8; }
+    fs.fs_unlink(file_path) catch { return 9; };
+
+    let _w5: i64 = cli.stdout_write_bytes("fs_ok bytes=");
+    println_i64(@as(i64, st.size));
+    return 0;
+}

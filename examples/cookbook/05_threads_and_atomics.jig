@@ -1,0 +1,46 @@
+// Cookbook 05: OS threads, AtomicI64 counters, and linear MutexI64
+import thread = "std/thread";
+import atomic = "std/atomic";
+import sync = "std/sync";
+import cli = "std/cli";
+
+impl fn worker_sum(in start: i64, in count: i64) -> i64 caps(pure) {
+    var acc: i64 = 0;
+    var i: i64 = 0;
+    while (i < count) {
+        acc = acc + (start + i);
+        i = i + 1;
+    }
+    return acc;
+}
+
+impl fn main() -> i64 caps(alloc, thread, io.stdout, unsafe_ffi) {
+    // 1. Fork two OS threads and join results
+    let h1: thread.JoinHandle = thread.thread_spawn2(@fnAddr(worker_sum), 1, 50) catch { return 1; };
+    let h2: thread.JoinHandle = thread.thread_spawn2(@fnAddr(worker_sum), 51, 50) catch {
+        let _drop1: i64 = thread.thread_join(h1);
+        return 2;
+    };
+    let s1: i64 = thread.thread_join(h1);
+    let s2: i64 = thread.thread_join(h2);
+    let total: i64 = s1 + s2; // sum(1..100) = 5050
+    if (total != 5050) { return 3; }
+
+    // 2. Atomic counter with SeqCst ordering
+    var ctr: atomic.AtomicI64 = atomic.atomic_i64_init(10);
+    let prev: i64 = atomic.atomic_i64_fetch_add(ctr, 32, atomic.order_seq_cst());
+    let cur: i64 = atomic.atomic_i64_load(ctr, atomic.order_seq_cst());
+    if (prev != 10 || cur != 42) { return 4; }
+
+    // 3. Linear MutexI64
+    var mtx: sync.MutexI64 = sync.mutex_init(100) catch { return 5; };
+    let updated: i64 = sync.mutex_update(mtx, 23);
+    sync.mutex_deinit(mtx);
+    if (updated != 123) { return 6; }
+
+    let _w0: i64 = cli.stdout_write_bytes("sum=");
+    println_i64(total);
+    let _w1: i64 = cli.stdout_write_bytes("atomic=");
+    println_i64(cur);
+    return 0;
+}

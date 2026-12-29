@@ -1,0 +1,132 @@
+// examples/net_async/async_chat/main.jig
+// Single-threaded non-blocking broadcast chat server over epoll EventLoop + TimerQueue64
+// Modeled after tokio/examples/chat.rs
+import ev = "std/event_loop";
+import net = "std/net";
+import cli = "std/cli";
+import mem = "std/mem";
+
+impl fn try_read_client(in fd: i32, in buf: []u8) -> i64 caps(io.net, unsafe_ffi) {
+    let rn: usize = ev.fd_read_nb(fd, buf) catch {
+        return -1;
+    };
+    return @as(i64, rn);
+}
+
+impl fn try_write_client(in fd: i32, in data: []const u8) -> void caps(io.net, unsafe_ffi) {
+    let _wn: usize = ev.fd_write_nb(fd, data) catch {
+        return;
+    };
+}
+
+impl fn main() -> i64 caps(io.stdout, io.net, clock, unsafe_ffi) {
+    var loop: ev.EventLoop = ev.loop_create() catch { return 1; };
+    var listener: net.TcpListener = net.tcp_listener_listen_v6(0) catch {
+        ev.loop_deinit(loop);
+        return 2;
+    };
+    net.tcp_listener_set_nonblocking(listener, true) catch {
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 3;
+    };
+    ev.loop_watch_fd(loop, listener.fd, 0, ev.interest_read()) catch {
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 4;
+    };
+
+    // Periodic heartbeat timer (100ms)
+    let _tm: bool = ev.loop_schedule_every_ms(loop, 999, 100);
+
+    let port: i32 = net.tcp_listener_local_port(listener);
+    println_i64(@as(i64, port));
+    cli.stdout_flush();
+
+    var clients: [16]i32 = [-1; 16];
+    var tokens: [32]u64 = [0; 32];
+    var flags: [32]i32 = [0; 32];
+    var buf: [512]u8 = [0; 512];
+    var idle_ticks: i64 = 0;
+
+    while (ev.loop_is_running(loop) && idle_ticks < 60) {
+        let tk: ev.LoopTick = ev.loop_poll_once(loop, tokens[0..32], flags[0..32], 100) catch {
+            break;
+        };
+        if (tk.has_timer && tk.timer_id == 999) {
+            idle_ticks = idle_ticks + 1;
+        }
+        var i: usize = 0;
+        let n_io: usize = tk.io_count;
+        while (i < n_io) {
+            let tok: u64 = tokens[i];
+            if (tok == 0) {
+                var acc_tries: i64 = 0;
+                while (acc_tries < 16) {
+                    let cfd: i32 = net.tcp_accept_nb_fd(listener);
+                    if (cfd < 0) { break; }
+                    var slot: usize = 16;
+                    var s: usize = 0;
+                    while (s < 16) {
+                        if (clients[s] < 0) {
+                            slot = s;
+                            break;
+                        }
+                        s = s + 1;
+                    }
+                    if (slot < 16) {
+                        clients[slot] = cfd;
+                        ev.loop_watch_fd(loop, cfd, @as(u64, slot + 1), ev.interest_read()) catch {
+                            net.tcp_close_fd(cfd);
+                            clients[slot] = -1;
+                        };
+                    } else {
+                        net.tcp_close_fd(cfd);
+                    }
+                    acc_tries = acc_tries + 1;
+                }
+            } else if (tok >= 1 && tok <= 16) {
+                let slot: usize = @as(usize, tok - 1);
+                let cfd: i32 = clients[slot];
+                if (cfd >= 0) {
+                    let rn_i: i64 = try_read_client(cfd, buf[0..512]);
+                    if (rn_i <= 0) {
+                        ev.loop_unwatch_fd(loop, cfd) catch {};
+                        net.tcp_close_fd(cfd);
+                        clients[slot] = -1;
+                    } else {
+                        idle_ticks = 0;
+                        let rn: usize = @as(usize, rn_i);
+                        let msg: []const u8 = buf[0..rn];
+                        if (rn >= 8 && mem.mem_eql(buf[0..8], "SHUTDOWN")) {
+                            ev.loop_stop(loop);
+                        } else {
+                            var j: usize = 0;
+                            while (j < 16) {
+                                if (j != slot && clients[j] >= 0) {
+                                    try_write_client(clients[j], msg);
+                                }
+                                j = j + 1;
+                            }
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    var k: usize = 0;
+    while (k < 16) {
+        if (clients[k] >= 0) {
+            ev.loop_unwatch_fd(loop, clients[k]) catch {};
+            net.tcp_close_fd(clients[k]);
+            clients[k] = -1;
+        }
+        k = k + 1;
+    }
+    ev.loop_unwatch_fd(loop, listener.fd) catch {};
+    net.tcp_listener_close(listener);
+    ev.loop_deinit(loop);
+    return 0;
+}

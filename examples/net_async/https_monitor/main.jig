@@ -1,0 +1,140 @@
+// examples/net_async/https_monitor/main.jig
+// Periodic HTTPS health monitor + local JSON /status HTTP server inside one EventLoop
+// Modeled after golang/example/outyet
+import ev = "std/event_loop";
+import https = "std/https";
+import tls = "std/tls";
+import net = "std/net";
+import jw = "std/json_writer";
+import http = "std/http";
+import fmt = "std/fmt";
+import env = "std/env";
+import cli = "std/cli";
+
+impl fn parse_i32(in s: []const u8) -> i32 caps(pure) {
+    let n: usize = s.len;
+    var val: i32 = 0;
+    var i: usize = 0;
+    while (i < n) {
+        let b: u8 = s[i];
+        if (b >= 48 && b <= 57) {
+            val = val * 10 + @as(i32, b - 48);
+        }
+        i = i + 1;
+    }
+    return val;
+}
+
+impl fn probe_https_status(in target_port: i32, inout probe_buf: []u8) -> i64 caps(io.net, unsafe_ffi) {
+    let resp: https.HttpsResponse = https.https_get_host_port(
+        "127.0.0.1", target_port, "/health", false, probe_buf
+    ) catch {
+        return 0;
+    };
+    return @as(i64, resp.status);
+}
+
+impl fn drain_req(in fd: i32, in buf: []u8) -> void caps(io.net, unsafe_ffi) {
+    let _rn: usize = ev.fd_read_nb(fd, buf) catch { return; };
+}
+
+impl fn send_bytes(in fd: i32, in data: []const u8) -> void caps(io.net, unsafe_ffi) {
+    let _wn: usize = ev.fd_write_nb(fd, data) catch { return; };
+}
+
+impl fn main() -> i64 caps(io.stdout, io.net, env, clock, unsafe_ffi) {
+    if (!tls.tls_available()) { return 1; }
+
+    var pbuf: [16]u8 = [0; 16];
+    let plen: i64 = env.env_get_into("JIG_TARGET_PORT", pbuf[0..16]);
+    if (plen <= 0) { return 2; }
+    let target_port: i32 = parse_i32(pbuf[0..@as(usize, plen)]);
+
+    var loop: ev.EventLoop = ev.loop_create() catch { return 3; };
+    var listener: net.TcpListener = net.tcp_listener_listen_v6(0) catch {
+        ev.loop_deinit(loop);
+        return 4;
+    };
+    net.tcp_listener_set_nonblocking(listener, true) catch {
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 5;
+    };
+    ev.loop_watch_fd(loop, listener.fd, 1, ev.interest_read()) catch {
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 6;
+    };
+
+    let _tm: bool = ev.loop_schedule_every_ms(loop, 10, 25);
+
+    let status_port: i32 = net.tcp_listener_local_port(listener);
+    println_i64(@as(i64, status_port));
+    cli.stdout_flush();
+
+    var probes: i64 = 0;
+    var ok_count: i64 = 0;
+    var last_status: i64 = 0;
+    var served: i64 = 0;
+    var ticks: i64 = 0;
+
+    var tokens: [8]u64 = [0; 8];
+    var flags: [8]i32 = [0; 8];
+    var probe_buf: [1024]u8 = [0; 1024];
+    var req_buf: [512]u8 = [0; 512];
+    var resp_buf: [1024]u8 = [0; 1024];
+    var len_buf: [32]u8 = [0; 32];
+
+    while (served < 1 && ticks < 200) {
+        let tk: ev.LoopTick = ev.loop_poll_once(loop, tokens[0..8], flags[0..8], 50) catch {
+            break;
+        };
+        if (tk.has_timer && tk.timer_id == 10 && probes < 3) {
+            probes = probes + 1;
+            let st: i64 = probe_https_status(target_port, probe_buf[0..1024]);
+            if (st > 0) {
+                last_status = st;
+                if (st == 200) { ok_count = ok_count + 1; }
+            }
+        }
+        if (tk.io_count > 0 && tokens[0] == 1) {
+            let cfd: i32 = net.tcp_accept_nb_fd(listener);
+            if (cfd >= 0) {
+                drain_req(cfd, req_buf[0..512]);
+                var w: jw.JsonWriter = jw.jw_init();
+                jw.jw_begin_obj(w);
+                jw.jw_key(w, "service");
+                jw.jw_str(w, "jig-https-monitor");
+                jw.jw_comma(w);
+                jw.jw_key(w, "probes");
+                jw.jw_i64(w, probes);
+                jw.jw_comma(w);
+                jw.jw_key(w, "ok");
+                jw.jw_i64(w, ok_count);
+                jw.jw_comma(w);
+                jw.jw_key(w, "last_status");
+                jw.jw_i64(w, last_status);
+                jw.jw_end_obj(w);
+
+                let body: []const u8 = w.buf[0..w.len];
+                let cl_len: usize = fmt.fmt_u64(@as(u64, body.len), len_buf[0..32]);
+
+                var pos: usize = 0;
+                pos = http.http_append_bytes(resp_buf[0..1024], pos, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ");
+                pos = http.http_append_bytes(resp_buf[0..1024], pos, len_buf[0..cl_len]);
+                pos = http.http_append_bytes(resp_buf[0..1024], pos, "\r\n\r\n");
+                pos = http.http_append_bytes(resp_buf[0..1024], pos, body);
+
+                send_bytes(cfd, resp_buf[0..pos]);
+                net.tcp_close_fd(cfd);
+                served = served + 1;
+            }
+        }
+        ticks = ticks + 1;
+    }
+
+    ev.loop_unwatch_fd(loop, listener.fd) catch {};
+    net.tcp_listener_close(listener);
+    ev.loop_deinit(loop);
+    return 0;
+}

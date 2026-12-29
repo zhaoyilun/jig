@@ -1,0 +1,240 @@
+// examples/verified_gateway/main.jig
+// Flagship Showcase: Z3-Verified Policy Core (TokenBucket + CircuitBreaker + Router)
+// wrapped in a linear TLS 1.3 + EventLoop + TimerQueue64 HTTPS Gateway shell.
+import policy = "./policy.jig";
+import ev = "std/event_loop";
+import tls = "std/tls";
+import net = "std/net";
+import http = "std/http";
+import https = "std/https";
+import jw = "std/json_writer";
+import fmt = "std/fmt";
+import env = "std/env";
+import cli = "std/cli";
+
+impl fn parse_i32(in s: []const u8) -> i32 caps(pure) {
+    let n: usize = s.len;
+    var val: i32 = 0;
+    var i: usize = 0;
+    while (i < n) {
+        let b: u8 = s[i];
+        if (b >= 48 && b <= 57) {
+            val = val * 10 + @as(i32, b - 48);
+        }
+        i = i + 1;
+    }
+    return val;
+}
+
+impl fn send_json(in stream: tls.TlsStream, in status_line: []const u8, in body: []const u8) -> void caps(io.net, unsafe_ffi) {
+    var resp: [1024]u8 = [0; 1024];
+    var lbuf: [32]u8 = [0; 32];
+    let cl_len: usize = fmt.fmt_u64(@as(u64, body.len), lbuf[0..32]);
+    var pos: usize = 0;
+    pos = http.http_append_bytes(resp[0..1024], pos, status_line);
+    pos = http.http_append_bytes(resp[0..1024], pos, "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ");
+    pos = http.http_append_bytes(resp[0..1024], pos, lbuf[0..cl_len]);
+    pos = http.http_append_bytes(resp[0..1024], pos, "\r\n\r\n");
+    pos = http.http_append_bytes(resp[0..1024], pos, body);
+    tls.tls_write_all(stream, resp[0..pos]) catch {};
+}
+
+impl fn proxy_upstream(in stream: tls.TlsStream, in req_bytes: []const u8, in upstream_port: i32) -> bool caps(io.net, clock, unsafe_ffi) {
+    let up: net.TcpStream = net.tcp_connect("127.0.0.1", upstream_port) catch {
+        return false;
+    };
+    let nreq: usize = req_bytes.len;
+    var sent: usize = 0;
+    while (sent < nreq) {
+        let wn: usize = ev.fd_write_nb(up.fd, req_bytes[sent..nreq]) catch {
+            net.tcp_close(up);
+            return false;
+        };
+        if (wn == 0) { break; }
+        sent = sent + wn;
+    }
+
+    var uloop: ev.EventLoop = ev.loop_create() catch {
+        net.tcp_close(up);
+        return false;
+    };
+    ev.loop_watch_fd(uloop, up.fd, 1, ev.interest_read()) catch {
+        ev.loop_deinit(uloop);
+        net.tcp_close(up);
+        return false;
+    };
+    var rbuf: [2048]u8 = [0; 2048];
+    var toks: [4]u64 = [0; 4];
+    var flgs: [4]i32 = [0; 4];
+    var ok: bool = false;
+    var polls: i64 = 0;
+    while (polls < 15) {
+        let tk: ev.LoopTick = ev.loop_poll_once(uloop, toks[0..4], flgs[0..4], 150) catch { break; };
+        if (tk.io_count > 0) {
+            let un: usize = ev.fd_read_nb(up.fd, rbuf[0..2048]) catch { break; };
+            if (un == 0) { break; }
+            tls.tls_write_all(stream, rbuf[0..un]) catch { break; };
+            ok = true;
+        } else if (ok) {
+            break;
+        }
+        polls = polls + 1;
+    }
+    ev.loop_unwatch_fd(uloop, up.fd) catch {};
+    ev.loop_deinit(uloop);
+    net.tcp_close(up);
+    return ok;
+}
+
+impl fn handle_tls_client(
+    in ctx: tls.TlsServerCtx,
+    in cfd: i32,
+    in upstream_port: i32,
+    inout tb: policy.TokenBucket,
+    inout cb: policy.CircuitBreaker,
+    inout stat_allowed: i64,
+    inout stat_limited: i64,
+    inout stat_cb_open: i64
+) -> bool caps(io.net, clock, unsafe_ffi) {
+    let stream: tls.TlsStream = tls.tls_accept_fd(ctx, cfd) catch {
+        return false;
+    };
+    var req_buf: [2048]u8 = [0; 2048];
+    let rn: usize = tls.tls_read(stream, req_buf[0..2048]) catch {
+        tls.tls_close(stream);
+        return false;
+    };
+    if (rn > 0) {
+        let line_end: usize = https.https_find_line_end(req_buf[0..rn], rn);
+        let rl: http.HttpRequestLine = http.http_parse_request_line(req_buf[0..line_end]);
+        let target: []const u8 = req_buf[rl.target_start..(rl.target_start + rl.target_len)];
+        let route: i32 = policy.route_match(target);
+
+        if (route == 1) {
+            send_json(stream, "HTTP/1.1 200 OK", "{\"status\":\"ok\",\"verified\":true}");
+        } else if (route == 3) {
+            var w: jw.JsonWriter = jw.jw_init();
+            jw.jw_begin_obj(w);
+            jw.jw_key(w, "allowed");
+            jw.jw_i64(w, stat_allowed);
+            jw.jw_comma(w);
+            jw.jw_key(w, "rate_limited");
+            jw.jw_i64(w, stat_limited);
+            jw.jw_comma(w);
+            jw.jw_key(w, "circuit_open");
+            jw.jw_i64(w, stat_cb_open);
+            jw.jw_comma(w);
+            jw.jw_key(w, "tokens");
+            jw.jw_i64(w, @as(i64, tb.tokens));
+            jw.jw_end_obj(w);
+            send_json(stream, "HTTP/1.1 200 OK", w.buf[0..w.len]);
+        } else if (route == 2) {
+            if (!policy.cb_can_pass(cb)) {
+                stat_cb_open = stat_cb_open + 1;
+                send_json(stream, "HTTP/1.1 503 Service Unavailable", "{\"error\":\"circuit_open\"}");
+            } else if (!policy.tb_allow(tb)) {
+                stat_limited = stat_limited + 1;
+                send_json(stream, "HTTP/1.1 429 Too Many Requests", "{\"error\":\"rate_limited\"}");
+            } else {
+                stat_allowed = stat_allowed + 1;
+                if (proxy_upstream(stream, req_buf[0..rn], upstream_port)) {
+                    policy.cb_on_success(cb);
+                } else {
+                    policy.cb_on_failure(cb);
+                    send_json(stream, "HTTP/1.1 502 Bad Gateway", "{\"error\":\"upstream_failed\"}");
+                }
+            }
+        } else {
+            send_json(stream, "HTTP/1.1 404 Not Found", "{\"error\":\"not_found\"}");
+        }
+    }
+    tls.tls_close(stream);
+    return true;
+}
+
+impl fn main() -> i64 caps(io.stdout, io.net, io.fs, env, clock, unsafe_ffi) {
+    if (!tls.tls_available()) { return 1; }
+
+    var cbuf: [256]u8 = [0; 256];
+    var kbuf: [256]u8 = [0; 256];
+    var ubuf: [16]u8 = [0; 16];
+    let clen: i64 = env.env_get_into("JIG_TLS_CERT", cbuf[0..256]);
+    let klen: i64 = env.env_get_into("JIG_TLS_KEY", kbuf[0..256]);
+    let ulen: i64 = env.env_get_into("JIG_UPSTREAM_PORT", ubuf[0..16]);
+    if (clen <= 0 || klen <= 0 || ulen <= 0) { return 2; }
+    let upstream_port: i32 = parse_i32(ubuf[0..@as(usize, ulen)]);
+
+    var max_reqs: i32 = 5;
+    var mbuf: [16]u8 = [0; 16];
+    let mlen: i64 = env.env_get_into("JIG_MAX_REQS", mbuf[0..16]);
+    if (mlen > 0) { max_reqs = parse_i32(mbuf[0..@as(usize, mlen)]); }
+
+    let ctx: tls.TlsServerCtx = tls.tls_server_ctx_create(
+        cbuf[0..@as(usize, clen)],
+        kbuf[0..@as(usize, klen)]
+    ) catch { return 3; };
+
+    var loop: ev.EventLoop = ev.loop_create() catch {
+        tls.tls_server_ctx_destroy(ctx);
+        return 4;
+    };
+    var listener: net.TcpListener = net.tcp_listener_listen_v6(0) catch {
+        ev.loop_deinit(loop);
+        tls.tls_server_ctx_destroy(ctx);
+        return 5;
+    };
+    net.tcp_listener_set_nonblocking(listener, true) catch {
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        tls.tls_server_ctx_destroy(ctx);
+        return 6;
+    };
+    ev.loop_watch_fd(loop, listener.fd, 1, ev.interest_read()) catch {
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        tls.tls_server_ctx_destroy(ctx);
+        return 7;
+    };
+
+    let _tm: bool = ev.loop_schedule_every_ms(loop, 100, 2000);
+
+    var tb: policy.TokenBucket = policy.tb_init(2, 1);
+    var cb: policy.CircuitBreaker = policy.cb_init(2);
+    var stat_allowed: i64 = 0;
+    var stat_limited: i64 = 0;
+    var stat_cb_open: i64 = 0;
+
+    let port: i32 = net.tcp_listener_local_port(listener);
+    println_i64(@as(i64, port));
+    cli.stdout_flush();
+
+    var tokens: [8]u64 = [0; 8];
+    var flags: [8]i32 = [0; 8];
+    var handled: i32 = 0;
+    var ticks: i64 = 0;
+
+    while (handled < max_reqs && ticks < 200) {
+        let tk: ev.LoopTick = ev.loop_poll_once(loop, tokens[0..8], flags[0..8], 100) catch {
+            break;
+        };
+        if (tk.has_timer && tk.timer_id == 100) {
+            policy.tb_refill(tb);
+            policy.cb_half_open(cb);
+        }
+        if (tk.io_count > 0 && tokens[0] == 1) {
+            let cfd: i32 = net.tcp_accept_fd(listener, 50);
+            if (cfd >= 0) {
+                if (handle_tls_client(ctx, cfd, upstream_port, tb, cb, stat_allowed, stat_limited, stat_cb_open)) {
+                    handled = handled + 1;
+                }
+            }
+        }
+        ticks = ticks + 1;
+    }
+
+    ev.loop_unwatch_fd(loop, listener.fd) catch {};
+    net.tcp_listener_close(listener);
+    ev.loop_deinit(loop);
+    tls.tls_server_ctx_destroy(ctx);
+    return 0;
+}

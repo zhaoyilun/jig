@@ -1,0 +1,53 @@
+// Cookbook 06: Linear EventLoop with TimerQueue64 (one-shot, repeating, cancel) & eventfd wakeup
+import ev = "std/event_loop";
+import cli = "std/cli";
+
+impl fn main() -> i64 caps(io.stdout, io.net, clock, unsafe_ffi) {
+    var loop: ev.EventLoop = ev.loop_create() catch { return 1; };
+    var tokens: [8]u64 = [0; 8];
+    var flags: [8]i32 = [0; 8];
+
+    // Cross-thread wakeup signal
+    ev.loop_wake(loop);
+    let t0: ev.LoopTick = ev.loop_poll_once(loop, tokens[0..8], flags[0..8], 100) catch {
+        ev.loop_deinit(loop);
+        return 2;
+    };
+    if (!t0.woke_up) {
+        ev.loop_deinit(loop);
+        return 3;
+    }
+
+    // Schedule one-shot timer (5ms) and repeating timer (8ms), plus a cancelled timer
+    let _s1: bool = ev.loop_schedule_after_ms(loop, 1, 5);
+    let _s2: bool = ev.loop_schedule_every_ms(loop, 2, 8);
+    let _s3: bool = ev.loop_schedule_after_ms(loop, 3, 2);
+    let _c3: bool = ev.loop_cancel_timer(loop, 3);
+
+    var fired_oneshot: i64 = 0;
+    var fired_repeat: i64 = 0;
+    var steps: i64 = 0;
+    while (steps < 20 && (fired_oneshot < 1 || fired_repeat < 2)) {
+        let tk: ev.LoopTick = ev.loop_poll_once(loop, tokens[0..8], flags[0..8], 100) catch {
+            ev.loop_deinit(loop);
+            return 4;
+        };
+        if (tk.has_timer) {
+            if (tk.timer_id == 1) { fired_oneshot = fired_oneshot + 1; }
+            if (tk.timer_id == 2) { fired_repeat = fired_repeat + 1; }
+            if (tk.timer_id == 3) {
+                ev.loop_deinit(loop);
+                return 5;
+            }
+        }
+        steps = steps + 1;
+    }
+
+    ev.loop_stop(loop);
+    ev.loop_deinit(loop);
+
+    if (fired_oneshot != 1 || fired_repeat < 2) { return 6; }
+    let _w0: i64 = cli.stdout_write_bytes("event_loop_ok repeats=");
+    println_i64(fired_repeat);
+    return 0;
+}

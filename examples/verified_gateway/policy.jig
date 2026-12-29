@@ -1,0 +1,131 @@
+// examples/verified_gateway/policy.jig
+// Pure Z3-verified core for Verified HTTPS Gateway:
+//   - TokenBucket rate limiter (bounded tokens <= capacity, zero underflow)
+//   - 3-state CircuitBreaker state machine (Closed=0, Open=1, HalfOpen=2)
+//   - Bounded route dispatcher (/health=1, /api/echo=2, /metrics=3, other=0)
+
+pub struct TokenBucket
+    invariant self.capacity > 0 && self.tokens <= self.capacity && self.refill_per_tick <= self.capacity;
+{
+    capacity: u64,
+    tokens: u64,
+    refill_per_tick: u64,
+}
+
+pub spec fn tb_init(in capacity: u64, in refill: u64) -> TokenBucket caps(pure)
+    requires capacity > 0 && refill <= capacity;
+    ensures result.capacity == capacity && result.tokens == capacity && result.refill_per_tick == refill;
+;
+pub impl fn tb_init(in capacity: u64, in refill: u64) -> TokenBucket caps(pure) {
+    return TokenBucket {
+        .capacity = capacity,
+        .tokens = capacity,
+        .refill_per_tick = refill,
+    };
+}
+
+pub spec fn tb_refill(inout tb: TokenBucket) -> void caps(pure)
+    ensures tb.tokens <= tb.capacity && tb.tokens >= old(tb.tokens);
+;
+pub impl fn tb_refill(inout tb: TokenBucket) -> void caps(pure) {
+    if (tb.capacity - tb.tokens <= tb.refill_per_tick) {
+        tb.tokens = tb.capacity;
+    } else {
+        tb.tokens = tb.tokens + tb.refill_per_tick;
+    }
+}
+
+pub spec fn tb_allow(inout tb: TokenBucket) -> bool caps(pure)
+    ensures (old(tb.tokens) > 0) == result;
+    ensures !result || (tb.tokens == old(tb.tokens) - 1);
+    ensures result || (tb.tokens == 0);
+;
+pub impl fn tb_allow(inout tb: TokenBucket) -> bool caps(pure) {
+    if (tb.tokens > 0) {
+        tb.tokens = tb.tokens - 1;
+        return true;
+    }
+    return false;
+}
+
+pub struct CircuitBreaker
+    invariant self.state <= 2 && self.fail_threshold > 0 && self.failures <= self.fail_threshold;
+{
+    state: u8,
+    failures: u32,
+    fail_threshold: u32,
+}
+
+pub spec fn cb_init(in fail_threshold: u32) -> CircuitBreaker caps(pure)
+    requires fail_threshold > 0;
+    ensures result.state == 0 && result.failures == 0 && result.fail_threshold == fail_threshold;
+;
+pub impl fn cb_init(in fail_threshold: u32) -> CircuitBreaker caps(pure) {
+    return CircuitBreaker {
+        .state = 0,
+        .failures = 0,
+        .fail_threshold = fail_threshold,
+    };
+}
+
+pub spec fn cb_can_pass(in cb: CircuitBreaker) -> bool caps(pure)
+    ensures result == (cb.state != 1);
+;
+pub impl fn cb_can_pass(in cb: CircuitBreaker) -> bool caps(pure) {
+    return cb.state != 1;
+}
+
+pub spec fn cb_on_success(inout cb: CircuitBreaker) -> void caps(pure)
+    ensures cb.state == 0 && cb.failures == 0;
+;
+pub impl fn cb_on_success(inout cb: CircuitBreaker) -> void caps(pure) {
+    cb.state = 0;
+    cb.failures = 0;
+}
+
+pub spec fn cb_on_failure(inout cb: CircuitBreaker) -> void caps(pure)
+    ensures cb.failures <= cb.fail_threshold;
+    ensures (cb.failures != cb.fail_threshold) || (cb.state == 1);
+;
+pub impl fn cb_on_failure(inout cb: CircuitBreaker) -> void caps(pure) {
+    if (cb.failures + 1 >= cb.fail_threshold) {
+        cb.failures = cb.fail_threshold;
+        cb.state = 1;
+    } else {
+        cb.failures = cb.failures + 1;
+    }
+}
+
+pub spec fn cb_half_open(inout cb: CircuitBreaker) -> void caps(pure)
+    ensures (old(cb.state) != 1) || (cb.state == 2);
+    ensures (old(cb.state) == 1) || (cb.state == old(cb.state));
+;
+pub impl fn cb_half_open(inout cb: CircuitBreaker) -> void caps(pure) {
+    if (cb.state == 1) {
+        cb.state = 2;
+    }
+}
+
+pub spec fn path_eq(in a: []const u8, in b: []const u8) -> bool caps(pure);
+pub impl fn path_eq(in a: []const u8, in b: []const u8) -> bool caps(pure) {
+    let n: usize = a.len;
+    if (n != b.len) { return false; }
+    var i: usize = 0;
+    while (i < n)
+        invariant i <= n && n == a.len && n == b.len;
+    {
+        if (a[i] != b[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+pub spec fn route_match(in path: []const u8) -> i32 caps(pure)
+    ensures result >= 0 && result <= 3;
+;
+pub impl fn route_match(in path: []const u8) -> i32 caps(pure) {
+    if (path_eq(path, "/health")) { return 1; }
+    if (path_eq(path, "/api/echo")) { return 2; }
+    if (path_eq(path, "/metrics")) { return 3; }
+    return 0;
+}

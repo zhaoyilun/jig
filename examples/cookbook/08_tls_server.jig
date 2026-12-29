@@ -1,0 +1,66 @@
+// Cookbook 08: Minimal HTTPS/1.1 Server with linear TlsServerCtx & TlsStream
+// Usage: JIG_TLS_CERT=cert.pem JIG_TLS_KEY=key.pem ./08_tls_server
+import tls = "std/tls";
+import net = "std/net";
+import env = "std/env";
+import cli = "std/cli";
+
+impl fn main() -> i64 caps(io.stdout, io.net, io.fs, env, unsafe_ffi) {
+    if (!tls.tls_available()) { return 1; }
+
+    var cbuf: [256]u8 = [0; 256];
+    var kbuf: [256]u8 = [0; 256];
+    let clen: i64 = env.env_get_into("JIG_TLS_CERT", cbuf[0..256]);
+    let klen: i64 = env.env_get_into("JIG_TLS_KEY", kbuf[0..256]);
+    if (clen <= 0 || klen <= 0) {
+        let _w0: i64 = cli.stdout_write_bytes("set JIG_TLS_CERT and JIG_TLS_KEY\n");
+        return 0;
+    }
+
+    let ctx: tls.TlsServerCtx = tls.tls_server_ctx_create(
+        cbuf[0..@as(usize, clen)],
+        kbuf[0..@as(usize, klen)]
+    ) catch { return 2; };
+
+    var listener: net.TcpListener = net.tcp_listener_listen_v6(0) catch {
+        tls.tls_server_ctx_destroy(ctx);
+        return 3;
+    };
+    let port: i32 = net.tcp_listener_local_port(listener);
+    println_i64(@as(i64, port));
+    cli.stdout_flush();
+
+    let cfd: i32 = net.tcp_accept_fd(listener, 5000);
+    if (cfd < 0) {
+        net.tcp_listener_close(listener);
+        tls.tls_server_ctx_destroy(ctx);
+        return 4;
+    }
+
+    let stream: tls.TlsStream = tls.tls_accept_fd(ctx, cfd) catch {
+        net.tcp_listener_close(listener);
+        tls.tls_server_ctx_destroy(ctx);
+        return 5;
+    };
+
+    var req: [512]u8 = [0; 512];
+    let _rn: usize = tls.tls_read(stream, req[0..512]) catch {
+        tls.tls_close(stream);
+        net.tcp_listener_close(listener);
+        tls.tls_server_ctx_destroy(ctx);
+        return 6;
+    };
+
+    let body: []const u8 = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 17\r\nConnection: close\r\n\r\nHello from Jig!\r\n";
+    tls.tls_write_all(stream, body) catch {
+        tls.tls_close(stream);
+        net.tcp_listener_close(listener);
+        tls.tls_server_ctx_destroy(ctx);
+        return 7;
+    };
+
+    tls.tls_close(stream);
+    net.tcp_listener_close(listener);
+    tls.tls_server_ctx_destroy(ctx);
+    return 0;
+}

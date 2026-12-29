@@ -1,0 +1,19 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "tb_init": "2eebeb7af137a2d03f953eedb7b439d97d725fc6ec8550e54a9e6ccefa3b9dd9",
+    "tb_refill": "af6fb4b36f2ab3dddb0608c6704fcc55115042d3f974858ab7da91aa77aee7dd",
+    "tb_allow": "26534dc004bd69918043cd9596c8ef7c7062072e8cc45f8cf70d4f0b27d2178b",
+    "cb_init": "f0263073f878db55d70df810706d31dc75981ea9799ad85d4404c1409fdd9468",
+    "cb_can_pass": "a22387307d34a9b222219e26d4dc651fcbfac412ec014d7edce3978bad33f071",
+    "cb_on_success": "26073e64ec46e2ea674dadba5f0e9882030705f828795207616a641124ab5995",
+    "cb_on_failure": "6256d6610810f2143e0c30fed967681327816b5fecf1acb25be4fa36a7730e54",
+    "cb_half_open": "3b7beece3b7096c5b3460783931e126b720106e058a5e7c89d88a7ee99827eab",
+    "path_eq": "0151cc80809aa6387ef2cd06a745b739b832a2ad332755994aa06952af58c2c7",
+    "route_match": "53daca4b5b601fb4649d537b888124e922b394008b714c3c3f58d379ad208158"
+  },
+  "layouts": {
+    "struct:TokenBucket": "cdb20cad06cdc1c0b319c84ca6f0cc71e0994c1c3227972258139e2167576b75",
+    "struct:CircuitBreaker": "57ce4c30d9d9248b03fb310355d30b49aefddd34d65eafaaa2fcd71f5ed5897b"
+  }
+}
