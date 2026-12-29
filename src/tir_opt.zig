@@ -1112,6 +1112,10 @@ fn sroaSmallStructs(allocator: std.mem.Allocator, f: *tir.TirFn, pool: *const ty
     }
     if (eligible.count() == 0) return;
 
+    const SroaCopyEdge = struct { dst: tir.LocalId, src: tir.LocalId };
+    var copy_edges = std.ArrayList(SroaCopyEdge).init(allocator);
+    defer copy_edges.deinit();
+
     // Scan every statement & terminator to disqualify escaping or whole-struct locals.
     for (f.blocks) |bb| {
         for (bb.stmts) |st| {
@@ -1123,9 +1127,23 @@ fn sroaSmallStructs(allocator: std.mem.Allocator, f: *tir.TirFn, pool: *const ty
                     sroaDisqualifyOpRead(ps.val, &eligible);
                 },
                 .assign => |a| {
+                    var is_struct_copy = false;
                     if (eligible.get(a.dst.local)) |fc| {
                         if (a.dst.projections.len == 0) {
-                            if (a.src != .aggregate_struct or a.src.aggregate_struct.fields.len != fc) {
+                            if (a.src == .aggregate_struct and a.src.aggregate_struct.fields.len == fc) {
+                                // Legal literal init.
+                            } else if (a.src == .use) {
+                                if (operandBaseLocal(a.src.use)) |src_loc| {
+                                    if (eligible.contains(src_loc) and localType(f, src_loc) == localType(f, a.dst.local)) {
+                                        try copy_edges.append(.{ .dst = a.dst.local, .src = src_loc });
+                                        is_struct_copy = true;
+                                    } else {
+                                        _ = eligible.remove(a.dst.local);
+                                    }
+                                } else {
+                                    _ = eligible.remove(a.dst.local);
+                                }
+                            } else {
                                 _ = eligible.remove(a.dst.local);
                             }
                         } else if (a.dst.projections.len == 1 and a.dst.projections[0] == .field and a.dst.projections[0].field.index < fc) {
@@ -1138,7 +1156,7 @@ fn sroaSmallStructs(allocator: std.mem.Allocator, f: *tir.TirFn, pool: *const ty
                         if (proj == .index) _ = eligible.remove(proj.index.idx_local);
                     }
                     switch (a.src) {
-                        .use => |op| sroaDisqualifyOpRead(op, &eligible),
+                        .use => |op| if (!is_struct_copy) sroaDisqualifyOpRead(op, &eligible),
                         .unary => |u| sroaDisqualifyOpRead(u.operand, &eligible),
                         .binary => |b| {
                             sroaDisqualifyOpRead(b.left, &eligible);
@@ -1216,6 +1234,19 @@ fn sroaSmallStructs(allocator: std.mem.Allocator, f: *tir.TirFn, pool: *const ty
             else => {},
         }
     }
+    var edge_changed = true;
+    while (edge_changed) {
+        edge_changed = false;
+        for (copy_edges.items) |edge| {
+            const d_ok = eligible.contains(edge.dst);
+            const s_ok = eligible.contains(edge.src);
+            if (d_ok != s_ok) {
+                _ = eligible.remove(edge.dst);
+                _ = eligible.remove(edge.src);
+                edge_changed = true;
+            }
+        }
+    }
     if (eligible.count() == 0) return;
 
     var locals_list = std.ArrayList(tir.LocalDecl).init(allocator);
@@ -1258,6 +1289,22 @@ fn sroaSmallStructs(allocator: std.mem.Allocator, f: *tir.TirFn, pool: *const ty
                 .assign => |a| {
                     if (a.dst.projections.len == 0) {
                         if (sroa_map.get(a.dst.local)) |entry| {
+                            if (a.src == .use) {
+                                if (operandBaseLocal(a.src.use)) |src_loc| {
+                                    if (src_loc != a.dst.local) {
+                                        if (sroa_map.get(src_loc)) |src_entry| {
+                                            for (0..entry.field_count) |fi| {
+                                                try out_stmts.append(.{ .assign = .{
+                                                    .dst = .{ .local = entry.field_locals[fi], .projections = &.{} },
+                                                    .src = .{ .use = .{ .copy = .{ .local = src_entry.field_locals[fi], .projections = &.{} } } },
+                                                    .span = a.span,
+                                                } });
+                                            }
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
                             // Whole-struct literal init: evaluate into temps first if any RHS references dst.local.
                             const ag = a.src.aggregate_struct;
                             var self_ref = false;

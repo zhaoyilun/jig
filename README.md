@@ -48,17 +48,20 @@ jig lsp
 
 ## Native Performance Benchmarks (`python3 tools/bench_vs_langs.py --runs 3`)
 
-Measured on Linux x86-64 (3-run median, dynamic `argv[1]` runtime inputs, symmetric inlining across all languages, 100% identical stdout across all compiled languages) with the P0–P3 global TIR/C11/QBE optimizer (`src/tir_opt.zig` sound loop versioning + induction-variable overflow proof + temp forwarding, borrow-safe C99 `restrict` slice hoisting, cold-noreturn traps, and `--cpu=native --lto`):
+Measured on Linux x86-64 (3-run median, dynamic `argv[1]` runtime inputs, symmetric inlining across all languages, 100% identical stdout across all compiled languages) with the 4-phase zero-LLVM optimizer (`src/tir_opt.zig` bounded leaf inlining + small-struct SROA + sound loop versioning + trap-free LICM + branch-fact CFG pruning, C11 scalar promotion + `restrict` + Z3 `assume` hints + `pure`/`const` attrs, QBE native shifts + inline bounds checks, and CPUID-dispatched AVX2/SHA-NI/CRC32 SIMD kernels):
 
-| Compiler / Mode | W1 `scalar_lcg` (`200M`) | W2 `slice_dot` (`100K×4096`) | W3 `byte_scan` (`50K×4096`) | Strip Size (KB) |
-| :--- | ---: | ---: | ---: | ---: |
-| **`jig c11 --opt=proven --cpu=native --lto`** | **622.09 ms** | **113.21 ms** | 388.78 ms | **14.2** (dyn libc) |
-| **`jig c11 --opt=safe` (`-O2`)** | 651.56 ms | 297.99 ms | **233.39 ms** | 34.8 (dyn libc) |
-| **`jig qbe --opt=safe`** | **510.19 ms** | 546.91 ms | 2066.30 ms | 46.8–158.8 (dyn libc) |
-| `zig -O ReleaseFast -mcpu=native` | 625.00 ms | 158.08 ms | 323.03 ms | 168.0–168.3 (static std) |
-| `zig -O ReleaseSafe -mcpu=native` | 626.22 ms | 158.57 ms | 317.19 ms | 187.8–188.4 (static std) |
-| `rustc -O -C target-cpu=native -C lto` | 603.96 ms | 131.78 ms | 338.02 ms | 287.0–288.6 (static std) |
-| `rustc -O` (`opt-level=3`) | 623.39 ms | 339.72 ms | 334.56 ms | 332.0–332.5 (static std) |
+| Compiler / Mode | W1 `scalar_lcg` (`200M`) | W2 `slice_dot` (`100K×4096`) | W3 `byte_scan` (`50K×4096`) | Compile (ms) | Strip Size (KB) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **`jig c11 --opt=proven --cpu=native --lto`** | 311.70 ms | **47.16 ms** | **158.37 ms** | 123–612 | **14.2** (dyn libc) |
+| **`jig c11 --opt=proven` (`-O3+Z3`)** | 310.18 ms | 151.33 ms | 169.41 ms | **90–94** | 63.0 (dyn libc) |
+| **`jig c11 --opt=safe` (`-O2`)** | 311.03 ms | 139.27 ms | 163.45 ms | **84–91** | 55.0 (dyn libc) |
+| **`jig qbe --opt=proven`** | 317.67 ms | 223.81 ms | 717.94 ms | 1074–1328 | 67.0–179.0 (dyn libc) |
+| `zig -O ReleaseFast -mcpu=native` | 303.31 ms | 80.30 ms | **151.13 ms** | 5413–5798 | 168.0–168.3 (static std) |
+| `zig -O ReleaseSafe -mcpu=native` | **296.51 ms** | 65.45 ms | 152.59 ms | 6787–6854 | 187.8–188.4 (static std) |
+| `rustc -O -C target-cpu=native -C lto` | 298.69 ms | 65.71 ms | 160.38 ms | 2381–2844 | 287.0–288.6 (static std) |
+| `rustc -O` (`opt-level=3`) | 301.57 ms | 171.18 ms | 154.74 ms | 136–1171 | 332.0–332.5 (static std) |
+
+Additional Phase 3/4 verified workloads on the same host: `W4 sroa_acc4` (`40M` 4-field struct loop: `jig c11-proven --cpu=native --lto` **63.93 ms**, `jig qbe-proven` **74.34 ms**, `zig ReleaseFast` 62.45 ms, `rustc -O + LTO` 59.93 ms) and `W5 sha256_std` (`200K×64B` = 12.8 MB: `jig qbe-proven` **7.81 ms**, `jig c11-proven` **7.83 ms**, `zig ReleaseFast` 8.00 ms).
 
 ## Toolchains & Honest Engineering Boundaries
 
