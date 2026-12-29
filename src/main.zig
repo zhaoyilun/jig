@@ -397,6 +397,7 @@ pub fn main() !void {
     var cpu_target: ?[]const u8 = null;
     var cc_override: ?[]const u8 = null;
     var enable_lto: bool = false;
+    var no_cc_flag: bool = false;
     var target_name: []const u8 = "native";
     var debug_info = false;
     var forbid_unsafe = false;
@@ -435,6 +436,12 @@ pub fn main() !void {
             cc_override = a["--cc=".len..];
         } else if (std.mem.eql(u8, a, "--lto")) {
             enable_lto = true;
+        } else if (std.mem.eql(u8, a, "--no-cc")) {
+            no_cc_flag = true;
+        } else if (std.mem.startsWith(u8, a, "--emit-qbe-rt=")) {
+            const rt_out = a["--emit-qbe-rt=".len..];
+            try std.fs.cwd().writeFile(.{ .sub_path = rt_out, .data = qbe_backend.getQbeRtCSrc() });
+            return;
         } else if (std.mem.startsWith(u8, a, "--target=")) {
             target_name = a["--target=".len..];
             if (std.mem.eql(u8, target_name, "freestanding-c11") or std.mem.eql(u8, target_name, "wasm32-wasi")) {
@@ -801,6 +808,7 @@ pub fn main() !void {
         c11_backend.global_cc = cc_override;
         c11_backend.global_lto = enable_lto;
         qbe_backend.global_opt_level = opt_level;
+    qbe_backend.global_no_cc = no_cc_flag;
         var proved_set = vcgen.ProvedSiteSet{};
         var build_vs = smt.VerifyStats{};
         if (opt_level == .proven) {

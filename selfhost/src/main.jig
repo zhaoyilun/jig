@@ -358,7 +358,11 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
     var dump_mono: bool = false;
     var dump_graph: bool = false;
     var freestanding: bool = false;
+    var opt_debug: bool = false;
     var opt_proven: bool = false;
+    var cpu_native: bool = false;
+    var enable_lto: bool = false;
+    var no_cc: bool = false;
     var backend_qbe: bool = false;
     var backend_llvm: bool = false;
     var lock_specs_buf: [512]u8 = [0; 512];
@@ -383,8 +387,19 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 dump_graph = true;
             } else if (diag.slices_equal(av, "--freestanding")) {
                 freestanding = true;
+            } else if (diag.slices_equal(av, "--opt=debug")) {
+                opt_debug = true;
+            } else if (diag.slices_equal(av, "--opt=safe")) {
+                opt_debug = false;
+                opt_proven = false;
             } else if (diag.slices_equal(av, "--opt=proven")) {
                 opt_proven = true;
+            } else if (diag.slices_equal(av, "--cpu=native")) {
+                cpu_native = true;
+            } else if (diag.slices_equal(av, "--lto")) {
+                enable_lto = true;
+            } else if (diag.slices_equal(av, "--no-cc")) {
+                no_cc = true;
             } else if (diag.slices_equal(av, "--backend=qbe")) {
                 backend_qbe = true;
             } else if (diag.slices_equal(av, "--backend=llvm")) {
@@ -911,19 +926,39 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 let _sp1: bool = diag.append_slice(ssa_s, sp_len, op);
                 let _sp2: bool = diag.append_slice(ssa_s, sp_len, ".ssa");
                 let _wr: bool = fs.fs_write_file_str(ssa_p[0..sp_len], out_buf[0..qlen]);
-                // Compile QBE IL -> asm -> native binary using qbe + cc (ZERO zig!)
-                var sh_cmd: [1024]u8 = [0; 1024];
-                var sh_s: []u8 = sh_cmd[0..1024];
+                // Compile QBE IL -> asm -> native binary using qbe + zero-CC (as + ld) or cc (ZERO zig!)
+                var sh_cmd: [2048]u8 = [0; 2048];
+                var sh_s: []u8 = sh_cmd[0..2048];
                 var sh_len: usize = 0;
-                let _c1: bool = diag.append_slice(sh_s, sh_len, "qbe -o ");
+                let _c1: bool = diag.append_slice(sh_s, sh_len, "qbe -o \"");
                 let _c2: bool = diag.append_slice(sh_s, sh_len, op);
-                let _c3: bool = diag.append_slice(sh_s, sh_len, ".s ");
+                let _c3: bool = diag.append_slice(sh_s, sh_len, ".s\" \"");
                 let _c4: bool = diag.append_slice(sh_s, sh_len, ssa_p[0..sp_len]);
-                let _c5: bool = diag.append_slice(sh_s, sh_len, " && cc -O1 -fno-ident -o ");
-                let _c6: bool = diag.append_slice(sh_s, sh_len, op);
-                let _c7: bool = diag.append_slice(sh_s, sh_len, " ");
-                let _c8: bool = diag.append_slice(sh_s, sh_len, op);
-                let _c9: bool = diag.append_slice(sh_s, sh_len, ".s");
+                if (no_cc) {
+                    let _c5: bool = diag.append_slice(sh_s, sh_len, "\" && as -o \"");
+                    let _c6: bool = diag.append_slice(sh_s, sh_len, op);
+                    let _c7: bool = diag.append_slice(sh_s, sh_len, ".o\" \"");
+                    let _c8: bool = diag.append_slice(sh_s, sh_len, op);
+                    let _c9: bool = diag.append_slice(sh_s, sh_len, ".s\" && ld -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o \"");
+                    let _c10: bool = diag.append_slice(sh_s, sh_len, op);
+                    let _c11: bool = diag.append_slice(sh_s, sh_len, "\" /usr/lib/x86_64-linux-gnu/crt1.o /usr/lib/x86_64-linux-gnu/crti.o \"");
+                    let _c12: bool = diag.append_slice(sh_s, sh_len, op);
+                    let _c13: bool = diag.append_slice(sh_s, sh_len, ".o\" -lc -lm -lpthread /usr/lib/x86_64-linux-gnu/crtn.o\n");
+                } else {
+                    let _c5b: bool = diag.append_slice(sh_s, sh_len, "\" && if command -v cc >/dev/null 2>&1; then cc -O1 -fno-ident -o \"");
+                    let _c6b: bool = diag.append_slice(sh_s, sh_len, op);
+                    let _c7b: bool = diag.append_slice(sh_s, sh_len, "\" \"");
+                    let _c8b: bool = diag.append_slice(sh_s, sh_len, op);
+                    let _c9b: bool = diag.append_slice(sh_s, sh_len, ".s\"; else as -o \"");
+                    let _c10b: bool = diag.append_slice(sh_s, sh_len, op);
+                    let _c11b: bool = diag.append_slice(sh_s, sh_len, ".o\" \"");
+                    let _c12b: bool = diag.append_slice(sh_s, sh_len, op);
+                    let _c13b: bool = diag.append_slice(sh_s, sh_len, ".s\" && ld -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o \"");
+                    let _c14b: bool = diag.append_slice(sh_s, sh_len, op);
+                    let _c15b: bool = diag.append_slice(sh_s, sh_len, "\" /usr/lib/x86_64-linux-gnu/crt1.o /usr/lib/x86_64-linux-gnu/crti.o \"");
+                    let _c16b: bool = diag.append_slice(sh_s, sh_len, op);
+                    let _c17b: bool = diag.append_slice(sh_s, sh_len, ".o\" -lc -lm -lpthread /usr/lib/x86_64-linux-gnu/crtn.o; fi\n");
+                }
                 var sh_p: [560]u8 = [0; 560];
                 var sh_ps: []u8 = sh_p[0..560];
                 var shp_len: usize = 0;
@@ -938,7 +973,19 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                     let nrq: usize = proc.proc_read_stderr(cp, dqs) catch 0;
                     if (nrq == 0) { break; }
                 }
-                let _rc: i32 = try proc.proc_wait(cp);
+                let rcq: i32 = try proc.proc_wait(cp);
+                if (is_run_cmd && rcq == 0) {
+                    var rcpq: proc.ChildProcess = try proc.proc_spawn2(op, "");
+                    proc.proc_close_stdin(rcpq);
+                    var rout_bq: [4096]u8 = [0; 4096];
+                    var rout_sq: []u8 = rout_bq[0..4096];
+                    while (true) {
+                        let nroq: usize = proc.proc_read_stdout(rcpq, rout_sq) catch 0;
+                        if (nroq == 0) { break; }
+                        print_str(rout_bq[0..nroq]);
+                    }
+                    let _rrcq: i32 = try proc.proc_wait(rcpq);
+                }
             } else {
                 print_str(out_buf[0..qlen]);
             }
@@ -955,7 +1002,21 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 var sh_cmd2: [1024]u8 = [0; 1024];
                 var sh_s2: []u8 = sh_cmd2[0..1024];
                 var sh_len2: usize = 0;
-                let _d1b: bool = diag.append_slice(sh_s2, sh_len2, "cc -O1 -std=c11 -fwrapv -fno-ident -frandom-seed=jig -Wl,--build-id=none -Wno-unused-variable -Wno-unused-function -o \"");
+                let _d1a: bool = diag.append_slice(sh_s2, sh_len2, "cc ");
+                if (opt_debug) {
+                    let _do0: bool = diag.append_slice(sh_s2, sh_len2, "-O0 -g ");
+                } else if (opt_proven) {
+                    let _do3: bool = diag.append_slice(sh_s2, sh_len2, "-O3 ");
+                } else {
+                    let _do2: bool = diag.append_slice(sh_s2, sh_len2, "-O2 ");
+                }
+                if (cpu_native) {
+                    let _dcn: bool = diag.append_slice(sh_s2, sh_len2, "-march=native ");
+                }
+                if (enable_lto) {
+                    let _dlt: bool = diag.append_slice(sh_s2, sh_len2, "-flto ");
+                }
+                let _d1b: bool = diag.append_slice(sh_s2, sh_len2, "-std=c11 -fwrapv -fno-ident -frandom-seed=jig -Wl,--build-id=none -Wno-unused-variable -Wno-unused-function -o \"");
                 let _d2b: bool = diag.append_slice(sh_s2, sh_len2, op2);
                 let _d3b: bool = diag.append_slice(sh_s2, sh_len2, "\" -x c -");
                 if (!freestanding) {

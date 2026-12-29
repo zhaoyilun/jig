@@ -63,6 +63,26 @@ Measured on Linux x86-64 (3-run median, dynamic `argv[1]` runtime inputs, symmet
 
 Additional Phase 3/4 verified workloads on the same host: `W4 sroa_acc4` (`40M` 4-field struct loop: `jig c11-proven --cpu=native --lto` **63.93 ms**, `jig qbe-proven` **74.34 ms**, `zig ReleaseFast` 62.45 ms, `rustc -O + LTO` 59.93 ms) and `W5 sha256_std` (`200K×64B` = 12.8 MB: `jig qbe-proven` **7.81 ms**, `jig c11-proven` **7.83 ms**, `zig ReleaseFast` 8.00 ms).
 
+## Pure Jig Standalone Release (L1 Zero-Zig + L2 Zero-CC)
+
+Jig can now be bootstrapped and run completely without Zig (L1) and without a C compiler during QBE codegen & linking (L2):
+
+```bash
+# L1 (Zero-Zig): 3-stage bit-identical self-host bootstrap from bootstrap/jig-seed.c
+make pure-jig
+# Produces build/jig (412,232 bytes, stage2 == stage3) with zero Zig dependency
+
+# L2 (Zero-Zig + Zero-CC): compile & run with Pure Jig + QBE (~552 KB) + as + ld
+./build/jig build --backend=qbe --no-cc -o app app.jig
+./build/jig run   --backend=qbe --no-cc app.jig
+
+# Full L1 + L2 Double-Jail Verification Suite (strips zig, cc, gcc, clang from PATH)
+make test-pure-jig
+```
+
+- **L1 (Zero-Zig)**: `bootstrap/jig-seed.c` (`900,704` bytes) bootstraps `build/jig-stage1`, which compiles `selfhost/src/main.jig` to `stage2` and `stage3` (`sha256(stage2) == sha256(stage3)`, `412,232` bytes).
+- **L2 (Zero-Zig + Zero-CC)**: `selfhost/src/backend/qbe.jig` emits structured QBE SSA directly, and `--no-cc` (or automatic fallback when `cc` is absent from `PATH`) invokes `qbe` + `as` + `ld` directly (with optional prebuilt `build/libjig_qbe_rt.a` for AVX2/SHA-NI/CRC32 SIMD runtime). Total `jig + qbe` binary footprint is **953.7 KB** (`< 1 MB`).
+
 ## Toolchains & Honest Engineering Boundaries
 
 - **Verified toolchains**: Zig `0.13.0` (Stage 0 host), QBE `1.2`, Z3 `4.8.12`, GCC (`cc`), Python `3.11+`.

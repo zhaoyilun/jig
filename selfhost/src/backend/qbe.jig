@@ -1,5 +1,6 @@
-// Self-Hosted Jig Compiler — Deterministic QBE SSA IL Backend (Spec 19 §3.2, T51.3)
-// Zero LLVM dependency; lowers string prints, integer prints, and functions into QBE SSA IL.
+// Self-Hosted Jig Compiler — Deterministic QBE SSA IL Backend (L2 Pure-Jig Standalone)
+// Zero LLVM dependency; lowers functions, locals, control flow, arithmetic, bitwise ops,
+// comparisons, calls, and I/O builtins into QBE SSA IL.
 
 import diag = "../diag.jig";
 import lex = "../lexer.jig";
@@ -18,20 +19,144 @@ const TK_KW_IF: u16 = 34;
 const TK_KW_ELSE: u16 = 35;
 const TK_KW_WHILE: u16 = 36;
 const TK_KW_RETURN: u16 = 37;
+const TK_KW_BREAK: u16 = 38;
+const TK_KW_CONTINUE: u16 = 39;
+const TK_KW_TRUE: u16 = 40;
+const TK_KW_FALSE: u16 = 41;
 const TK_KW_ASSERT: u16 = 42;
+const TK_BUILTIN: u16 = 70;
 const TK_LPAREN: u16 = 100;
 const TK_RPAREN: u16 = 101;
 const TK_LBRACE: u16 = 102;
 const TK_RBRACE: u16 = 103;
+const TK_COMMA: u16 = 106;
 const TK_COLON: u16 = 107;
 const TK_SEMICOLON: u16 = 108;
-const TK_DOT: u16 = 109;
+const TK_EQ: u16 = 114;
+const TK_EQ_EQ: u16 = 115;
 const TK_BANG: u16 = 116;
+const TK_BANG_EQ: u16 = 117;
+const TK_LT: u16 = 118;
+const TK_LT_EQ: u16 = 119;
+const TK_GT: u16 = 120;
+const TK_GT_EQ: u16 = 121;
+const TK_PLUS: u16 = 122;
+const TK_MINUS: u16 = 124;
+const TK_STAR: u16 = 126;
+const TK_SLASH: u16 = 128;
+const TK_PERCENT: u16 = 130;
+const TK_AMP: u16 = 131;
+const TK_AMP_AMP: u16 = 132;
+const TK_PIPE: u16 = 133;
+const TK_PIPE_PIPE: u16 = 134;
+const TK_CARET: u16 = 135;
 const TK_TILDE: u16 = 136;
+const TK_LT_LT: u16 = 137;
+const TK_GT_GT: u16 = 138;
 const TK_PLUS_PCT: u16 = 139;
 const TK_MINUS_PCT: u16 = 140;
 const TK_STAR_PCT: u16 = 141;
 
+struct QbeState {
+    pos: usize,
+    tmp_id: usize,
+    lbl_id: usize,
+    lx_idx: usize,
+    end_b: usize,
+    var_starts: [64]usize,
+    var_lens: [64]usize,
+    var_cnt: usize,
+    str_starts: [64]usize,
+    str_lens: [64]usize,
+    str_cnt: usize,
+    loop_hdr_lbl: usize,
+    loop_end_lbl: usize,
+    in_loop: bool,
+    terminated: bool,
+}
+
+spec fn qbe_eof_tok(in end_b: usize) -> lex.Token caps(pure);
+impl fn qbe_eof_tok(in end_b: usize) -> lex.Token caps(pure) {
+    var lx: lex.Lexer = lex.lexer_init();
+    return lex.lexer_next(lx, "");
+}
+
+spec fn qbe_peek(in st: QbeState, in src: []const u8) -> lex.Token caps(pure);
+impl fn qbe_peek(in st: QbeState, in src: []const u8) -> lex.Token caps(pure) {
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = st.lx_idx;
+    if (lx.idx >= st.end_b) { return qbe_eof_tok(st.end_b); }
+    let t: lex.Token = lex.lexer_next(lx, src);
+    if (t.span.byte_start >= st.end_b) { return qbe_eof_tok(st.end_b); }
+    return t;
+}
+
+spec fn qbe_next(inout st: QbeState, in src: []const u8) -> lex.Token caps(pure);
+impl fn qbe_next(inout st: QbeState, in src: []const u8) -> lex.Token caps(pure) {
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = st.lx_idx;
+    if (lx.idx >= st.end_b) { return qbe_eof_tok(st.end_b); }
+    let t: lex.Token = lex.lexer_next(lx, src);
+    if (t.span.byte_start >= st.end_b) {
+        st.lx_idx = st.end_b;
+        return qbe_eof_tok(st.end_b);
+    }
+    st.lx_idx = lx.idx;
+    return t;
+}
+
+spec fn qbe_find_var(in st: QbeState, in src: []const u8, in name: []const u8) -> i64 caps(pure);
+impl fn qbe_find_var(in st: QbeState, in src: []const u8, in name: []const u8) -> i64 caps(pure) {
+    var i: usize = 0;
+    while (i < st.var_cnt) {
+        let s: usize = st.var_starts[i];
+        let l: usize = st.var_lens[i];
+        if (diag.slices_equal(src[s..(s + l)], name)) {
+            return @as(i64, i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+spec fn qbe_add_var(inout st: QbeState, in src: []const u8, in start: usize, in len: usize) -> usize caps(pure);
+impl fn qbe_add_var(inout st: QbeState, in src: []const u8, in start: usize, in len: usize) -> usize caps(pure) {
+    let existing: i64 = qbe_find_var(st, src, src[start..(start + len)]);
+    if (existing >= 0) { return @as(usize, existing); }
+    let idx: usize = st.var_cnt;
+    if (idx < 64) {
+        st.var_starts[idx] = start;
+        st.var_lens[idx] = len;
+        st.var_cnt = idx + 1;
+    }
+    return idx;
+}
+
+spec fn qbe_find_str(in st: QbeState, in start: usize, in len: usize) -> i64 caps(pure);
+impl fn qbe_find_str(in st: QbeState, in start: usize, in len: usize) -> i64 caps(pure) {
+    var i: usize = 0;
+    while (i < st.str_cnt) {
+        if (st.str_starts[i] == start && st.str_lens[i] == len) {
+            return @as(i64, i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+spec fn qbe_new_tmp(inout st: QbeState) -> usize caps(pure);
+impl fn qbe_new_tmp(inout st: QbeState) -> usize caps(pure) {
+    let t: usize = st.tmp_id;
+    st.tmp_id = t + 1;
+    return t;
+}
+
+spec fn qbe_new_lbl(inout st: QbeState) -> usize caps(pure);
+impl fn qbe_new_lbl(inout st: QbeState) -> usize caps(pure) {
+    let l: usize = st.lbl_id;
+    st.lbl_id = l + 1;
+    return l;
+}
 
 spec fn find_qbe_body_span(in src: []const u8, in start_off: usize) -> diag.SliceSpan caps(pure);
 impl fn find_qbe_body_span(in src: []const u8, in start_off: usize) -> diag.SliceSpan caps(pure) {
@@ -55,6 +180,622 @@ impl fn find_qbe_body_span(in src: []const u8, in start_off: usize) -> diag.Slic
     return diag.slice_span_new(start_off, 0);
 }
 
+spec fn qbe_emit_binop(inout st: QbeState, in op: []const u8, in lhs: usize, in rhs: usize, inout out: []u8) -> usize caps(pure);
+impl fn qbe_emit_binop(inout st: QbeState, in op: []const u8, in lhs: usize, in rhs: usize, inout out: []u8) -> usize caps(pure) {
+    let dst: usize = qbe_new_tmp(st);
+    let _a: bool = diag.append_slice(out, st.pos, "    %t");
+    let _b: bool = diag.append_usize(out, st.pos, dst);
+    let _c: bool = diag.append_slice(out, st.pos, " =l ");
+    let _d: bool = diag.append_slice(out, st.pos, op);
+    let _e: bool = diag.append_slice(out, st.pos, " %t");
+    let _f: bool = diag.append_usize(out, st.pos, lhs);
+    let _g: bool = diag.append_slice(out, st.pos, ", %t");
+    let _h: bool = diag.append_usize(out, st.pos, rhs);
+    let _i: bool = diag.append_byte(out, st.pos, 10);
+    return dst;
+}
+
+spec fn qbe_emit_const(inout st: QbeState, in val_str: []const u8, inout out: []u8) -> usize caps(pure);
+impl fn qbe_emit_const(inout st: QbeState, in val_str: []const u8, inout out: []u8) -> usize caps(pure) {
+    let dst: usize = qbe_new_tmp(st);
+    let _a: bool = diag.append_slice(out, st.pos, "    %t");
+    let _b: bool = diag.append_usize(out, st.pos, dst);
+    let _c: bool = diag.append_slice(out, st.pos, " =l copy ");
+    let _d: bool = diag.append_slice(out, st.pos, val_str);
+    let _e: bool = diag.append_byte(out, st.pos, 10);
+    return dst;
+}
+
+spec fn qbe_expr(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure);
+
+spec fn qbe_primary(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure);
+impl fn qbe_primary(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure) {
+    let t: lex.Token = qbe_next(st, src);
+    if (t.kind == TK_INT_LIT) {
+        return qbe_emit_const(st, src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)], out);
+    }
+    if (t.kind == TK_KW_TRUE) {
+        return qbe_emit_const(st, "1", out);
+    }
+    if (t.kind == TK_KW_FALSE) {
+        return qbe_emit_const(st, "0", out);
+    }
+    if (t.kind == TK_LPAREN) {
+        let v: usize = qbe_expr(st, mod_id, src, out);
+        let rp: lex.Token = qbe_peek(st, src);
+        if (rp.kind == TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
+        return v;
+    }
+    if (t.kind == TK_BUILTIN) {
+        // @as(Type, expr) -> skip Type up to comma, evaluate expr
+        let lp: lex.Token = qbe_peek(st, src);
+        if (lp.kind == TK_LPAREN) {
+            let _c1: lex.Token = qbe_next(st, src);
+            var depth: usize = 0;
+            while (true) {
+                let tk: lex.Token = qbe_next(st, src);
+                if (tk.kind == TK_EOF) { break; }
+                if (tk.kind == TK_LPAREN) { depth = depth + 1; }
+                else if (tk.kind == TK_RPAREN) {
+                    if (depth == 0) { return qbe_emit_const(st, "0", out); }
+                    depth = depth - 1;
+                } else if (tk.kind == TK_COMMA && depth == 0) {
+                    let v: usize = qbe_expr(st, mod_id, src, out);
+                    let rp2: lex.Token = qbe_peek(st, src);
+                    if (rp2.kind == TK_RPAREN) { let _c2: lex.Token = qbe_next(st, src); }
+                    return v;
+                }
+            }
+        }
+        return qbe_emit_const(st, "0", out);
+    }
+    if (t.kind == TK_IDENT) {
+        let name: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
+        let nxt: lex.Token = qbe_peek(st, src);
+        if (nxt.kind == TK_LPAREN) {
+            let _lp: lex.Token = qbe_next(st, src);
+            var arg_tmps: [16]usize = [0; 16];
+            var arg_cnt: usize = 0;
+            while (true) {
+                let pk: lex.Token = qbe_peek(st, src);
+                if (pk.kind == TK_EOF || pk.kind == TK_RPAREN) {
+                    if (pk.kind == TK_RPAREN) { let _rp: lex.Token = qbe_next(st, src); }
+                    break;
+                }
+                let at: usize = qbe_expr(st, mod_id, src, out);
+                if (arg_cnt < 16) {
+                    arg_tmps[arg_cnt] = at;
+                    arg_cnt = arg_cnt + 1;
+                }
+                let cm: lex.Token = qbe_peek(st, src);
+                if (cm.kind == TK_COMMA) { let _c: lex.Token = qbe_next(st, src); }
+            }
+            let dst: usize = qbe_new_tmp(st);
+            let _a: bool = diag.append_slice(out, st.pos, "    %t");
+            let _b: bool = diag.append_usize(out, st.pos, dst);
+            let _c: bool = diag.append_slice(out, st.pos, " =l call $");
+            let _d: bool = mono.append_mangled_fn(out, st.pos, mod_id, name);
+            let _e: bool = diag.append_byte(out, st.pos, 40);
+            var ai: usize = 0;
+            while (ai < arg_cnt) {
+                if (ai > 0) { let _cm: bool = diag.append_slice(out, st.pos, ", "); }
+                let _f: bool = diag.append_slice(out, st.pos, "l %t");
+                let _g: bool = diag.append_usize(out, st.pos, arg_tmps[ai]);
+                ai = ai + 1;
+            }
+            let _h: bool = diag.append_slice(out, st.pos, ")\n");
+            return dst;
+        }
+        let vi: i64 = qbe_find_var(st, src, name);
+        if (vi >= 0) {
+            let dst: usize = qbe_new_tmp(st);
+            let _a: bool = diag.append_slice(out, st.pos, "    %t");
+            let _b: bool = diag.append_usize(out, st.pos, dst);
+            let _c: bool = diag.append_slice(out, st.pos, " =l loadl %v");
+            let _d: bool = diag.append_usize(out, st.pos, @as(usize, vi));
+            let _e: bool = diag.append_byte(out, st.pos, 10);
+            return dst;
+        }
+    }
+    return qbe_emit_const(st, "0", out);
+}
+
+spec fn qbe_unary(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure);
+impl fn qbe_unary(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure) {
+    let pk: lex.Token = qbe_peek(st, src);
+    if (pk.kind == TK_MINUS) {
+        let _m: lex.Token = qbe_next(st, src);
+        let z: usize = qbe_emit_const(st, "0", out);
+        let v: usize = qbe_unary(st, mod_id, src, out);
+        return qbe_emit_binop(st, "sub", z, v, out);
+    }
+    if (pk.kind == TK_BANG) {
+        let _b: lex.Token = qbe_next(st, src);
+        let v: usize = qbe_unary(st, mod_id, src, out);
+        let z: usize = qbe_emit_const(st, "0", out);
+        return qbe_emit_binop(st, "ceql", v, z, out);
+    }
+    if (pk.kind == TK_TILDE) {
+        let _t: lex.Token = qbe_next(st, src);
+        let v: usize = qbe_unary(st, mod_id, src, out);
+        let m1: usize = qbe_emit_const(st, "-1", out);
+        return qbe_emit_binop(st, "xor", v, m1, out);
+    }
+    return qbe_primary(st, mod_id, src, out);
+}
+
+spec fn qbe_mul(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure);
+impl fn qbe_mul(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure) {
+    var lhs: usize = qbe_unary(st, mod_id, src, out);
+    while (true) {
+        let pk: lex.Token = qbe_peek(st, src);
+        if (pk.kind == TK_STAR || pk.kind == TK_STAR_PCT) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_unary(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "mul", lhs, rhs, out);
+        } else if (pk.kind == TK_SLASH) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_unary(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "div", lhs, rhs, out);
+        } else if (pk.kind == TK_PERCENT) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_unary(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "rem", lhs, rhs, out);
+        } else {
+            break;
+        }
+    }
+    return lhs;
+}
+
+spec fn qbe_add(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure);
+impl fn qbe_add(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure) {
+    var lhs: usize = qbe_mul(st, mod_id, src, out);
+    while (true) {
+        let pk: lex.Token = qbe_peek(st, src);
+        if (pk.kind == TK_PLUS || pk.kind == TK_PLUS_PCT) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_mul(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "add", lhs, rhs, out);
+        } else if (pk.kind == TK_MINUS || pk.kind == TK_MINUS_PCT) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_mul(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "sub", lhs, rhs, out);
+        } else {
+            break;
+        }
+    }
+    return lhs;
+}
+
+spec fn qbe_shift(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure);
+impl fn qbe_shift(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure) {
+    var lhs: usize = qbe_add(st, mod_id, src, out);
+    while (true) {
+        let pk: lex.Token = qbe_peek(st, src);
+        if (pk.kind == TK_LT_LT) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_add(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "shl", lhs, rhs, out);
+        } else if (pk.kind == TK_GT_GT) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_add(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "sar", lhs, rhs, out);
+        } else {
+            break;
+        }
+    }
+    return lhs;
+}
+
+spec fn qbe_bitand(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure);
+impl fn qbe_bitand(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure) {
+    var lhs: usize = qbe_shift(st, mod_id, src, out);
+    while (true) {
+        let pk: lex.Token = qbe_peek(st, src);
+        if (pk.kind == TK_AMP) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_shift(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "and", lhs, rhs, out);
+        } else {
+            break;
+        }
+    }
+    return lhs;
+}
+
+spec fn qbe_bitxor(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure);
+impl fn qbe_bitxor(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure) {
+    var lhs: usize = qbe_bitand(st, mod_id, src, out);
+    while (true) {
+        let pk: lex.Token = qbe_peek(st, src);
+        if (pk.kind == TK_CARET) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_bitand(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "xor", lhs, rhs, out);
+        } else {
+            break;
+        }
+    }
+    return lhs;
+}
+
+spec fn qbe_bitor(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure);
+impl fn qbe_bitor(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure) {
+    var lhs: usize = qbe_bitxor(st, mod_id, src, out);
+    while (true) {
+        let pk: lex.Token = qbe_peek(st, src);
+        if (pk.kind == TK_PIPE) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_bitxor(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "or", lhs, rhs, out);
+        } else {
+            break;
+        }
+    }
+    return lhs;
+}
+
+spec fn qbe_cmp(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure);
+impl fn qbe_cmp(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure) {
+    var lhs: usize = qbe_bitor(st, mod_id, src, out);
+    while (true) {
+        let pk: lex.Token = qbe_peek(st, src);
+        if (pk.kind == TK_EQ_EQ) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_bitor(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "ceql", lhs, rhs, out);
+        } else if (pk.kind == TK_BANG_EQ) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_bitor(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "cnel", lhs, rhs, out);
+        } else if (pk.kind == TK_LT) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_bitor(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "csltl", lhs, rhs, out);
+        } else if (pk.kind == TK_LT_EQ) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_bitor(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "cslel", lhs, rhs, out);
+        } else if (pk.kind == TK_GT) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_bitor(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "csgtl", lhs, rhs, out);
+        } else if (pk.kind == TK_GT_EQ) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_bitor(st, mod_id, src, out);
+            lhs = qbe_emit_binop(st, "csgel", lhs, rhs, out);
+        } else {
+            break;
+        }
+    }
+    return lhs;
+}
+
+spec fn qbe_and(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure);
+impl fn qbe_and(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure) {
+    var lhs: usize = qbe_cmp(st, mod_id, src, out);
+    while (true) {
+        let pk: lex.Token = qbe_peek(st, src);
+        if (pk.kind == TK_AMP_AMP) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_cmp(st, mod_id, src, out);
+            let z: usize = qbe_emit_const(st, "0", out);
+            let l1: usize = qbe_emit_binop(st, "cnel", lhs, z, out);
+            let r1: usize = qbe_emit_binop(st, "cnel", rhs, z, out);
+            lhs = qbe_emit_binop(st, "and", l1, r1, out);
+        } else {
+            break;
+        }
+    }
+    return lhs;
+}
+
+impl fn qbe_expr(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure) {
+    var lhs: usize = qbe_and(st, mod_id, src, out);
+    while (true) {
+        let pk: lex.Token = qbe_peek(st, src);
+        if (pk.kind == TK_PIPE_PIPE) {
+            let _op: lex.Token = qbe_next(st, src);
+            let rhs: usize = qbe_and(st, mod_id, src, out);
+            let z: usize = qbe_emit_const(st, "0", out);
+            let l1: usize = qbe_emit_binop(st, "cnel", lhs, z, out);
+            let r1: usize = qbe_emit_binop(st, "cnel", rhs, z, out);
+            lhs = qbe_emit_binop(st, "or", l1, r1, out);
+        } else {
+            break;
+        }
+    }
+    return lhs;
+}
+
+spec fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> void caps(pure);
+
+spec fn qbe_block(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> void caps(pure);
+impl fn qbe_block(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> void caps(pure) {
+    let lb: lex.Token = qbe_peek(st, src);
+    if (lb.kind == TK_LBRACE) { let _c: lex.Token = qbe_next(st, src); }
+    while (true) {
+        let pk: lex.Token = qbe_peek(st, src);
+        if (pk.kind == TK_EOF || pk.kind == TK_RBRACE) {
+            if (pk.kind == TK_RBRACE) { let _c2: lex.Token = qbe_next(st, src); }
+            break;
+        }
+        qbe_stmt(st, mod_id, src, out);
+    }
+}
+
+impl fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> void caps(pure) {
+    let pk: lex.Token = qbe_peek(st, src);
+    if (pk.kind == TK_EOF) { return; }
+    if (pk.kind == TK_SEMICOLON) {
+        let _s: lex.Token = qbe_next(st, src);
+        return;
+    }
+    if (pk.kind == TK_KW_INVARIANT || pk.kind == TK_KW_ASSERT) {
+        let _kw: lex.Token = qbe_next(st, src);
+        while (true) {
+            let tk: lex.Token = qbe_next(st, src);
+            if (tk.kind == TK_EOF || tk.kind == TK_SEMICOLON) { break; }
+        }
+        return;
+    }
+    if (pk.kind == TK_KW_LET || pk.kind == TK_KW_VAR) {
+        let _kw: lex.Token = qbe_next(st, src);
+        let nt: lex.Token = qbe_next(st, src);
+        // Skip optional `: Type` up to `=`
+        while (true) {
+            let tk: lex.Token = qbe_peek(st, src);
+            if (tk.kind == TK_EOF || tk.kind == TK_EQ || tk.kind == TK_SEMICOLON) { break; }
+            let _sk: lex.Token = qbe_next(st, src);
+        }
+        let eq: lex.Token = qbe_peek(st, src);
+        if (eq.kind == TK_EQ) {
+            let _e: lex.Token = qbe_next(st, src);
+            let val_t: usize = qbe_expr(st, mod_id, src, out);
+            let vi: i64 = qbe_find_var(st, src, src[nt.lexeme.start..(nt.lexeme.start + nt.lexeme.len)]);
+            if (vi >= 0) {
+                let _s1: bool = diag.append_slice(out, st.pos, "    storel %t");
+                let _s2: bool = diag.append_usize(out, st.pos, val_t);
+                let _s3: bool = diag.append_slice(out, st.pos, ", %v");
+                let _s4: bool = diag.append_usize(out, st.pos, @as(usize, vi));
+                let _s5: bool = diag.append_byte(out, st.pos, 10);
+            }
+        }
+        let sc: lex.Token = qbe_peek(st, src);
+        if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+        st.terminated = false;
+        return;
+    }
+    if (pk.kind == TK_KW_RETURN) {
+        let _kw: lex.Token = qbe_next(st, src);
+        let nx: lex.Token = qbe_peek(st, src);
+        if (nx.kind == TK_SEMICOLON || nx.kind == TK_RBRACE || nx.kind == TK_EOF) {
+            if (nx.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+            let _r: bool = diag.append_slice(out, st.pos, "    ret 0\n");
+        } else {
+            let rv: usize = qbe_expr(st, mod_id, src, out);
+            let sc: lex.Token = qbe_peek(st, src);
+            if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+            let _r1: bool = diag.append_slice(out, st.pos, "    ret %t");
+            let _r2: bool = diag.append_usize(out, st.pos, rv);
+            let _r3: bool = diag.append_byte(out, st.pos, 10);
+        }
+        st.terminated = true;
+        return;
+    }
+    if (pk.kind == TK_KW_BREAK) {
+        let _kw: lex.Token = qbe_next(st, src);
+        let sc: lex.Token = qbe_peek(st, src);
+        if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+        if (st.in_loop) {
+            let _j1: bool = diag.append_slice(out, st.pos, "    jmp @L");
+            let _j2: bool = diag.append_usize(out, st.pos, st.loop_end_lbl);
+            let _j3: bool = diag.append_byte(out, st.pos, 10);
+            st.terminated = true;
+        }
+        return;
+    }
+    if (pk.kind == TK_KW_CONTINUE) {
+        let _kw: lex.Token = qbe_next(st, src);
+        let sc: lex.Token = qbe_peek(st, src);
+        if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+        if (st.in_loop) {
+            let _j1: bool = diag.append_slice(out, st.pos, "    jmp @L");
+            let _j2: bool = diag.append_usize(out, st.pos, st.loop_hdr_lbl);
+            let _j3: bool = diag.append_byte(out, st.pos, 10);
+            st.terminated = true;
+        }
+        return;
+    }
+    if (pk.kind == TK_KW_IF) {
+        let _kw: lex.Token = qbe_next(st, src);
+        let lp: lex.Token = qbe_peek(st, src);
+        if (lp.kind == TK_LPAREN) { let _c: lex.Token = qbe_next(st, src); }
+        let cond_t: usize = qbe_expr(st, mod_id, src, out);
+        let rp: lex.Token = qbe_peek(st, src);
+        if (rp.kind == TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
+        let l_then: usize = qbe_new_lbl(st);
+        let l_else: usize = qbe_new_lbl(st);
+        let l_end: usize = qbe_new_lbl(st);
+        let _j1: bool = diag.append_slice(out, st.pos, "    jnz %t");
+        let _j2: bool = diag.append_usize(out, st.pos, cond_t);
+        let _j3: bool = diag.append_slice(out, st.pos, ", @L");
+        let _j4: bool = diag.append_usize(out, st.pos, l_then);
+        let _j5: bool = diag.append_slice(out, st.pos, ", @L");
+        let _j6: bool = diag.append_usize(out, st.pos, l_else);
+        let _j7: bool = diag.append_byte(out, st.pos, 10);
+
+        let _lt1: bool = diag.append_slice(out, st.pos, "@L");
+        let _lt2: bool = diag.append_usize(out, st.pos, l_then);
+        let _lt3: bool = diag.append_byte(out, st.pos, 10);
+        st.terminated = false;
+        qbe_block(st, mod_id, src, out);
+        if (!st.terminated) {
+            let _jt1: bool = diag.append_slice(out, st.pos, "    jmp @L");
+            let _jt2: bool = diag.append_usize(out, st.pos, l_end);
+            let _jt3: bool = diag.append_byte(out, st.pos, 10);
+        }
+
+        let _le1: bool = diag.append_slice(out, st.pos, "@L");
+        let _le2: bool = diag.append_usize(out, st.pos, l_else);
+        let _le3: bool = diag.append_byte(out, st.pos, 10);
+        st.terminated = false;
+        let epk: lex.Token = qbe_peek(st, src);
+        if (epk.kind == TK_KW_ELSE) {
+            let _ek: lex.Token = qbe_next(st, src);
+            let epk2: lex.Token = qbe_peek(st, src);
+            if (epk2.kind == TK_KW_IF) {
+                qbe_stmt(st, mod_id, src, out);
+            } else {
+                qbe_block(st, mod_id, src, out);
+            }
+        }
+        if (!st.terminated) {
+            let _je1: bool = diag.append_slice(out, st.pos, "    jmp @L");
+            let _je2: bool = diag.append_usize(out, st.pos, l_end);
+            let _je3: bool = diag.append_byte(out, st.pos, 10);
+        }
+
+        let _ln1: bool = diag.append_slice(out, st.pos, "@L");
+        let _ln2: bool = diag.append_usize(out, st.pos, l_end);
+        let _ln3: bool = diag.append_byte(out, st.pos, 10);
+        st.terminated = false;
+        return;
+    }
+    if (pk.kind == TK_KW_WHILE) {
+        let _kw: lex.Token = qbe_next(st, src);
+        let l_hdr: usize = qbe_new_lbl(st);
+        let l_body: usize = qbe_new_lbl(st);
+        let l_end: usize = qbe_new_lbl(st);
+        let _jh1: bool = diag.append_slice(out, st.pos, "    jmp @L");
+        let _jh2: bool = diag.append_usize(out, st.pos, l_hdr);
+        let _jh3: bool = diag.append_byte(out, st.pos, 10);
+
+        let _lh1: bool = diag.append_slice(out, st.pos, "@L");
+        let _lh2: bool = diag.append_usize(out, st.pos, l_hdr);
+        let _lh3: bool = diag.append_byte(out, st.pos, 10);
+        let lp: lex.Token = qbe_peek(st, src);
+        if (lp.kind == TK_LPAREN) { let _c: lex.Token = qbe_next(st, src); }
+        let cond_t: usize = qbe_expr(st, mod_id, src, out);
+        let rp: lex.Token = qbe_peek(st, src);
+        if (rp.kind == TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
+        let _jb1: bool = diag.append_slice(out, st.pos, "    jnz %t");
+        let _jb2: bool = diag.append_usize(out, st.pos, cond_t);
+        let _jb3: bool = diag.append_slice(out, st.pos, ", @L");
+        let _jb4: bool = diag.append_usize(out, st.pos, l_body);
+        let _jb5: bool = diag.append_slice(out, st.pos, ", @L");
+        let _jb6: bool = diag.append_usize(out, st.pos, l_end);
+        let _jb7: bool = diag.append_byte(out, st.pos, 10);
+
+        let _lb1: bool = diag.append_slice(out, st.pos, "@L");
+        let _lb2: bool = diag.append_usize(out, st.pos, l_body);
+        let _lb3: bool = diag.append_byte(out, st.pos, 10);
+        let prev_in_loop: bool = st.in_loop;
+        let prev_hdr: usize = st.loop_hdr_lbl;
+        let prev_end: usize = st.loop_end_lbl;
+        st.in_loop = true;
+        st.loop_hdr_lbl = l_hdr;
+        st.loop_end_lbl = l_end;
+        st.terminated = false;
+        qbe_block(st, mod_id, src, out);
+        if (!st.terminated) {
+            let _jl1: bool = diag.append_slice(out, st.pos, "    jmp @L");
+            let _jl2: bool = diag.append_usize(out, st.pos, l_hdr);
+            let _jl3: bool = diag.append_byte(out, st.pos, 10);
+        }
+        st.in_loop = prev_in_loop;
+        st.loop_hdr_lbl = prev_hdr;
+        st.loop_end_lbl = prev_end;
+
+        let _le1: bool = diag.append_slice(out, st.pos, "@L");
+        let _le2: bool = diag.append_usize(out, st.pos, l_end);
+        let _le3: bool = diag.append_byte(out, st.pos, 10);
+        st.terminated = false;
+        return;
+    }
+    if (pk.kind == TK_IDENT) {
+        let save_idx: usize = st.lx_idx;
+        let id_t: lex.Token = qbe_next(st, src);
+        let tl: []const u8 = src[id_t.lexeme.start..(id_t.lexeme.start + id_t.lexeme.len)];
+        let nx: lex.Token = qbe_peek(st, src);
+        if (diag.slices_equal(tl, "println_str") && nx.kind == TK_LPAREN) {
+            let _lp: lex.Token = qbe_next(st, src);
+            let str_t: lex.Token = qbe_next(st, src);
+            let rp: lex.Token = qbe_peek(st, src);
+            if (rp.kind == TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
+            let sc: lex.Token = qbe_peek(st, src);
+            if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+            if (str_t.kind == TK_STRING_LIT) {
+                let si: i64 = qbe_find_str(st, str_t.lexeme.start, str_t.lexeme.len);
+                if (si >= 0) {
+                    let _p1: bool = diag.append_slice(out, st.pos, "    call $puts(l $jig_str_");
+                    let _p2: bool = diag.append_usize(out, st.pos, @as(usize, si));
+                    let _p3: bool = diag.append_slice(out, st.pos, ")\n");
+                }
+            }
+            st.terminated = false;
+            return;
+        }
+        if (diag.slices_equal(tl, "print_str") && nx.kind == TK_LPAREN) {
+            let _lp: lex.Token = qbe_next(st, src);
+            let str_t: lex.Token = qbe_next(st, src);
+            let rp: lex.Token = qbe_peek(st, src);
+            if (rp.kind == TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
+            let sc: lex.Token = qbe_peek(st, src);
+            if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+            if (str_t.kind == TK_STRING_LIT) {
+                let si: i64 = qbe_find_str(st, str_t.lexeme.start, str_t.lexeme.len);
+                if (si >= 0) {
+                    let _p1: bool = diag.append_slice(out, st.pos, "    call $printf(l $jig_fmt_str, ..., l $jig_str_");
+                    let _p2: bool = diag.append_usize(out, st.pos, @as(usize, si));
+                    let _p3: bool = diag.append_slice(out, st.pos, ")\n");
+                }
+            }
+            st.terminated = false;
+            return;
+        }
+        if (diag.slices_equal(tl, "println_i64") && nx.kind == TK_LPAREN) {
+            let _lp: lex.Token = qbe_next(st, src);
+            let vt: usize = qbe_expr(st, mod_id, src, out);
+            let rp: lex.Token = qbe_peek(st, src);
+            if (rp.kind == TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
+            let sc: lex.Token = qbe_peek(st, src);
+            if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+            let _p1: bool = diag.append_slice(out, st.pos, "    call $printf(l $jig_fmt_i64, ..., l %t");
+            let _p2: bool = diag.append_usize(out, st.pos, vt);
+            let _p3: bool = diag.append_slice(out, st.pos, ")\n");
+            st.terminated = false;
+            return;
+        }
+        if (nx.kind == TK_EQ) {
+            let _eq: lex.Token = qbe_next(st, src);
+            let vt: usize = qbe_expr(st, mod_id, src, out);
+            let sc: lex.Token = qbe_peek(st, src);
+            if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+            let vi: i64 = qbe_find_var(st, src, tl);
+            if (vi >= 0) {
+                let _s1: bool = diag.append_slice(out, st.pos, "    storel %t");
+                let _s2: bool = diag.append_usize(out, st.pos, vt);
+                let _s3: bool = diag.append_slice(out, st.pos, ", %v");
+                let _s4: bool = diag.append_usize(out, st.pos, @as(usize, vi));
+                let _s5: bool = diag.append_byte(out, st.pos, 10);
+            }
+            st.terminated = false;
+            return;
+        }
+        // Fallback: expression statement (e.g. function call)
+        st.lx_idx = save_idx;
+        let _ev: usize = qbe_expr(st, mod_id, src, out);
+        let sc: lex.Token = qbe_peek(st, src);
+        if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+        st.terminated = false;
+        return;
+    }
+    // Skip unknown token to guarantee forward progress
+    let _skip: lex.Token = qbe_next(st, src);
+}
+
 pub spec fn emit_qbe_module(
     in mod_id: []const u8,
     in file_path: []const u8,
@@ -74,18 +815,32 @@ pub impl fn emit_qbe_module(
     in param_arena: Arena(ast.ParamNode),
     inout out: []u8,
 ) -> usize caps(pure) {
-    var pos: usize = 0;
-    let _hdr: bool = diag.append_slice(out, pos, "# Generated by Self-Hosted Jig QBE Backend (deterministic, zero timestamps)\n");
-    let _df1: bool = diag.append_slice(out, pos, "dbgfile \"");
-    let _df2: bool = diag.append_slice(out, pos, file_path);
-    let _df3: bool = diag.append_slice(out, pos, "\"\n");
-    let _fmt: bool = diag.append_slice(out, pos, "data $jig_fmt_i64 = { b \"%lld\\n\", b 0 }\n");
+    var st: QbeState = QbeState {
+        .pos = 0,
+        .tmp_id = 0,
+        .lbl_id = 0,
+        .lx_idx = 0,
+        .end_b = 0,
+        .var_starts = [0; 64],
+        .var_lens = [0; 64],
+        .var_cnt = 0,
+        .str_starts = [0; 64],
+        .str_lens = [0; 64],
+        .str_cnt = 0,
+        .loop_hdr_lbl = 0,
+        .loop_end_lbl = 0,
+        .in_loop = false,
+        .terminated = false,
+    };
 
-    // Pass 1: collect string literals from println_str("...") in strict source order
-    var str_starts: [32]usize = [0; 32];
-    var str_lens: [32]usize = [0; 32];
-    var str_cnt: usize = 0;
+    let _hdr: bool = diag.append_slice(out, st.pos, "# Generated by Self-Hosted Jig QBE Backend (deterministic, zero timestamps)\n");
+    let _df1: bool = diag.append_slice(out, st.pos, "dbgfile \"");
+    let _df2: bool = diag.append_slice(out, st.pos, file_path);
+    let _df3: bool = diag.append_slice(out, st.pos, "\"\n");
+    let _fmt1: bool = diag.append_slice(out, st.pos, "data $jig_fmt_i64 = { b \"%lld\\n\", b 0 }\n");
+    let _fmt2: bool = diag.append_slice(out, st.pos, "data $jig_fmt_str = { b \"%s\", b 0 }\n");
 
+    // Pass 1: collect string literals in strict source order
     var cur0: ?Handle(ast.DeclNode) = decl_head;
     while (cur0 != null) {
         let do0: ?ast.DeclNode = decl_arena.get(cur0.?);
@@ -100,27 +855,26 @@ pub impl fn emit_qbe_module(
                 while (lx0.idx < end0) {
                     let t0: lex.Token = lex.lexer_next(lx0, src);
                     if (t0.kind == TK_EOF || t0.span.byte_start >= end0) { break; }
-                    if (t0.kind == TK_STRING_LIT && str_cnt < 32) {
-                        str_starts[str_cnt] = t0.lexeme.start;
-                        str_lens[str_cnt] = t0.lexeme.len;
-                        let _sd1: bool = diag.append_slice(out, pos, "data $jig_str_");
-                        let _sd2: bool = diag.append_usize(out, pos, str_cnt);
-                        let _sd3: bool = diag.append_slice(out, pos, " = { b ");
-                        let _sd4: bool = diag.append_slice(out, pos, src[t0.lexeme.start..(t0.lexeme.start + t0.lexeme.len)]);
-                        let _sd5: bool = diag.append_slice(out, pos, ", b 0 }\n");
-                        str_cnt = str_cnt + 1;
+                    if (t0.kind == TK_STRING_LIT && st.str_cnt < 64) {
+                        st.str_starts[st.str_cnt] = t0.lexeme.start;
+                        st.str_lens[st.str_cnt] = t0.lexeme.len;
+                        let _sd1: bool = diag.append_slice(out, st.pos, "data $jig_str_");
+                        let _sd2: bool = diag.append_usize(out, st.pos, st.str_cnt);
+                        let _sd3: bool = diag.append_slice(out, st.pos, " = { b ");
+                        let _sd4: bool = diag.append_slice(out, st.pos, src[t0.lexeme.start..(t0.lexeme.start + t0.lexeme.len)]);
+                        let _sd5: bool = diag.append_slice(out, st.pos, ", b 0 }\n");
+                        st.str_cnt = st.str_cnt + 1;
                     }
                 }
             }
         }
         cur0 = d0.next;
     }
-    let _nl0: bool = diag.append_byte(out, pos, 10);
+    let _nl0: bool = diag.append_byte(out, st.pos, 10);
 
     // Pass 2: emit functions
     var cur: ?Handle(ast.DeclNode) = decl_head;
     var has_main: bool = false;
-    var str_emit_idx: usize = 0;
     while (cur != null) {
         let do_opt: ?ast.DeclNode = decl_arena.get(cur.?);
         if (do_opt == null) { break; }
@@ -128,70 +882,87 @@ pub impl fn emit_qbe_module(
         if (d.kind == DECL_IMPL_FN) {
             let fnm: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
             if (diag.slices_equal(fnm, "main")) { has_main = true; }
-            let _a: bool = diag.append_slice(out, pos, "export function l $");
-            let _b: bool = mono.append_mangled_fn(out, pos, mod_id, fnm);
-            let _c: bool = diag.append_byte(out, pos, 40);
+            st.var_cnt = 0;
+            st.tmp_id = 0;
+            st.lbl_id = 0;
+            st.in_loop = false;
+            st.terminated = false;
+
+            let _a: bool = diag.append_slice(out, st.pos, "export function l $");
+            let _b: bool = mono.append_mangled_fn(out, st.pos, mod_id, fnm);
+            let _c: bool = diag.append_byte(out, st.pos, 40);
             var pc: ?Handle(ast.ParamNode) = d.params;
             var pi: usize = 0;
             while (pc != null) {
                 let po: ?ast.ParamNode = param_arena.get(pc.?);
                 if (po == null) { break; }
                 let pm: ast.ParamNode = po.?;
-                if (pi > 0) { let _cm: bool = diag.append_slice(out, pos, ", "); }
-                let _pt: bool = diag.append_slice(out, pos, "l %");
-                let _pn: bool = diag.append_slice(out, pos, src[pm.name.start..(pm.name.start + pm.name.len)]);
+                if (pi > 0) { let _cm: bool = diag.append_slice(out, st.pos, ", "); }
+                let _pt: bool = diag.append_slice(out, st.pos, "l %p");
+                let _pn: bool = diag.append_usize(out, st.pos, pi);
+                let _vi: usize = qbe_add_var(st, src, pm.name.start, pm.name.len);
                 pi = pi + 1;
                 pc = pm.next;
             }
-            let _d: bool = diag.append_slice(out, pos, ") {\n@entry\n");
-            let _dl1: bool = diag.append_slice(out, pos, "    dbgloc ");
-            let _dl2: bool = diag.append_usize(out, pos, d.span.line);
-            let _dl3: bool = diag.append_byte(out, pos, 10);
+            let param_cnt: usize = pi;
+            let _d: bool = diag.append_slice(out, st.pos, ") {\n@entry\n");
+            let _dl1: bool = diag.append_slice(out, st.pos, "    dbgloc ");
+            let _dl2: bool = diag.append_usize(out, st.pos, d.span.line);
+            let _dl3: bool = diag.append_byte(out, st.pos, 10);
 
-            // Lower println_str("...") and println_i64(<int>) inside body
+            // Pre-scan body for local `let` / `var` declarations so all alloc8 live in @entry
             let bsp: diag.SliceSpan = find_qbe_body_span(src, d.span.byte_start);
             if (bsp.len >= 2) {
-                var lx: lex.Lexer = lex.lexer_init();
-                lx.idx = bsp.start + 1;
-                let end_b: usize = bsp.start + bsp.len - 1;
-                while (lx.idx < end_b) {
-                    let t: lex.Token = lex.lexer_next(lx, src);
-                    if (t.kind == TK_EOF || t.span.byte_start >= end_b) { break; }
-                    if (t.kind == TK_IDENT) {
-                        let tl: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
-                        if (diag.slices_equal(tl, "println_str")) {
-                            let _lp: lex.Token = lex.lexer_next(lx, src);
-                            let st: lex.Token = lex.lexer_next(lx, src);
-                            if (st.kind == TK_STRING_LIT && str_emit_idx < str_cnt) {
-                                let _p1: bool = diag.append_slice(out, pos, "    call $puts(l $jig_str_");
-                                let _p2: bool = diag.append_usize(out, pos, str_emit_idx);
-                                let _p3: bool = diag.append_slice(out, pos, ")\n");
-                                str_emit_idx = str_emit_idx + 1;
-                            }
-                        } else if (diag.slices_equal(tl, "println_i64")) {
-                            let _lp2: lex.Token = lex.lexer_next(lx, src);
-                            let it: lex.Token = lex.lexer_next(lx, src);
-                            if (it.kind == TK_INT_LIT) {
-                                let _pi1: bool = diag.append_slice(out, pos, "    call $printf(l $jig_fmt_i64, ..., l ");
-                                let _pi2: bool = diag.append_slice(out, pos, src[it.lexeme.start..(it.lexeme.start + it.lexeme.len)]);
-                                let _pi3: bool = diag.append_slice(out, pos, ")\n");
-                            }
+                var lxs: lex.Lexer = lex.lexer_init();
+                lxs.idx = bsp.start + 1;
+                let end_s: usize = bsp.start + bsp.len - 1;
+                while (lxs.idx < end_s) {
+                    let ts: lex.Token = lex.lexer_next(lxs, src);
+                    if (ts.kind == TK_EOF || ts.span.byte_start >= end_s) { break; }
+                    if (ts.kind == TK_KW_LET || ts.kind == TK_KW_VAR) {
+                        let ns: lex.Token = lex.lexer_next(lxs, src);
+                        if (ns.kind == TK_IDENT) {
+                            let _vi2: usize = qbe_add_var(st, src, ns.lexeme.start, ns.lexeme.len);
                         }
-                    } else if (t.kind == TK_STRING_LIT) {
-                        str_emit_idx = str_emit_idx + 1;
                     }
                 }
             }
 
-            let _e: bool = diag.append_slice(out, pos, "    ret 0\n}\n\n");
+            // Emit alloc8 slots in @entry and spill params into their slots
+            var vi_i: usize = 0;
+            while (vi_i < st.var_cnt) {
+                let _al1: bool = diag.append_slice(out, st.pos, "    %v");
+                let _al2: bool = diag.append_usize(out, st.pos, vi_i);
+                let _al3: bool = diag.append_slice(out, st.pos, " =l alloc8 8\n");
+                if (vi_i < param_cnt) {
+                    let _st1: bool = diag.append_slice(out, st.pos, "    storel %p");
+                    let _st2: bool = diag.append_usize(out, st.pos, vi_i);
+                    let _st3: bool = diag.append_slice(out, st.pos, ", %v");
+                    let _st4: bool = diag.append_usize(out, st.pos, vi_i);
+                    let _st5: bool = diag.append_byte(out, st.pos, 10);
+                }
+                vi_i = vi_i + 1;
+            }
+
+            // Lower function body statements
+            if (bsp.len >= 2) {
+                st.lx_idx = bsp.start;
+                st.end_b = bsp.start + bsp.len;
+                qbe_block(st, mod_id, src, out);
+            }
+
+            if (!st.terminated) {
+                let _e: bool = diag.append_slice(out, st.pos, "    ret 0\n");
+            }
+            let _cl: bool = diag.append_slice(out, st.pos, "}\n\n");
         }
         cur = d.next;
     }
 
     if (has_main) {
-        let _m1: bool = diag.append_slice(out, pos, "export function w $main() {\n@start\n    %r =l call $");
-        let _m2: bool = mono.append_mangled_fn(out, pos, mod_id, "main");
-        let _m3: bool = diag.append_slice(out, pos, "()\n    ret 0\n}\n");
+        let _m1: bool = diag.append_slice(out, st.pos, "export function w $main() {\n@start\n    %r =l call $");
+        let _m2: bool = mono.append_mangled_fn(out, st.pos, mod_id, "main");
+        let _m3: bool = diag.append_slice(out, st.pos, "()\n    ret 0\n}\n");
     }
-    return pos;
+    return st.pos;
 }

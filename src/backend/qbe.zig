@@ -1365,6 +1365,107 @@ pub var global_emit_mode: EmitMode = .exe;
 pub var global_extra_links: []const []const u8 = &.{};
 pub var global_link_libs: []const []const u8 = &.{};
 pub var global_opt_level: tir.OptLevel = .safe;
+pub var global_no_cc: bool = false;
+
+pub fn getQbeRtCSrc() []const u8 {
+    return jig_qbe_rt_c;
+}
+
+fn findPrebuiltQbeRt(allocator: std.mem.Allocator) ?[]const u8 {
+    if (std.process.getEnvVarOwned(allocator, "JIG_QBE_RT")) |env_p| {
+        if (env_p.len > 0) {
+            if (std.fs.cwd().access(env_p, .{})) |_| return env_p else |_| {}
+        }
+    } else |_| {}
+    const cands = [_][]const u8{ "build/libjig_qbe_rt.a", "libjig_qbe_rt.a" };
+    for (cands) |cand| {
+        if (std.fs.cwd().access(cand, .{})) |_| return cand else |_| {}
+    }
+    return null;
+}
+
+fn hasCcInPath(allocator: std.mem.Allocator) bool {
+    const path_env = std.process.getEnvVarOwned(allocator, "PATH") catch return false;
+    defer allocator.free(path_env);
+    var it = std.mem.splitScalar(u8, path_env, ':');
+    while (it.next()) |dir| {
+        if (dir.len == 0) continue;
+        const cand = std.fmt.allocPrint(allocator, "{s}/cc", .{dir}) catch continue;
+        defer allocator.free(cand);
+        if (std.fs.accessAbsolute(cand, .{})) |_| return true else |_| {}
+    }
+    return false;
+}
+
+fn findCrtFile(name: []const u8) ?[]const u8 {
+    const dirs = [_][]const u8{
+        "/usr/lib/x86_64-linux-gnu/",
+        "/usr/lib64/",
+        "/usr/lib/",
+    };
+    const S = struct {
+        var bufs: [3][128]u8 = undefined;
+        var idx: usize = 0;
+    };
+    for (dirs) |d| {
+        const slot = S.idx % 3;
+        S.idx += 1;
+        const full = std.fmt.bufPrint(&S.bufs[slot], "{s}{s}", .{ d, name }) catch continue;
+        if (std.fs.accessAbsolute(full, .{})) |_| return full else |_| {}
+    }
+    return null;
+}
+
+fn linkQbeNoCc(allocator: std.mem.Allocator, asm_path: []const u8, rt_a: []const u8, out_exe: []const u8) !void {
+    const obj_path = try std.fmt.allocPrint(allocator, "{s}.o", .{asm_path});
+    defer allocator.free(obj_path);
+    defer std.fs.cwd().deleteFile(obj_path) catch {};
+
+    const as_res = try std.process.Child.run(.{
+        .allocator = allocator,
+        .argv = &.{ "as", "-o", obj_path, asm_path },
+        .max_output_bytes = 256 * 1024,
+    });
+    if (as_res.term != .Exited or as_res.term.Exited != 0) {
+        std.debug.print("qbe zero-cc as failed:\n{s}\n", .{as_res.stderr});
+        return error.QbeLinkFailed;
+    }
+
+    const crt1 = findCrtFile("crt1.o") orelse return error.QbeLinkFailed;
+    const crti = findCrtFile("crti.o") orelse return error.QbeLinkFailed;
+    const crtn = findCrtFile("crtn.o") orelse return error.QbeLinkFailed;
+
+    var ld_argv = std.ArrayList([]const u8).init(allocator);
+    defer ld_argv.deinit();
+    try ld_argv.appendSlice(&[_][]const u8{
+        "ld",
+        "-dynamic-linker",
+        "/lib64/ld-linux-x86-64.so.2",
+        "-o",
+        out_exe,
+        crt1,
+        crti,
+        obj_path,
+        rt_a,
+    });
+    for (global_extra_links) |extra| try ld_argv.append(extra);
+    try ld_argv.appendSlice(&[_][]const u8{ "-lc", "-lm", "-lpthread" });
+    for (global_link_libs) |lib| {
+        const flag = try std.fmt.allocPrint(allocator, "-l{s}", .{lib});
+        try ld_argv.append(flag);
+    }
+    try ld_argv.append(crtn);
+
+    const ld_res = try std.process.Child.run(.{
+        .allocator = allocator,
+        .argv = ld_argv.items,
+        .max_output_bytes = 256 * 1024,
+    });
+    if (ld_res.term != .Exited or ld_res.term.Exited != 0) {
+        std.debug.print("qbe zero-cc ld failed:\n{s}\n", .{ld_res.stderr});
+        return error.QbeLinkFailed;
+    }
+}
 pub var global_proved_sites: vcgen.ProvedSiteSet = .{};
 pub var last_codegen_stats: tir.CodegenStats = .{};
 
@@ -1398,6 +1499,20 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
     try qbe_child.spawn();
     const qbe_term = try qbe_child.wait();
     if (qbe_term != .Exited or qbe_term.Exited != 0) return error.QbeCompileFailed;
+
+    // L2 Zero-CC path: if --no-cc, JIG_NO_CC=1, or `cc` is absent from PATH, link via pure `as` + `ld` + prebuilt libjig_qbe_rt.a.
+    const env_no_cc = blk: {
+        if (std.process.getEnvVarOwned(allocator, "JIG_NO_CC")) |v| {
+            defer allocator.free(v);
+            break :blk std.mem.eql(u8, v, "1");
+        } else |_| break :blk false;
+    };
+    const want_no_cc = (global_cc_target == null) and (global_no_cc or env_no_cc or !hasCcInPath(allocator));
+    if (want_no_cc) {
+        if (findPrebuiltQbeRt(allocator)) |rt_a| {
+            return linkQbeNoCc(allocator, asm_path, rt_a, out_exe);
+        }
+    }
 
     const os_c_src = @import("build_options").jig_os_c;
     const os_c_path = try std.fmt.allocPrint(allocator, "{s}.jig_os.c", .{asm_path});
