@@ -168,6 +168,18 @@ pub const TargetSpec = struct {
     freestanding: bool = false,
 
     pub fn host() TargetSpec {
+        const builtin = @import("builtin");
+        if (builtin.os.tag == .windows) {
+            return .{
+                .name = if (builtin.cpu.arch == .aarch64) "aarch64-windows" else "x86_64-windows",
+                .ptr_bits = 64,
+                .ptr_bytes = 8,
+                .ptr_align = 8,
+                .zig_cc_target = null,
+                .qbe_target = null,
+                .freestanding = false,
+            };
+        }
         return .{
             .name = "x86_64-linux",
             .ptr_bits = 64,
@@ -221,6 +233,28 @@ pub const TargetSpec = struct {
                 .ptr_bytes = 4,
                 .ptr_align = 4,
                 .zig_cc_target = "wasm32-wasi",
+                .qbe_target = null,
+                .freestanding = false,
+            };
+        }
+        if (std.mem.eql(u8, name, "x86_64-windows") or std.mem.eql(u8, name, "x86_64-windows-gnu")) {
+            return .{
+                .name = "x86_64-windows",
+                .ptr_bits = 64,
+                .ptr_bytes = 8,
+                .ptr_align = 8,
+                .zig_cc_target = "x86_64-windows-gnu",
+                .qbe_target = null,
+                .freestanding = false,
+            };
+        }
+        if (std.mem.eql(u8, name, "aarch64-windows") or std.mem.eql(u8, name, "aarch64-windows-gnu")) {
+            return .{
+                .name = "aarch64-windows",
+                .ptr_bits = 64,
+                .ptr_bytes = 8,
+                .ptr_align = 8,
+                .zig_cc_target = "aarch64-windows-gnu",
                 .qbe_target = null,
                 .freestanding = false,
             };

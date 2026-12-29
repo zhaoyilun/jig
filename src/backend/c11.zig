@@ -2362,6 +2362,13 @@ fn appendTuningFlags(allocator: std.mem.Allocator, argv_list: *std.ArrayList([]c
     }
 }
 
+fn isWindowsTarget() bool {
+    if (global_target_triple) |triple| {
+        return std.mem.indexOf(u8, triple, "windows") != null;
+    }
+    return @import("builtin").os.tag == .windows;
+}
+
 fn cOptFlag() []const u8 {
     return if (global_debug_info or global_opt_level == .debug) "-O0" else if (global_opt_level == .proven) "-O3" else "-O2";
 }
@@ -2398,8 +2405,14 @@ pub fn linkObjsToExe(allocator: std.mem.Allocator, obj_paths: []const []const u8
     for (global_extra_links) |extra| try argv_list.append(extra);
     try argv_list.appendSlice(&[_][]const u8{ "-o", out_exe });
     if (!global_wasm32 and !global_freestanding) {
-        try argv_list.append("-lpthread");
-        try argv_list.append("-lm");
+        if (isWindowsTarget()) {
+            try argv_list.append("-lws2_32");
+            try argv_list.append("-lbcrypt");
+            try argv_list.append("-lm");
+        } else {
+            try argv_list.append("-lpthread");
+            try argv_list.append("-lm");
+        }
     }
     for (global_link_libs) |lib| {
         const flag = try std.fmt.allocPrint(allocator, "-l{s}", .{lib});
@@ -2452,8 +2465,14 @@ pub fn compileCToExe(allocator: std.mem.Allocator, c_path: []const u8, out_exe: 
     for (global_extra_links) |extra| try argv_list.append(extra);
     try argv_list.appendSlice(&[_][]const u8{ "-o", out_exe });
     if (!global_wasm32 and !global_freestanding) {
-        try argv_list.append("-lpthread");
-        try argv_list.append("-lm");
+        if (isWindowsTarget()) {
+            try argv_list.append("-lws2_32");
+            try argv_list.append("-lbcrypt");
+            try argv_list.append("-lm");
+        } else {
+            try argv_list.append("-lpthread");
+            try argv_list.append("-lm");
+        }
     }
     for (global_link_libs) |lib| {
         const flag = try std.fmt.allocPrint(allocator, "-l{s}", .{lib});
