@@ -2027,6 +2027,7 @@ pub fn linkObjsToExe(allocator: std.mem.Allocator, obj_paths: []const []const u8
     try argv_list.appendSlice(&[_][]const u8{ "-o", out_exe });
     if (!global_wasm32 and !global_freestanding) {
         try argv_list.append("-lpthread");
+        try argv_list.append("-lm");
     }
     for (global_link_libs) |lib| {
         const flag = try std.fmt.allocPrint(allocator, "-l{s}", .{lib});
@@ -2080,6 +2081,7 @@ pub fn compileCToExe(allocator: std.mem.Allocator, c_path: []const u8, out_exe: 
     try argv_list.appendSlice(&[_][]const u8{ "-o", out_exe });
     if (!global_wasm32 and !global_freestanding) {
         try argv_list.append("-lpthread");
+        try argv_list.append("-lm");
     }
     for (global_link_libs) |lib| {
         const flag = try std.fmt.allocPrint(allocator, "-l{s}", .{lib});

@@ -1,0 +1,9 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "csv_next_field": "d11a565a889f8e5870a230f260ac06282b61052d1e99df88e20ae18c7108c1d6"
+  },
+  "layouts": {
+    "struct:CsvField": "d925cffb7c84bcc596cd1dd2e816eafe5d44d5ea285244df22636a14d3869ad2"
+  }
+}

@@ -1,0 +1,148 @@
+// stdlib/json_writer.jig — RFC 8259 JSON serializer & escaper (Z3-verified)
+
+pub struct JsonWriter
+    invariant self.len <= 512;
+{
+    buf: [512]u8,
+    len: usize,
+    overflow: bool,
+}
+
+pub spec fn jw_init() -> JsonWriter caps(pure)
+    ensures result.len == 0 && !result.overflow;
+;
+pub impl fn jw_init() -> JsonWriter caps(pure) {
+    return JsonWriter { .buf = [0; 512], .len = 0, .overflow = false };
+}
+
+pub spec fn jw_put_byte(inout w: JsonWriter, in b: u8) -> void caps(pure);
+pub impl fn jw_put_byte(inout w: JsonWriter, in b: u8) -> void caps(pure) {
+    if (w.len < 512) {
+        w.buf[w.len] = b;
+        w.len = w.len + 1;
+    } else {
+        w.overflow = true;
+    }
+}
+
+pub spec fn jw_put_raw(inout w: JsonWriter, in s: []const u8) -> void caps(pure);
+pub impl fn jw_put_raw(inout w: JsonWriter, in s: []const u8) -> void caps(pure) {
+    let n: usize = s.len;
+    var i: usize = 0;
+    while (i < n)
+        invariant i <= n && n == s.len && w.len <= 512;
+    {
+        jw_put_byte(w, s[i]);
+        i = i + 1;
+    }
+}
+
+pub spec fn jw_begin_obj(inout w: JsonWriter) -> void caps(pure);
+pub impl fn jw_begin_obj(inout w: JsonWriter) -> void caps(pure) { jw_put_byte(w, 123); }
+
+pub spec fn jw_end_obj(inout w: JsonWriter) -> void caps(pure);
+pub impl fn jw_end_obj(inout w: JsonWriter) -> void caps(pure) { jw_put_byte(w, 125); }
+
+pub spec fn jw_begin_arr(inout w: JsonWriter) -> void caps(pure);
+pub impl fn jw_begin_arr(inout w: JsonWriter) -> void caps(pure) { jw_put_byte(w, 91); }
+
+pub spec fn jw_end_arr(inout w: JsonWriter) -> void caps(pure);
+pub impl fn jw_end_arr(inout w: JsonWriter) -> void caps(pure) { jw_put_byte(w, 93); }
+
+pub spec fn jw_comma(inout w: JsonWriter) -> void caps(pure);
+pub impl fn jw_comma(inout w: JsonWriter) -> void caps(pure) { jw_put_byte(w, 44); }
+
+pub spec fn jw_colon(inout w: JsonWriter) -> void caps(pure);
+pub impl fn jw_colon(inout w: JsonWriter) -> void caps(pure) { jw_put_byte(w, 58); }
+
+pub spec fn jw_str(inout w: JsonWriter, in s: []const u8) -> void caps(pure);
+pub impl fn jw_str(inout w: JsonWriter, in s: []const u8) -> void caps(pure) {
+    jw_put_byte(w, 34); // '"'
+    let n: usize = s.len;
+    var i: usize = 0;
+    while (i < n)
+        invariant i <= n && n == s.len && w.len <= 512;
+    {
+        let b: u8 = s[i];
+        if (b == 34) {
+            jw_put_byte(w, 92);
+            jw_put_byte(w, 34);
+        } else if (b == 92) {
+            jw_put_byte(w, 92);
+            jw_put_byte(w, 92);
+        } else if (b == 10) {
+            jw_put_byte(w, 92);
+            jw_put_byte(w, 110);
+        } else if (b == 13) {
+            jw_put_byte(w, 92);
+            jw_put_byte(w, 114);
+        } else if (b == 9) {
+            jw_put_byte(w, 92);
+            jw_put_byte(w, 116);
+        } else {
+            jw_put_byte(w, b);
+        }
+        i = i + 1;
+    }
+    jw_put_byte(w, 34);
+}
+
+pub spec fn jw_key(inout w: JsonWriter, in k: []const u8) -> void caps(pure);
+pub impl fn jw_key(inout w: JsonWriter, in k: []const u8) -> void caps(pure) {
+    jw_str(w, k);
+    jw_colon(w);
+}
+
+pub spec fn jw_bool(inout w: JsonWriter, in v: bool) -> void caps(pure);
+pub impl fn jw_bool(inout w: JsonWriter, in v: bool) -> void caps(pure) {
+    if (v) {
+        jw_put_byte(w, 116); jw_put_byte(w, 114); jw_put_byte(w, 117); jw_put_byte(w, 101);
+    } else {
+        jw_put_byte(w, 102); jw_put_byte(w, 97); jw_put_byte(w, 108); jw_put_byte(w, 115); jw_put_byte(w, 101);
+    }
+}
+
+pub spec fn jw_null(inout w: JsonWriter) -> void caps(pure);
+pub impl fn jw_null(inout w: JsonWriter) -> void caps(pure) {
+    jw_put_byte(w, 110); jw_put_byte(w, 117); jw_put_byte(w, 108); jw_put_byte(w, 108);
+}
+
+pub spec fn jw_i64(inout w: JsonWriter, in v: i64) -> void caps(pure);
+pub impl fn jw_i64(inout w: JsonWriter, in v: i64) -> void caps(pure) {
+    if (v == 0) {
+        jw_put_byte(w, 48);
+        return;
+    }
+    var tmp: [24]u8 = [0; 24];
+    var len: usize = 0;
+    var cur: i64 = v;
+    if (cur < 0) {
+        jw_put_byte(w, 45);
+        // Handle negative digits carefully without overflowing i64::MIN
+        while (cur != 0 && len < 24)
+            invariant len <= 24;
+        {
+            let rem: i64 = cur % 10;
+            var d: i64 = rem; if (d < 0) { d = 0 - d; }
+            tmp[len] = @as(u8, 48 + d);
+            len = len + 1;
+            cur = cur / 10;
+        }
+    } else {
+        while (cur > 0 && len < 24)
+            invariant len <= 24;
+        {
+            let d: i64 = cur % 10;
+            tmp[len] = @as(u8, 48 + d);
+            len = len + 1;
+            cur = cur / 10;
+        }
+    }
+    var i: usize = len;
+    while (i > 0)
+        invariant i <= len && len <= 24 && w.len <= 512;
+    {
+        i = i - 1;
+        jw_put_byte(w, tmp[i]);
+    }
+}

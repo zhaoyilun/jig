@@ -1,0 +1,138 @@
+// stdlib/http.jig — RFC 9112 HTTP/1.1 request/response parser & builder (Z3-verified)
+
+pub struct HttpRequestLine {
+    method_start: usize,
+    method_len: usize,
+    target_start: usize,
+    target_len: usize,
+    valid: bool,
+}
+
+pub struct HttpResponseLine {
+    status: i32,
+    reason_start: usize,
+    reason_len: usize,
+    valid: bool,
+}
+
+pub spec fn http_parse_request_line(in line: []const u8) -> HttpRequestLine caps(pure)
+    ensures result.method_start + result.method_len <= line.len
+        && result.target_start + result.target_len <= line.len;
+;
+
+pub impl fn http_parse_request_line(in line: []const u8) -> HttpRequestLine caps(pure) {
+    let n: usize = line.len;
+    var sp1: usize = 0;
+    while (sp1 < n)
+        invariant sp1 <= n && n == line.len;
+    {
+        if (line[sp1] == 32) { break; }
+        sp1 = sp1 + 1;
+    }
+    if (sp1 == 0 || sp1 >= n) {
+        return HttpRequestLine { .method_start = 0, .method_len = 0, .target_start = 0, .target_len = 0, .valid = false };
+    }
+    let t_start: usize = sp1 + 1;
+    var sp2: usize = t_start;
+    while (sp2 < n)
+        invariant sp2 <= n && t_start <= sp2 && n == line.len;
+    {
+        if (line[sp2] == 32) { break; }
+        sp2 = sp2 + 1;
+    }
+    if (sp2 <= t_start || sp2 >= n) {
+        return HttpRequestLine { .method_start = 0, .method_len = sp1, .target_start = 0, .target_len = 0, .valid = false };
+    }
+    return HttpRequestLine {
+        .method_start = 0,
+        .method_len = sp1,
+        .target_start = t_start,
+        .target_len = sp2 - t_start,
+        .valid = true,
+    };
+}
+
+pub spec fn http_parse_response_line(in line: []const u8) -> HttpResponseLine caps(pure)
+    ensures result.reason_start + result.reason_len <= line.len;
+;
+
+pub impl fn http_parse_response_line(in line: []const u8) -> HttpResponseLine caps(pure) {
+    let n: usize = line.len;
+    // Expect "HTTP/1.x NNN Reason"
+    if (n < 12) {
+        return HttpResponseLine { .status = 0, .reason_start = 0, .reason_len = 0, .valid = false };
+    }
+    var sp1: usize = 0;
+    while (sp1 < n)
+        invariant sp1 <= n && n == line.len;
+    {
+        if (line[sp1] == 32) { break; }
+        sp1 = sp1 + 1;
+    }
+    if (sp1 + 4 > n) {
+        return HttpResponseLine { .status = 0, .reason_start = 0, .reason_len = 0, .valid = false };
+    }
+    let d0: u8 = line[sp1 + 1];
+    let d1: u8 = line[sp1 + 2];
+    let d2: u8 = line[sp1 + 3];
+    if (d0 < 48 || d0 > 57 || d1 < 48 || d1 > 57 || d2 < 48 || d2 > 57) {
+        return HttpResponseLine { .status = 0, .reason_start = 0, .reason_len = 0, .valid = false };
+    }
+    let code: i32 = @as(i32, d0 - 48) * 100 + @as(i32, d1 - 48) * 10 + @as(i32, d2 - 48);
+    var r_start: usize = sp1 + 4;
+    if (r_start < n) {
+        if (line[r_start] == 32) { r_start = r_start + 1; }
+    }
+    var r_end: usize = r_start;
+    while (r_end < n)
+        invariant r_end <= n && r_start <= r_end && n == line.len;
+    {
+        if (line[r_end] == 13 || line[r_end] == 10) { break; }
+        r_end = r_end + 1;
+    }
+    return HttpResponseLine {
+        .status = code,
+        .reason_start = r_start,
+        .reason_len = r_end - r_start,
+        .valid = true,
+    };
+}
+
+pub spec fn http_append_bytes(inout out: []u8, in pos: usize, in src: []const u8) -> usize caps(pure)
+    requires pos <= out.len;
+    ensures result <= out.len && out.len == old(out.len);
+;
+
+pub impl fn http_append_bytes(inout out: []u8, in pos: usize, in src: []const u8) -> usize caps(pure) {
+    let n: usize = src.len;
+    var p: usize = pos;
+    var i: usize = 0;
+    while (i < n && p < out.len)
+        invariant i <= n && n == src.len && p <= out.len && out.len == old(out.len);
+    {
+        out[p] = src[i];
+        p = p + 1;
+        i = i + 1;
+    }
+    return p;
+}
+
+pub spec fn http_build_get_request(in host: []const u8, in target: []const u8, inout out: []u8) -> usize caps(pure)
+    ensures result <= out.len && out.len == old(out.len);
+;
+
+pub impl fn http_build_get_request(in host: []const u8, in target: []const u8, inout out: []u8) -> usize caps(pure) {
+    var p: usize = 0;
+    // "GET "
+    let get_prefix: [4]u8 = [71, 69, 84, 32];
+    p = http_append_bytes(out, p, get_prefix[0..4]);
+    p = http_append_bytes(out, p, target);
+    // " HTTP/1.1\r\nHost: "
+    let h1: [17]u8 = [32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10, 72, 111, 115, 116, 58, 32];
+    p = http_append_bytes(out, p, h1[0..17]);
+    p = http_append_bytes(out, p, host);
+    // "\r\nConnection: close\r\n\r\n"
+    let h2: [23]u8 = [13, 10, 67, 111, 110, 110, 101, 99, 116, 105, 111, 110, 58, 32, 99, 108, 111, 115, 101, 13, 10, 13, 10];
+    p = http_append_bytes(out, p, h2[0..23]);
+    return p;
+}

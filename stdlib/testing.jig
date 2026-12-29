@@ -1,0 +1,61 @@
+// stdlib/testing.jig — Structured test assertion runner (Z3-verified)
+
+pub struct TestSummary {
+    passed: u64,
+    failed: u64,
+}
+
+pub spec fn testing_init() -> TestSummary caps(pure)
+    ensures result.passed == 0 && result.failed == 0;
+;
+pub impl fn testing_init() -> TestSummary caps(pure) {
+    return TestSummary { .passed = 0, .failed = 0 };
+}
+
+pub spec fn expect(inout t: TestSummary, in cond: bool) -> bool caps(pure);
+pub impl fn expect(inout t: TestSummary, in cond: bool) -> bool caps(pure) {
+    if (cond) {
+        if (t.passed < 1000000000) { t.passed = t.passed + 1; }
+        return true;
+    }
+    if (t.failed < 1000000000) { t.failed = t.failed + 1; }
+    return false;
+}
+
+pub spec fn expect_eq_i64(inout t: TestSummary, in actual: i64, in expected: i64) -> bool caps(pure);
+pub impl fn expect_eq_i64(inout t: TestSummary, in actual: i64, in expected: i64) -> bool caps(pure) {
+    return expect(t, actual == expected);
+}
+
+pub spec fn expect_eq_u64(inout t: TestSummary, in actual: u64, in expected: u64) -> bool caps(pure);
+pub impl fn expect_eq_u64(inout t: TestSummary, in actual: u64, in expected: u64) -> bool caps(pure) {
+    return expect(t, actual == expected);
+}
+
+pub spec fn expect_eq_usize(inout t: TestSummary, in actual: usize, in expected: usize) -> bool caps(pure);
+pub impl fn expect_eq_usize(inout t: TestSummary, in actual: usize, in expected: usize) -> bool caps(pure) {
+    return expect(t, actual == expected);
+}
+
+pub spec fn expect_eq_bytes(inout t: TestSummary, in a: []const u8, in b: []const u8) -> bool caps(pure);
+pub impl fn expect_eq_bytes(inout t: TestSummary, in a: []const u8, in b: []const u8) -> bool caps(pure) {
+    let n: usize = a.len;
+    if (n != b.len) {
+        return expect(t, false);
+    }
+    var i: usize = 0;
+    while (i < n)
+        invariant i <= n && n == a.len && n == b.len;
+    {
+        if (a[i] != b[i]) {
+            return expect(t, false);
+        }
+        i = i + 1;
+    }
+    return expect(t, true);
+}
+
+pub spec fn testing_ok(in t: TestSummary) -> bool caps(pure);
+pub impl fn testing_ok(in t: TestSummary) -> bool caps(pure) {
+    return t.failed == 0;
+}

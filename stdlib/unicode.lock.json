@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "utf8_codepoint_len": "27e68938a8710c5010c2dd3036bf87feccd76881fe753b90de5385698c019680",
+    "u32_shr_mask": "f361a7adffeaf1ba3fa757a576dd54ce4b5a1d30fcdec92ab675741f32c85b89",
+    "u8_or_u8": "7a257f61015292cc806afb065f7a8ea62af7bef000a41fa3d8a7a008ba5f33fb",
+    "utf8_encode": "daf31520f43f40de05ca029312e02df0a2c836cdacd649fe55f90aeb773f1ba0",
+    "utf16_is_high_surrogate": "52e9b107e854527e006ca58a63f1cfa66f787e1ec2d685ea7a36299ed7b3217d",
+    "utf16_is_low_surrogate": "7a02ce775526d89a804aa888738bf575ca3bcdce07a42490d9358cb7bc8df066",
+    "utf16_decode_surrogate_pair": "b18761f45e366a88a6d2946b0dfbf1f538ac548b1c22d7464482f3d9edd35605"
+  },
+  "layouts": {
+    "struct:Utf8DecodeResult": "7fdc124c2252f775c50f00606f49340251bd5a505e5d6789a8a38cc2633498f7"
+  }
+}

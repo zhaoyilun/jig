@@ -1,0 +1,104 @@
+// Jig Verified Zero-GC Standard Library — stdlib/prio_queue.jig (Wave 22 Phase 1, M53)
+// Zig std.PriorityQueue parity: binary min-heap (capacity 64) with Z3-verified length bounds.
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+
+pub struct MinHeap64
+    invariant self.len <= 64;
+{
+    data: [64]i64,
+    len: usize,
+}
+
+pub spec fn heap_init() -> MinHeap64 caps(pure)
+    ensures result.len == 0;
+;
+
+pub impl fn heap_init() -> MinHeap64 caps(pure) {
+    return MinHeap64 {
+        .data = [0; 64],
+        .len = 0,
+    };
+}
+
+pub spec fn heap_len(in h: MinHeap64) -> usize caps(pure)
+    ensures result == h.len && result <= 64;
+;
+
+pub impl fn heap_len(in h: MinHeap64) -> usize caps(pure) {
+    return h.len;
+}
+
+pub spec fn heap_peek(in h: MinHeap64) -> ?i64 caps(pure);
+
+pub impl fn heap_peek(in h: MinHeap64) -> ?i64 caps(pure) {
+    if (h.len == 0) {
+        return null;
+    }
+    return h.data[0];
+}
+
+pub spec fn heap_push(inout h: MinHeap64, in val: i64) -> bool caps(pure)
+    ensures h.len <= 64;
+;
+
+pub impl fn heap_push(inout h: MinHeap64, in val: i64) -> bool caps(pure) {
+    if (h.len >= 64) {
+        return false;
+    }
+    var idx: usize = h.len;
+    h.data[idx] = val;
+    h.len = h.len + 1;
+    while (idx > 0)
+        invariant idx < 64 && h.len <= 64;
+    {
+        let parent: usize = (idx - 1) / 2;
+        if (h.data[idx] < h.data[parent]) {
+            let tmp: i64 = h.data[parent];
+            h.data[parent] = h.data[idx];
+            h.data[idx] = tmp;
+            idx = parent;
+        } else {
+            break;
+        }
+    }
+    return true;
+}
+
+pub spec fn heap_pop(inout h: MinHeap64) -> ?i64 caps(pure)
+    ensures h.len <= 64;
+;
+
+pub impl fn heap_pop(inout h: MinHeap64) -> ?i64 caps(pure) {
+    if (h.len == 0) {
+        return null;
+    }
+    let top: i64 = h.data[0];
+    h.len = h.len - 1;
+    if (h.len == 0) {
+        return top;
+    }
+    h.data[0] = h.data[h.len];
+    var idx: usize = 0;
+    while (true)
+        invariant idx < 64 && h.len < 64;
+    {
+        let left: usize = idx * 2 + 1;
+        if (left >= h.len) {
+            break;
+        }
+        var smallest: usize = left;
+        let right: usize = left + 1;
+        if (right < h.len && h.data[right] < h.data[left]) {
+            smallest = right;
+        }
+        if (h.data[smallest] < h.data[idx]) {
+            let tmp: i64 = h.data[idx];
+            h.data[idx] = h.data[smallest];
+            h.data[smallest] = tmp;
+            idx = smallest;
+        } else {
+            break;
+        }
+    }
+    return top;
+}

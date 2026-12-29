@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "deque_init": "727206bdb669b87087d186fb8bc56d3bd2b64c0062f0c773030b8b5b5d211f59",
+    "deque_len": "5592c3c1ff82f04af34f1d004951291381388bd773d2aa4343b2393c93ee77c8",
+    "deque_push_back": "4ac4adafff503bb9f082af50191b2a691995fde7e4b060b4b3cce6c89ceffbfd",
+    "deque_push_front": "46aca404f7588e087fb8e0a62524473c21b19b5a42c8507f9bacda7a00d7ec78",
+    "deque_pop_front": "b46d1fde508a2acee408187296d2e734d188a26ab6f5bb8dc68d5799e892d44a",
+    "deque_pop_back": "de2a4f01ab02ade3cb42f21250134521722c675f10401fda378febb1d23ce77a",
+    "deque_peek_front": "fdc585d93b6f64abb2e9f63c25f2012c57c8a73e147295604744e4ce17aef881"
+  },
+  "layouts": {
+    "struct:Deque64": "d1754e5ffbebbbe2e24c64f5025dad280d0f1515082361184986dce6f3a37d21"
+  }
+}

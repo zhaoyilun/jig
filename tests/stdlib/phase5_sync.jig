@@ -1,0 +1,38 @@
+import sx = "std/sync_ext";
+
+impl fn main() -> i64 caps(io.stdout, alloc, unsafe_ffi) {
+    // 1. cpu_count & thread_yield
+    let cpus: i64 = sx.cpu_count();
+    if (cpus < 1) { return 1; }
+    sx.thread_yield();
+
+    // 2. linear RwLockI64
+    var rw: sx.RwLockI64 = sx.rwlock_init(42);
+    if (sx.rwlock_read(rw) != 42) {
+        sx.rwlock_deinit(rw);
+        return 2;
+    }
+    sx.rwlock_write(rw, 1337);
+    if (sx.rwlock_read(rw) != 1337) {
+        sx.rwlock_deinit(rw);
+        return 3;
+    }
+    sx.rwlock_deinit(rw);
+
+    // 3. OnceFlag
+    var once: sx.OnceFlag = sx.once_init();
+    if (!sx.once_claim(once)) { return 4; }
+    if (sx.once_claim(once)) { return 5; }
+
+    // 4. WaitGroup
+    var wg: sx.WaitGroup = sx.wg_init();
+    sx.wg_add(wg, 3);
+    if (sx.wg_count(wg) != 3) { return 6; }
+    sx.wg_done(wg);
+    sx.wg_done(wg);
+    sx.wg_done(wg);
+    if (sx.wg_count(wg) != 0) { return 7; }
+
+    println_i64(7);
+    return 0;
+}

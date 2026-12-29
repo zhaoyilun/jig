@@ -1,0 +1,98 @@
+// Jig Standard Library — stdlib/sync_ext.jig (Wave 26 Phase 5, M61)
+// Zig std.Thread.RwLock / WaitGroup / Once / CPU topology parity.
+
+extern fn jig_os_cpu_count() -> i64 caps(unsafe_ffi);
+extern fn jig_os_thread_yield() -> void caps(unsafe_ffi);
+extern fn jig_os_rwlock_create(in initial: i64) -> u64 caps(alloc, unsafe_ffi);
+extern fn jig_os_rwlock_read(in handle: u64) -> i64 caps(unsafe_ffi);
+extern fn jig_os_rwlock_write(in handle: u64, in val: i64) -> void caps(unsafe_ffi);
+extern fn jig_os_rwlock_destroy(in handle: u64) -> void caps(alloc, unsafe_ffi);
+
+pub linear struct RwLockI64 {
+    handle: u64,
+}
+
+pub struct OnceFlag {
+    state: i64,
+}
+
+pub struct WaitGroup {
+    pending: i64,
+}
+
+pub spec fn cpu_count() -> i64 caps(unsafe_ffi);
+pub impl fn cpu_count() -> i64 caps(unsafe_ffi) {
+    return jig_os_cpu_count();
+}
+
+pub spec fn thread_yield() -> void caps(unsafe_ffi);
+pub impl fn thread_yield() -> void caps(unsafe_ffi) {
+    jig_os_thread_yield();
+}
+
+pub spec fn rwlock_init(in initial: i64) -> RwLockI64 caps(alloc, unsafe_ffi);
+pub impl fn rwlock_init(in initial: i64) -> RwLockI64 caps(alloc, unsafe_ffi) {
+    return RwLockI64 { .handle = jig_os_rwlock_create(initial) };
+}
+
+pub spec fn rwlock_read(in rw: RwLockI64) -> i64 caps(unsafe_ffi);
+pub impl fn rwlock_read(in rw: RwLockI64) -> i64 caps(unsafe_ffi) {
+    return jig_os_rwlock_read(rw.handle);
+}
+
+pub spec fn rwlock_write(inout rw: RwLockI64, in val: i64) -> void caps(unsafe_ffi);
+pub impl fn rwlock_write(inout rw: RwLockI64, in val: i64) -> void caps(unsafe_ffi) {
+    jig_os_rwlock_write(rw.handle, val);
+}
+
+pub spec fn rwlock_deinit(sink rw: RwLockI64) -> void caps(alloc, unsafe_ffi);
+pub impl fn rwlock_deinit(sink rw: RwLockI64) -> void caps(alloc, unsafe_ffi) {
+    jig_os_rwlock_destroy(rw.handle);
+}
+
+pub spec fn once_init() -> OnceFlag caps(pure);
+pub impl fn once_init() -> OnceFlag caps(pure) {
+    return OnceFlag { .state = 0 };
+}
+
+// Returns true exactly once on the first call, false thereafter.
+pub spec fn once_claim(inout o: OnceFlag) -> bool caps(unsafe_ffi);
+pub impl fn once_claim(inout o: OnceFlag) -> bool caps(unsafe_ffi) {
+    var won: bool = false;
+    unsafe {
+        let p: *i64 = &o.state;
+        won = @atomicCas(p, 0, 1, 4, 0);
+    }
+    return won;
+}
+
+pub spec fn wg_init() -> WaitGroup caps(pure);
+pub impl fn wg_init() -> WaitGroup caps(pure) {
+    return WaitGroup { .pending = 0 };
+}
+
+pub spec fn wg_add(inout wg: WaitGroup, in delta: i64) -> void caps(unsafe_ffi);
+pub impl fn wg_add(inout wg: WaitGroup, in delta: i64) -> void caps(unsafe_ffi) {
+    unsafe {
+        let p: *i64 = &wg.pending;
+        let _prev: i64 = @atomicRmw(p, 0, delta, 4);
+    }
+}
+
+pub spec fn wg_done(inout wg: WaitGroup) -> void caps(unsafe_ffi);
+pub impl fn wg_done(inout wg: WaitGroup) -> void caps(unsafe_ffi) {
+    unsafe {
+        let p: *i64 = &wg.pending;
+        let _prev: i64 = @atomicRmw(p, 1, 1, 4);
+    }
+}
+
+pub spec fn wg_count(inout wg: WaitGroup) -> i64 caps(unsafe_ffi);
+pub impl fn wg_count(inout wg: WaitGroup) -> i64 caps(unsafe_ffi) {
+    var c: i64 = 0;
+    unsafe {
+        let p: *i64 = &wg.pending;
+        c = @atomicLoad(p, 4);
+    }
+    return c;
+}

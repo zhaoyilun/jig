@@ -159,3 +159,20 @@ pub spec fn tcp_close_fd(in fd: i32) -> void caps(io.net, unsafe_ffi);
 pub impl fn tcp_close_fd(in fd: i32) -> void caps(io.net, unsafe_ffi) {
     jig_os_tcp_close(fd);
 }
+
+extern fn jig_os_tcp_connect(in host: []const u8, in port: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_dns_resolve_v4(in host: []const u8) -> i64 caps(io.net, unsafe_ffi);
+
+pub spec fn tcp_connect(in host: []const u8, in port: i32) -> NetErr!TcpStream caps(io.net, unsafe_ffi);
+pub impl fn tcp_connect(in host: []const u8, in port: i32) -> NetErr!TcpStream caps(io.net, unsafe_ffi) {
+    let fd: i32 = jig_os_tcp_connect(host, port);
+    if (fd < 0) {
+        return error.ConnectFailed;
+    }
+    return TcpStream { .fd = fd };
+}
+
+pub spec fn dns_resolve_v4(in host: []const u8) -> i64 caps(io.net, unsafe_ffi);
+pub impl fn dns_resolve_v4(in host: []const u8) -> i64 caps(io.net, unsafe_ffi) {
+    return jig_os_dns_resolve_v4(host);
+}

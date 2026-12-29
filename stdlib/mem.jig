@@ -1,0 +1,289 @@
+// Jig Verified Zero-GC Standard Library — stdlib/mem.jig (Wave 22 Phase 1, M53)
+// Zig std.mem parity: slice equality, lexicographic order, copy, fill, search, reverse, endian I/O.
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+
+pub spec fn mem_eql(in a: []const u8, in b: []const u8) -> bool caps(pure);
+
+pub impl fn mem_eql(in a: []const u8, in b: []const u8) -> bool caps(pure) {
+    if (a.len != b.len) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len)
+        invariant i <= a.len;
+    {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+pub spec fn mem_order(in a: []const u8, in b: []const u8) -> i32 caps(pure)
+    ensures result >= -1 && result <= 1;
+;
+
+pub impl fn mem_order(in a: []const u8, in b: []const u8) -> i32 caps(pure) {
+    var min_len: usize = a.len;
+    if (b.len < min_len) {
+        min_len = b.len;
+    }
+    var i: usize = 0;
+    while (i < min_len)
+        invariant i <= min_len && min_len <= a.len && min_len <= b.len;
+    {
+        if (a[i] < b[i]) {
+            return -1;
+        }
+        if (a[i] > b[i]) {
+            return 1;
+        }
+        i = i + 1;
+    }
+    if (a.len < b.len) {
+        return -1;
+    }
+    if (a.len > b.len) {
+        return 1;
+    }
+    return 0;
+}
+
+pub spec fn mem_copy(inout dst: []u8, in src: []const u8) -> usize caps(pure)
+    requires dst.len >= src.len;
+    ensures result == src.len;
+;
+
+pub impl fn mem_copy(inout dst: []u8, in src: []const u8) -> usize caps(pure) {
+    let n: usize = src.len;
+    var i: usize = 0;
+    while (i < n)
+        invariant i <= n && n == src.len && n <= dst.len;
+    {
+        dst[i] = src[i];
+        i = i + 1;
+    }
+    return n;
+}
+
+pub spec fn mem_set(inout dst: []u8, in val: u8) -> void caps(pure);
+
+pub impl fn mem_set(inout dst: []u8, in val: u8) -> void caps(pure) {
+    var i: usize = 0;
+    while (i < dst.len)
+        invariant i <= dst.len;
+    {
+        dst[i] = val;
+        i = i + 1;
+    }
+}
+
+pub spec fn mem_index_of_byte(in s: []const u8, in needle: u8) -> ?usize caps(pure);
+
+pub impl fn mem_index_of_byte(in s: []const u8, in needle: u8) -> ?usize caps(pure) {
+    var i: usize = 0;
+    while (i < s.len)
+        invariant i <= s.len;
+    {
+        if (s[i] == needle) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return null;
+}
+
+pub spec fn mem_last_index_of_byte(in s: []const u8, in needle: u8) -> ?usize caps(pure);
+
+pub impl fn mem_last_index_of_byte(in s: []const u8, in needle: u8) -> ?usize caps(pure) {
+    var found: bool = false;
+    var idx: usize = 0;
+    var i: usize = 0;
+    while (i < s.len)
+        invariant i <= s.len;
+    {
+        if (s[i] == needle) {
+            found = true;
+            idx = i;
+        }
+        i = i + 1;
+    }
+    if (found) {
+        return idx;
+    }
+    return null;
+}
+
+pub spec fn mem_count_byte(in s: []const u8, in needle: u8) -> usize caps(pure)
+    ensures result <= s.len;
+;
+
+pub impl fn mem_count_byte(in s: []const u8, in needle: u8) -> usize caps(pure) {
+    var cnt: usize = 0;
+    var i: usize = 0;
+    while (i < s.len)
+        invariant i <= s.len && cnt <= i;
+    {
+        if (s[i] == needle) {
+            cnt = cnt + 1;
+        }
+        i = i + 1;
+    }
+    return cnt;
+}
+
+pub spec fn mem_reverse(inout s: []u8) -> void caps(pure);
+
+pub impl fn mem_reverse(inout s: []u8) -> void caps(pure) {
+    if (s.len <= 1) {
+        return;
+    }
+    var lo: usize = 0;
+    var hi: usize = s.len - 1;
+    while (lo < hi)
+        invariant lo < s.len && hi < s.len;
+    {
+        let tmp: u8 = s[lo];
+        s[lo] = s[hi];
+        s[hi] = tmp;
+        lo = lo + 1;
+        hi = hi - 1;
+    }
+}
+
+pub spec fn pack_u16_le(in b0: u8, in b1: u8) -> u16 caps(pure);
+pub impl fn pack_u16_le(in b0: u8, in b1: u8) -> u16 caps(pure) {
+    return @as(u16, b0) | (@as(u16, b1) << 8);
+}
+
+pub spec fn pack_u16_be(in b0: u8, in b1: u8) -> u16 caps(pure);
+pub impl fn pack_u16_be(in b0: u8, in b1: u8) -> u16 caps(pure) {
+    return (@as(u16, b0) << 8) | @as(u16, b1);
+}
+
+pub spec fn pack_u32_le(in b0: u8, in b1: u8, in b2: u8, in b3: u8) -> u32 caps(pure);
+pub impl fn pack_u32_le(in b0: u8, in b1: u8, in b2: u8, in b3: u8) -> u32 caps(pure) {
+    return @as(u32, b0) | (@as(u32, b1) << 8) | (@as(u32, b2) << 16) | (@as(u32, b3) << 24);
+}
+
+pub spec fn pack_u32_be(in b0: u8, in b1: u8, in b2: u8, in b3: u8) -> u32 caps(pure);
+pub impl fn pack_u32_be(in b0: u8, in b1: u8, in b2: u8, in b3: u8) -> u32 caps(pure) {
+    return (@as(u32, b0) << 24) | (@as(u32, b1) << 16) | (@as(u32, b2) << 8) | @as(u32, b3);
+}
+
+pub spec fn pack_u64_halves(in hi: u32, in lo: u32) -> u64 caps(pure);
+pub impl fn pack_u64_halves(in hi: u32, in lo: u32) -> u64 caps(pure) {
+    return (@as(u64, hi) << 32) | @as(u64, lo);
+}
+
+pub spec fn u32_byte(in v: u32, in shift: u32) -> u8 caps(pure)
+    requires shift < 32;
+;
+pub impl fn u32_byte(in v: u32, in shift: u32) -> u8 caps(pure) {
+    return @as(u8, (v >> shift) & 0xff);
+}
+
+pub spec fn u64_lo32(in v: u64) -> u32 caps(pure);
+pub impl fn u64_lo32(in v: u64) -> u32 caps(pure) {
+    return @as(u32, v & 0xffffffff);
+}
+
+pub spec fn u64_hi32(in v: u64) -> u32 caps(pure);
+pub impl fn u64_hi32(in v: u64) -> u32 caps(pure) {
+    return @as(u32, (v >> 32) & 0xffffffff);
+}
+
+pub spec fn read_u16_le(in b: []const u8, in off: usize) -> u16 caps(pure)
+    requires off <= 1073741824 && off + 2 <= b.len;
+;
+pub impl fn read_u16_le(in b: []const u8, in off: usize) -> u16 caps(pure) {
+    return pack_u16_le(b[off], b[off + 1]);
+}
+
+pub spec fn read_u16_be(in b: []const u8, in off: usize) -> u16 caps(pure)
+    requires off <= 1073741824 && off + 2 <= b.len;
+;
+pub impl fn read_u16_be(in b: []const u8, in off: usize) -> u16 caps(pure) {
+    return pack_u16_be(b[off], b[off + 1]);
+}
+
+pub spec fn read_u32_le(in b: []const u8, in off: usize) -> u32 caps(pure)
+    requires off <= 1073741824 && off + 4 <= b.len;
+;
+pub impl fn read_u32_le(in b: []const u8, in off: usize) -> u32 caps(pure) {
+    return pack_u32_le(b[off], b[off + 1], b[off + 2], b[off + 3]);
+}
+
+pub spec fn read_u32_be(in b: []const u8, in off: usize) -> u32 caps(pure)
+    requires off <= 1073741824 && off + 4 <= b.len;
+;
+pub impl fn read_u32_be(in b: []const u8, in off: usize) -> u32 caps(pure) {
+    return pack_u32_be(b[off], b[off + 1], b[off + 2], b[off + 3]);
+}
+
+pub spec fn read_u64_le(in b: []const u8, in off: usize) -> u64 caps(pure)
+    requires off <= 1073741820 && off + 8 <= b.len;
+;
+pub impl fn read_u64_le(in b: []const u8, in off: usize) -> u64 caps(pure) {
+    let lo: u32 = read_u32_le(b, off);
+    let hi: u32 = read_u32_le(b, off + 4);
+    return pack_u64_halves(hi, lo);
+}
+
+pub spec fn read_u64_be(in b: []const u8, in off: usize) -> u64 caps(pure)
+    requires off <= 1073741820 && off + 8 <= b.len;
+;
+pub impl fn read_u64_be(in b: []const u8, in off: usize) -> u64 caps(pure) {
+    let hi: u32 = read_u32_be(b, off);
+    let lo: u32 = read_u32_be(b, off + 4);
+    return pack_u64_halves(hi, lo);
+}
+
+pub spec fn write_u16_le(inout b: []u8, in off: usize, in v: u16) -> void caps(pure)
+    requires off <= 1073741824 && off + 2 <= b.len;
+    ensures b.len == old(b.len);
+;
+pub impl fn write_u16_le(inout b: []u8, in off: usize, in v: u16) -> void caps(pure) {
+    let v32: u32 = @as(u32, v);
+    b[off] = u32_byte(v32, 0);
+    b[off + 1] = u32_byte(v32, 8);
+}
+
+pub spec fn write_u32_le(inout b: []u8, in off: usize, in v: u32) -> void caps(pure)
+    requires off <= 1073741824 && off + 4 <= b.len;
+    ensures b.len == old(b.len);
+;
+pub impl fn write_u32_le(inout b: []u8, in off: usize, in v: u32) -> void caps(pure) {
+    b[off] = u32_byte(v, 0);
+    b[off + 1] = u32_byte(v, 8);
+    b[off + 2] = u32_byte(v, 16);
+    b[off + 3] = u32_byte(v, 24);
+}
+
+pub spec fn write_u32_be(inout b: []u8, in off: usize, in v: u32) -> void caps(pure)
+    requires off <= 1073741824 && off + 4 <= b.len;
+    ensures b.len == old(b.len);
+;
+pub impl fn write_u32_be(inout b: []u8, in off: usize, in v: u32) -> void caps(pure) {
+    b[off] = u32_byte(v, 24);
+    b[off + 1] = u32_byte(v, 16);
+    b[off + 2] = u32_byte(v, 8);
+    b[off + 3] = u32_byte(v, 0);
+}
+
+pub spec fn write_u64_le(inout b: []u8, in off: usize, in v: u64) -> void caps(pure)
+    requires off <= 1073741820 && off + 8 <= b.len;
+;
+pub impl fn write_u64_le(inout b: []u8, in off: usize, in v: u64) -> void caps(pure) {
+    write_u32_le(b, off, u64_lo32(v));
+    write_u32_le(b, off + 4, u64_hi32(v));
+}
+
+pub spec fn write_u64_be(inout b: []u8, in off: usize, in v: u64) -> void caps(pure)
+    requires off <= 1073741820 && off + 8 <= b.len;
+;
+pub impl fn write_u64_be(inout b: []u8, in off: usize, in v: u64) -> void caps(pure) {
+    write_u32_be(b, off, u64_hi32(v));
+    write_u32_be(b, off + 4, u64_lo32(v));
+}

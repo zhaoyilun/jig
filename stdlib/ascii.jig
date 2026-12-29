@@ -1,0 +1,71 @@
+// Jig Verified Zero-GC Standard Library — stdlib/ascii.jig (Wave 24 Phase 3, M57)
+// Zig std.ascii parity: character classification, case conversion, case-insensitive equality.
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+
+pub spec fn is_digit(in c: u8) -> bool caps(pure);
+pub impl fn is_digit(in c: u8) -> bool caps(pure) {
+    return c >= 48 && c <= 57;
+}
+
+pub spec fn is_upper(in c: u8) -> bool caps(pure);
+pub impl fn is_upper(in c: u8) -> bool caps(pure) {
+    return c >= 65 && c <= 90;
+}
+
+pub spec fn is_lower(in c: u8) -> bool caps(pure);
+pub impl fn is_lower(in c: u8) -> bool caps(pure) {
+    return c >= 97 && c <= 122;
+}
+
+pub spec fn is_alpha(in c: u8) -> bool caps(pure);
+pub impl fn is_alpha(in c: u8) -> bool caps(pure) {
+    return is_upper(c) || is_lower(c);
+}
+
+pub spec fn is_alnum(in c: u8) -> bool caps(pure);
+pub impl fn is_alnum(in c: u8) -> bool caps(pure) {
+    return is_alpha(c) || is_digit(c);
+}
+
+pub spec fn is_hex(in c: u8) -> bool caps(pure);
+pub impl fn is_hex(in c: u8) -> bool caps(pure) {
+    return is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+}
+
+pub spec fn is_whitespace(in c: u8) -> bool caps(pure);
+pub impl fn is_whitespace(in c: u8) -> bool caps(pure) {
+    return c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12;
+}
+
+pub spec fn to_upper(in c: u8) -> u8 caps(pure);
+pub impl fn to_upper(in c: u8) -> u8 caps(pure) {
+    if (c >= 97 && c <= 122) {
+        return c - 32;
+    }
+    return c;
+}
+
+pub spec fn to_lower(in c: u8) -> u8 caps(pure);
+pub impl fn to_lower(in c: u8) -> u8 caps(pure) {
+    if (c >= 65 && c <= 90) {
+        return c + 32;
+    }
+    return c;
+}
+
+pub spec fn eql_ignore_case(in a: []const u8, in b: []const u8) -> bool caps(pure);
+pub impl fn eql_ignore_case(in a: []const u8, in b: []const u8) -> bool caps(pure) {
+    if (a.len != b.len) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len)
+        invariant i <= a.len;
+    {
+        if (to_lower(a[i]) != to_lower(b[i])) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}

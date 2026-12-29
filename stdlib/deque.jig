@@ -1,0 +1,100 @@
+// Jig Verified Zero-GC Standard Library — stdlib/deque.jig (Wave 22 Phase 1, M53)
+// Double-ended circular queue (capacity 64) with Z3-verified head/len invariants.
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+
+pub struct Deque64
+    invariant self.head < 64 && self.len <= 64;
+{
+    data: [64]i64,
+    head: usize,
+    len: usize,
+}
+
+pub spec fn deque_init() -> Deque64 caps(pure)
+    ensures result.head == 0 && result.len == 0;
+;
+
+pub impl fn deque_init() -> Deque64 caps(pure) {
+    return Deque64 {
+        .data = [0; 64],
+        .head = 0,
+        .len = 0,
+    };
+}
+
+pub spec fn deque_len(in d: Deque64) -> usize caps(pure)
+    ensures result == d.len && result <= 64;
+;
+
+pub impl fn deque_len(in d: Deque64) -> usize caps(pure) {
+    return d.len;
+}
+
+pub spec fn deque_push_back(inout d: Deque64, in val: i64) -> bool caps(pure)
+    ensures d.head < 64 && d.len <= 64;
+;
+
+pub impl fn deque_push_back(inout d: Deque64, in val: i64) -> bool caps(pure) {
+    if (d.len >= 64) {
+        return false;
+    }
+    let idx: usize = (d.head + d.len) % 64;
+    d.data[idx] = val;
+    d.len = d.len + 1;
+    return true;
+}
+
+pub spec fn deque_push_front(inout d: Deque64, in val: i64) -> bool caps(pure)
+    ensures d.head < 64 && d.len <= 64;
+;
+
+pub impl fn deque_push_front(inout d: Deque64, in val: i64) -> bool caps(pure) {
+    if (d.len >= 64) {
+        return false;
+    }
+    var new_head: usize = 63;
+    if (d.head > 0) {
+        new_head = d.head - 1;
+    }
+    d.head = new_head;
+    d.data[d.head] = val;
+    d.len = d.len + 1;
+    return true;
+}
+
+pub spec fn deque_pop_front(inout d: Deque64) -> ?i64 caps(pure)
+    ensures d.head < 64 && d.len <= 64;
+;
+
+pub impl fn deque_pop_front(inout d: Deque64) -> ?i64 caps(pure) {
+    if (d.len == 0) {
+        return null;
+    }
+    let v: i64 = d.data[d.head];
+    d.head = (d.head + 1) % 64;
+    d.len = d.len - 1;
+    return v;
+}
+
+pub spec fn deque_pop_back(inout d: Deque64) -> ?i64 caps(pure)
+    ensures d.head < 64 && d.len <= 64;
+;
+
+pub impl fn deque_pop_back(inout d: Deque64) -> ?i64 caps(pure) {
+    if (d.len == 0) {
+        return null;
+    }
+    let tail_idx: usize = (d.head + d.len - 1) % 64;
+    let v: i64 = d.data[tail_idx];
+    d.len = d.len - 1;
+    return v;
+}
+
+pub spec fn deque_peek_front(in d: Deque64) -> ?i64 caps(pure);
+
+pub impl fn deque_peek_front(in d: Deque64) -> ?i64 caps(pure) {
+    if (d.len == 0) {
+        return null;
+    }
+    return d.data[d.head];
+}

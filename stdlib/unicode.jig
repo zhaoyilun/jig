@@ -1,0 +1,82 @@
+// Jig Verified Zero-GC Standard Library — stdlib/unicode.jig (Wave 24 Phase 3, M57)
+// Zig std.unicode parity: UTF-8 codepoint encode/decode & UTF-16 surrogate pair helpers.
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+
+pub struct Utf8DecodeResult {
+    cp: u32,
+    len: usize,
+    valid: bool,
+}
+
+pub spec fn utf8_codepoint_len(in cp: u32) -> usize caps(pure)
+    ensures result <= 4;
+;
+pub impl fn utf8_codepoint_len(in cp: u32) -> usize caps(pure) {
+    if (cp <= 0x7f) { return 1; }
+    if (cp <= 0x7ff) { return 2; }
+    if (cp >= 0xd800 && cp <= 0xdfff) { return 0; }
+    if (cp <= 0xffff) { return 3; }
+    if (cp <= 0x10ffff) { return 4; }
+    return 0;
+}
+
+pub spec fn u32_shr_mask(in v: u32, in shift: u32, in mask: u32) -> u8 caps(pure)
+    requires shift < 32;
+;
+pub impl fn u32_shr_mask(in v: u32, in shift: u32, in mask: u32) -> u8 caps(pure) {
+    return @as(u8, (v >> shift) & mask);
+}
+
+pub spec fn u8_or_u8(in a: u8, in b: u8) -> u8 caps(pure);
+pub impl fn u8_or_u8(in a: u8, in b: u8) -> u8 caps(pure) { return a | b; }
+
+pub spec fn utf8_encode(in cp: u32, inout out: []u8) -> usize caps(pure)
+    requires out.len >= 4;
+    ensures result <= 4;
+;
+pub impl fn utf8_encode(in cp: u32, inout out: []u8) -> usize caps(pure) {
+    let n: usize = utf8_codepoint_len(cp);
+    if (n == 0) {
+        return 0;
+    }
+    if (n == 1) {
+        out[0] = u32_shr_mask(cp, 0, 0x7f);
+        return 1;
+    }
+    if (n == 2) {
+        out[0] = u8_or_u8(0xc0, u32_shr_mask(cp, 6, 0x1f));
+        out[1] = u8_or_u8(0x80, u32_shr_mask(cp, 0, 0x3f));
+        return 2;
+    }
+    if (n == 3) {
+        out[0] = u8_or_u8(0xe0, u32_shr_mask(cp, 12, 0x0f));
+        out[1] = u8_or_u8(0x80, u32_shr_mask(cp, 6, 0x3f));
+        out[2] = u8_or_u8(0x80, u32_shr_mask(cp, 0, 0x3f));
+        return 3;
+    }
+    out[0] = u8_or_u8(0xf0, u32_shr_mask(cp, 18, 0x07));
+    out[1] = u8_or_u8(0x80, u32_shr_mask(cp, 12, 0x3f));
+    out[2] = u8_or_u8(0x80, u32_shr_mask(cp, 6, 0x3f));
+    out[3] = u8_or_u8(0x80, u32_shr_mask(cp, 0, 0x3f));
+    return 4;
+}
+
+pub spec fn utf16_is_high_surrogate(in u: u16) -> bool caps(pure);
+pub impl fn utf16_is_high_surrogate(in u: u16) -> bool caps(pure) {
+    return u >= 0xd800 && u <= 0xdbff;
+}
+
+pub spec fn utf16_is_low_surrogate(in u: u16) -> bool caps(pure);
+pub impl fn utf16_is_low_surrogate(in u: u16) -> bool caps(pure) {
+    return u >= 0xdc00 && u <= 0xdfff;
+}
+
+pub spec fn utf16_decode_surrogate_pair(in hi: u16, in lo: u16) -> u32 caps(pure)
+    requires hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff;
+    ensures result >= 0x10000 && result <= 0x10ffff;
+;
+pub impl fn utf16_decode_surrogate_pair(in hi: u16, in lo: u16) -> u32 caps(pure) {
+    let h: u32 = @as(u32, hi - 0xd800);
+    let l: u32 = @as(u32, lo - 0xdc00);
+    return 0x10000 + h * 1024 + l;
+}

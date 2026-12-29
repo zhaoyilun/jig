@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "testing_init": "f7a50375d215ed4ede75a1f2aafbd509d3ee023010ed12f1541b61d1c3941e6b",
+    "expect": "efb93496054ec4f01e42cdf525c2463ff7b3414e3100f493c5c74b1aedba22e7",
+    "expect_eq_i64": "0edd45750cdeee0540b8eee1ea0acb1c6da623234ea4efb91af879e1cd480ccb",
+    "expect_eq_u64": "a3311caab248078cbb05a86d29e380dd752f2d4f176e75668949e1e2a46cd214",
+    "expect_eq_usize": "54a8304e86255f96814f2fd62f30653ed54b5f415e84f0a099544876a19e3913",
+    "expect_eq_bytes": "542ef6b25456c2c932b9afe818c667153ae67c19d37207edfd34a081408a4c2f",
+    "testing_ok": "b0d1454609d277fe0c56a84f1bc32323747f4cb1775f9aa311d4734a7d0bd2f5"
+  },
+  "layouts": {
+    "struct:TestSummary": "2a4524c4264beecddfae4f0a312df09b27a92904a60c0247abed777007c1dc63"
+  }
+}

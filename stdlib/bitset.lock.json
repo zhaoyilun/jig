@@ -1,0 +1,24 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "bitset_init": "59ddd5336ff367827920fbc906377a52fff1c7026ec24d99e5f66b6a9be821ac",
+    "bitset_word_idx": "7fd6261e34945e7f651393d0f7e3cb01d3ce22c596eb363db898dddb08407030",
+    "bitset_bit_mask": "59dd465c7042af2da616cbbbfccc63ca887614ba56470ac3e1ad879d4ab051f4",
+    "u64_or": "fe99c3afb894a51fa728b9bb1ec5083fd556d48cc9889a872814d211922d8b99",
+    "u64_and": "2449b36229d0bbc242d3ef35fb384b0433cd09253a0ad28a317ccc2c44bcd193",
+    "u64_and_not": "0dc0403c8a0a91bb6d2b1cf900ca3e2f93d9f396292ef3b9f42b496e2ec9ed31",
+    "u64_xor": "d96fb7ef357417efa1d4985aa3537beeb1b2f6db7c7f98816e0c5824289f53f2",
+    "u64_popcnt": "5c55e8926b0d78a1103c75febe4e6cdcd5536e81a6b8d48ddb9a852a33858757",
+    "bitset_set": "28664e9abe1eab59b367e06a95b22cf7a46da5814748af0c8b539575ca281b70",
+    "bitset_unset": "39664cb1bef612143072fe51071eceda75898ae933eed663b2a9b8c02cea64c9",
+    "bitset_toggle": "bc066f0720a059d08cf091bf32ba4eea2782fe5752fb1351c0e42a10afce81d0",
+    "bitset_is_set": "0e62df564e61251ceb8d7231aec01d398f894c3a04464baab773e6ea91f87975",
+    "bitset_count": "705b95c0d9149610d524cde5a53390b1f812a410017944e0a5a6cab95d921a7f",
+    "bitset_union": "816a09cfef314d8a88f0bdd022aa68fc33070ed9cd00e81ade1e0bbf24093374",
+    "bitset_intersect": "13395db50b638db63529c8dfa0aa2ca01a36d17bdd33bed607b15f5330eb10df",
+    "bitset_clear": "93b504e0ac7b617e786a0a3502dd83ef7cb9090fd0be3b0aa0c98c1271a8d060"
+  },
+  "layouts": {
+    "struct:BitSet256": "111c4270c481aac724aad3de735a6b482565fbdfe9ba0edc7fd132b68e8ebade"
+  }
+}

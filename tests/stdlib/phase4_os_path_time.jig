@@ -1,0 +1,52 @@
+import path = "std/path";
+import time = "std/time";
+import os = "std/os";
+import mem = "std/mem";
+
+impl fn main() -> i64 caps(io.stdout, io.fs, clock, env, unsafe_ffi) {
+    // 1. path
+    if (!path.path_is_absolute("/usr/bin/jig")) { return 1; }
+    if (path.path_is_absolute("src/main.zig")) { return 2; }
+    let base: path.PathSpan = path.path_basename_span("/usr/bin/jig.txt");
+    if (base.start != 9 || base.len != 7) { return 3; }
+    let dir: path.PathSpan = path.path_dirname_span("/usr/bin/jig.txt");
+    if (dir.start != 0 || dir.len != 8) { return 4; }
+    let ext: path.PathSpan = path.path_extension_span("/usr/bin/jig.txt");
+    if (ext.start != 12 || ext.len != 4) { return 5; }
+
+    var joined: [32]u8 = [0; 32];
+    let jlen: usize = path.path_join_into("/usr/bin", "jig", joined[0..32]);
+    if (jlen != 12) { return 6; }
+    if (!mem.mem_eql(joined[0..12], "/usr/bin/jig")) { return 7; }
+
+    // 2. time
+    let t0: i64 = time.clock_monotonic_ns();
+    time.sleep_ms(1);
+    let t1: i64 = time.clock_monotonic_ns();
+    if (t1 < t0) { return 8; }
+    let w: i64 = time.clock_wall_ns();
+    if (w <= 0) { return 9; }
+    if (!time.is_leap_year(2024)) { return 10; }
+    if (time.is_leap_year(2026)) { return 11; }
+    if (time.days_in_month(2024, 2) != 29) { return 12; }
+    if (time.days_in_month(2026, 2) != 28) { return 13; }
+    // 1970-01-01 = day 0; 2026-12-28 = day 20815
+    let d0: time.CivilDate = time.epoch_days_to_date(0);
+    if (d0.year != 1970 || d0.month != 1 || d0.day != 1) { return 14; }
+    let d1: time.CivilDate = time.epoch_days_to_date(20815);
+    if (d1.year != 2026 || d1.month != 12 || d1.day != 28) { return 15; }
+
+    // 3. os
+    var cwd_buf: [256]u8 = [0; 256];
+    let cwd_len: i64 = os.os_getcwd_into(cwd_buf[0..256]);
+    if (cwd_len <= 0) { return 16; }
+    if (!os.os_setenv("JIG_PHASE4_TEST", "ok")) { return 17; }
+    if (!os.os_unsetenv("JIG_PHASE4_TEST")) { return 18; }
+
+    var rbuf: [16]u8 = [0; 16];
+    let rn: i64 = os.os_rand_bytes(rbuf[0..16]);
+    if (rn != 16) { return 19; }
+
+    println_i64(19);
+    return 0;
+}

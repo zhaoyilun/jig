@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "heap_init": "44081efa0109713ebc7862a345db9814e0e78e3f9e2478db0534048dd23a6975",
+    "heap_len": "0ee63b92771d4c95f67013a742870284aa4811e6a1058b99eb6a429a68a09ff6",
+    "heap_peek": "589700a6d9939267c21c49df713442f4e921b49350df663d8360f41780310523",
+    "heap_push": "bea9090fe97f09d8b83e2bbc51f8e6473f661029de76627881145603f65c7e85",
+    "heap_pop": "e4e903777e0d78fee551a7de6e8b17bddac445f958a8ea2d21b8ce1bc5639343"
+  },
+  "layouts": {
+    "struct:MinHeap64": "5a0951d14ba789ab968be42e15f31c062aec673a7ce4ddff4e4d38d8415f1cb6"
+  }
+}

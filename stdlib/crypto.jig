@@ -1,0 +1,221 @@
+// Jig Verified Zero-GC Standard Library — stdlib/crypto.jig (Wave 27 Phase 6, M63)
+// Zig std.crypto parity: constant-time eq, FNV-1a-64, CRC32 (IEEE), Adler32, HMAC-SHA256 (RFC 4231), ChaCha20 (RFC 8439).
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+
+import sha = "std/sha256";
+import mem = "std/mem";
+
+pub spec fn u8_xor(in a: u8, in b: u8) -> u8 caps(pure);
+pub impl fn u8_xor(in a: u8, in b: u8) -> u8 caps(pure) { return a ^ b; }
+
+pub spec fn u8_or(in a: u8, in b: u8) -> u8 caps(pure);
+pub impl fn u8_or(in a: u8, in b: u8) -> u8 caps(pure) { return a | b; }
+
+pub spec fn timing_safe_eql(in a: []const u8, in b: []const u8) -> bool caps(pure);
+pub impl fn timing_safe_eql(in a: []const u8, in b: []const u8) -> bool caps(pure) {
+    if (a.len != b.len) {
+        return false;
+    }
+    var diff: u8 = 0;
+    var i: usize = 0;
+    while (i < a.len)
+        invariant i <= a.len;
+    {
+        diff = u8_or(diff, u8_xor(a[i], b[i]));
+        i = i + 1;
+    }
+    return diff == 0;
+}
+
+pub spec fn fnv1a_64_step(in h: u64, in b: u8) -> u64 caps(pure);
+pub impl fn fnv1a_64_step(in h: u64, in b: u8) -> u64 caps(pure) {
+    return (h ^ @as(u64, b)) *% 0x100000001b3;
+}
+
+pub spec fn fnv1a_64(in data: []const u8) -> u64 caps(pure);
+pub impl fn fnv1a_64(in data: []const u8) -> u64 caps(pure) {
+    var h: u64 = 0xcbf29ce484222325;
+    var i: usize = 0;
+    while (i < data.len)
+        invariant i <= data.len;
+    {
+        h = fnv1a_64_step(h, data[i]);
+        i = i + 1;
+    }
+    return h;
+}
+
+pub spec fn crc32_bit_step(in c: u32) -> u32 caps(pure);
+pub impl fn crc32_bit_step(in c: u32) -> u32 caps(pure) {
+    if ((c & 1) != 0) {
+        return (c >> 1) ^ 0xedb88320;
+    }
+    return c >> 1;
+}
+
+pub spec fn crc32_byte_step(in crc: u32, in b: u8) -> u32 caps(pure);
+pub impl fn crc32_byte_step(in crc: u32, in b: u8) -> u32 caps(pure) {
+    var c: u32 = crc ^ @as(u32, b);
+    c = crc32_bit_step(c);
+    c = crc32_bit_step(c);
+    c = crc32_bit_step(c);
+    c = crc32_bit_step(c);
+    c = crc32_bit_step(c);
+    c = crc32_bit_step(c);
+    c = crc32_bit_step(c);
+    c = crc32_bit_step(c);
+    return c;
+}
+
+pub spec fn crc32_ieee(in data: []const u8) -> u32 caps(pure);
+pub impl fn crc32_ieee(in data: []const u8) -> u32 caps(pure) {
+    var crc: u32 = 0xffffffff;
+    var i: usize = 0;
+    while (i < data.len)
+        invariant i <= data.len;
+    {
+        crc = crc32_byte_step(crc, data[i]);
+        i = i + 1;
+    }
+    return u32_xor(crc, 0xffffffff);
+}
+
+pub spec fn adler32_pack(in s2: u32, in s1: u32) -> u32 caps(pure);
+pub impl fn adler32_pack(in s2: u32, in s1: u32) -> u32 caps(pure) {
+    return (s2 << 16) | s1;
+}
+
+pub spec fn adler32(in data: []const u8) -> u32 caps(pure);
+pub impl fn adler32(in data: []const u8) -> u32 caps(pure) {
+    var s1: u32 = 1;
+    var s2: u32 = 0;
+    var i: usize = 0;
+    while (i < data.len)
+        invariant i <= data.len && s1 < 65521 && s2 < 65521;
+    {
+        s1 = (s1 + @as(u32, data[i])) % 65521;
+        s2 = (s2 + s1) % 65521;
+        i = i + 1;
+    }
+    return adler32_pack(s2, s1);
+}
+
+// RFC 4231 HMAC-SHA256
+pub spec fn hmac_sha256(in key: []const u8, in msg: []const u8) -> sha.Sha256Digest caps(pure);
+pub impl fn hmac_sha256(in key: []const u8, in msg: []const u8) -> sha.Sha256Digest caps(pure) {
+    var kblock: [64]u8 = [0; 64];
+    if (key.len > 64) {
+        let kd: sha.Sha256Digest = sha.sha256_oneshot(key);
+        var j: usize = 0;
+        while (j < 32)
+            invariant j <= 32;
+        {
+            kblock[j] = kd.bytes[j];
+            j = j + 1;
+        }
+    } else {
+        var j: usize = 0;
+        while (j < key.len && j < 64)
+            invariant j <= 64 && j <= key.len;
+        {
+            kblock[j] = key[j];
+            j = j + 1;
+        }
+    }
+    var ipad: [64]u8 = [0; 64];
+    var opad: [64]u8 = [0; 64];
+    var i: usize = 0;
+    while (i < 64)
+        invariant i <= 64;
+    {
+        ipad[i] = u8_xor(kblock[i], 0x36);
+        opad[i] = u8_xor(kblock[i], 0x5c);
+        i = i + 1;
+    }
+    var inner: sha.Sha256Ctx = sha.sha256_init();
+    sha.sha256_update(inner, ipad[0..64]);
+    sha.sha256_update(inner, msg);
+    let inner_dig: sha.Sha256Digest = sha.sha256_final(inner);
+
+    var outer: sha.Sha256Ctx = sha.sha256_init();
+    sha.sha256_update(outer, opad[0..64]);
+    sha.sha256_update(outer, inner_dig.bytes[0..32]);
+    return sha.sha256_final(outer);
+}
+
+// RFC 8439 ChaCha20 64-byte keystream block
+pub spec fn rotl_u32(in v: u32, in shift: u32) -> u32 caps(pure)
+    requires shift > 0 && shift < 32;
+;
+pub impl fn rotl_u32(in v: u32, in shift: u32) -> u32 caps(pure) {
+    let inv: u32 = 32 - shift;
+    return (v << shift) | (v >> inv);
+}
+
+pub spec fn u32_xor(in a: u32, in b: u32) -> u32 caps(pure);
+pub impl fn u32_xor(in a: u32, in b: u32) -> u32 caps(pure) { return a ^ b; }
+
+pub spec fn u32_add_wrap(in a: u32, in b: u32) -> u32 caps(pure);
+pub impl fn u32_add_wrap(in a: u32, in b: u32) -> u32 caps(pure) { return a +% b; }
+
+pub spec fn chacha20_qround(inout s: [16]u32, in a: usize, in b: usize, in c: usize, in d: usize) -> void caps(pure)
+    requires a < 16 && b < 16 && c < 16 && d < 16;
+;
+pub impl fn chacha20_qround(inout s: [16]u32, in a: usize, in b: usize, in c: usize, in d: usize) -> void caps(pure) {
+    s[a] = u32_add_wrap(s[a], s[b]);
+    s[d] = rotl_u32(u32_xor(s[d], s[a]), 16);
+    s[c] = u32_add_wrap(s[c], s[d]);
+    s[b] = rotl_u32(u32_xor(s[b], s[c]), 12);
+    s[a] = u32_add_wrap(s[a], s[b]);
+    s[d] = rotl_u32(u32_xor(s[d], s[a]), 8);
+    s[c] = u32_add_wrap(s[c], s[d]);
+    s[b] = rotl_u32(u32_xor(s[b], s[c]), 7);
+}
+
+pub spec fn chacha20_block(in key: []const u8, in counter: u32, in nonce: []const u8, inout out: []u8) -> void caps(pure)
+    requires key.len >= 32 && nonce.len >= 12 && out.len >= 64;
+;
+pub impl fn chacha20_block(in key: []const u8, in counter: u32, in nonce: []const u8, inout out: []u8) -> void caps(pure) {
+    var init_st: [16]u32 = [0; 16];
+    init_st[0] = 0x61707865;
+    init_st[1] = 0x3320646e;
+    init_st[2] = 0x79622d32;
+    init_st[3] = 0x6b206574;
+    init_st[4] = mem.read_u32_le(key, 0);
+    init_st[5] = mem.read_u32_le(key, 4);
+    init_st[6] = mem.read_u32_le(key, 8);
+    init_st[7] = mem.read_u32_le(key, 12);
+    init_st[8] = mem.read_u32_le(key, 16);
+    init_st[9] = mem.read_u32_le(key, 20);
+    init_st[10] = mem.read_u32_le(key, 24);
+    init_st[11] = mem.read_u32_le(key, 28);
+    init_st[12] = counter;
+    init_st[13] = mem.read_u32_le(nonce, 0);
+    init_st[14] = mem.read_u32_le(nonce, 4);
+    init_st[15] = mem.read_u32_le(nonce, 8);
+
+    var work: [16]u32 = init_st;
+    var r: u32 = 0;
+    while (r < 10)
+        invariant r <= 10;
+    {
+        chacha20_qround(work, 0, 4, 8, 12);
+        chacha20_qround(work, 1, 5, 9, 13);
+        chacha20_qround(work, 2, 6, 10, 14);
+        chacha20_qround(work, 3, 7, 11, 15);
+        chacha20_qround(work, 0, 5, 10, 15);
+        chacha20_qround(work, 1, 6, 11, 12);
+        chacha20_qround(work, 2, 7, 8, 13);
+        chacha20_qround(work, 3, 4, 9, 14);
+        r = r + 1;
+    }
+
+    var i: usize = 0;
+    while (i < 16)
+        invariant i <= 16 && out.len >= 64;
+    {
+        let w: u32 = u32_add_wrap(work[i], init_st[i]);
+        mem.write_u32_le(out, i * 4, w);
+        i = i + 1;
+    }
+}

@@ -248,6 +248,7 @@ const QbeCtx = struct {
     str_list: std.ArrayList([]const u8),
     embed_list: std.ArrayList([]const u8),
     fn_map: std.StringHashMap(*const tir.TirFn),
+    hoisted_slices: std.AutoHashMap(tir.LocalId, void),
     tmp: usize = 0,
     stats: tir.CodegenStats = .{},
 
@@ -332,6 +333,35 @@ fn usesHiddenSret(f: *const tir.TirFn, mono_mod: *const mono.MonoTirModule, pool
 
 /// Emits portable QBE SSA IL (`.ssa`) from a monomorphized `MonoTirModule` (Spec 09 §4.2).
 /// Target ABIs: `x86_64` and `arm64` System V. Zero external library dependencies.
+fn qbeOpMatchesBase(op: tir.Operand, loc_id: tir.LocalId) bool {
+    return switch (op) {
+        .copy, .move_sink => |p| p.local == loc_id and p.projections.len == 0,
+        else => false,
+    };
+}
+
+fn isQbeSliceHeaderImmutable(f: *const tir.TirFn, loc_id: tir.LocalId) bool {
+    for (f.blocks) |bb| {
+        for (bb.stmts) |st| {
+            if (st == .assign) {
+                const a = st.assign;
+                if (a.dst.local == loc_id and a.dst.projections.len == 0) return false;
+                if (a.src == .addr_of and a.src.addr_of.place.local == loc_id and a.src.addr_of.place.projections.len == 0) return false;
+            }
+        }
+        if (bb.terminator == .call) {
+            const c = bb.terminator.call;
+            if (c.dst) |d| {
+                if (d.local == loc_id and d.projections.len == 0) return false;
+            }
+            for (c.args, 0..) |arg, ai| {
+                if (ai < c.param_modes.len and c.param_modes[ai] == .inout and qbeOpMatchesBase(arg, loc_id)) return false;
+            }
+        }
+    }
+    return true;
+}
+
 pub fn emitQbeIl(
     allocator: std.mem.Allocator,
     mono_mod: *const mono.MonoTirModule,
@@ -345,11 +375,13 @@ pub fn emitQbeIl(
         .str_list = std.ArrayList([]const u8).init(allocator),
         .embed_list = std.ArrayList([]const u8).init(allocator),
         .fn_map = std.StringHashMap(*const tir.TirFn).init(allocator),
+        .hoisted_slices = std.AutoHashMap(tir.LocalId, void).init(allocator),
     };
     defer ctx.str_map.deinit();
     defer ctx.str_list.deinit();
     defer ctx.embed_list.deinit();
     defer ctx.fn_map.deinit();
+    defer ctx.hoisted_slices.deinit();
 
     for (mono_mod.functions) |*f| {
         try ctx.fn_map.put(f.name, f);
@@ -418,6 +450,8 @@ pub fn emitQbeIl(
                 }
             }
         }
+        ctx.hoisted_slices.clearRetainingCapacity();
+        // Keep slice header loads local so QBE regalloc does not spill across nested loops.
         try bw.print("    jmp @bb{d}\n", .{f.entry_bb});
 
         ctx.tmp = 0;
@@ -1260,6 +1294,7 @@ pub fn compileQbeToExe(allocator: std.mem.Allocator, ssa_path: []const u8, out_e
     for (global_extra_links) |extra| try qcc_argv.append(extra);
     try qcc_argv.appendSlice(&[_][]const u8{ "-o", out_exe });
     try qcc_argv.append("-lpthread");
+    try qcc_argv.append("-lm");
     for (global_link_libs) |lib| {
         const flag = try std.fmt.allocPrint(allocator, "-l{s}", .{lib});
         try qcc_argv.append(flag);
@@ -1420,7 +1455,7 @@ fn qbeLoadOp(ty: types.TypeId, pool: *const types.TypePool) []const u8 {
 fn emitPlaceAddr(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![]const u8 {
     var addr = try std.fmt.allocPrint(ctx.allocator, "%s{d}", .{p.local});
     var cur_ty = localType(f, p.local);
-    for (p.projections) |proj| {
+    for (p.projections, 0..) |proj, proj_idx| {
         switch (proj) {
             .field => |fld| {
                 const off = ctx.fieldOffset(cur_ty, fld.name);
@@ -1447,19 +1482,30 @@ fn emitPlaceAddr(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![
                     global_proved_sites.isProved(f.name, ix.span.file, @intCast(ix.span.byte_start), .bounds_check));
                 switch (ctx.pool.get(cur_ty)) {
                     .slice => {
-                        const ptr_r = ctx.freshTmp();
-                        if (can_elide_bounds or ix.bounds_hoisted) {
-                            if (can_elide_bounds) ctx.stats.elided_bounds_checks += 1;
+                        const is_hoisted = (proj_idx == 0 and ctx.hoisted_slices.contains(p.local));
+                        if (is_hoisted) {
+                            if (can_elide_bounds or ix.bounds_hoisted) {
+                                if (can_elide_bounds) ctx.stats.elided_bounds_checks += 1;
+                            } else {
+                                ctx.stats.retained_checks += 1;
+                                try w.print("    call $jig_check_bounds(l {s}, l %sl{d})\n", .{ idx_v.repr, p.local });
+                            }
+                            data_base = try std.fmt.allocPrint(ctx.allocator, "%sd{d}", .{p.local});
                         } else {
-                            ctx.stats.retained_checks += 1;
-                            const len_addr_r = ctx.freshTmp();
-                            const len_r = ctx.freshTmp();
-                            try w.print("    %t{d} =l add {s}, 8\n", .{ len_addr_r, addr });
-                            try w.print("    %t{d} =l loadl %t{d}\n", .{ len_r, len_addr_r });
-                            try w.print("    call $jig_check_bounds(l {s}, l %t{d})\n", .{ idx_v.repr, len_r });
+                            const ptr_r = ctx.freshTmp();
+                            if (can_elide_bounds or ix.bounds_hoisted) {
+                                if (can_elide_bounds) ctx.stats.elided_bounds_checks += 1;
+                            } else {
+                                ctx.stats.retained_checks += 1;
+                                const len_addr_r = ctx.freshTmp();
+                                const len_r = ctx.freshTmp();
+                                try w.print("    %t{d} =l add {s}, 8\n", .{ len_addr_r, addr });
+                                try w.print("    %t{d} =l loadl %t{d}\n", .{ len_r, len_addr_r });
+                                try w.print("    call $jig_check_bounds(l {s}, l %t{d})\n", .{ idx_v.repr, len_r });
+                            }
+                            try w.print("    %t{d} =l loadl {s}\n", .{ ptr_r, addr });
+                            data_base = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{ptr_r});
                         }
-                        try w.print("    %t{d} =l loadl {s}\n", .{ ptr_r, addr });
-                        data_base = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{ptr_r});
                     },
                     .array => |ar| {
                         if (can_elide_bounds or ix.bounds_hoisted) {

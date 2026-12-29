@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "uri_find_scheme": "22f071aaf2ae50833c50095f99d2de226bf774442d94b416cc2a5266192827a7",
+    "uri_find_auth_end": "d917bbab4306140ea6880a6e25662a01d71813c4b56372b332967d639e1a8b86",
+    "uri_find_colon": "c4e24d5aad6e2aaff8ae7ff248cf9e6e75a0dc1d9927a67e1d8c7b24b8c3bb6c",
+    "uri_parse_port": "88fc79cec3253a39a953e6eade0a0ab3d08a443b39f1ddb5f5bbbe2c53915e09",
+    "uri_find_path_end": "6632dcb7591591e71b1e22c9cb9333e4b4f89ff894e270cf00b09c6f2c7af162",
+    "uri_find_query_end": "2e71bed49966208d7d21e10ba38d39a051d9d5a6853d770b3042b68fec9b0697",
+    "uri_parse": "2ac343298d97ad3fad4f40e18be63ef9373676ecbeaeb95b1ae392430ae27f1a"
+  },
+  "layouts": {
+    "struct:UriSpan": "869b4e50bae12ba64b6ae9f11c6e875c193297848cec2086949d4ebbf27f133e"
+  }
+}

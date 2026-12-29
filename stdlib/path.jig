@@ -1,0 +1,161 @@
+// Jig Verified Zero-GC Standard Library — stdlib/path.jig (Wave 25 Phase 4, M59)
+// Zig std.fs.path parity: POSIX & Windows path inspection, basename, dirname, extension, join.
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+
+pub struct PathSpan {
+    start: usize,
+    len: usize,
+}
+
+pub spec fn path_is_sep(in b: u8) -> bool caps(pure);
+pub impl fn path_is_sep(in b: u8) -> bool caps(pure) {
+    return b == 47 || b == 92; // '/' or '\\'
+}
+
+pub spec fn path_is_absolute(in p: []const u8) -> bool caps(pure);
+pub impl fn path_is_absolute(in p: []const u8) -> bool caps(pure) {
+    if (p.len == 0) {
+        return false;
+    }
+    if (path_is_sep(p[0])) {
+        return true;
+    }
+    if (p.len >= 3) {
+        if (p[1] == 58) {
+            if (path_is_sep(p[2])) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+pub spec fn path_basename_span(in p: []const u8) -> PathSpan caps(pure)
+    ensures result.start + result.len <= p.len;
+;
+pub impl fn path_basename_span(in p: []const u8) -> PathSpan caps(pure) {
+    var end: usize = p.len;
+    while (end > 0)
+        invariant end <= p.len;
+    {
+        if (!path_is_sep(p[end - 1])) {
+            break;
+        }
+        end = end - 1;
+    }
+    if (end == 0) {
+        return PathSpan { .start = 0, .len = 0 };
+    }
+    var start: usize = end;
+    while (start > 0)
+        invariant start <= end && end <= p.len;
+    {
+        if (path_is_sep(p[start - 1])) {
+            break;
+        }
+        start = start - 1;
+    }
+    return PathSpan { .start = start, .len = end - start };
+}
+
+pub spec fn path_dirname_span(in p: []const u8) -> PathSpan caps(pure)
+    ensures result.start + result.len <= p.len;
+;
+pub impl fn path_dirname_span(in p: []const u8) -> PathSpan caps(pure) {
+    var end: usize = p.len;
+    while (end > 0)
+        invariant end <= p.len;
+    {
+        if (!path_is_sep(p[end - 1])) {
+            break;
+        }
+        end = end - 1;
+    }
+    while (end > 0)
+        invariant end <= p.len;
+    {
+        if (path_is_sep(p[end - 1])) {
+            break;
+        }
+        end = end - 1;
+    }
+    while (end > 1)
+        invariant end <= p.len;
+    {
+        if (!path_is_sep(p[end - 1])) {
+            break;
+        }
+        end = end - 1;
+    }
+    return PathSpan { .start = 0, .len = end };
+}
+
+pub spec fn path_extension_span(in p: []const u8) -> PathSpan caps(pure)
+    ensures result.start + result.len <= p.len;
+;
+pub impl fn path_extension_span(in p: []const u8) -> PathSpan caps(pure) {
+    let base: PathSpan = path_basename_span(p);
+    let end: usize = base.start + base.len;
+    if (base.len <= 1) {
+        return PathSpan { .start = end, .len = 0 };
+    }
+    var i: usize = end;
+    while (i > base.start + 1)
+        invariant i >= base.start + 1 && i <= end && end <= p.len;
+    {
+        i = i - 1;
+        if (p[i] == 46) { // '.'
+            return PathSpan { .start = i, .len = end - i };
+        }
+    }
+    return PathSpan { .start = end, .len = 0 };
+}
+
+pub spec fn path_join_into(in a: []const u8, in b: []const u8, inout out: []u8) -> usize caps(pure)
+    ensures result <= out.len;
+;
+pub impl fn path_join_into(in a: []const u8, in b: []const u8, inout out: []u8) -> usize caps(pure) {
+    if (a.len == 0) {
+        if (b.len > out.len) { return 0; }
+        let blen: usize = b.len;
+        var i: usize = 0;
+        while (i < blen)
+            invariant i <= blen && blen == b.len && blen <= out.len;
+        {
+            out[i] = b[i];
+            i = i + 1;
+        }
+        return b.len;
+    }
+    let need_sep: bool = !path_is_sep(a[a.len - 1]);
+    var sep_len: usize = 0;
+    if (need_sep && b.len > 0) {
+        sep_len = 1;
+    }
+    if (a.len > out.len) { return 0; }
+    if (sep_len > out.len - a.len) { return 0; }
+    if (b.len > out.len - a.len - sep_len) { return 0; }
+
+    var pos: usize = 0;
+    var i: usize = 0;
+    while (i < a.len)
+        invariant i <= a.len && pos == i && a.len <= out.len;
+    {
+        out[pos] = a[i];
+        pos = pos + 1;
+        i = i + 1;
+    }
+    if (sep_len == 1 && pos < out.len) {
+        out[pos] = 47;
+        pos = pos + 1;
+    }
+    var j: usize = 0;
+    while (j < b.len && pos < out.len)
+        invariant j <= b.len && pos <= out.len;
+    {
+        out[pos] = b[j];
+        pos = pos + 1;
+        j = j + 1;
+    }
+    return pos;
+}

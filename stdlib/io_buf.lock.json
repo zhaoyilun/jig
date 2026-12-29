@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "buf_writer_init": "18eba7c103ac4db94aac607dffbf54e1363a8b25675be234a1db30de04309591",
+    "buf_writer_reset": "2a382fbe0b9575d025068feb327d7bb6ae3a0b824e473279a09ddd0f13489951",
+    "buf_writer_write_byte": "efd03cdb854826ecfeaad6be6a6abb4d97f474a22ccd8b57d37922a9e1877afa",
+    "buf_writer_write_slice": "3b919539ee21bb646b89626dbdf9e07f18df410050de0f26ed56b7f7208bc4f3",
+    "buf_writer_write_u64": "40a356a08813dd744f33d85c2eb0e12c6bb6d56ddb37b4e6d11af08d444525f3",
+    "buf_writer_write_i64": "ec336f454554303b2c27a5c772bdcbc84c7079d762d81dd5c9280e1a432532ca",
+    "buf_writer_as_slice": "d5afa6f7401584aa509b0d7e6a84b71d56531eedf0399a3a368a86709bc84a1a"
+  },
+  "layouts": {
+    "struct:FixedBufWriter": "3e7702451b576aa5def977698c65c4c7061255ffe91e730e743a8db636142f17"
+  }
+}

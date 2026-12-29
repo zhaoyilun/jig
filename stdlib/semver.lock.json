@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "parse_u32_part": "1f193949a9c18370669cfde037278fca732030ab53e45b522ceb0650dcf32868",
+    "semver_parse": "7256035638ada0c2ea3a36d86ae9102f1aa45ff8f8ef671a632a3c6714f88d9e",
+    "semver_cmp": "47444c36ae4852745a1585cff9586d042d818a3695de7bf15f77ac2d7eb43ed8",
+    "semver_is_compatible": "f1c737506fbbc3c5cecdd14c89561dec122fb079289c9fa41589ecd8916d8527"
+  },
+  "layouts": {
+    "struct:SemVer": "e11ba76cfc8492deec7ce9236abb5b1e7144fa6121a7cf91ef4324a7074206f1",
+    "struct:ParseU32Res": "d54c9be327322e66b42026f67794d63fc1f17d4a83d84432b311bbf3d7414530"
+  }
+}

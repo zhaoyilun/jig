@@ -1,0 +1,42 @@
+// stdlib/debug.jig — Diagnostic hex dump and assertion helpers (Z3-verified)
+
+pub spec fn dbg_hex_char(in v: u8) -> u8 caps(pure)
+    requires v < 16;
+;
+pub impl fn dbg_hex_char(in v: u8) -> u8 caps(pure) {
+    if (v < 10) { return 48 + v; }
+    return 87 + v;
+}
+
+pub spec fn debug_hexdump_into(in src: []const u8, inout out: []u8) -> usize caps(pure)
+    requires src.len <= 1048576 && out.len >= src.len * 3;
+    ensures result <= out.len && out.len == old(out.len);
+;
+
+pub impl fn debug_hexdump_into(in src: []const u8, inout out: []u8) -> usize caps(pure) {
+    let n: usize = src.len;
+    var i: usize = 0;
+    var p: usize = 0;
+    while (i < n)
+        invariant i <= n && n == src.len && p == i * 3 && out.len == old(out.len) && out.len >= n * 3;
+    {
+        let b: u8 = src[i];
+        out[p] = dbg_hex_char(b / 16);
+        out[p + 1] = dbg_hex_char(b % 16);
+        if (i + 1 < n) {
+            out[p + 2] = 32; // ' '
+            p = p + 3;
+        } else {
+            p = p + 2;
+            break;
+        }
+        i = i + 1;
+    }
+    return p;
+}
+
+pub spec fn debug_assert_code(in cond: bool, in code: i32) -> i32 caps(pure);
+pub impl fn debug_assert_code(in cond: bool, in code: i32) -> i32 caps(pure) {
+    if (cond) { return 0; }
+    return code;
+}

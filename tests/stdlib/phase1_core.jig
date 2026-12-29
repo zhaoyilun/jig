@@ -1,0 +1,71 @@
+import mem = "std/mem";
+import bs = "std/bitset";
+import dq = "std/deque";
+import pq = "std/prio_queue";
+import hs = "std/hash_set";
+
+impl fn main() -> i64 caps(io.stdout) {
+    // 1. mem: eql, order, copy, set, find, reverse, endian
+    var buf: [8]u8 = [0; 8];
+    let _c: usize = mem.mem_copy(buf[0..5], "hello");
+    if (!mem.mem_eql(buf[0..5], "hello")) { return 1; }
+    if (mem.mem_order("abc", "abd") != -1) { return 2; }
+    if (mem.mem_order("abd", "abc") != 1) { return 3; }
+    if (mem.mem_order("abc", "abc") != 0) { return 4; }
+    if (mem.mem_count_byte(buf[0..5], 108) != 2) { return 5; } // 'l'
+    mem.mem_reverse(buf[0..5]);
+    if (!mem.mem_eql(buf[0..5], "olleh")) { return 6; }
+
+    mem.write_u32_le(buf[0..8], 0, 0x12345678);
+    if (mem.read_u32_le(buf[0..8], 0) != 0x12345678) { return 7; }
+    mem.write_u64_be(buf[0..8], 0, 0x0102030405060708);
+    if (mem.read_u64_be(buf[0..8], 0) != 0x0102030405060708) { return 8; }
+
+    // 2. bitset
+    var b1: bs.BitSet256 = bs.bitset_init();
+    bs.bitset_set(b1, 0);
+    bs.bitset_set(b1, 65);
+    bs.bitset_set(b1, 255);
+    if (!bs.bitset_is_set(b1, 65)) { return 9; }
+    if (bs.bitset_count(b1) != 3) { return 10; }
+    bs.bitset_toggle(b1, 65);
+    if (bs.bitset_count(b1) != 2) { return 11; }
+
+    // 3. deque
+    var d: dq.Deque64 = dq.deque_init();
+    let _d1: bool = dq.deque_push_back(d, 10);
+    let _d2: bool = dq.deque_push_front(d, 5);
+    let _d3: bool = dq.deque_push_back(d, 20);
+    if (dq.deque_len(d) != 3) { return 12; }
+    let f1: ?i64 = dq.deque_pop_front(d);
+    if (f1 == null) { return 13; }
+    let b_pop: ?i64 = dq.deque_pop_back(d);
+    if (b_pop == null) { return 14; }
+    if (dq.deque_len(d) != 1) { return 15; }
+
+    // 4. prio_queue (MinHeap64)
+    var h: pq.MinHeap64 = pq.heap_init();
+    let _h1: bool = pq.heap_push(h, 30);
+    let _h2: bool = pq.heap_push(h, 10);
+    let _h3: bool = pq.heap_push(h, 20);
+    let _h4: bool = pq.heap_push(h, 5);
+    let m1: ?i64 = pq.heap_pop(h);
+    if (m1 == null) { return 16; }
+    let m2: ?i64 = pq.heap_pop(h);
+    if (m2 == null) { return 17; }
+    if (pq.heap_len(h) != 2) { return 18; }
+
+    // 5. hash_set
+    var s: hs.HashSet64 = hs.hash_set_init();
+    let _s1: bool = hs.hash_set_insert(s, 42);
+    let _s2: bool = hs.hash_set_insert(s, -7);
+    let _s3: bool = hs.hash_set_insert(s, 42);
+    if (s.len != 2) { return 19; }
+    if (!hs.hash_set_contains(s, -7)) { return 20; }
+    let _s4: bool = hs.hash_set_remove(s, 42);
+    if (hs.hash_set_contains(s, 42)) { return 21; }
+    if (s.len != 1) { return 22; }
+
+    println_i64(22);
+    return 0;
+}

@@ -1,0 +1,41 @@
+import sv = "std/semver";
+import tst = "std/testing";
+import lg = "std/log";
+import tgt = "std/target";
+import dbg = "std/debug";
+
+impl fn main() -> i64 caps(io.stdout, io.stderr, unsafe_ffi) {
+    var t: tst.TestSummary = tst.testing_init();
+
+    // 1. semver
+    let v1: sv.SemVer = sv.semver_parse("1.2.3");
+    let v2: sv.SemVer = sv.semver_parse("1.4.0-rc.1");
+    let v3: sv.SemVer = sv.semver_parse("2.0.0");
+    let _1: bool = tst.expect(t, v1.valid && v1.major == 1 && v1.minor == 2 && v1.patch == 3);
+    let _2: bool = tst.expect(t, v2.valid && v2.major == 1 && v2.minor == 4 && v2.patch == 0);
+    let _3: bool = tst.expect_eq_i64(t, @as(i64, sv.semver_cmp(v1, v2)), -1);
+    let _4: bool = tst.expect(t, sv.semver_is_compatible(v2, v1));
+    let _5: bool = tst.expect(t, !sv.semver_is_compatible(v3, v1));
+
+    // 2. target
+    let _6: bool = tst.expect_eq_u64(t, @as(u64, tgt.target_ptr_bits()), 64);
+    let _7: bool = tst.expect(t, tgt.target_is_little_endian());
+    let _8: bool = tst.expect_eq_u64(t, @as(u64, tgt.target_os_id()), @as(u64, tgt.target_os_linux()));
+
+    // 3. debug hexdump
+    let raw: [3]u8 = [0xde, 0xad, 0x0f];
+    var dump: [16]u8 = [0; 16];
+    let dlen: usize = dbg.debug_hexdump_into(raw[0..3], dump[0..16]);
+    let _9: bool = tst.expect_eq_usize(t, dlen, 8);
+    let _10: bool = tst.expect_eq_bytes(t, dump[0..8], "de ad 0f");
+    let _11: bool = tst.expect_eq_i64(t, @as(i64, dbg.debug_assert_code(true, 99)), 0);
+
+    // 4. log (suppressed when level > max_level, enabled when <=)
+    let _12: bool = tst.expect(t, !lg.log_write(lg.level_debug(), lg.level_info(), "hidden"));
+    let _13: bool = tst.expect(t, lg.log_enabled(lg.level_warn(), lg.level_info()));
+
+    if (!tst.testing_ok(t)) { return 1; }
+    if (t.passed != 13) { return 2; }
+    println_i64(13);
+    return 0;
+}

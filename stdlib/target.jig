@@ -1,0 +1,44 @@
+// stdlib/target.jig — Target architecture, OS, and ABI queries (Z3-verified)
+
+pub spec fn target_ptr_bits() -> u32 caps(pure)
+    ensures result == 64;
+;
+pub impl fn target_ptr_bits() -> u32 caps(pure) {
+    return 64;
+}
+
+pub spec fn target_is_little_endian() -> bool caps(pure);
+pub impl fn target_is_little_endian() -> bool caps(pure) {
+    return true;
+}
+
+// OS IDs: 1 = linux, 2 = macos, 3 = windows, 0 = unknown
+pub spec fn target_os_linux() -> u32 caps(pure);
+pub impl fn target_os_linux() -> u32 caps(pure) { return 1; }
+
+pub spec fn target_os_macos() -> u32 caps(pure);
+pub impl fn target_os_macos() -> u32 caps(pure) { return 2; }
+
+pub spec fn target_os_windows() -> u32 caps(pure);
+pub impl fn target_os_windows() -> u32 caps(pure) { return 3; }
+
+pub spec fn target_os_id() -> u32 caps(pure)
+    ensures result <= 3;
+;
+pub impl fn target_os_id() -> u32 caps(pure) {
+    return 1;
+}
+
+// Arch IDs: 1 = x86_64, 2 = aarch64, 3 = riscv64
+pub spec fn target_arch_x86_64() -> u32 caps(pure);
+pub impl fn target_arch_x86_64() -> u32 caps(pure) { return 1; }
+
+pub spec fn target_arch_aarch64() -> u32 caps(pure);
+pub impl fn target_arch_aarch64() -> u32 caps(pure) { return 2; }
+
+pub spec fn target_arch_id() -> u32 caps(pure)
+    ensures result >= 1 && result <= 3;
+;
+pub impl fn target_arch_id() -> u32 caps(pure) {
+    return 1;
+}

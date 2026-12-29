@@ -1,0 +1,112 @@
+// Jig Verified Zero-GC Standard Library — stdlib/io_buf.jig (Wave 24 Phase 3, M57)
+// Zig std.io.FixedBufferStream parity: bounded byte writer & reader with Z3-verified cursor invariants.
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+
+pub struct FixedBufWriter
+    invariant self.pos <= 1024;
+{
+    buf: [1024]u8,
+    pos: usize,
+}
+
+pub spec fn buf_writer_init() -> FixedBufWriter caps(pure)
+    ensures result.pos == 0;
+;
+pub impl fn buf_writer_init() -> FixedBufWriter caps(pure) {
+    return FixedBufWriter { .buf = [0; 1024], .pos = 0 };
+}
+
+pub spec fn buf_writer_reset(inout w: FixedBufWriter) -> void caps(pure)
+    ensures w.pos == 0;
+;
+pub impl fn buf_writer_reset(inout w: FixedBufWriter) -> void caps(pure) {
+    w.pos = 0;
+}
+
+pub spec fn buf_writer_write_byte(inout w: FixedBufWriter, in b: u8) -> bool caps(pure)
+    ensures w.pos <= 1024;
+;
+pub impl fn buf_writer_write_byte(inout w: FixedBufWriter, in b: u8) -> bool caps(pure) {
+    if (w.pos >= 1024) {
+        return false;
+    }
+    w.buf[w.pos] = b;
+    w.pos = w.pos + 1;
+    return true;
+}
+
+pub spec fn buf_writer_write_slice(inout w: FixedBufWriter, in data: []const u8) -> bool caps(pure)
+    ensures w.pos <= 1024;
+;
+pub impl fn buf_writer_write_slice(inout w: FixedBufWriter, in data: []const u8) -> bool caps(pure) {
+    if (data.len > 1024 - w.pos) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < data.len)
+        invariant i <= data.len && w.pos + (data.len - i) <= 1024 && w.pos <= 1024;
+    {
+        w.buf[w.pos] = data[i];
+        w.pos = w.pos + 1;
+        i = i + 1;
+    }
+    return true;
+}
+
+pub spec fn buf_writer_write_u64(inout w: FixedBufWriter, in val: u64) -> bool caps(pure)
+    ensures w.pos <= 1024;
+;
+pub impl fn buf_writer_write_u64(inout w: FixedBufWriter, in val: u64) -> bool caps(pure) {
+    if (val == 0) {
+        return buf_writer_write_byte(w, 48);
+    }
+    var tmp: [24]u8 = [0; 24];
+    var n: usize = 0;
+    var v: u64 = val;
+    while (v > 0 && n < 24)
+        invariant n <= 24;
+    {
+        let d: u64 = v % 10;
+        tmp[n] = @as(u8, 48 + d);
+        n = n + 1;
+        v = v / 10;
+    }
+    if (n > 1024 - w.pos) {
+        return false;
+    }
+    var k: usize = n;
+    while (k > 0)
+        invariant k <= n && n <= 24 && w.pos <= 1024;
+    {
+        k = k - 1;
+        if (w.pos < 1024) {
+            w.buf[w.pos] = tmp[k];
+            w.pos = w.pos + 1;
+        }
+    }
+    return true;
+}
+
+pub spec fn buf_writer_write_i64(inout w: FixedBufWriter, in val: i64) -> bool caps(pure)
+    ensures w.pos <= 1024;
+;
+pub impl fn buf_writer_write_i64(inout w: FixedBufWriter, in val: i64) -> bool caps(pure) {
+    if (val < 0) {
+        if (!buf_writer_write_byte(w, 45)) {
+            return false;
+        }
+        if (val <= -9223372036854775807) {
+            return buf_writer_write_u64(w, 9223372036854775808);
+        }
+        let mag: u64 = @as(u64, 0 - val);
+        return buf_writer_write_u64(w, mag);
+    }
+    return buf_writer_write_u64(w, @as(u64, val));
+}
+
+pub spec fn buf_writer_as_slice(in w: FixedBufWriter) -> []const u8 @borrows(w) caps(pure)
+    ensures result.len == w.pos;
+;
+pub impl fn buf_writer_as_slice(in w: FixedBufWriter) -> []const u8 @borrows(w) caps(pure) {
+    return w.buf[0..w.pos];
+}

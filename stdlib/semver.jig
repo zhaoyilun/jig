@@ -1,0 +1,94 @@
+// stdlib/semver.jig — Semantic Versioning 2.0.0 parser & comparator (Z3-verified)
+
+pub struct SemVer {
+    major: u32,
+    minor: u32,
+    patch: u32,
+    valid: bool,
+}
+
+pub struct ParseU32Res {
+    val: u32,
+    next_pos: usize,
+    ok: bool,
+}
+
+pub spec fn parse_u32_part(in s: []const u8, in start: usize) -> ParseU32Res caps(pure)
+    requires start <= s.len;
+    ensures result.next_pos >= start && result.next_pos <= s.len;
+;
+
+pub impl fn parse_u32_part(in s: []const u8, in start: usize) -> ParseU32Res caps(pure) {
+    let n: usize = s.len;
+    var i: usize = start;
+    var acc: u32 = 0;
+    var digits: usize = 0;
+    while (i < n)
+        invariant i >= start && i <= n && n == s.len && digits == i - start && acc <= 100000000;
+    {
+        let b: u8 = s[i];
+        if (b < 48 || b > 57) { break; }
+        if (acc >= 10000000) {
+            return ParseU32Res { .val = 0, .next_pos = i, .ok = false };
+        }
+        acc = acc * 10 + @as(u32, b - 48);
+        digits = digits + 1;
+        i = i + 1;
+    }
+    if (digits == 0) {
+        return ParseU32Res { .val = 0, .next_pos = i, .ok = false };
+    }
+    return ParseU32Res { .val = acc, .next_pos = i, .ok = true };
+}
+
+pub spec fn semver_parse(in s: []const u8) -> SemVer caps(pure);
+pub impl fn semver_parse(in s: []const u8) -> SemVer caps(pure) {
+    let n: usize = s.len;
+    let p1: ParseU32Res = parse_u32_part(s, 0);
+    if (!p1.ok || p1.next_pos >= n) {
+        return SemVer { .major = 0, .minor = 0, .patch = 0, .valid = false };
+    }
+    if (s[p1.next_pos] != 46) {
+        return SemVer { .major = 0, .minor = 0, .patch = 0, .valid = false };
+    }
+    let p2: ParseU32Res = parse_u32_part(s, p1.next_pos + 1);
+    if (!p2.ok || p2.next_pos >= n) {
+        return SemVer { .major = 0, .minor = 0, .patch = 0, .valid = false };
+    }
+    if (s[p2.next_pos] != 46) {
+        return SemVer { .major = 0, .minor = 0, .patch = 0, .valid = false };
+    }
+    let p3: ParseU32Res = parse_u32_part(s, p2.next_pos + 1);
+    if (!p3.ok) {
+        return SemVer { .major = 0, .minor = 0, .patch = 0, .valid = false };
+    }
+    if (p3.next_pos < n) {
+        let sep: u8 = s[p3.next_pos];
+        if (sep != 45 && sep != 43) {
+            return SemVer { .major = 0, .minor = 0, .patch = 0, .valid = false };
+        }
+    }
+    return SemVer { .major = p1.val, .minor = p2.val, .patch = p3.val, .valid = true };
+}
+
+pub spec fn semver_cmp(in a: SemVer, in b: SemVer) -> i32 caps(pure)
+    ensures result >= -1 && result <= 1;
+;
+pub impl fn semver_cmp(in a: SemVer, in b: SemVer) -> i32 caps(pure) {
+    if (a.major < b.major) { return -1; }
+    if (a.major > b.major) { return 1; }
+    if (a.minor < b.minor) { return -1; }
+    if (a.minor > b.minor) { return 1; }
+    if (a.patch < b.patch) { return -1; }
+    if (a.patch > b.patch) { return 1; }
+    return 0;
+}
+
+pub spec fn semver_is_compatible(in candidate: SemVer, in req: SemVer) -> bool caps(pure);
+pub impl fn semver_is_compatible(in candidate: SemVer, in req: SemVer) -> bool caps(pure) {
+    if (!candidate.valid || !req.valid) { return false; }
+    if (req.major == 0) {
+        return candidate.major == 0 && candidate.minor == req.minor && candidate.patch >= req.patch;
+    }
+    return candidate.major == req.major && semver_cmp(candidate, req) >= 0;
+}

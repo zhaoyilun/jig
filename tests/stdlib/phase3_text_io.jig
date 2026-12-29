@@ -1,0 +1,40 @@
+import asc = "std/ascii";
+import uni = "std/unicode";
+import iob = "std/io_buf";
+import mem = "std/mem";
+
+impl fn main() -> i64 caps(io.stdout) {
+    // 1. ascii
+    if (!asc.is_digit(53)) { return 1; }
+    if (!asc.is_hex(102)) { return 2; }
+    if (asc.to_upper(97) != 65) { return 3; }
+    if (asc.to_lower(90) != 122) { return 4; }
+    if (!asc.eql_ignore_case("HelloWorld", "hELLOwORLD")) { return 5; }
+    if (asc.eql_ignore_case("Hello", "World")) { return 6; }
+
+    // 2. unicode UTF-8 encode + UTF-16 surrogate pair
+    var u8buf: [4]u8 = [0; 4];
+    let n1: usize = uni.utf8_encode(65, u8buf[0..4]);
+    if (n1 != 1 || u8buf[0] != 65) { return 7; }
+    // U+4E2D ('中') -> E4 B8 AD
+    let n3: usize = uni.utf8_encode(0x4e2d, u8buf[0..4]);
+    if (n3 != 3 || u8buf[0] != 0xe4 || u8buf[1] != 0xb8 || u8buf[2] != 0xad) { return 8; }
+    // U+1F600 -> F0 9F 98 80
+    let n4: usize = uni.utf8_encode(0x1f600, u8buf[0..4]);
+    if (n4 != 4 || u8buf[0] != 0xf0 || u8buf[1] != 0x9f || u8buf[2] != 0x98 || u8buf[3] != 0x80) { return 9; }
+    // UTF-16 surrogate pair for U+1F600: D83D DE00
+    if (!uni.utf16_is_high_surrogate(0xd83d) || !uni.utf16_is_low_surrogate(0xde00)) { return 10; }
+    if (uni.utf16_decode_surrogate_pair(0xd83d, 0xde00) != 0x1f600) { return 11; }
+
+    // 3. io_buf FixedBufWriter
+    var w: iob.FixedBufWriter = iob.buf_writer_init();
+    let _w1: bool = iob.buf_writer_write_slice(w, "val=");
+    let _w2: bool = iob.buf_writer_write_i64(w, -420);
+    let _w3: bool = iob.buf_writer_write_byte(w, 44);
+    let _w4: bool = iob.buf_writer_write_u64(w, 99);
+    let out: []const u8 = iob.buf_writer_as_slice(w);
+    if (!mem.mem_eql(out, "val=-420,99")) { return 12; }
+
+    println_i64(12);
+    return 0;
+}

@@ -1,0 +1,11 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "regex_atom_match": "3587a997a27d069f091d5430e7ebd0c052fb6e0d70d06c8f14efce0f11b57ace",
+    "regex_match_here": "26ab44408ad5368e43563b46eab35dcefdf8d117e948bd63248ff8eb65f3c227",
+    "regex_is_match": "ce96f003f1f9870a96a4d87ac40c3fbeb2e702229c0a069a8e1467ee1be3e03e"
+  },
+  "layouts": {
+
+  }
+}

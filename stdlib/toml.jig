@@ -1,0 +1,126 @@
+// stdlib/toml.jig — Minimal jig.toml section & key=value scanner (Z3-verified)
+
+pub struct TomlEntry {
+    // kind: 0 = EOF, 1 = section [name], 2 = key = value
+    kind: u8,
+    key_start: usize,
+    key_len: usize,
+    val_start: usize,
+    val_len: usize,
+    next_pos: usize,
+}
+
+pub spec fn is_toml_ws(in b: u8) -> bool caps(pure);
+pub impl fn is_toml_ws(in b: u8) -> bool caps(pure) {
+    return b == 32 || b == 9;
+}
+
+pub spec fn toml_next_entry(in s: []const u8, in pos: usize) -> TomlEntry caps(pure)
+    requires pos <= s.len;
+    ensures result.key_start + result.key_len <= s.len
+        && result.val_start + result.val_len <= s.len
+        && result.next_pos <= s.len;
+;
+
+pub impl fn toml_next_entry(in s: []const u8, in pos: usize) -> TomlEntry caps(pure) {
+    let n: usize = s.len;
+    var p: usize = pos;
+    while (p < n)
+        invariant p <= n && n == s.len;
+    {
+        // Skip leading whitespace and blank/comment lines
+        while (p < n)
+            invariant p <= n && n == s.len;
+        {
+            let b: u8 = s[p];
+            if (b == 32 || b == 9 || b == 13 || b == 10) {
+                p = p + 1;
+            } else {
+                break;
+            }
+        }
+        if (p >= n) {
+            return TomlEntry { .kind = 0, .key_start = n, .key_len = 0, .val_start = n, .val_len = 0, .next_pos = n };
+        }
+        if (s[p] == 35) {
+            // Comment line '#'
+            while (p < n)
+                invariant p <= n && n == s.len;
+            {
+                if (s[p] == 10) { p = p + 1; break; }
+                p = p + 1;
+            }
+            continue;
+        }
+        // Find end of current line
+        var line_end: usize = p;
+        while (line_end < n)
+            invariant line_end <= n && p <= line_end && n == s.len;
+        {
+            if (s[line_end] == 10 || s[line_end] == 13) { break; }
+            line_end = line_end + 1;
+        }
+        var nxt: usize = line_end;
+        if (nxt < n) {
+            if (s[nxt] == 13) { nxt = nxt + 1; }
+        }
+        if (nxt < n) {
+            if (s[nxt] == 10) { nxt = nxt + 1; }
+        }
+
+        // Section header: [name]
+        if (s[p] == 91) {
+            let ks: usize = p + 1;
+            var ke: usize = ks;
+            while (ke < line_end)
+                invariant ke <= line_end && ks <= ke && line_end <= n && n == s.len;
+            {
+                if (s[ke] == 93) { break; }
+                ke = ke + 1;
+            }
+            return TomlEntry { .kind = 1, .key_start = ks, .key_len = ke - ks, .val_start = n, .val_len = 0, .next_pos = nxt };
+        }
+
+        // Key = Value
+        var eq: usize = p;
+        while (eq < line_end)
+            invariant eq <= line_end && p <= eq && line_end <= n && n == s.len;
+        {
+            if (s[eq] == 61) { break; }
+            eq = eq + 1;
+        }
+        if (eq < line_end) {
+            var ke: usize = eq;
+            while (ke > p)
+                invariant ke >= p && ke <= eq && eq <= line_end && line_end <= n && n == s.len;
+            {
+                if (!is_toml_ws(s[ke - 1])) { break; }
+                ke = ke - 1;
+            }
+            var vs: usize = eq + 1;
+            while (vs < line_end)
+                invariant vs <= line_end && eq + 1 <= vs && line_end <= n && n == s.len;
+            {
+                if (!is_toml_ws(s[vs])) { break; }
+                vs = vs + 1;
+            }
+            var ve: usize = line_end;
+            while (ve > vs)
+                invariant ve >= vs && ve <= line_end && line_end <= n && n == s.len;
+            {
+                if (!is_toml_ws(s[ve - 1])) { break; }
+                ve = ve - 1;
+            }
+            // Strip surrounding quotes if present
+            if (ve - vs >= 2) {
+                if (s[vs] == 34 && s[ve - 1] == 34) {
+                    vs = vs + 1;
+                    ve = ve - 1;
+                }
+            }
+            return TomlEntry { .kind = 2, .key_start = p, .key_len = ke - p, .val_start = vs, .val_len = ve - vs, .next_pos = nxt };
+        }
+        p = nxt;
+    }
+    return TomlEntry { .kind = 0, .key_start = n, .key_len = 0, .val_start = n, .val_len = 0, .next_pos = n };
+}

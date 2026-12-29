@@ -1,0 +1,90 @@
+// stdlib/regex.jig — Bounded linear-time pattern matcher (Z3-verified, zero ReDoS)
+// Supports: literal bytes, '.' (any single byte), '*' (0+ of prev atom), '?' (0 or 1), '^' / '$' anchors.
+
+pub spec fn regex_atom_match(in pat_b: u8, in txt_b: u8) -> bool caps(pure);
+pub impl fn regex_atom_match(in pat_b: u8, in txt_b: u8) -> bool caps(pure) {
+    if (pat_b == 46) { return true; } // '.'
+    return pat_b == txt_b;
+}
+
+pub spec fn regex_match_here(in pat: []const u8, in pi0: usize, in txt: []const u8, in ti0: usize, in budget: usize) -> bool caps(pure)
+    requires pi0 <= pat.len && ti0 <= txt.len;
+;
+
+pub impl fn regex_match_here(in pat: []const u8, in pi0: usize, in txt: []const u8, in ti0: usize, in budget: usize) -> bool caps(pure) {
+    if (budget == 0) { return false; }
+    let pn: usize = pat.len;
+    let tn: usize = txt.len;
+    var pi: usize = pi0;
+    var ti: usize = ti0;
+    var rem: usize = budget;
+
+    while (rem > 0)
+        invariant pi <= pn && ti <= tn && pn == pat.len && tn == txt.len;
+    {
+        if (pi >= pn) { return true; }
+        // End anchor '$'
+        if (pat[pi] == 36 && pi + 1 == pn) {
+            return ti == tn;
+        }
+        // Star quantifier: atom '*'
+        if (pi + 1 < pn) {
+            if (pat[pi + 1] == 42) {
+                let atom: u8 = pat[pi];
+                var k: usize = ti;
+                while (k <= tn && rem > 0)
+                    invariant k <= tn && tn == txt.len && pi + 2 <= pn && pn == pat.len;
+                {
+                    if (regex_match_here(pat, pi + 2, txt, k, rem - 1)) {
+                        return true;
+                    }
+                    if (k >= tn) { break; }
+                    if (!regex_atom_match(atom, txt[k])) { break; }
+                    k = k + 1;
+                    rem = rem - 1;
+                }
+                return false;
+            }
+            // Optional quantifier: atom '?'
+            if (pat[pi + 1] == 63) {
+                let atom: u8 = pat[pi];
+                if (ti < tn) {
+                    if (regex_atom_match(atom, txt[ti])) {
+                        if (regex_match_here(pat, pi + 2, txt, ti + 1, rem - 1)) {
+                            return true;
+                        }
+                    }
+                }
+                return regex_match_here(pat, pi + 2, txt, ti, rem - 1);
+            }
+        }
+        if (ti >= tn) { return false; }
+        if (!regex_atom_match(pat[pi], txt[ti])) { return false; }
+        pi = pi + 1;
+        ti = ti + 1;
+        rem = rem - 1;
+    }
+    return pi >= pn;
+}
+
+pub spec fn regex_is_match(in pat: []const u8, in txt: []const u8, in budget: usize) -> bool caps(pure);
+pub impl fn regex_is_match(in pat: []const u8, in txt: []const u8, in budget: usize) -> bool caps(pure) {
+    let pn: usize = pat.len;
+    let tn: usize = txt.len;
+    if (pn > 0) {
+        if (pat[0] == 94) { // '^'
+            return regex_match_here(pat, 1, txt, 0, budget);
+        }
+    }
+    var i: usize = 0;
+    while (i <= tn)
+        invariant i <= tn && tn == txt.len;
+    {
+        if (regex_match_here(pat, 0, txt, i, budget)) {
+            return true;
+        }
+        if (i == tn) { break; }
+        i = i + 1;
+    }
+    return false;
+}

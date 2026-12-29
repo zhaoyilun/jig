@@ -1,0 +1,18 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "is_digit": "71066fcae4e63c0e216633add43550fa640a23c7756e0bfb4009cc9b90ec808a",
+    "is_upper": "8fb25cef8eaa942de5cd72ab2d232e6b913566075fbcb5319e96a1e7441937a6",
+    "is_lower": "ebbc250fa82addbf4c60a9d8e4e1a646b59b589261a7a19dce2f551d4ef92a7f",
+    "is_alpha": "e56d2d51d9ca76d8695c8321e8a3288ed35caa27c37a794ebb629a48126c78e5",
+    "is_alnum": "3e2169671fdb7ca88476dfac025a60f3fb0508d72b9206ac1e48bf8b757fdcb2",
+    "is_hex": "38e877a968df91bf073f1cd94349ade1ca022ba0c5674585b7c7b70b89855c42",
+    "is_whitespace": "4105b0f14a42a8b6add41abf4aea5669fddc66e3852fcef2d7b758fed18a1513",
+    "to_upper": "f949137a4b74ee2032050aec678fe0dd6293c548698f5018f074fc190192a67c",
+    "to_lower": "a20d4e453bdfa47f9a049dfd7c80851860b633460492030d9fbc4f4ac98fbfb6",
+    "eql_ignore_case": "0856adc4f70b55f79e9839a9633caf4ee0dfe3f7de1457f2c80277e5c8a46627"
+  },
+  "layouts": {
+
+  }
+}

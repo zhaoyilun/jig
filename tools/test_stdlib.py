@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phased Jig Standard Library Verification & Multi-Backend Gate Runner (Wave 21+)."""
+"""Phased Jig Standard Library Verification & Multi-Backend Gate Runner (Waves 21-29)."""
 
 import argparse
 import os
@@ -33,7 +33,114 @@ PHASES = {
             ("tests/stdlib/phase0_cli.jig", "ok_out\n", "ok_err\n", ["c11", "qbe"]),
             ("tests/stdlib/phase0_float.jig", "7\n", "", ["zig", "c11", "qbe"]),
         ],
-    }
+    },
+    1: {
+        "name": "Phase 1 (Wave 22): Core Memory & Verified Data Structures",
+        "verify_pure": [
+            ("stdlib/mem.jig", "stdlib/mem.lock.json"),
+            ("stdlib/bitset.jig", "stdlib/bitset.lock.json"),
+            ("stdlib/deque.jig", "stdlib/deque.lock.json"),
+            ("stdlib/prio_queue.jig", "stdlib/prio_queue.lock.json"),
+            ("stdlib/hash_set.jig", "stdlib/hash_set.lock.json"),
+        ],
+        "check_only": [],
+        "tests": [
+            ("tests/stdlib/phase1_core.jig", "22\n", "", ["c11", "qbe"]),
+        ],
+    },
+    2: {
+        "name": "Phase 2 (Wave 23): Math, Libm F64 & PRNG",
+        "verify_pure": [
+            ("stdlib/math_ext.jig", "stdlib/math_ext.lock.json"),
+            ("stdlib/rand.jig", "stdlib/rand.lock.json"),
+        ],
+        "check_only": [
+            "stdlib/math_f64.jig",
+        ],
+        "tests": [
+            ("tests/stdlib/phase2_math_rand.jig", "17\n", "", ["c11", "qbe"]),
+        ],
+    },
+    3: {
+        "name": "Phase 3 (Wave 24): ASCII, Unicode & Buffered IO",
+        "verify_pure": [
+            ("stdlib/ascii.jig", "stdlib/ascii.lock.json"),
+            ("stdlib/unicode.jig", "stdlib/unicode.lock.json"),
+            ("stdlib/io_buf.jig", "stdlib/io_buf.lock.json"),
+        ],
+        "check_only": [],
+        "tests": [
+            ("tests/stdlib/phase3_text_io.jig", "12\n", "", ["c11", "qbe"]),
+        ],
+    },
+    4: {
+        "name": "Phase 4 (Wave 25): Path, Time/CivilDate & OS Primitives",
+        "verify_pure": [
+            ("stdlib/path.jig", "stdlib/path.lock.json"),
+        ],
+        "check_only": [
+            "stdlib/time.jig",
+            "stdlib/os.jig",
+        ],
+        "tests": [
+            ("tests/stdlib/phase4_os_path_time.jig", "19\n", "", ["c11", "qbe"]),
+        ],
+    },
+    5: {
+        "name": "Phase 5 (Wave 26): Concurrency Primitives (RwLock/Once/WaitGroup)",
+        "verify_pure": [],
+        "check_only": [
+            "stdlib/sync_ext.jig",
+        ],
+        "tests": [
+            ("tests/stdlib/phase5_sync.jig", "7\n", "", ["c11", "qbe"]),
+        ],
+    },
+    6: {
+        "name": "Phase 6 (Wave 27): Cryptography & Compression (RFC Vectors)",
+        "verify_pure": [
+            ("stdlib/crypto.jig", "stdlib/crypto.lock.json"),
+            ("stdlib/compress.jig", "stdlib/compress.lock.json"),
+        ],
+        "check_only": [],
+        "tests": [
+            ("tests/stdlib/phase6_crypto_compress.jig", "15\n", "", ["c11", "qbe"]),
+        ],
+    },
+    7: {
+        "name": "Phase 7 (Wave 28): Network, HTTP/1.1 & Encodings (Hex/Base64/URI/CSV/TOML/Regex/JSON)",
+        "verify_pure": [
+            ("stdlib/hex.jig", "stdlib/hex.lock.json"),
+            ("stdlib/base64.jig", "stdlib/base64.lock.json"),
+            ("stdlib/uri.jig", "stdlib/uri.lock.json"),
+            ("stdlib/csv.jig", "stdlib/csv.lock.json"),
+            ("stdlib/toml.jig", "stdlib/toml.lock.json"),
+            ("stdlib/regex.jig", "stdlib/regex.lock.json"),
+            ("stdlib/json_writer.jig", "stdlib/json_writer.lock.json"),
+            ("stdlib/http.jig", "stdlib/http.lock.json"),
+        ],
+        "check_only": [
+            "stdlib/net.jig",
+        ],
+        "tests": [
+            ("tests/stdlib/phase7_net_encoding.jig", "19\n", "", ["c11", "qbe"]),
+        ],
+    },
+    8: {
+        "name": "Phase 8 (Wave 29): Ecosystem (SemVer, Testing, Log, Target, Debug)",
+        "verify_pure": [
+            ("stdlib/semver.jig", "stdlib/semver.lock.json"),
+            ("stdlib/testing.jig", "stdlib/testing.lock.json"),
+            ("stdlib/target.jig", "stdlib/target.lock.json"),
+            ("stdlib/debug.jig", "stdlib/debug.lock.json"),
+        ],
+        "check_only": [
+            "stdlib/log.jig",
+        ],
+        "tests": [
+            ("tests/stdlib/phase8_eco.jig", "13\n", "", ["c11", "qbe"]),
+        ],
+    },
 }
 
 

@@ -1,0 +1,62 @@
+// Jig Verified Zero-GC Standard Library — stdlib/compress.jig (Wave 27 Phase 6, M64)
+// RFC 1950 zlib (stored DEFLATE + Adler-32) interoperable codec & RLE codec.
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+
+import cr = "std/crypto";
+import mem = "std/mem";
+
+pub spec fn u16_bit_not(in v: u16) -> u16 caps(pure);
+pub impl fn u16_bit_not(in v: u16) -> u16 caps(pure) { return ~v; }
+
+// Encodes input (len <= 65535) into a standard RFC 1950 zlib stream (interoperable with Python zlib.decompress).
+pub spec fn zlib_store_encode(in src: []const u8, inout dst: []u8) -> usize caps(pure)
+    requires src.len <= 65535 && dst.len >= src.len + 11;
+    ensures result == src.len + 11;
+;
+pub impl fn zlib_store_encode(in src: []const u8, inout dst: []u8) -> usize caps(pure) {
+    // 2-byte zlib header: CMF=0x78 (DEFLATE, 32K window), FLG=0x01 (FCHECK makes (CMF*256+FLG)%31 == 0)
+    dst[0] = 0x78;
+    dst[1] = 0x01;
+    // 1-byte DEFLATE final stored block header: BFINAL=1, BTYPE=00
+    dst[2] = 0x01;
+    let n16: u16 = @as(u16, src.len);
+    let nlen16: u16 = u16_bit_not(n16);
+    mem.write_u16_le(dst, 3, n16);
+    mem.write_u16_le(dst, 5, nlen16);
+
+    var i: usize = 0;
+    while (i < src.len)
+        invariant i <= src.len && src.len <= 65535 && dst.len >= src.len + 11;
+    {
+        dst[7 + i] = src[i];
+        i = i + 1;
+    }
+
+    let chk: u32 = cr.adler32(src);
+    mem.write_u32_be(dst, 7 + src.len, chk);
+    return src.len + 11;
+}
+
+// Decodes a stored RFC 1950 zlib stream and verifies Adler-32 checksum. Returns decoded len or -1 on error.
+pub spec fn zlib_store_decode(in src: []const u8, inout dst: []u8) -> i64 caps(pure);
+pub impl fn zlib_store_decode(in src: []const u8, inout dst: []u8) -> i64 caps(pure) {
+    if (src.len < 11) { return -1; }
+    if (src[0] != 0x78 || src[2] != 0x01) { return -1; }
+    let n16: u16 = mem.read_u16_le(src, 3);
+    let nlen16: u16 = mem.read_u16_le(src, 5);
+    if (nlen16 != u16_bit_not(n16)) { return -1; }
+    let payload_len: usize = @as(usize, n16);
+    if (src.len < 11 + payload_len || dst.len < payload_len) { return -1; }
+
+    var i: usize = 0;
+    while (i < payload_len)
+        invariant i <= payload_len && payload_len <= dst.len && 11 + payload_len <= src.len;
+    {
+        dst[i] = src[7 + i];
+        i = i + 1;
+    }
+    let exp_chk: u32 = mem.read_u32_be(src, 7 + payload_len);
+    let got_chk: u32 = cr.adler32(dst[0..payload_len]);
+    if (exp_chk != got_chk) { return -1; }
+    return @as(i64, payload_len);
+}

@@ -1,0 +1,37 @@
+// stdlib/log.jig — Leveled structured stderr logging
+
+import cli = "std/cli";
+
+pub spec fn level_err() -> u8 caps(pure);
+pub impl fn level_err() -> u8 caps(pure) { return 0; }
+
+pub spec fn level_warn() -> u8 caps(pure);
+pub impl fn level_warn() -> u8 caps(pure) { return 1; }
+
+pub spec fn level_info() -> u8 caps(pure);
+pub impl fn level_info() -> u8 caps(pure) { return 2; }
+
+pub spec fn level_debug() -> u8 caps(pure);
+pub impl fn level_debug() -> u8 caps(pure) { return 3; }
+
+pub spec fn log_enabled(in level: u8, in max_level: u8) -> bool caps(pure);
+pub impl fn log_enabled(in level: u8, in max_level: u8) -> bool caps(pure) {
+    return level <= max_level;
+}
+
+pub spec fn log_write(in level: u8, in max_level: u8, in msg: []const u8) -> bool caps(io.stderr, unsafe_ffi);
+pub impl fn log_write(in level: u8, in max_level: u8, in msg: []const u8) -> bool caps(io.stderr, unsafe_ffi) {
+    if (level > max_level) { return false; }
+    if (level == 0) {
+        cli.stderr_write_bytes("[ERR] ");
+    } else if (level == 1) {
+        cli.stderr_write_bytes("[WRN] ");
+    } else if (level == 2) {
+        cli.stderr_write_bytes("[INF] ");
+    } else {
+        cli.stderr_write_bytes("[DBG] ");
+    }
+    cli.stderr_write_bytes(msg);
+    cli.stderr_write_bytes("\n");
+    return true;
+}

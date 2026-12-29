@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "http_parse_request_line": "c7abfcbd74497d0574211435f812563863ba63527905dc8d5d2f253ac6b2d6c2",
+    "http_parse_response_line": "837e844f585a3bbabb603bfc45e58675151a4ed1eb5cd9c32151f5050426936b",
+    "http_append_bytes": "96917e823e0411a75efe16a1de0b22f178bb594c65cd114a1b8e9109f66a1630",
+    "http_build_get_request": "889b708a1f5f5097df8bf7316cb4abf89bee4f77f75e3ca59f39b65b891ba8d4"
+  },
+  "layouts": {
+    "struct:HttpRequestLine": "d0364657d1d10b0f7bfbd31196410cae99a4991c5e3d7276e8d16b3842f7f1ca",
+    "struct:HttpResponseLine": "dd4995c92fd884e8b222812833ac1b3472cd27a56a26d75ecd86394acb040c1e"
+  }
+}

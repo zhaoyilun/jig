@@ -1,0 +1,170 @@
+// stdlib/uri.jig — RFC 3986 URI span parser (Z3-verified)
+
+pub struct UriSpan {
+    scheme_start: usize,
+    scheme_len: usize,
+    host_start: usize,
+    host_len: usize,
+    port: i32,
+    path_start: usize,
+    path_len: usize,
+    query_start: usize,
+    query_len: usize,
+}
+
+pub spec fn uri_find_scheme(in s: []const u8) -> usize caps(pure)
+    ensures result <= s.len;
+;
+pub impl fn uri_find_scheme(in s: []const u8) -> usize caps(pure) {
+    let n: usize = s.len;
+    var i: usize = 0;
+    while (i + 3 <= n)
+        invariant i <= n && n == s.len;
+    {
+        if (s[i] == 58 && s[i + 1] == 47 && s[i + 2] == 47) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub spec fn uri_find_auth_end(in s: []const u8, in start: usize) -> usize caps(pure)
+    requires start <= s.len;
+    ensures result >= start && result <= s.len;
+;
+pub impl fn uri_find_auth_end(in s: []const u8, in start: usize) -> usize caps(pure) {
+    let n: usize = s.len;
+    var i: usize = start;
+    while (i < n)
+        invariant i >= start && i <= n && n == s.len;
+    {
+        let b: u8 = s[i];
+        if (b == 47 || b == 63 || b == 35) { break; }
+        i = i + 1;
+    }
+    return i;
+}
+
+pub spec fn uri_find_colon(in s: []const u8, in start: usize, in end: usize) -> usize caps(pure)
+    requires start <= end && end <= s.len;
+    ensures result >= start && result <= end;
+;
+pub impl fn uri_find_colon(in s: []const u8, in start: usize, in end: usize) -> usize caps(pure) {
+    var i: usize = start;
+    while (i < end)
+        invariant i >= start && i <= end && end <= s.len;
+    {
+        if (s[i] == 58) { return i; }
+        i = i + 1;
+    }
+    return end;
+}
+
+pub spec fn uri_parse_port(in s: []const u8, in start: usize, in end: usize) -> i32 caps(pure)
+    requires start <= end && end <= s.len;
+;
+pub impl fn uri_parse_port(in s: []const u8, in start: usize, in end: usize) -> i32 caps(pure) {
+    if (start >= end) { return -1; }
+    var pval: i32 = 0;
+    var i: usize = start;
+    while (i < end)
+        invariant i >= start && i <= end && end <= s.len && pval >= 0 && pval <= 655360;
+    {
+        let d: u8 = s[i];
+        if (d < 48 || d > 57) { return -1; }
+        if (pval >= 65536) { return -1; }
+        pval = pval * 10 + @as(i32, d - 48);
+        i = i + 1;
+    }
+    if (pval > 65535) { return -1; }
+    return pval;
+}
+
+pub spec fn uri_find_path_end(in s: []const u8, in start: usize) -> usize caps(pure)
+    requires start <= s.len;
+    ensures result >= start && result <= s.len;
+;
+pub impl fn uri_find_path_end(in s: []const u8, in start: usize) -> usize caps(pure) {
+    let n: usize = s.len;
+    var i: usize = start;
+    while (i < n)
+        invariant i >= start && i <= n && n == s.len;
+    {
+        let b: u8 = s[i];
+        if (b == 63 || b == 35) { break; }
+        i = i + 1;
+    }
+    return i;
+}
+
+pub spec fn uri_find_query_end(in s: []const u8, in start: usize) -> usize caps(pure)
+    requires start <= s.len;
+    ensures result >= start && result <= s.len;
+;
+pub impl fn uri_find_query_end(in s: []const u8, in start: usize) -> usize caps(pure) {
+    let n: usize = s.len;
+    var i: usize = start;
+    while (i < n)
+        invariant i >= start && i <= n && n == s.len;
+    {
+        if (s[i] == 35) { break; }
+        i = i + 1;
+    }
+    return i;
+}
+
+pub spec fn uri_parse(in s: []const u8) -> UriSpan caps(pure)
+    ensures result.scheme_start + result.scheme_len <= s.len
+        && result.host_start + result.host_len <= s.len
+        && result.path_start + result.path_len <= s.len
+        && result.query_start + result.query_len <= s.len;
+;
+
+pub impl fn uri_parse(in s: []const u8) -> UriSpan caps(pure) {
+    let n: usize = s.len;
+    let scheme_len: usize = uri_find_scheme(s);
+    var pos: usize = 0;
+    var host_start: usize = 0;
+    var host_len: usize = 0;
+    var port: i32 = -1;
+
+    if (scheme_len > 0 && scheme_len + 3 <= n) {
+        pos = scheme_len + 3;
+        host_start = pos;
+        let a_end: usize = uri_find_auth_end(s, pos);
+        let colon: usize = uri_find_colon(s, pos, a_end);
+        host_len = colon - pos;
+        if (colon < a_end) {
+            port = uri_parse_port(s, colon + 1, a_end);
+        }
+        pos = a_end;
+    }
+
+    let path_start: usize = pos;
+    let p_end: usize = uri_find_path_end(s, path_start);
+    let path_len: usize = p_end - path_start;
+
+    var query_start: usize = 0;
+    var query_len: usize = 0;
+    if (p_end < n) {
+        if (s[p_end] == 63) {
+            let qs: usize = p_end + 1;
+            let qe: usize = uri_find_query_end(s, qs);
+            query_start = qs;
+            query_len = qe - qs;
+        }
+    }
+
+    return UriSpan {
+        .scheme_start = 0,
+        .scheme_len = scheme_len,
+        .host_start = host_start,
+        .host_len = host_len,
+        .port = port,
+        .path_start = path_start,
+        .path_len = path_len,
+        .query_start = query_start,
+        .query_len = query_len,
+    };
+}

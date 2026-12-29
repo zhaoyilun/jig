@@ -1,0 +1,133 @@
+// Jig Verified Zero-GC Standard Library — stdlib/hash_set.jig (Wave 22 Phase 1, M53)
+// Open-addressing integer hash set (capacity 64, linear probing with tombstones).
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+
+pub struct HashSet64
+    invariant self.len <= 64;
+{
+    keys: [64]i64,
+    states: [64]u8, // 0 = empty, 1 = occupied, 2 = tombstone
+    len: usize,
+}
+
+pub spec fn hash_set_init() -> HashSet64 caps(pure)
+    ensures result.len == 0;
+;
+
+pub impl fn hash_set_init() -> HashSet64 caps(pure) {
+    return HashSet64 {
+        .keys = [0; 64],
+        .states = [0; 64],
+        .len = 0,
+    };
+}
+
+pub spec fn hash_set_slot(in key: i64) -> usize caps(pure)
+    ensures result < 64;
+;
+
+pub impl fn hash_set_slot(in key: i64) -> usize caps(pure) {
+    var k: i64 = key;
+    if (k < 0) {
+        if (k <= -9223372036854775807) {
+            return 0;
+        }
+        k = 0 - k;
+    }
+    let m: i64 = k % 64;
+    if (m < 0 || m >= 64) {
+        return 0;
+    }
+    return @as(usize, m);
+}
+
+pub spec fn hash_set_contains(in s: HashSet64, in key: i64) -> bool caps(pure);
+
+pub impl fn hash_set_contains(in s: HashSet64, in key: i64) -> bool caps(pure) {
+    let start: usize = hash_set_slot(key);
+    var step: usize = 0;
+    while (step < 64)
+        invariant step <= 64;
+    {
+        let idx: usize = (start + step) % 64;
+        let st: u8 = s.states[idx];
+        if (st == 0) {
+            return false;
+        }
+        if (st == 1 && s.keys[idx] == key) {
+            return true;
+        }
+        step = step + 1;
+    }
+    return false;
+}
+
+pub spec fn hash_set_insert(inout s: HashSet64, in key: i64) -> bool caps(pure)
+    ensures s.len <= 64;
+;
+
+pub impl fn hash_set_insert(inout s: HashSet64, in key: i64) -> bool caps(pure) {
+    let start: usize = hash_set_slot(key);
+    var first_tomb: usize = 64;
+    var step: usize = 0;
+    while (step < 64)
+        invariant step <= 64 && first_tomb <= 64 && s.len <= 64;
+    {
+        let idx: usize = (start + step) % 64;
+        let st: u8 = s.states[idx];
+        if (st == 1 && s.keys[idx] == key) {
+            return true;
+        }
+        if (st == 2 && first_tomb == 64) {
+            first_tomb = idx;
+        }
+        if (st == 0) {
+            if (s.len >= 64) {
+                return false;
+            }
+            var target: usize = idx;
+            if (first_tomb < 64) {
+                target = first_tomb;
+            }
+            s.keys[target] = key;
+            s.states[target] = 1;
+            s.len = s.len + 1;
+            return true;
+        }
+        step = step + 1;
+    }
+    if (first_tomb < 64 && s.len < 64) {
+        s.keys[first_tomb] = key;
+        s.states[first_tomb] = 1;
+        s.len = s.len + 1;
+        return true;
+    }
+    return false;
+}
+
+pub spec fn hash_set_remove(inout s: HashSet64, in key: i64) -> bool caps(pure)
+    ensures s.len <= 64;
+;
+
+pub impl fn hash_set_remove(inout s: HashSet64, in key: i64) -> bool caps(pure) {
+    let start: usize = hash_set_slot(key);
+    var step: usize = 0;
+    while (step < 64)
+        invariant step <= 64 && s.len <= 64;
+    {
+        let idx: usize = (start + step) % 64;
+        let st: u8 = s.states[idx];
+        if (st == 0) {
+            return false;
+        }
+        if (st == 1 && s.keys[idx] == key) {
+            s.states[idx] = 2;
+            if (s.len > 0) {
+                s.len = s.len - 1;
+            }
+            return true;
+        }
+        step = step + 1;
+    }
+    return false;
+}

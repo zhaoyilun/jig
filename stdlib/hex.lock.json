@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "hex_digit_lower": "d369a07e251bb04dcf1645298f60454e4b68d44f0f06393e8ebd33fc655e1dc6",
+    "hex_hi_nibble": "66cb4989041d15ccb995c00fff3c0d60bfad59da8cc854c4d5c6d8383814754b",
+    "hex_lo_nibble": "198fc87b182e30ef66a3c311c2b922ce70746334b2d34aa6591e5d96f791dd81",
+    "hex_combine": "693a0c667c39dd1eab4cd54377ed6d45005c7a9a382da8122ec4448c36f6e3b5",
+    "hex_from_char": "91c021a86a1d38f379d4005655d724e1216407c4fcc24e0c47bb6bc973e35406",
+    "hex_encode_into": "7831e250a299aac62d237ff4541f6af53692628eca28b3b2922474f517264870",
+    "hex_decode_into": "ed843c57133f574a27799b7bf3e42b2cd225ebe538c14de0b2b14e9253e01d8b"
+  },
+  "layouts": {
+
+  }
+}

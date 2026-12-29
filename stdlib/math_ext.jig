@@ -1,0 +1,116 @@
+// Jig Verified Zero-GC Standard Library — stdlib/math_ext.jig (Wave 23 Phase 2, M55)
+// Zig std.math integer parity: gcd, lcm, isqrt, log2, powi, saturating arithmetic.
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+
+pub spec fn saturating_add_u64(in a: u64, in b: u64) -> u64 caps(pure);
+
+pub impl fn saturating_add_u64(in a: u64, in b: u64) -> u64 caps(pure) {
+    let max_u64: u64 = 18446744073709551615;
+    if (a > max_u64 - b) {
+        return max_u64;
+    }
+    return a + b;
+}
+
+pub spec fn saturating_sub_u64(in a: u64, in b: u64) -> u64 caps(pure)
+    ensures result <= a;
+;
+
+pub impl fn saturating_sub_u64(in a: u64, in b: u64) -> u64 caps(pure) {
+    if (b >= a) {
+        return 0;
+    }
+    return a - b;
+}
+
+pub spec fn gcd_u64(in a: u64, in b: u64) -> u64 caps(pure);
+
+pub impl fn gcd_u64(in a: u64, in b: u64) -> u64 caps(pure) {
+    var x: u64 = a;
+    var y: u64 = b;
+    var steps: u32 = 0;
+    while (y != 0 && steps < 128)
+        invariant steps <= 128;
+    {
+        let r: u64 = x % y;
+        x = y;
+        y = r;
+        steps = steps + 1;
+    }
+    return x;
+}
+
+pub spec fn log2_floor_u64(in x: u64) -> u64 caps(pure)
+    requires x >= 1;
+    ensures result < 64;
+;
+
+pub impl fn log2_floor_u64(in x: u64) -> u64 caps(pure) {
+    var v: u64 = x;
+    var r: u64 = 0;
+    while (v > 1 && r < 63)
+        invariant r <= 63;
+    {
+        v = v / 2;
+        r = r + 1;
+    }
+    return r;
+}
+
+pub spec fn u64_sq(in x: u64) -> u64 caps(pure)
+    requires x <= 65535;
+;
+pub impl fn u64_sq(in x: u64) -> u64 caps(pure) { return x *% x; }
+
+pub spec fn isqrt_u64(in n: u64) -> u64 caps(pure)
+    requires n <= 4294967295;
+;
+
+pub impl fn isqrt_u64(in n: u64) -> u64 caps(pure) {
+    if (n <= 1) {
+        return n;
+    }
+    var lo: u64 = 1;
+    var hi: u64 = 65535;
+    if (n < hi) {
+        hi = n;
+    }
+    var ans: u64 = 1;
+    var steps: u32 = 0;
+    while (lo <= hi && steps < 32)
+        invariant lo <= 65536 && hi <= 65535 && steps <= 32;
+    {
+        let mid: u64 = lo + (hi - lo) / 2;
+        let sq: u64 = u64_sq(mid);
+        if (sq == n) {
+            return mid;
+        }
+        if (sq < n) {
+            ans = mid;
+            lo = mid + 1;
+        } else {
+            if (mid == 0) {
+                break;
+            }
+            hi = mid - 1;
+        }
+        steps = steps + 1;
+    }
+    return ans;
+}
+
+pub spec fn powi_i64(in base: i64, in exp: u32) -> i64 caps(pure)
+    requires base >= -100 && base <= 100 && exp <= 8;
+;
+
+pub impl fn powi_i64(in base: i64, in exp: u32) -> i64 caps(pure) {
+    var res: i64 = 1;
+    var i: u32 = 0;
+    while (i < exp)
+        invariant i <= exp && exp <= 8;
+    {
+        res = res *% base;
+        i = i + 1;
+    }
+    return res;
+}

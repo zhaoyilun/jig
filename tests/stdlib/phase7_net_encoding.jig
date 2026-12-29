@@ -1,0 +1,80 @@
+import hex = "std/hex";
+import b64 = "std/base64";
+import uri = "std/uri";
+import csv = "std/csv";
+import toml = "std/toml";
+import re = "std/regex";
+import jw = "std/json_writer";
+import http = "std/http";
+import net = "std/net";
+import mem = "std/mem";
+
+impl fn main() -> i64 caps(io.stdout, io.net, unsafe_ffi) {
+    // 1. hex
+    var hbuf: [16]u8 = [0; 16];
+    let hlen: usize = hex.hex_encode_into("Jig!", hbuf[0..16]);
+    if (hlen != 8) { return 1; }
+    if (!mem.mem_eql(hbuf[0..8], "4a696721")) { return 2; }
+    var hdec: [8]u8 = [0; 8];
+    let hdlen: i64 = hex.hex_decode_into(hbuf[0..8], hdec[0..8]);
+    if (hdlen != 4 || !mem.mem_eql(hdec[0..4], "Jig!")) { return 3; }
+
+    // 2. base64 (RFC 4648 test vectors: "foobar" -> "Zm9vYmFy")
+    var bbuf: [16]u8 = [0; 16];
+    let blen: usize = b64.base64_encode_into("foobar", bbuf[0..16]);
+    if (blen != 8 || !mem.mem_eql(bbuf[0..8], "Zm9vYmFy")) { return 4; }
+    var bdec: [16]u8 = [0; 16];
+    let bdlen: i64 = b64.base64_decode_into("Zm9vYmFy", bdec[0..16]);
+    if (bdlen != 6 || !mem.mem_eql(bdec[0..6], "foobar")) { return 5; }
+
+    // 3. uri
+    let u: uri.UriSpan = uri.uri_parse("https://example.com:8443/v1/api?k=1");
+    if (u.scheme_len != 5 || u.host_len != 11 || u.port != 8443 || u.path_len != 7 || u.query_len != 3) { return 6; }
+
+    // 4. csv
+    let c1: csv.CsvField = csv.csv_next_field("alpha,\"b,c\",42\n", 0, 44);
+    if (c1.len != 5 || c1.quoted) { return 7; }
+    let c2: csv.CsvField = csv.csv_next_field("alpha,\"b,c\",42\n", c1.next_pos, 44);
+    if (c2.len != 3 || !c2.quoted) { return 8; }
+    let c3: csv.CsvField = csv.csv_next_field("alpha,\"b,c\",42\n", c2.next_pos, 44);
+    if (c3.len != 2 || !c3.is_eol) { return 9; }
+
+    // 5. toml
+    let doc: []const u8 = "# comment\n[package]\nname = \"jig\"\n";
+    let t1: toml.TomlEntry = toml.toml_next_entry(doc, 0);
+    if (t1.kind != 1 || t1.key_len != 7) { return 10; }
+    let t2: toml.TomlEntry = toml.toml_next_entry(doc, t1.next_pos);
+    if (t2.kind != 2 || t2.key_len != 4 || t2.val_len != 3) { return 11; }
+
+    // 6. regex (bounded)
+    if (!re.regex_is_match("^ab*c$", "abbbc", 64)) { return 12; }
+    if (re.regex_is_match("^ab*c$", "abbbd", 64)) { return 13; }
+    if (!re.regex_is_match("j.g", "hello jig!", 64)) { return 14; }
+
+    // 7. json_writer
+    var w: jw.JsonWriter = jw.jw_init();
+    jw.jw_begin_obj(w);
+    jw.jw_key(w, "ok");
+    jw.jw_bool(w, true);
+    jw.jw_comma(w);
+    jw.jw_key(w, "n");
+    jw.jw_i64(w, -42);
+    jw.jw_end_obj(w);
+    if (w.overflow || !mem.mem_eql(w.buf[0..w.len], "{\"ok\":true,\"n\":-42}")) { return 15; }
+
+    // 8. http
+    let req: http.HttpRequestLine = http.http_parse_request_line("GET /health HTTP/1.1");
+    if (!req.valid || req.method_len != 3 || req.target_len != 7) { return 16; }
+    let resp: http.HttpResponseLine = http.http_parse_response_line("HTTP/1.1 200 OK");
+    if (!resp.valid || resp.status != 200 || resp.reason_len != 2) { return 17; }
+    var rbuf: [128]u8 = [0; 128];
+    let rlen: usize = http.http_build_get_request("localhost", "/ping", rbuf[0..128]);
+    if (rlen == 0) { return 18; }
+
+    // 9. net: dns_resolve_v4("127.0.0.1") == 0x7f000001 (2130706433)
+    let ip: i64 = net.dns_resolve_v4("127.0.0.1");
+    if (ip != 2130706433) { return 19; }
+
+    println_i64(19);
+    return 0;
+}

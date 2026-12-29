@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "saturating_add_u64": "01ae3c697bd6269ef854796f1e27fe9acb78066af45e7127c220aeb51654ba96",
+    "saturating_sub_u64": "b62b87c3de7e764e6e75b2a585f40c6989cf1c6088552c73cccab728a8850c8d",
+    "gcd_u64": "954a71f26a1c0e1e4fe31e9e9a5be0f99bf11619c435f64b5e0c0e35bcd4b5c2",
+    "log2_floor_u64": "37bab1f4b9c50d18972ba0f0412aaaa41daccc231bc4bfea36598ce38a52a56c",
+    "u64_sq": "5be475538ee832b5df220e842e91938f708eeb26028e5f5531143f1f8e2d2ce4",
+    "isqrt_u64": "296320f5b0af00a6fed30452a05e406206b4546231e4476c10e0516b3c8d9f47",
+    "powi_i64": "5483598895ef7fee5bef21575aedc5ac6d26f97f836aa11ac05d7f344df363be"
+  },
+  "layouts": {
+
+  }
+}

@@ -1,0 +1,85 @@
+// stdlib/hex.jig — RFC 4648 Base16 (Hex) encoding and decoding (Z3-verified)
+
+pub spec fn hex_digit_lower(in v: u8) -> u8 caps(pure)
+    requires v < 16;
+;
+
+pub impl fn hex_digit_lower(in v: u8) -> u8 caps(pure) {
+    if (v < 10) { return 48 + v; }
+    return 87 + v;
+}
+
+pub spec fn hex_hi_nibble(in b: u8) -> u8 caps(pure)
+    ensures result < 16;
+;
+
+pub impl fn hex_hi_nibble(in b: u8) -> u8 caps(pure) {
+    return b / 16;
+}
+
+pub spec fn hex_lo_nibble(in b: u8) -> u8 caps(pure)
+    ensures result < 16;
+;
+
+pub impl fn hex_lo_nibble(in b: u8) -> u8 caps(pure) {
+    return b % 16;
+}
+
+pub spec fn hex_combine(in hi: u8, in lo: u8) -> u8 caps(pure)
+    requires hi < 16 && lo < 16;
+;
+
+pub impl fn hex_combine(in hi: u8, in lo: u8) -> u8 caps(pure) {
+    return (hi << 4) | lo;
+}
+
+pub spec fn hex_from_char(in c: u8) -> i32 caps(pure)
+    ensures result >= -1 && result <= 15;
+;
+
+pub impl fn hex_from_char(in c: u8) -> i32 caps(pure) {
+    if (c >= 48 && c <= 57) { return @as(i32, c - 48); }
+    if (c >= 97 && c <= 102) { return @as(i32, c - 87); }
+    if (c >= 65 && c <= 70) { return @as(i32, c - 55); }
+    return -1;
+}
+
+pub spec fn hex_encode_into(in src: []const u8, inout dst: []u8) -> usize caps(pure)
+    requires src.len <= 1073741824 && dst.len >= src.len * 2;
+    ensures result == src.len * 2;
+;
+
+pub impl fn hex_encode_into(in src: []const u8, inout dst: []u8) -> usize caps(pure) {
+    let n: usize = src.len;
+    var i: usize = 0;
+    while (i < n)
+        invariant i <= n && n == src.len && dst.len >= n * 2;
+    {
+        let b: u8 = src[i];
+        dst[i * 2] = hex_digit_lower(hex_hi_nibble(b));
+        dst[i * 2 + 1] = hex_digit_lower(hex_lo_nibble(b));
+        i = i + 1;
+    }
+    return n * 2;
+}
+
+pub spec fn hex_decode_into(in src: []const u8, inout dst: []u8) -> i64 caps(pure)
+    requires src.len <= 1073741824 && dst.len >= src.len / 2;
+;
+
+pub impl fn hex_decode_into(in src: []const u8, inout dst: []u8) -> i64 caps(pure) {
+    let n: usize = src.len;
+    if (n % 2 != 0) { return -1; }
+    let half: usize = n / 2;
+    var i: usize = 0;
+    while (i < half)
+        invariant i <= half && half * 2 == n && n == src.len && dst.len >= half;
+    {
+        let hi: i32 = hex_from_char(src[i * 2]);
+        let lo: i32 = hex_from_char(src[i * 2 + 1]);
+        if (hi < 0 || lo < 0) { return -1; }
+        dst[i] = hex_combine(@as(u8, hi), @as(u8, lo));
+        i = i + 1;
+    }
+    return @as(i64, half);
+}

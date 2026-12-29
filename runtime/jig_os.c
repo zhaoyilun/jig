@@ -1539,3 +1539,188 @@ void jig_os_poller_close(int32_t pfd) {
 }
 
 #endif /* __unix__ && !JIG_FREESTANDING */
+
+/* ==================== Wave 23-28: Math, Rand, Time, OS, RwLock, TCP Client/DNS ==================== */
+#if !defined(JIG_FREESTANDING)
+#include <math.h>
+double jig_math_sqrt(double x) { return sqrt(x); }
+double jig_math_sin(double x) { return sin(x); }
+double jig_math_cos(double x) { return cos(x); }
+double jig_math_tan(double x) { return tan(x); }
+double jig_math_exp(double x) { return exp(x); }
+double jig_math_log(double x) { return log(x); }
+double jig_math_pow(double x, double y) { return pow(x, y); }
+double jig_math_floor(double x) { return floor(x); }
+double jig_math_ceil(double x) { return ceil(x); }
+double jig_math_fabs(double x) { return fabs(x); }
+double jig_math_atan2(double y, double x) { return atan2(y, x); }
+bool jig_math_isnan(double x) { return isnan(x) != 0; }
+bool jig_math_isinf(double x) { return isinf(x) != 0; }
+void jig_os_exit(int32_t code) { exit(code); }
+#endif
+
+#if defined(__unix__) && !defined(JIG_FREESTANDING)
+#include <sched.h>
+#include <netdb.h>
+
+int64_t jig_os_rand_bytes(const void* out_sl) {
+    if (!out_sl) return -1;
+    const JigSliceU8* out = (const JigSliceU8*)out_sl;
+    if (!out->ptr && out->len > 0) return -1;
+    if (out->len == 0) return 0;
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) return -1;
+    size_t got = 0;
+    while (got < out->len) {
+        ssize_t n = read(fd, out->ptr + got, out->len - got);
+        if (n <= 0) { close(fd); return -1; }
+        got += (size_t)n;
+    }
+    close(fd);
+    return (int64_t)got;
+}
+
+int64_t jig_os_clock_wall_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
+void jig_os_sleep_ms(int64_t ms) {
+    if (ms <= 0) return;
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000);
+    ts.tv_nsec = (long)((ms % 1000) * 1000000LL);
+    nanosleep(&ts, NULL);
+}
+
+int64_t jig_os_getcwd_into(const void* out_sl) {
+    if (!out_sl) return -1;
+    const JigSliceU8* out = (const JigSliceU8*)out_sl;
+    if (!out->ptr || out->len == 0) return -1;
+    char tmp[4096];
+    if (!getcwd(tmp, sizeof(tmp))) return -1;
+    size_t len = strlen(tmp);
+    if (len > out->len) return -1;
+    memcpy(out->ptr, tmp, len);
+    return (int64_t)len;
+}
+
+int32_t jig_os_chdir(const void* path_sl) {
+    char pbuf[4096];
+    if (jig_os_copy_cstr(path_sl, pbuf, sizeof(pbuf)) < 0) return -1;
+    return chdir(pbuf) == 0 ? 0 : -1;
+}
+
+int32_t jig_os_setenv(const void* key_sl, const void* val_sl) {
+    char kbuf[512], vbuf[4096];
+    if (jig_os_copy_cstr(key_sl, kbuf, sizeof(kbuf)) < 0) return -1;
+    if (jig_os_copy_cstr(val_sl, vbuf, sizeof(vbuf)) < 0) return -1;
+    return setenv(kbuf, vbuf, 1) == 0 ? 0 : -1;
+}
+
+int32_t jig_os_unsetenv(const void* key_sl) {
+    char kbuf[512];
+    if (jig_os_copy_cstr(key_sl, kbuf, sizeof(kbuf)) < 0) return -1;
+    return unsetenv(kbuf) == 0 ? 0 : -1;
+}
+
+int32_t jig_os_fs_rename(const void* old_sl, const void* new_sl) {
+    char obuf[4096], nbuf[4096];
+    if (jig_os_copy_cstr(old_sl, obuf, sizeof(obuf)) < 0) return -1;
+    if (jig_os_copy_cstr(new_sl, nbuf, sizeof(nbuf)) < 0) return -1;
+    return rename(obuf, nbuf) == 0 ? 0 : -1;
+}
+
+int32_t jig_os_fs_rmdir(const void* path_sl) {
+    char pbuf[4096];
+    if (jig_os_copy_cstr(path_sl, pbuf, sizeof(pbuf)) < 0) return -1;
+    return rmdir(pbuf) == 0 ? 0 : -1;
+}
+
+bool jig_os_isatty(int32_t fd) {
+    return isatty(fd) != 0;
+}
+
+int64_t jig_os_cpu_count(void) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (int64_t)n : 1;
+}
+
+void jig_os_thread_yield(void) {
+    sched_yield();
+}
+
+typedef struct {
+    pthread_rwlock_t lock;
+    int64_t value;
+} JigRwLockI64;
+
+uint64_t jig_os_rwlock_create(int64_t initial) {
+    JigRwLockI64* rw = (JigRwLockI64*)calloc(1, sizeof(JigRwLockI64));
+    if (!rw) return 0;
+    pthread_rwlock_init(&rw->lock, NULL);
+    rw->value = initial;
+    return (uint64_t)(uintptr_t)rw;
+}
+
+int64_t jig_os_rwlock_read(uint64_t handle) {
+    JigRwLockI64* rw = (JigRwLockI64*)(uintptr_t)handle;
+    if (!rw) return 0;
+    pthread_rwlock_rdlock(&rw->lock);
+    int64_t v = rw->value;
+    pthread_rwlock_unlock(&rw->lock);
+    return v;
+}
+
+void jig_os_rwlock_write(uint64_t handle, int64_t val) {
+    JigRwLockI64* rw = (JigRwLockI64*)(uintptr_t)handle;
+    if (!rw) return;
+    pthread_rwlock_wrlock(&rw->lock);
+    rw->value = val;
+    pthread_rwlock_unlock(&rw->lock);
+}
+
+void jig_os_rwlock_destroy(uint64_t handle) {
+    JigRwLockI64* rw = (JigRwLockI64*)(uintptr_t)handle;
+    if (!rw) return;
+    pthread_rwlock_destroy(&rw->lock);
+    free(rw);
+}
+
+int32_t jig_os_tcp_connect(const void* host_sl, int32_t port) {
+    char hbuf[512];
+    if (jig_os_copy_cstr(host_sl, hbuf, sizeof(hbuf)) < 0) return -1;
+    char pbuf[16];
+    snprintf(pbuf, sizeof(pbuf), "%d", port);
+    struct addrinfo hints, *res = NULL, *p = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(hbuf, pbuf, &hints, &res) != 0) return -1;
+    int fd = -1;
+    for (p = res; p != NULL; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd < 0) continue;
+        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    return fd;
+}
+
+int64_t jig_os_dns_resolve_v4(const void* host_sl) {
+    char hbuf[512];
+    if (jig_os_copy_cstr(host_sl, hbuf, sizeof(hbuf)) < 0) return -1;
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(hbuf, NULL, &hints, &res) != 0 || !res) return -1;
+    struct sockaddr_in* sin = (struct sockaddr_in*)res->ai_addr;
+    uint32_t ip = ntohl(sin->sin_addr.s_addr);
+    freeaddrinfo(res);
+    return (int64_t)ip;
+}
+#endif

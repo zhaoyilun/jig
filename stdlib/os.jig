@@ -1,0 +1,57 @@
+// Jig Standard Library — stdlib/os.jig (Wave 25 Phase 4, M60)
+// Zig std.os / std.posix parity: cwd, chdir, setenv, unsetenv, rename, rmdir, isatty, rand_bytes, exit.
+
+extern fn jig_os_getcwd_into(in out: []u8) -> i64 caps(io.fs, unsafe_ffi);
+extern fn jig_os_chdir(in path: []const u8) -> i32 caps(io.fs, unsafe_ffi);
+extern fn jig_os_setenv(in key: []const u8, in val: []const u8) -> i32 caps(env, unsafe_ffi);
+extern fn jig_os_unsetenv(in key: []const u8) -> i32 caps(env, unsafe_ffi);
+extern fn jig_os_fs_rename(in old_p: []const u8, in new_p: []const u8) -> i32 caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_rmdir(in path: []const u8) -> i32 caps(io.fs, unsafe_ffi);
+extern fn jig_os_isatty(in fd: i32) -> bool caps(env, unsafe_ffi);
+extern fn jig_os_rand_bytes(in out: []u8) -> i64 caps(env, unsafe_ffi);
+extern fn jig_os_exit(in code: i32) -> void caps(unsafe_ffi);
+
+pub spec fn os_getcwd_into(inout out: []u8) -> i64 caps(io.fs, unsafe_ffi);
+pub impl fn os_getcwd_into(inout out: []u8) -> i64 caps(io.fs, unsafe_ffi) {
+    return jig_os_getcwd_into(out);
+}
+
+pub spec fn os_chdir(in path: []const u8) -> bool caps(io.fs, unsafe_ffi);
+pub impl fn os_chdir(in path: []const u8) -> bool caps(io.fs, unsafe_ffi) {
+    return jig_os_chdir(path) == 0;
+}
+
+pub spec fn os_setenv(in key: []const u8, in val: []const u8) -> bool caps(env, unsafe_ffi);
+pub impl fn os_setenv(in key: []const u8, in val: []const u8) -> bool caps(env, unsafe_ffi) {
+    return jig_os_setenv(key, val) == 0;
+}
+
+pub spec fn os_unsetenv(in key: []const u8) -> bool caps(env, unsafe_ffi);
+pub impl fn os_unsetenv(in key: []const u8) -> bool caps(env, unsafe_ffi) {
+    return jig_os_unsetenv(key) == 0;
+}
+
+pub spec fn os_fs_rename(in old_p: []const u8, in new_p: []const u8) -> bool caps(io.fs, unsafe_ffi);
+pub impl fn os_fs_rename(in old_p: []const u8, in new_p: []const u8) -> bool caps(io.fs, unsafe_ffi) {
+    return jig_os_fs_rename(old_p, new_p) == 0;
+}
+
+pub spec fn os_fs_rmdir(in path: []const u8) -> bool caps(io.fs, unsafe_ffi);
+pub impl fn os_fs_rmdir(in path: []const u8) -> bool caps(io.fs, unsafe_ffi) {
+    return jig_os_fs_rmdir(path) == 0;
+}
+
+pub spec fn os_isatty(in fd: i32) -> bool caps(env, unsafe_ffi);
+pub impl fn os_isatty(in fd: i32) -> bool caps(env, unsafe_ffi) {
+    return jig_os_isatty(fd);
+}
+
+pub spec fn os_rand_bytes(inout out: []u8) -> i64 caps(env, unsafe_ffi);
+pub impl fn os_rand_bytes(inout out: []u8) -> i64 caps(env, unsafe_ffi) {
+    return jig_os_rand_bytes(out);
+}
+
+pub spec fn os_exit(in code: i32) -> void caps(unsafe_ffi);
+pub impl fn os_exit(in code: i32) -> void caps(unsafe_ffi) {
+    jig_os_exit(code);
+}

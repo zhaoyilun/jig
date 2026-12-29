@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "hash_set_init": "b65664fbbd8913f6b7adbc23f30a0484c72b3e9d4867bed56f56accb991dabc3",
+    "hash_set_slot": "0160ac4fc735f31e68ea3f6bb2233fe009f95a886314ee895f7dde6f35a42bf9",
+    "hash_set_contains": "6b92d982814fd1e0989f0a95ad001860377b67815818e5d4623acce6adc50a34",
+    "hash_set_insert": "4e53b103f19e22a273daf4fa3ab23b05373d835437da8870f995075bb35467b8",
+    "hash_set_remove": "cf0f7f9d680a3be7b68d052674f93b1c958a119e10ed344e172a9fc17145eae3"
+  },
+  "layouts": {
+    "struct:HashSet64": "18ec06fbaf2bf17c30bec2bdeda5be40535fa1bf5d7721d36fe1fc16db54bc38"
+  }
+}

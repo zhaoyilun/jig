@@ -1,0 +1,118 @@
+// Jig Verified Zero-GC Standard Library — stdlib/bitset.jig (Wave 22 Phase 1, M53)
+// Zig std.StaticBitSet parity: fixed-capacity 256-bit set with O(1) ops and popcount.
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+
+pub struct BitSet256 {
+    words: [4]u64,
+}
+
+pub spec fn bitset_init() -> BitSet256 caps(pure);
+pub impl fn bitset_init() -> BitSet256 caps(pure) {
+    return BitSet256 { .words = [0; 4] };
+}
+
+pub spec fn bitset_word_idx(in bit: usize) -> usize caps(pure)
+    requires bit < 256;
+    ensures result < 4;
+;
+pub impl fn bitset_word_idx(in bit: usize) -> usize caps(pure) {
+    return bit / 64;
+}
+
+pub spec fn bitset_bit_mask(in bit: usize) -> u64 caps(pure)
+    requires bit < 256;
+;
+pub impl fn bitset_bit_mask(in bit: usize) -> u64 caps(pure) {
+    let shift: u64 = @as(u64, bit % 64);
+    let one: u64 = 1;
+    return one << shift;
+}
+
+pub spec fn u64_or(in a: u64, in b: u64) -> u64 caps(pure);
+pub impl fn u64_or(in a: u64, in b: u64) -> u64 caps(pure) { return a | b; }
+
+pub spec fn u64_and(in a: u64, in b: u64) -> u64 caps(pure);
+pub impl fn u64_and(in a: u64, in b: u64) -> u64 caps(pure) { return a & b; }
+
+pub spec fn u64_and_not(in a: u64, in b: u64) -> u64 caps(pure);
+pub impl fn u64_and_not(in a: u64, in b: u64) -> u64 caps(pure) { return a & (~b); }
+
+pub spec fn u64_xor(in a: u64, in b: u64) -> u64 caps(pure);
+pub impl fn u64_xor(in a: u64, in b: u64) -> u64 caps(pure) { return a ^ b; }
+
+pub spec fn u64_popcnt(in a: u64) -> usize caps(pure);
+pub impl fn u64_popcnt(in a: u64) -> usize caps(pure) {
+    let c: usize = @popCount(a);
+    if (c > 64) { return 64; }
+    return c;
+}
+
+pub spec fn bitset_set(inout bs: BitSet256, in bit: usize) -> void caps(pure)
+    requires bit < 256;
+;
+pub impl fn bitset_set(inout bs: BitSet256, in bit: usize) -> void caps(pure) {
+    let w: usize = bitset_word_idx(bit);
+    let m: u64 = bitset_bit_mask(bit);
+    bs.words[w] = u64_or(bs.words[w], m);
+}
+
+pub spec fn bitset_unset(inout bs: BitSet256, in bit: usize) -> void caps(pure)
+    requires bit < 256;
+;
+pub impl fn bitset_unset(inout bs: BitSet256, in bit: usize) -> void caps(pure) {
+    let w: usize = bitset_word_idx(bit);
+    let m: u64 = bitset_bit_mask(bit);
+    bs.words[w] = u64_and_not(bs.words[w], m);
+}
+
+pub spec fn bitset_toggle(inout bs: BitSet256, in bit: usize) -> void caps(pure)
+    requires bit < 256;
+;
+pub impl fn bitset_toggle(inout bs: BitSet256, in bit: usize) -> void caps(pure) {
+    let w: usize = bitset_word_idx(bit);
+    let m: u64 = bitset_bit_mask(bit);
+    bs.words[w] = u64_xor(bs.words[w], m);
+}
+
+pub spec fn bitset_is_set(in bs: BitSet256, in bit: usize) -> bool caps(pure)
+    requires bit < 256;
+;
+pub impl fn bitset_is_set(in bs: BitSet256, in bit: usize) -> bool caps(pure) {
+    let w: usize = bitset_word_idx(bit);
+    let m: u64 = bitset_bit_mask(bit);
+    return u64_and(bs.words[w], m) != 0;
+}
+
+pub spec fn bitset_count(in bs: BitSet256) -> usize caps(pure);
+pub impl fn bitset_count(in bs: BitSet256) -> usize caps(pure) {
+    let c0: usize = u64_popcnt(bs.words[0]);
+    let c1: usize = u64_popcnt(bs.words[1]);
+    let c2: usize = u64_popcnt(bs.words[2]);
+    let c3: usize = u64_popcnt(bs.words[3]);
+    if (c0 > 64 || c1 > 64 || c2 > 64 || c3 > 64) { return 256; }
+    return c0 + c1 + c2 + c3;
+}
+
+pub spec fn bitset_union(inout dst: BitSet256, in src: BitSet256) -> void caps(pure);
+pub impl fn bitset_union(inout dst: BitSet256, in src: BitSet256) -> void caps(pure) {
+    dst.words[0] = u64_or(dst.words[0], src.words[0]);
+    dst.words[1] = u64_or(dst.words[1], src.words[1]);
+    dst.words[2] = u64_or(dst.words[2], src.words[2]);
+    dst.words[3] = u64_or(dst.words[3], src.words[3]);
+}
+
+pub spec fn bitset_intersect(inout dst: BitSet256, in src: BitSet256) -> void caps(pure);
+pub impl fn bitset_intersect(inout dst: BitSet256, in src: BitSet256) -> void caps(pure) {
+    dst.words[0] = u64_and(dst.words[0], src.words[0]);
+    dst.words[1] = u64_and(dst.words[1], src.words[1]);
+    dst.words[2] = u64_and(dst.words[2], src.words[2]);
+    dst.words[3] = u64_and(dst.words[3], src.words[3]);
+}
+
+pub spec fn bitset_clear(inout bs: BitSet256) -> void caps(pure);
+pub impl fn bitset_clear(inout bs: BitSet256) -> void caps(pure) {
+    bs.words[0] = 0;
+    bs.words[1] = 0;
+    bs.words[2] = 0;
+    bs.words[3] = 0;
+}

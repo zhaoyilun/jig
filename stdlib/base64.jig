@@ -1,0 +1,181 @@
+// stdlib/base64.jig — RFC 4648 Base64 & Base64URL encoding/decoding (Z3-verified)
+
+pub spec fn b64_alphabet(in idx: u8, in url_safe: bool) -> u8 caps(pure)
+    requires idx < 64;
+;
+
+pub impl fn b64_alphabet(in idx: u8, in url_safe: bool) -> u8 caps(pure) {
+    if (idx < 26) { return 65 + idx; }
+    if (idx < 52) { return 97 + (idx - 26); }
+    if (idx < 62) { return 48 + (idx - 52); }
+    if (idx == 62) {
+        if (url_safe) { return 45; } // '-'
+        return 43; // '+'
+    }
+    if (url_safe) { return 95; } // '_'
+    return 47; // '/'
+}
+
+pub spec fn b64_decode_char(in c: u8) -> i32 caps(pure)
+    ensures result >= -1 && result <= 63;
+;
+
+pub impl fn b64_decode_char(in c: u8) -> i32 caps(pure) {
+    if (c >= 65 && c <= 90) { return @as(i32, c - 65); }
+    if (c >= 97 && c <= 122) { return @as(i32, c - 97 + 26); }
+    if (c >= 48 && c <= 57) { return @as(i32, c - 48 + 52); }
+    if (c == 43 || c == 45) { return 62; }
+    if (c == 47 || c == 95) { return 63; }
+    return -1;
+}
+
+pub spec fn b64_c0(in b0: u8) -> u8 caps(pure)
+    ensures result < 64;
+;
+pub impl fn b64_c0(in b0: u8) -> u8 caps(pure) {
+    return b0 / 4;
+}
+
+pub spec fn b64_c1(in b0: u8, in b1: u8) -> u8 caps(pure)
+    ensures result < 64;
+;
+pub impl fn b64_c1(in b0: u8, in b1: u8) -> u8 caps(pure) {
+    return (b0 % 4) * 16 + (b1 / 16);
+}
+
+pub spec fn b64_c2(in b1: u8, in b2: u8) -> u8 caps(pure)
+    ensures result < 64;
+;
+pub impl fn b64_c2(in b1: u8, in b2: u8) -> u8 caps(pure) {
+    return (b1 % 16) * 4 + (b2 / 64);
+}
+
+pub spec fn b64_c3(in b2: u8) -> u8 caps(pure)
+    ensures result < 64;
+;
+pub impl fn b64_c3(in b2: u8) -> u8 caps(pure) {
+    return b2 % 64;
+}
+
+pub spec fn b64_d0(in v0: u8, in v1: u8) -> u8 caps(pure);
+pub impl fn b64_d0(in v0: u8, in v1: u8) -> u8 caps(pure) {
+    return (v0 << 2) | (v1 >> 4);
+}
+
+pub spec fn b64_d1(in v1: u8, in v2: u8) -> u8 caps(pure);
+pub impl fn b64_d1(in v1: u8, in v2: u8) -> u8 caps(pure) {
+    return ((v1 & 15) << 4) | (v2 >> 2);
+}
+
+pub spec fn b64_d2(in v2: u8, in v3: u8) -> u8 caps(pure);
+pub impl fn b64_d2(in v2: u8, in v3: u8) -> u8 caps(pure) {
+    return ((v2 & 3) << 6) | v3;
+}
+
+pub spec fn base64_encoded_len(in n: usize) -> usize caps(pure)
+    requires n <= 1073741824;
+;
+
+pub impl fn base64_encoded_len(in n: usize) -> usize caps(pure) {
+    return ((n + 2) / 3) * 4;
+}
+
+pub spec fn base64_encode_impl(in src: []const u8, inout dst: []u8, in url_safe: bool) -> usize caps(pure)
+    requires src.len <= 1073741824 && dst.len >= ((src.len + 2) / 3) * 4;
+    ensures result <= dst.len;
+;
+
+pub impl fn base64_encode_impl(in src: []const u8, inout dst: []u8, in url_safe: bool) -> usize caps(pure) {
+    let n: usize = src.len;
+    var i: usize = 0;
+    var o: usize = 0;
+    while (i + 3 <= n)
+        invariant i <= n && n == src.len && o <= dst.len && dst.len == old(dst.len);
+    {
+        if (o + 4 > dst.len) { break; }
+        let b0: u8 = src[i];
+        let b1: u8 = src[i + 1];
+        let b2: u8 = src[i + 2];
+        dst[o] = b64_alphabet(b64_c0(b0), url_safe);
+        dst[o + 1] = b64_alphabet(b64_c1(b0, b1), url_safe);
+        dst[o + 2] = b64_alphabet(b64_c2(b1, b2), url_safe);
+        dst[o + 3] = b64_alphabet(b64_c3(b2), url_safe);
+        i = i + 3;
+        o = o + 4;
+    }
+    let rem: usize = n - i;
+    if (rem == 1 && o + 4 <= dst.len) {
+        let b0: u8 = src[i];
+        dst[o] = b64_alphabet(b64_c0(b0), url_safe);
+        dst[o + 1] = b64_alphabet(b64_c1(b0, 0), url_safe);
+        dst[o + 2] = 61; // '='
+        dst[o + 3] = 61;
+        o = o + 4;
+    } else if (rem == 2 && o + 4 <= dst.len) {
+        let b0: u8 = src[i];
+        let b1: u8 = src[i + 1];
+        dst[o] = b64_alphabet(b64_c0(b0), url_safe);
+        dst[o + 1] = b64_alphabet(b64_c1(b0, b1), url_safe);
+        dst[o + 2] = b64_alphabet(b64_c2(b1, 0), url_safe);
+        dst[o + 3] = 61;
+        o = o + 4;
+    }
+    return o;
+}
+
+pub spec fn base64_encode_into(in src: []const u8, inout dst: []u8) -> usize caps(pure)
+    requires src.len <= 1073741824 && dst.len >= ((src.len + 2) / 3) * 4;
+    ensures result <= dst.len;
+;
+
+pub impl fn base64_encode_into(in src: []const u8, inout dst: []u8) -> usize caps(pure) {
+    return base64_encode_impl(src, dst, false);
+}
+
+pub spec fn base64url_encode_into(in src: []const u8, inout dst: []u8) -> usize caps(pure)
+    requires src.len <= 1073741824 && dst.len >= ((src.len + 2) / 3) * 4;
+    ensures result <= dst.len;
+;
+
+pub impl fn base64url_encode_into(in src: []const u8, inout dst: []u8) -> usize caps(pure) {
+    return base64_encode_impl(src, dst, true);
+}
+
+pub spec fn base64_decode_into(in src: []const u8, inout dst: []u8) -> i64 caps(pure)
+    requires src.len <= 1073741824;
+;
+
+pub impl fn base64_decode_into(in src: []const u8, inout dst: []u8) -> i64 caps(pure) {
+    let n: usize = src.len;
+    if (n % 4 != 0) { return -1; }
+    var i: usize = 0;
+    var o: usize = 0;
+    while (i + 4 <= n)
+        invariant i <= n && n == src.len && o <= dst.len && dst.len == old(dst.len);
+    {
+        let c0: u8 = src[i];
+        let c1: u8 = src[i + 1];
+        let c2: u8 = src[i + 2];
+        let c3: u8 = src[i + 3];
+        let v0: i32 = b64_decode_char(c0);
+        let v1: i32 = b64_decode_char(c1);
+        if (v0 < 0 || v1 < 0) { return -1; }
+        if (o + 3 > dst.len) { return -1; }
+        dst[o] = b64_d0(@as(u8, v0), @as(u8, v1));
+        o = o + 1;
+        if (c2 != 61) {
+            let v2: i32 = b64_decode_char(c2);
+            if (v2 < 0) { return -1; }
+            dst[o] = b64_d1(@as(u8, v1), @as(u8, v2));
+            o = o + 1;
+            if (c3 != 61) {
+                let v3: i32 = b64_decode_char(c3);
+                if (v3 < 0) { return -1; }
+                dst[o] = b64_d2(@as(u8, v2), @as(u8, v3));
+                o = o + 1;
+            }
+        }
+        i = i + 4;
+    }
+    return @as(i64, o);
+}

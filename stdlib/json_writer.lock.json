@@ -1,0 +1,22 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "jw_init": "1cd3ab9e38d25c5829800b5731167b6383ca90a415fa10532807142e18841284",
+    "jw_put_byte": "7aabedd7e4011dd13addc17da28094d9fe0927d5a9ac97e5c616447c40f3ba34",
+    "jw_put_raw": "25757148d87b61f15d0adc79f405a502529c8737d685704ce54eb13e63fb1f30",
+    "jw_begin_obj": "df03fe0e3ee978fd806cf477a9a2b822f8102c1a9baa7528fa30bb5f35cd9684",
+    "jw_end_obj": "dead2ead2534c08df2fbfcd52f551943d89a17fdbb51dc949e0ef1a7ea3ebcca",
+    "jw_begin_arr": "773d0d42c453d2da9a2eccc432c4a397e68e05188a01cb8e7e21fe0e7cf7a570",
+    "jw_end_arr": "5381ceb521a4ec11b78d15dbdbf6a9b8636ee2e88233e1752aeeaedf6bc69bd2",
+    "jw_comma": "abecfd46100a0533ad1e278a3dd8f967a7aab2088d94ecf699ae26f122207fb6",
+    "jw_colon": "dfe3d9a76e6c9e180ff503a94c87550f2d7025f96e45de4794bb1faa4ee3fe25",
+    "jw_str": "27cd0ca9562aa8884a502f32fdfbb813967d50ba2b065a4abd89df0e173fe82d",
+    "jw_key": "f1dbf3e3dbc949cc904c3a8fac43628f78a142957cdaa89e7c5a526cc818d93d",
+    "jw_bool": "d782bdeb83a087e0a66457b00a6c7bbd2e8d1b46e4089c41d074ed89bcc54cbb",
+    "jw_null": "de295b4eea6e1d4dc7e7af81938bac258a8c8568190426bf6be9775f3c1b3fdb",
+    "jw_i64": "28f6af605565166eb683bbfce85ab40ccb892d95fa4524de4f6585c0351f5e57"
+  },
+  "layouts": {
+    "struct:JsonWriter": "c5c3277c850453a795cc3609069cb3cedddf3b217ad7bacf21be210713a30ed8"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "splitmix_init": "0303bbd6c446fcff45ee2e868c323c3f82d4d071bf594a97db8058ed17b74498",
+    "splitmix_mix": "73557cfc6e7f59f9b6355d43de793d0bdd295a5d74e642960ae12fdf830684a9",
+    "splitmix_next": "46e9594511de7b0d8a73dd5e4d8ebfaef883666aaf82e50df479f9d7a8a611b2",
+    "xoshiro_rotl": "a73945a1257972287367baad137fe6bb28e1ab0c4ccda704901287fbb45e9e1f",
+    "xoshiro_init": "d277aceed832a815b7a3bae57c58f28c4ba4f9253c2303b5b24a7aab8a4b704a",
+    "xoshiro_next": "6d62e5d913a769179bac5140eaa9ec9727070c2431b12d2de35a4c125aca0063",
+    "rand_range_u64": "c50a2a3e31c333257b20a447793f9e821f0a1b9cd56171aa2c575270bb6f725b",
+    "rand_shuffle_i64": "21fbc961a7077a2188a886225e1d33695a82af36c4f0394b4c347df1bc188b67"
+  },
+  "layouts": {
+    "struct:SplitMix64": "a172e10be131024582ff8057b2e562ded4a052bbfef57b193c80ba25ceaa3cc8",
+    "struct:Xoshiro256": "fe2d58e9e87d56bc9f1783d3efdeebf6ea1ba5da9597c9c1b515b01169d2e4ab"
+  }
+}

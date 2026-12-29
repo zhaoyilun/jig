@@ -1,0 +1,11 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "dbg_hex_char": "67bd743d2d21b072cdd1d2ee018a105f42d76c4178d73d6244f86695c0610ff1",
+    "debug_hexdump_into": "5146b7964f28e9930807139b4a4b5d62d3af40fc4b7521a33ae6b9bceebe13cd",
+    "debug_assert_code": "e6741d316d15192ed491cc02b9957fb5245a732352c74216e349ddfecb90552b"
+  },
+  "layouts": {
+
+  }
+}

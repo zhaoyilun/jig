@@ -1,0 +1,10 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "is_toml_ws": "29e98668d31a40f697eef7e9eb110a4d918cbda231e9c8710f6e48490f9f2b57",
+    "toml_next_entry": "7330ddc980fc0e11ff7ba39dc011712cd585b10977e9596845e48df04b661f69"
+  },
+  "layouts": {
+    "struct:TomlEntry": "a5eb5ca6ff3f898111d93ed566cdeee94a8b93309bc312837df5bad17803e0b4"
+  }
+}

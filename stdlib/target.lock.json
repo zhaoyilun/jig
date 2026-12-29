@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "target_ptr_bits": "3dacf2540874461a77a3e12dfcffb61ca7b78dfa41c89f94b70cf69fa9a1a29b",
+    "target_is_little_endian": "1d943e38d68f1db6307a5e74737aa8941701e8ee2c703f2eb3c5b5ee469e3f25",
+    "target_os_linux": "6fc35283246c52656a6e97b44b542999f08d3f360751d1b01aa5b132a514e1a0",
+    "target_os_macos": "d20ecb274f2880be2439cfaa75eec6021bc486c8f3cea1a1dc3f94fe4b6d6817",
+    "target_os_windows": "1d28069f0db98027aa936af1845ca2106f9f951caf4b9407bb9027793acab0d8",
+    "target_os_id": "27e896aff7f2b6ff180269df14bd47d3bb722e105f88d7695f3f609c3267f01c",
+    "target_arch_x86_64": "70a1ff5905eeac173b546eee616120e767e557d0687a6b6bd2b8fb228a749a76",
+    "target_arch_aarch64": "d6f8fad76d0a982251fafbef334a05c2402806a5d77e334dfa55807739b192cd",
+    "target_arch_id": "0ad97cc02de3bac10bc1a3e7a8cec57204f2bdaa888b32dae01755b8f7e4005b"
+  },
+  "layouts": {
+
+  }
+}

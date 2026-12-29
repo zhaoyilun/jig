@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "path_is_sep": "46eaff375ff5a9f61564947619801f2a4149d002e21a67a10d2a7a20d696b6d8",
+    "path_is_absolute": "daeeed09d27fe29f2fce2e123e8d26dbc1b2bada168c961a5df3ead49ff8c911",
+    "path_basename_span": "f493fe3518e9af8e6028d1221b5c8151d8e3393ef91388c614697901de97ebba",
+    "path_dirname_span": "e4e1d5dd72c7c104a55d1bd1e1fd3a5f039dd83a10592be7b52a03567f408a6d",
+    "path_extension_span": "b268d53079901cf2604b80a19f01fe9988c886f23ad6c191d05c5d3dbc5b8111",
+    "path_join_into": "cc0dd9cc945491bac8883bfde12264302c0ec70204a7988f5818f9ef5d099652"
+  },
+  "layouts": {
+    "struct:PathSpan": "d873a2b101cbba2f4da484e4e19241b7c71bea3ab6389bb07eca145b9d3fe6ff"
+  }
+}

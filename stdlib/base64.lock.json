@@ -1,0 +1,22 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "b64_alphabet": "b564bea4d8c082cd562345b6686102a2e1cb6cc6a68146f56e418ff12a0bacc1",
+    "b64_decode_char": "a5da6e4bdbc4c36604bf4750f9aa84fbc9c1c28c3c3a46f436eb3c1edd92e458",
+    "b64_c0": "faacb50cd8ccee9a573a84360c4548ecc37544bd018191bbfdc288ec0b43b08a",
+    "b64_c1": "439b1b05423afa34884a29736a1e3cb8b604e40bede0842718658c80709e80d8",
+    "b64_c2": "6a47d4a4f66392bfb30446c2f8e89ad760ba7f2653232824d7ead078224f64fa",
+    "b64_c3": "2216ebb7cfdb58dc62b17d6d2241bbc68100160e8dc5359008db06b5faf10ea5",
+    "b64_d0": "5e3a8a2d621aee7e47dfc7a068c8ddc7fd01f441d1b546db919a5532439a49bb",
+    "b64_d1": "6b543e06bc29ff548d64cfc4a4905529cd39685c38b65e39923dcf376fb5e244",
+    "b64_d2": "3deb508d25e06a873f7a76945af4fdffc522f0c70e6c9022b71e93ee5198e163",
+    "base64_encoded_len": "645931d5e75e5142f1ad9d29f83ac29c72d1324591d847bea4c16cad03813fe3",
+    "base64_encode_impl": "3c77bfe54ddb070da2bf9609a29a9a8c9a2bfcfb1d3be22484a14988cf2be944",
+    "base64_encode_into": "0e81c9d69cc81e8a20d4a66f8bbb26c9b6e0d45f5ebb4316cc3bdd548d6310f5",
+    "base64url_encode_into": "50216c0e3777a77071229bc46520def304e1e110774e1247cc4f7b9c79f3ec88",
+    "base64_decode_into": "8cae6b50355c34cb8df5c5fa286ef5da7e1c1bb9acc053ed9f8024c74e9aefa3"
+  },
+  "layouts": {
+
+  }
+}

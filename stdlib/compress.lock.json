@@ -1,0 +1,11 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "u16_bit_not": "ce280422eefb1352e6a7ee4b4c235b6a4bca052121454e99fd0e1a26305c125b",
+    "zlib_store_encode": "4b4b8687d33ae732d1ad2817ff95c6606d89890ec12655eb553222ee8b3f6a7d",
+    "zlib_store_decode": "634795e9c0dd1dae5d7b012b5c409340b916d9ee08ea680503600e8d2633491a"
+  },
+  "layouts": {
+
+  }
+}
