@@ -1655,8 +1655,13 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
         .use => |op| return try emitOperand(ctx, w, f, op),
         .unary => |u| {
             const vr = try emitOperand(ctx, w, f, u.operand);
+            const u_ty = operandType(f, u.operand);
+            const is_flt = (u_ty == types.f32_ty or u_ty == types.f64_ty);
             return switch (u.op) {
-                .neg => try std.fmt.allocPrint(ctx.allocator, "(-(int64_t)({s}))", .{vr}),
+                .neg => if (is_flt)
+                    try std.fmt.allocPrint(ctx.allocator, "(-({s})({s}))", .{ cScalarType(u_ty, ctx.pool), vr })
+                else
+                    try std.fmt.allocPrint(ctx.allocator, "(-(int64_t)({s}))", .{vr}),
                 .not => try std.fmt.allocPrint(ctx.allocator, "(!({s}))", .{vr}),
                 .bit_not => try std.fmt.allocPrint(ctx.allocator, "(~((int64_t)({s})))", .{vr}),
             };
@@ -1669,6 +1674,28 @@ fn emitRvalue(ctx: *Ctx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) ![]con
             const is_cmp = switch (b.op) { .lt, .le, .gt, .ge, .eq, .ne => true, else => false };
             const cmp_ty = if (b.left == .const_int) r_ty else l_ty;
             const is_u = if (is_cmp) isUnsignedType(cmp_ty, ctx.pool) else (isUnsignedType(b.ty, ctx.pool) or isUnsignedType(l_ty, ctx.pool));
+            const is_flt_bin = (b.ty == types.f32_ty or b.ty == types.f64_ty) or (is_cmp and (l_ty == types.f32_ty or l_ty == types.f64_ty or r_ty == types.f32_ty or r_ty == types.f64_ty));
+            if (is_flt_bin) {
+                const fty = if (b.ty == types.f32_ty or b.ty == types.f64_ty) b.ty else if (l_ty == types.f32_ty or l_ty == types.f64_ty) l_ty else r_ty;
+                const fct = cScalarType(fty, ctx.pool);
+                const fop: []const u8 = switch (b.op) {
+                    .add => "+",
+                    .sub => "-",
+                    .mul => "*",
+                    .div => "/",
+                    .lt => "<",
+                    .le => "<=",
+                    .gt => ">",
+                    .ge => ">=",
+                    .eq => "==",
+                    .ne => "!=",
+                    else => "+",
+                };
+                if (is_cmp) {
+                    return try std.fmt.allocPrint(ctx.allocator, "((({s})({s})) {s} (({s})({s})))", .{ fct, lr, fop, fct, rr });
+                }
+                return try std.fmt.allocPrint(ctx.allocator, "(({s})((({s})({s})) {s} (({s})({s}))))", .{ fct, fct, lr, fop, fct, rr });
+            }
             if ((b.op == .eq or b.op == .ne) and
                 (ctx.pool.get(l_ty) == .enum_type or ctx.pool.get(r_ty) == .enum_type or
                 ctx.pool.get(l_ty) == .optional or ctx.pool.get(r_ty) == .optional))

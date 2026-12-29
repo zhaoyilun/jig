@@ -147,3 +147,64 @@ pub spec fn bump_alloc_deinit(sink b: BumpAlloc) -> void caps(alloc);
 pub impl fn bump_alloc_deinit(sink b: BumpAlloc) -> void caps(alloc) {
     let _id: usize = b.handle_id;
 }
+
+// Leak-detecting allocator accounting for phased stdlib verification gates (Wave 21, M51).
+pub struct TestingAlloc
+    invariant self.free_count <= self.alloc_count && self.live_bytes <= self.peak_bytes;
+{
+    alloc_count: usize,
+    free_count: usize,
+    live_bytes: usize,
+    peak_bytes: usize,
+}
+
+pub spec fn testing_alloc_init() -> TestingAlloc caps(pure)
+    ensures result.alloc_count == 0;
+    ensures result.free_count == 0;
+    ensures result.live_bytes == 0;
+    ensures result.peak_bytes == 0;
+;
+
+pub impl fn testing_alloc_init() -> TestingAlloc caps(pure) {
+    return TestingAlloc {
+        .alloc_count = 0,
+        .free_count = 0,
+        .live_bytes = 0,
+        .peak_bytes = 0,
+    };
+}
+
+pub spec fn testing_alloc_record_alloc(inout a: TestingAlloc, in n: usize) -> void caps(pure)
+    requires n <= 1073741824;
+    requires a.live_bytes <= 1073741824;
+    requires a.alloc_count < 1073741824;
+    ensures a.alloc_count == old(a.alloc_count) + 1;
+    ensures a.live_bytes == old(a.live_bytes) + n;
+    ensures a.live_bytes <= a.peak_bytes;
+;
+
+pub impl fn testing_alloc_record_alloc(inout a: TestingAlloc, in n: usize) -> void caps(pure) {
+    a.alloc_count = a.alloc_count + 1;
+    a.live_bytes = a.live_bytes + n;
+    if (a.live_bytes > a.peak_bytes) {
+        a.peak_bytes = a.live_bytes;
+    }
+}
+
+pub spec fn testing_alloc_record_free(inout a: TestingAlloc, in n: usize) -> void caps(pure)
+    requires a.free_count < a.alloc_count;
+    requires n <= a.live_bytes;
+    ensures a.free_count == old(a.free_count) + 1;
+    ensures a.live_bytes == old(a.live_bytes) - n;
+;
+
+pub impl fn testing_alloc_record_free(inout a: TestingAlloc, in n: usize) -> void caps(pure) {
+    a.free_count = a.free_count + 1;
+    a.live_bytes = a.live_bytes - n;
+}
+
+pub spec fn testing_alloc_has_leaks(in a: TestingAlloc) -> bool caps(pure);
+
+pub impl fn testing_alloc_has_leaks(in a: TestingAlloc) -> bool caps(pure) {
+    return a.live_bytes != 0 || a.free_count != a.alloc_count;
+}

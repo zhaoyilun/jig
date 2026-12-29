@@ -1,10 +1,12 @@
-// Narrow-capability CLI args and stdin/stdout byte stream wrappers.
+// Narrow-capability CLI args and stdin/stdout/stderr byte stream wrappers.
 // Rejected under --forbid-unsafe due to extern fn / unsafe_ffi.
 
 extern fn jig_os_cli_argc() -> i64 caps(env, unsafe_ffi);
 extern fn jig_os_cli_argv_into(in idx: i64, in out: []u8) -> i64 caps(env, unsafe_ffi);
 extern fn jig_os_stdin_read_line_into(in out: []u8) -> i64 caps(io.stdin, unsafe_ffi);
 extern fn jig_os_stdout_write_bytes(in data: []const u8) -> i64 caps(io.stdout, unsafe_ffi);
+extern fn jig_os_stdout_flush() -> void caps(io.stdout, unsafe_ffi);
+extern fn jig_os_stderr_write_bytes(in data: []const u8) -> i64 caps(io.stderr, unsafe_ffi);
 
 pub spec fn cli_argc() -> i64 caps(env, unsafe_ffi);
 
@@ -28,4 +30,16 @@ pub spec fn stdout_write_bytes(in data: []const u8) -> i64 caps(io.stdout, unsaf
 
 pub impl fn stdout_write_bytes(in data: []const u8) -> i64 caps(io.stdout, unsafe_ffi) {
     return jig_os_stdout_write_bytes(data);
+}
+
+pub spec fn stdout_flush() -> void caps(io.stdout, unsafe_ffi);
+
+pub impl fn stdout_flush() -> void caps(io.stdout, unsafe_ffi) {
+    jig_os_stdout_flush();
+}
+
+pub spec fn stderr_write_bytes(in data: []const u8) -> i64 caps(io.stderr, unsafe_ffi);
+
+pub impl fn stderr_write_bytes(in data: []const u8) -> i64 caps(io.stderr, unsafe_ffi) {
+    return jig_os_stderr_write_bytes(data);
 }

@@ -1,0 +1,23 @@
+import al = "std/alloc";
+
+impl fn main() -> i64 caps(io.stdout) {
+    var ta: al.TestingAlloc = al.testing_alloc_init();
+    if (al.testing_alloc_has_leaks(ta)) { return 1; }
+
+    al.testing_alloc_record_alloc(ta, 128);
+    al.testing_alloc_record_alloc(ta, 256);
+    if (!al.testing_alloc_has_leaks(ta)) { return 2; }
+    if (ta.live_bytes != 384) { return 3; }
+    if (ta.peak_bytes != 384) { return 4; }
+
+    al.testing_alloc_record_free(ta, 128);
+    if (!al.testing_alloc_has_leaks(ta)) { return 5; }
+    if (ta.live_bytes != 256) { return 6; }
+
+    al.testing_alloc_record_free(ta, 256);
+    if (al.testing_alloc_has_leaks(ta)) { return 7; }
+    if (ta.peak_bytes != 384) { return 8; }
+
+    println_i64(@as(i64, ta.peak_bytes));
+    return 0;
+}

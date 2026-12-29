@@ -1538,6 +1538,13 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
             const r = ctx.freshTmp();
             switch (u.op) {
                 .neg => {
+                    const u_ty = operandType(f, u.operand);
+                    if (u_ty == types.f32_ty or u_ty == types.f64_ty) {
+                        const fcls: []const u8 = if (u_ty == types.f32_ty) "s" else "d";
+                        const fv = try coerceVal(ctx, w, vr, fcls);
+                        try w.print("    %t{d} ={s} neg {s}\n", .{ r, fcls, fv.repr });
+                        return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = fcls };
+                    }
                     const lv = try coerceVal(ctx, w, vr, "l");
                     try w.print("    %t{d} =l sub 0, {s}\n", .{ r, lv.repr });
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l" };
@@ -1555,10 +1562,42 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
             }
         },
         .binary => |b| {
+            const is_cmp_op = switch (b.op) { .lt, .le, .gt, .ge, .eq, .ne => true, else => false };
+            const flt_l_ty = operandType(f, b.left);
+            const flt_r_ty = operandType(f, b.right);
+            const is_flt_bin = (b.ty == types.f32_ty or b.ty == types.f64_ty) or (is_cmp_op and (flt_l_ty == types.f32_ty or flt_l_ty == types.f64_ty or flt_r_ty == types.f32_ty or flt_r_ty == types.f64_ty));
+            if (is_flt_bin) {
+                const fty = if (b.ty == types.f32_ty or b.ty == types.f64_ty) b.ty else if (flt_l_ty == types.f32_ty or flt_l_ty == types.f64_ty) flt_l_ty else flt_r_ty;
+                const fcls: []const u8 = if (fty == types.f32_ty) "s" else "d";
+                const flv = try coerceVal(ctx, w, try emitQbeOperand(ctx, w, f, b.left), fcls);
+                const frv = try coerceVal(ctx, w, try emitQbeOperand(ctx, w, f, b.right), fcls);
+                const r = ctx.freshTmp();
+                if (is_cmp_op) {
+                    const cop: []const u8 = switch (b.op) {
+                        .lt => if (fcls[0] == 's') "clts" else "cltd",
+                        .le => if (fcls[0] == 's') "cles" else "cled",
+                        .gt => if (fcls[0] == 's') "cgts" else "cgtd",
+                        .ge => if (fcls[0] == 's') "cges" else "cged",
+                        .eq => if (fcls[0] == 's') "ceqs" else "ceqd",
+                        .ne => if (fcls[0] == 's') "cnes" else "cned",
+                        else => unreachable,
+                    };
+                    try w.print("    %t{d} =w {s} {s}, {s}\n", .{ r, cop, flv.repr, frv.repr });
+                    return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "w", .is_unsigned = true };
+                }
+                const aop: []const u8 = switch (b.op) {
+                    .add => "add",
+                    .sub => "sub",
+                    .mul => "mul",
+                    .div => "div",
+                    else => "add",
+                };
+                try w.print("    %t{d} ={s} {s} {s}, {s}\n", .{ r, fcls, aop, flv.repr, frv.repr });
+                return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = fcls };
+            }
             const lv = try coerceVal(ctx, w, try emitQbeOperand(ctx, w, f, b.left), "l");
             const rv_op = try coerceVal(ctx, w, try emitQbeOperand(ctx, w, f, b.right), "l");
             const r = ctx.freshTmp();
-            const is_cmp_op = switch (b.op) { .lt, .le, .gt, .ge, .eq, .ne => true, else => false };
             const cmp_op_ty = if (b.left == .const_int) operandType(f, b.right) else operandType(f, b.left);
             const is_unsigned = if (is_cmp_op) isUnsignedType(cmp_op_ty, ctx.pool) else (isUnsignedType(b.ty, ctx.pool) or isUnsignedType(operandType(f, b.left), ctx.pool));
             switch (b.op) {

@@ -1,0 +1,152 @@
+// Jig Standard Library — stdlib/atomic.jig (Wave 21 Phase 0, M51)
+// Explicit memory-ordering atomic primitives wrapping @atomicLoad/@atomicStore/@atomicCas/@atomicRmw.
+// Memory ordering constants match runtime/jig_os.c jig_map_memorder.
+
+pub const ORDER_RELAXED: i32 = 0;
+pub const ORDER_ACQUIRE: i32 = 1;
+pub const ORDER_RELEASE: i32 = 2;
+pub const ORDER_ACQ_REL: i32 = 3;
+pub const ORDER_SEQ_CST: i32 = 4;
+
+pub const RMW_ADD: i32 = 0;
+pub const RMW_SUB: i32 = 1;
+pub const RMW_AND: i32 = 2;
+pub const RMW_OR: i32 = 3;
+pub const RMW_XOR: i32 = 4;
+pub const RMW_XCHG: i32 = 5;
+
+pub struct AtomicI64 {
+    raw: i64,
+}
+
+pub spec fn atomic_i64_init(in initial: i64) -> AtomicI64 caps(pure)
+    ensures result.raw == initial;
+;
+
+pub impl fn atomic_i64_init(in initial: i64) -> AtomicI64 caps(pure) {
+    return AtomicI64 { .raw = initial };
+}
+
+pub spec fn atomic_i64_load(inout a: AtomicI64, in order: i32) -> i64 caps(unsafe_ffi);
+
+pub impl fn atomic_i64_load(inout a: AtomicI64, in order: i32) -> i64 caps(unsafe_ffi) {
+    var out: i64 = 0;
+    unsafe {
+        let p: *i64 = &a.raw;
+        out = @atomicLoad(p, order);
+    }
+    return out;
+}
+
+pub spec fn atomic_i64_store(inout a: AtomicI64, in val: i64, in order: i32) -> void caps(unsafe_ffi);
+
+pub impl fn atomic_i64_store(inout a: AtomicI64, in val: i64, in order: i32) -> void caps(unsafe_ffi) {
+    unsafe {
+        let p: *i64 = &a.raw;
+        @atomicStore(p, val, order);
+    }
+}
+
+pub spec fn atomic_i64_cas(
+    inout a: AtomicI64,
+    in expected: i64,
+    in desired: i64,
+    in ok_order: i32,
+    in fail_order: i32,
+) -> bool caps(unsafe_ffi);
+
+pub impl fn atomic_i64_cas(
+    inout a: AtomicI64,
+    in expected: i64,
+    in desired: i64,
+    in ok_order: i32,
+    in fail_order: i32,
+) -> bool caps(unsafe_ffi) {
+    var ok: bool = false;
+    unsafe {
+        let p: *i64 = &a.raw;
+        ok = @atomicCas(p, expected, desired, ok_order, fail_order);
+    }
+    return ok;
+}
+
+pub spec fn atomic_i64_fetch_add(inout a: AtomicI64, in delta: i64, in order: i32) -> i64 caps(unsafe_ffi);
+
+pub impl fn atomic_i64_fetch_add(inout a: AtomicI64, in delta: i64, in order: i32) -> i64 caps(unsafe_ffi) {
+    var prev: i64 = 0;
+    unsafe {
+        let p: *i64 = &a.raw;
+        prev = @atomicRmw(p, RMW_ADD, delta, order);
+    }
+    return prev;
+}
+
+pub spec fn atomic_i64_fetch_sub(inout a: AtomicI64, in delta: i64, in order: i32) -> i64 caps(unsafe_ffi);
+
+pub impl fn atomic_i64_fetch_sub(inout a: AtomicI64, in delta: i64, in order: i32) -> i64 caps(unsafe_ffi) {
+    var prev: i64 = 0;
+    unsafe {
+        let p: *i64 = &a.raw;
+        prev = @atomicRmw(p, RMW_SUB, delta, order);
+    }
+    return prev;
+}
+
+pub spec fn atomic_i64_fetch_and(inout a: AtomicI64, in mask: i64, in order: i32) -> i64 caps(unsafe_ffi);
+
+pub impl fn atomic_i64_fetch_and(inout a: AtomicI64, in mask: i64, in order: i32) -> i64 caps(unsafe_ffi) {
+    var prev: i64 = 0;
+    unsafe {
+        let p: *i64 = &a.raw;
+        prev = @atomicRmw(p, RMW_AND, mask, order);
+    }
+    return prev;
+}
+
+pub spec fn atomic_i64_fetch_or(inout a: AtomicI64, in mask: i64, in order: i32) -> i64 caps(unsafe_ffi);
+
+pub impl fn atomic_i64_fetch_or(inout a: AtomicI64, in mask: i64, in order: i32) -> i64 caps(unsafe_ffi) {
+    var prev: i64 = 0;
+    unsafe {
+        let p: *i64 = &a.raw;
+        prev = @atomicRmw(p, RMW_OR, mask, order);
+    }
+    return prev;
+}
+
+pub spec fn atomic_i64_fetch_xor(inout a: AtomicI64, in mask: i64, in order: i32) -> i64 caps(unsafe_ffi);
+
+pub impl fn atomic_i64_fetch_xor(inout a: AtomicI64, in mask: i64, in order: i32) -> i64 caps(unsafe_ffi) {
+    var prev: i64 = 0;
+    unsafe {
+        let p: *i64 = &a.raw;
+        prev = @atomicRmw(p, RMW_XOR, mask, order);
+    }
+    return prev;
+}
+
+pub spec fn atomic_i64_swap(inout a: AtomicI64, in val: i64, in order: i32) -> i64 caps(unsafe_ffi);
+
+pub impl fn atomic_i64_swap(inout a: AtomicI64, in val: i64, in order: i32) -> i64 caps(unsafe_ffi) {
+    var prev: i64 = 0;
+    unsafe {
+        let p: *i64 = &a.raw;
+        prev = @atomicRmw(p, RMW_XCHG, val, order);
+    }
+    return prev;
+}
+
+pub spec fn order_relaxed() -> i32 caps(pure) ensures result == 0; ;
+pub impl fn order_relaxed() -> i32 caps(pure) { return 0; }
+
+pub spec fn order_acquire() -> i32 caps(pure) ensures result == 1; ;
+pub impl fn order_acquire() -> i32 caps(pure) { return 1; }
+
+pub spec fn order_release() -> i32 caps(pure) ensures result == 2; ;
+pub impl fn order_release() -> i32 caps(pure) { return 2; }
+
+pub spec fn order_acq_rel() -> i32 caps(pure) ensures result == 3; ;
+pub impl fn order_acq_rel() -> i32 caps(pure) { return 3; }
+
+pub spec fn order_seq_cst() -> i32 caps(pure) ensures result == 4; ;
+pub impl fn order_seq_cst() -> i32 caps(pure) { return 4; }

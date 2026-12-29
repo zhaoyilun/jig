@@ -1,0 +1,131 @@
+// Jig Verified Zero-GC Standard Library — stdlib/bit.jig (Wave 21 Phase 0, M51)
+// Pure bit manipulation, endian byte-swap, power-of-two, and alignment helpers.
+// 100% --forbid-unsafe, caps(pure), quantifier-free Z3 verified.
+
+pub spec fn clz_u64(in x: u64) -> usize caps(pure);
+
+pub impl fn clz_u64(in x: u64) -> usize caps(pure) {
+    return @clz(x);
+}
+
+pub spec fn ctz_u64(in x: u64) -> usize caps(pure);
+
+pub impl fn ctz_u64(in x: u64) -> usize caps(pure) {
+    return @ctz(x);
+}
+
+pub spec fn popcount_u64(in x: u64) -> usize caps(pure);
+
+pub impl fn popcount_u64(in x: u64) -> usize caps(pure) {
+    return @popCount(x);
+}
+
+pub spec fn bswap_u16(in x: u16) -> u16 caps(pure);
+
+pub impl fn bswap_u16(in x: u16) -> u16 caps(pure) {
+    return @byteSwap(x);
+}
+
+pub spec fn bswap_u32(in x: u32) -> u32 caps(pure);
+
+pub impl fn bswap_u32(in x: u32) -> u32 caps(pure) {
+    return @byteSwap(x);
+}
+
+pub spec fn bswap_u64(in x: u64) -> u64 caps(pure);
+
+pub impl fn bswap_u64(in x: u64) -> u64 caps(pure) {
+    return @byteSwap(x);
+}
+
+pub spec fn rotl_u64(in x: u64, in shift: u64) -> u64 caps(pure)
+    requires shift < 64;
+;
+
+pub impl fn rotl_u64(in x: u64, in shift: u64) -> u64 caps(pure) {
+    if (shift == 0) {
+        return x;
+    }
+    let inv: u64 = 64 - shift;
+    return (x << shift) | (x >> inv);
+}
+
+pub spec fn rotr_u64(in x: u64, in shift: u64) -> u64 caps(pure)
+    requires shift < 64;
+;
+
+pub impl fn rotr_u64(in x: u64, in shift: u64) -> u64 caps(pure) {
+    if (shift == 0) {
+        return x;
+    }
+    let inv: u64 = 64 - shift;
+    return (x >> shift) | (x << inv);
+}
+
+pub spec fn is_pow2_u64(in x: u64) -> bool caps(pure);
+
+pub impl fn is_pow2_u64(in x: u64) -> bool caps(pure) {
+    if (x == 0) {
+        return false;
+    }
+    return (x & (x - 1)) == 0;
+}
+
+pub spec fn next_pow2_u64(in x: u64) -> u64 caps(pure)
+    requires x <= 4611686018427387904;
+    ensures result >= 1;
+;
+
+pub impl fn next_pow2_u64(in x: u64) -> u64 caps(pure) {
+    if (x <= 1) {
+        return 1;
+    }
+    var p: u64 = 1;
+    var steps: u32 = 0;
+    while (p < x && p <= 2305843009213693952 && steps < 62)
+        invariant p >= 1 && p <= 4611686018427387904 && steps <= 62;
+    {
+        p = p + p;
+        steps = steps + 1;
+    }
+    return p;
+}
+
+pub spec fn bit_mask_usize(in val: usize, in mask: usize) -> usize caps(pure);
+
+pub impl fn bit_mask_usize(in val: usize, in mask: usize) -> usize caps(pure) {
+    return val & mask;
+}
+
+pub spec fn align_down_pow2(in val: usize, in alignment: usize) -> usize caps(pure)
+    requires alignment >= 1;
+    ensures result <= val;
+;
+
+pub impl fn align_down_pow2(in val: usize, in alignment: usize) -> usize caps(pure) {
+    let mask: usize = alignment - 1;
+    let rem: usize = bit_mask_usize(val, mask);
+    if (rem > val) {
+        return 0;
+    }
+    return val - rem;
+}
+
+pub spec fn align_up_pow2(in val: usize, in alignment: usize) -> usize caps(pure)
+    requires alignment >= 1;
+    requires val <= 1073741824;
+    requires alignment <= 1073741824;
+    ensures result >= val;
+;
+
+pub impl fn align_up_pow2(in val: usize, in alignment: usize) -> usize caps(pure) {
+    let mask: usize = alignment - 1;
+    let rem: usize = bit_mask_usize(val, mask);
+    if (rem == 0) {
+        return val;
+    }
+    if (rem >= alignment) {
+        return val;
+    }
+    return val + (alignment - rem);
+}

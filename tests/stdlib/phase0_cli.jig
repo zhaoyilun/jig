@@ -1,0 +1,10 @@
+import cli = "std/cli";
+
+impl fn main() -> i64 caps(io.stdout, io.stderr, unsafe_ffi) {
+    let n1: i64 = cli.stdout_write_bytes("ok_out\n");
+    if (n1 != 7) { return 1; }
+    cli.stdout_flush();
+    let n2: i64 = cli.stderr_write_bytes("ok_err\n");
+    if (n2 != 7) { return 2; }
+    return 0;
+}

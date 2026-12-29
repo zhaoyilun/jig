@@ -138,6 +138,16 @@ int64_t jig_os_stdout_write_bytes(const void* data_sl) {
     return (written == d->len) ? (int64_t)written : -1;
 }
 
+int64_t jig_os_stderr_write_bytes(const void* data_sl) {
+    if (!data_sl) return -1;
+    const JigConstSliceU8* d = (const JigConstSliceU8*)data_sl;
+    if (!d->ptr && d->len > 0) return -1;
+    if (d->len == 0) return 0;
+    size_t written = fwrite(d->ptr, 1, d->len, stderr);
+    fflush(stderr);
+    return (written == d->len) ? (int64_t)written : -1;
+}
+
 int64_t jig_os_stdin_read_line_into(const void* out_sl) {
     if (!out_sl) return -1;
     const JigSliceU8* out = (const JigSliceU8*)out_sl;

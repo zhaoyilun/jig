@@ -1,0 +1,42 @@
+import bit = "std/bit";
+
+impl fn main() -> i64 caps(io.stdout) {
+    // clz / ctz / popcount (including 0 edge cases)
+    if (bit.clz_u64(0) != 64) { return 1; }
+    if (bit.clz_u64(1) != 63) { return 2; }
+    if (bit.clz_u64(0x8000000000000000) != 0) { return 3; }
+    if (bit.ctz_u64(0) != 64) { return 4; }
+    if (bit.ctz_u64(16) != 4) { return 5; }
+    if (bit.popcount_u64(0) != 0) { return 6; }
+    if (bit.popcount_u64(0x5555555555555555) != 32) { return 7; }
+
+    // bswap
+    if (bit.bswap_u16(0x1234) != 0x3412) { return 8; }
+    if (bit.bswap_u32(0x12345678) != 0x78563412) { return 9; }
+    if (bit.bswap_u64(0x0102030405060708) != 0x0807060504030201) { return 10; }
+
+    // rotl / rotr round-trip
+    let v: u64 = 0x123456789abcdef0;
+    let r1: u64 = bit.rotl_u64(v, 13);
+    let r2: u64 = bit.rotr_u64(r1, 13);
+    if (r2 != v) { return 11; }
+    if (bit.rotl_u64(v, 0) != v) { return 12; }
+
+    // pow2 & alignment
+    if (bit.is_pow2_u64(0)) { return 13; }
+    if (!bit.is_pow2_u64(1)) { return 14; }
+    if (!bit.is_pow2_u64(1024)) { return 15; }
+    if (bit.is_pow2_u64(1023)) { return 16; }
+    if (bit.next_pow2_u64(0) != 1) { return 17; }
+    if (bit.next_pow2_u64(1) != 1) { return 18; }
+    if (bit.next_pow2_u64(17) != 32) { return 19; }
+    if (bit.next_pow2_u64(64) != 64) { return 20; }
+
+    if (bit.align_down_pow2(19, 8) != 16) { return 21; }
+    if (bit.align_down_pow2(16, 8) != 16) { return 22; }
+    if (bit.align_up_pow2(19, 8) != 24) { return 23; }
+    if (bit.align_up_pow2(16, 8) != 16) { return 24; }
+
+    println_i64(24);
+    return 0;
+}

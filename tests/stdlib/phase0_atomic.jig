@@ -1,0 +1,37 @@
+import at = "std/atomic";
+
+impl fn main() -> i64 caps(io.stdout, unsafe_ffi) {
+    let relaxed: i32 = at.order_relaxed();
+    let acquire: i32 = at.order_acquire();
+    let release: i32 = at.order_release();
+    let seq_cst: i32 = at.order_seq_cst();
+
+    var counter: at.AtomicI64 = at.atomic_i64_init(10);
+    if (at.atomic_i64_load(counter, seq_cst) != 10) { return 1; }
+
+    at.atomic_i64_store(counter, 42, release);
+    if (at.atomic_i64_load(counter, acquire) != 42) { return 2; }
+
+    let cas_fail: bool = at.atomic_i64_cas(counter, 99, 100, seq_cst, relaxed);
+    if (cas_fail) { return 3; }
+    let cas_ok: bool = at.atomic_i64_cas(counter, 42, 100, seq_cst, relaxed);
+    if (!cas_ok) { return 4; }
+
+    let p1: i64 = at.atomic_i64_fetch_add(counter, 25, seq_cst);
+    if (p1 != 100) { return 5; }
+    let p2: i64 = at.atomic_i64_fetch_sub(counter, 5, seq_cst);
+    if (p2 != 125) { return 6; }
+    let p3: i64 = at.atomic_i64_fetch_or(counter, 7, seq_cst);
+    if (p3 != 120) { return 7; }
+    let p4: i64 = at.atomic_i64_fetch_and(counter, 15, seq_cst);
+    if (p4 != 127) { return 8; }
+    let p5: i64 = at.atomic_i64_fetch_xor(counter, 10, seq_cst);
+    if (p5 != 15) { return 9; }
+    let p6: i64 = at.atomic_i64_swap(counter, 777, seq_cst);
+    if (p6 != 5) { return 10; }
+    let fin: i64 = at.atomic_i64_load(counter, seq_cst);
+    if (fin != 777) { return 11; }
+
+    println_i64(fin);
+    return 0;
+}

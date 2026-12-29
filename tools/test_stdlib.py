@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Phased Jig Standard Library Verification & Multi-Backend Gate Runner (Wave 21+)."""
+
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+JIG_BIN = os.environ.get("JIG_BIN", os.path.join(ROOT, "zig-out", "bin", "jig"))
+
+# Ensure zig and qbe are on PATH when available locally
+EXTRA_PATHS = ["/home/spark/.local/zig", "/home/spark/.local/bin"]
+ENV = os.environ.copy()
+ENV["PATH"] = ":".join(p for p in EXTRA_PATHS if os.path.isdir(p)) + ":" + ENV.get("PATH", "")
+
+PHASES = {
+    0: {
+        "name": "Phase 0 (Wave 21): Runtime Unlock, Bit/Atomic/TestingAlloc & Float Parity",
+        "verify_pure": [
+            ("stdlib/bit.jig", "stdlib/bit.lock.json"),
+            ("stdlib/alloc.jig", "stdlib/alloc.lock.json"),
+        ],
+        "check_only": [
+            "stdlib/atomic.jig",
+            "stdlib/cli.jig",
+        ],
+        "tests": [
+            ("tests/stdlib/phase0_bit.jig", "24\n", "", ["zig", "c11", "qbe"]),
+            ("tests/stdlib/phase0_atomic.jig", "777\n", "", ["c11", "qbe"]),
+            ("tests/stdlib/phase0_alloc.jig", "384\n", "", ["c11", "qbe"]),
+            ("tests/stdlib/phase0_cli.jig", "ok_out\n", "ok_err\n", ["c11", "qbe"]),
+            ("tests/stdlib/phase0_float.jig", "7\n", "", ["zig", "c11", "qbe"]),
+        ],
+    }
+}
+
+
+def run_cmd(cmd, cwd=ROOT):
+    return subprocess.run(cmd, cwd=cwd, env=ENV, capture_output=True, text=True)
+
+
+def run_phase(phase_id):
+    if phase_id not in PHASES:
+        print(f"ERROR: Phase {phase_id} not yet registered in tools/test_stdlib.py", file=sys.stderr)
+        return 1
+    cfg = PHASES[phase_id]
+    print(f"=== {cfg['name']} ===")
+    failures = 0
+
+    # Gate 1: Pure module Z3 verification + spec-lock
+    for mod, lock in cfg["verify_pure"]:
+        cmd = [JIG_BIN, "verify", "--forbid-unsafe", f"--lock-specs={lock}", mod]
+        res = run_cmd(cmd)
+        if res.returncode != 0:
+            print(f"  [FAIL] verify {mod}: {res.stdout.strip()} {res.stderr.strip()}")
+            failures += 1
+        else:
+            print(f"  [PASS] verify --forbid-unsafe --lock-specs {mod}")
+
+    # Gate 2: Check OS / unsafe modules
+    for mod in cfg["check_only"]:
+        res = run_cmd([JIG_BIN, "check", mod])
+        if res.returncode != 0:
+            print(f"  [FAIL] check {mod}: {res.stdout.strip()} {res.stderr.strip()}")
+            failures += 1
+        else:
+            print(f"  [PASS] check {mod}")
+
+    # Gate 3: Multi-backend differential build & execution
+    with tempfile.TemporaryDirectory(prefix=f"jig_stdlib_p{phase_id}_") as tmp:
+        for test_path, exp_out, exp_err, backends in cfg["tests"]:
+            base = os.path.splitext(os.path.basename(test_path))[0]
+            for backend in backends:
+                out_bin = os.path.join(tmp, f"{base}_{backend}")
+                bres = run_cmd([JIG_BIN, "build", test_path, f"--backend={backend}", "-o", out_bin])
+                if bres.returncode != 0:
+                    print(f"  [FAIL] build ({backend}) {test_path}: {bres.stdout.strip()} {bres.stderr.strip()}")
+                    failures += 1
+                    continue
+                rres = run_cmd([out_bin])
+                if rres.returncode != 0 or rres.stdout != exp_out or rres.stderr != exp_err:
+                    print(
+                        f"  [FAIL] run ({backend}) {test_path}: rc={rres.returncode} "
+                        f"stdout={rres.stdout!r} (exp {exp_out!r}) stderr={rres.stderr!r} (exp {exp_err!r})"
+                    )
+                    failures += 1
+                else:
+                    print(f"  [PASS] {base} [{backend}]")
+
+    if failures == 0:
+        print(f"=== Phase {phase_id} ALL GATES PASSED ===")
+        return 0
+    print(f"=== Phase {phase_id} FAILED ({failures} failures) ===", file=sys.stderr)
+    return 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run phased Jig stdlib test gates.")
+    parser.add_argument("--phase", default="0", help="Phase number (0..8) or 'all'")
+    args = parser.parse_args()
+    if args.phase == "all":
+        rc = 0
+        for p in sorted(PHASES.keys()):
+            rc |= run_phase(p)
+        sys.exit(rc)
+    sys.exit(run_phase(int(args.phase)))
+
+
+if __name__ == "__main__":
+    main()

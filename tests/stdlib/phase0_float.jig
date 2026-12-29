@@ -1,0 +1,23 @@
+impl fn main() -> i64 caps(io.stdout) {
+    let a: f64 = 1.5;
+    let b: f64 = 2.25;
+    let c: f64 = a + b;
+    let bits: u64 = @bitCast(u64, c);
+    // 3.75 in IEEE-754 f64 is 0x400e000000000000
+    if (bits != 0x400e000000000000) { return 1; }
+
+    let two: f64 = 2.0;
+    let half: f64 = 0.5;
+    let d: f64 = c * two - half;
+    // 7.0 in IEEE-754 f64 is 0x401c000000000000
+    let dbits: u64 = @bitCast(u64, d);
+    if (dbits != 0x401c000000000000) { return 2; }
+
+    let f: f32 = -2.5;
+    let fbits: u32 = @bitCast(u32, f);
+    // -2.5 in IEEE-754 f32 is 0xc0200000
+    if (fbits != 0xc0200000) { return 3; }
+
+    println_i64(7);
+    return 0;
+}
