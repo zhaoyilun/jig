@@ -1,0 +1,144 @@
+// stdlib/timer_queue.jig — Z3-verified 64-slot timer scheduler for EventLoop (Wave 30)
+
+pub struct DueTimer {
+    fired: bool,
+    id: u64,
+}
+
+pub struct TimerQueue64
+    invariant self.count <= 64;
+{
+    deadlines: [64]i64,
+    intervals: [64]i64,
+    ids: [64]u64,
+    active: [64]u8,
+    count: usize,
+}
+
+pub spec fn tq_init() -> TimerQueue64 caps(pure)
+    ensures result.count == 0;
+;
+pub impl fn tq_init() -> TimerQueue64 caps(pure) {
+    return TimerQueue64 {
+        .deadlines = [0; 64],
+        .intervals = [0; 64],
+        .ids = [0; 64],
+        .active = [0; 64],
+        .count = 0,
+    };
+}
+
+pub spec fn tq_find_free(in q: TimerQueue64) -> usize caps(pure)
+    ensures result <= 64;
+;
+pub impl fn tq_find_free(in q: TimerQueue64) -> usize caps(pure) {
+    var i: usize = 0;
+    while (i < 64)
+        invariant i <= 64;
+    {
+        if (q.active[i] == 0) { return i; }
+        i = i + 1;
+    }
+    return 64;
+}
+
+pub spec fn tq_find_id(in q: TimerQueue64, in id: u64) -> usize caps(pure)
+    ensures result <= 64;
+;
+pub impl fn tq_find_id(in q: TimerQueue64, in id: u64) -> usize caps(pure) {
+    var i: usize = 0;
+    while (i < 64)
+        invariant i <= 64;
+    {
+        if (q.active[i] != 0 && q.ids[i] == id) { return i; }
+        i = i + 1;
+    }
+    return 64;
+}
+
+pub spec fn tq_schedule(inout q: TimerQueue64, in id: u64, in deadline_ns: i64, in interval_ns: i64) -> bool caps(pure);
+pub impl fn tq_schedule(inout q: TimerQueue64, in id: u64, in deadline_ns: i64, in interval_ns: i64) -> bool caps(pure) {
+    if (q.count >= 64) { return false; }
+    let slot: usize = tq_find_free(q);
+    if (slot >= 64) { return false; }
+    q.active[slot] = 1;
+    q.ids[slot] = id;
+    q.deadlines[slot] = deadline_ns;
+    q.intervals[slot] = interval_ns;
+    q.count = q.count + 1;
+    return true;
+}
+
+pub spec fn tq_cancel(inout q: TimerQueue64, in id: u64) -> bool caps(pure);
+pub impl fn tq_cancel(inout q: TimerQueue64, in id: u64) -> bool caps(pure) {
+    let slot: usize = tq_find_id(q, id);
+    if (slot >= 64) { return false; }
+    q.active[slot] = 0;
+    if (q.count > 0) { q.count = q.count - 1; }
+    return true;
+}
+
+pub spec fn tq_next_timeout_ms(in q: TimerQueue64, in now_ns: i64, in max_ms: i32) -> i32 caps(pure)
+    requires now_ns >= 0 && max_ms >= 0;
+    ensures result >= 0 && result <= max_ms;
+;
+pub impl fn tq_next_timeout_ms(in q: TimerQueue64, in now_ns: i64, in max_ms: i32) -> i32 caps(pure) {
+    if (q.count == 0) { return max_ms; }
+    var found: bool = false;
+    var earliest: i64 = 0;
+    var i: usize = 0;
+    while (i < 64)
+        invariant i <= 64;
+    {
+        if (q.active[i] != 0) {
+            if (!found || q.deadlines[i] < earliest) {
+                earliest = q.deadlines[i];
+                found = true;
+            }
+        }
+        i = i + 1;
+    }
+    if (!found) { return max_ms; }
+    if (earliest <= now_ns) { return 0; }
+    let diff: i64 = earliest - now_ns;
+    let max_ns: i64 = @as(i64, max_ms) * 1000000;
+    if (diff >= max_ns) { return max_ms; }
+    let ms: i64 = (diff + 999999) / 1000000;
+    if (ms <= 0) { return 0; }
+    if (ms >= @as(i64, max_ms)) { return max_ms; }
+    return @as(i32, ms);
+}
+
+pub spec fn tq_pop_due(inout q: TimerQueue64, in now_ns: i64) -> DueTimer caps(pure)
+    requires now_ns >= 0;
+;
+pub impl fn tq_pop_due(inout q: TimerQueue64, in now_ns: i64) -> DueTimer caps(pure) {
+    if (q.count == 0) { return DueTimer { .fired = false, .id = 0 }; }
+    var best_idx: usize = 64;
+    var best_dl: i64 = 0;
+    var i: usize = 0;
+    while (i < 64)
+        invariant i <= 64 && best_idx <= 64 && q.count <= 64;
+    {
+        if (q.active[i] != 0 && q.deadlines[i] <= now_ns) {
+            if (best_idx == 64 || q.deadlines[i] < best_dl) {
+                best_idx = i;
+                best_dl = q.deadlines[i];
+            }
+        }
+        i = i + 1;
+    }
+    if (best_idx == 64) { return DueTimer { .fired = false, .id = 0 }; }
+    let fired_id: u64 = q.ids[best_idx];
+    let iv: i64 = q.intervals[best_idx];
+    if (iv > 0) {
+        let i64_max: i64 = 9223372036854775807;
+        if (now_ns <= i64_max - iv) {
+            q.deadlines[best_idx] = now_ns + iv;
+            return DueTimer { .fired = true, .id = fired_id };
+        }
+    }
+    q.active[best_idx] = 0;
+    if (q.count > 0) { q.count = q.count - 1; }
+    return DueTimer { .fired = true, .id = fired_id };
+}

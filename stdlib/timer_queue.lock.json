@@ -1,0 +1,16 @@
+{
+  "version": "0.2.0",
+  "specs": {
+    "tq_init": "91302d203d772e709226ab4e9b06ba4d73e6d26cbfc6215d1a5827b808866f44",
+    "tq_find_free": "efc4c3ea4837944728dd1d47803a82e6538d44aa0a0bd73301e4476d1d78e6c5",
+    "tq_find_id": "4f55e58149cd2e0036039888cb056529b99f59dc6d987ab361efd7fcc5c98f29",
+    "tq_schedule": "c6173279369f78860012889fd54948e7ddf54ab2663683f7b77d76071d78d649",
+    "tq_cancel": "452f598ad7aa92bab78bcc91e68dc3b3577e45949ef2427730eabb9047a20cfe",
+    "tq_next_timeout_ms": "41a551734e990b2f9e8656df8acf346191ebb5fa2ed9527552126079135e8531",
+    "tq_pop_due": "95c24e810cd640dc1d761706d3abdc881ffd35cf2c9875166eabe6d67b65f4bb"
+  },
+  "layouts": {
+    "struct:DueTimer": "6e016c65bd9639e267a6c7cafd1d5d6470e5d6b32643f23d59e87fbcf862626a",
+    "struct:TimerQueue64": "43e720172aad44e22e27105460e9ed533ac6ed43704054e4e76e5229a4552bab"
+  }
+}

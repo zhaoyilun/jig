@@ -1,0 +1,104 @@
+// stdlib/https.jig — HTTPS/1.1 Client over TLS 1.2/1.3 (Wave 30)
+
+import tls = "std/tls";
+import http = "std/http";
+import uri = "std/uri";
+
+pub error HttpsErr {
+    InvalidUrl,
+    ConnectFailed,
+    IoFailed,
+    BadResponse,
+}
+
+pub struct HttpsResponse {
+    status: i32,
+    total_len: usize,
+    body_start: usize,
+    body_len: usize,
+}
+
+pub spec fn https_find_body_start(in buf: []const u8, in len: usize) -> usize caps(pure)
+    requires len <= buf.len;
+    ensures result <= len;
+;
+pub impl fn https_find_body_start(in buf: []const u8, in len: usize) -> usize caps(pure) {
+    var i: usize = 0;
+    while (i + 4 <= len)
+        invariant i <= len && len <= buf.len;
+    {
+        if (buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10) {
+            return i + 4;
+        }
+        i = i + 1;
+    }
+    return len;
+}
+
+pub spec fn https_find_line_end(in buf: []const u8, in len: usize) -> usize caps(pure)
+    requires len <= buf.len;
+    ensures result <= len;
+;
+pub impl fn https_find_line_end(in buf: []const u8, in len: usize) -> usize caps(pure) {
+    var i: usize = 0;
+    while (i < len)
+        invariant i <= len && len <= buf.len;
+    {
+        if (buf[i] == 13 || buf[i] == 10) { return i; }
+        i = i + 1;
+    }
+    return len;
+}
+
+pub spec fn https_get_host_port(in host: []const u8, in port: i32, in target: []const u8, in verify_peer: bool, inout out_buf: []u8) -> HttpsErr!HttpsResponse caps(io.net, unsafe_ffi);
+pub impl fn https_get_host_port(in host: []const u8, in port: i32, in target: []const u8, in verify_peer: bool, inout out_buf: []u8) -> HttpsErr!HttpsResponse caps(io.net, unsafe_ffi) {
+    var req_buf: [512]u8 = [0; 512];
+    let req_len: usize = http.http_build_get_request(host, target, req_buf[0..512]);
+    let stream: tls.TlsStream = tls.tls_connect(host, port, verify_peer) catch {
+        return error.ConnectFailed;
+    };
+    tls.tls_write_all(stream, req_buf[0..req_len]) catch {
+        tls.tls_close(stream);
+        return error.IoFailed;
+    };
+    let cap: usize = out_buf.len;
+    var total: usize = 0;
+    while (total < cap) {
+        let n: usize = tls.tls_read(stream, out_buf[total..cap]) catch {
+            tls.tls_close(stream);
+            return error.IoFailed;
+        };
+        if (n == 0) { break; }
+        total = total + n;
+    }
+    tls.tls_close(stream);
+
+    let line_end: usize = https_find_line_end(out_buf[0..total], total);
+    let rline: http.HttpResponseLine = http.http_parse_response_line(out_buf[0..line_end]);
+    if (!rline.valid) {
+        return error.BadResponse;
+    }
+    let bstart: usize = https_find_body_start(out_buf[0..total], total);
+    return HttpsResponse {
+        .status = rline.status,
+        .total_len = total,
+        .body_start = bstart,
+        .body_len = total - bstart,
+    };
+}
+
+pub spec fn https_get_into(in url: []const u8, in verify_peer: bool, inout out_buf: []u8) -> HttpsErr!HttpsResponse caps(io.net, unsafe_ffi);
+pub impl fn https_get_into(in url: []const u8, in verify_peer: bool, inout out_buf: []u8) -> HttpsErr!HttpsResponse caps(io.net, unsafe_ffi) {
+    let u: uri.UriSpan = uri.uri_parse(url);
+    if (u.host_len == 0) {
+        return error.InvalidUrl;
+    }
+    var port: i32 = 443;
+    if (u.port > 0) { port = u.port; }
+    let host: []const u8 = url[u.host_start..(u.host_start + u.host_len)];
+    if (u.path_len > 0) {
+        let target: []const u8 = url[u.path_start..(u.path_start + u.path_len)];
+        return https_get_host_port(host, port, target, verify_peer, out_buf);
+    }
+    return https_get_host_port(host, port, "/", verify_peer, out_buf);
+}

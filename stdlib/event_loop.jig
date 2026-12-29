@@ -1,0 +1,200 @@
+// stdlib/event_loop.jig — Complete Linear Async Event Loop Reactor (Wave 30)
+// Combines epoll Poller + cross-thread eventfd wakeup + Z3-verified TimerQueue64 + non-blocking I/O.
+
+import aio = "std/aio";
+import time = "std/time";
+import tq = "std/timer_queue";
+
+pub error LoopErr {
+    InitFailed,
+    CtlFailed,
+    PollFailed,
+    IoFailed,
+    WouldBlock,
+}
+
+pub struct LoopTick {
+    io_count: usize,
+    has_timer: bool,
+    timer_id: u64,
+    woke_up: bool,
+}
+
+pub linear struct EventLoop {
+    poller: aio.Poller,
+    wake_fd: i32,
+    timers: tq.TimerQueue64,
+    running: bool,
+}
+
+extern fn jig_os_fd_read_nb(in fd: i32, in buf: []u8) -> i64 caps(io.net, unsafe_ffi);
+extern fn jig_os_fd_write_nb(in fd: i32, in data: []const u8) -> i64 caps(io.net, unsafe_ffi);
+extern fn jig_os_tcp_connect_nb(in host: []const u8, in port: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_tcp_connect_check(in fd: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_wakeup_create() -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_wakeup_signal(in wfd: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_wakeup_drain(in wfd: i32) -> i32 caps(io.net, unsafe_ffi);
+extern fn jig_os_wakeup_close(in wfd: i32) -> void caps(io.net, unsafe_ffi);
+
+pub spec fn wake_token() -> u64 caps(pure);
+pub impl fn wake_token() -> u64 caps(pure) { return 18446744073709551614; }
+
+pub spec fn interest_read() -> i32 caps(pure);
+pub impl fn interest_read() -> i32 caps(pure) { return 0; }
+
+pub spec fn interest_write() -> i32 caps(pure);
+pub impl fn interest_write() -> i32 caps(pure) { return 1; }
+
+pub spec fn interest_rw() -> i32 caps(pure);
+pub impl fn interest_rw() -> i32 caps(pure) { return 2; }
+
+pub spec fn loop_create() -> LoopErr!EventLoop caps(io.net, unsafe_ffi);
+pub impl fn loop_create() -> LoopErr!EventLoop caps(io.net, unsafe_ffi) {
+    var p: aio.Poller = aio.poller_create() catch {
+        return error.InitFailed;
+    };
+    let wfd: i32 = jig_os_wakeup_create();
+    if (wfd < 0) {
+        aio.poller_close(p);
+        return error.InitFailed;
+    }
+    aio.poller_add(p, wfd, wake_token(), interest_read()) catch {
+        jig_os_wakeup_close(wfd);
+        aio.poller_close(p);
+        return error.InitFailed;
+    };
+    return EventLoop {
+        .poller = p,
+        .wake_fd = wfd,
+        .timers = tq.tq_init(),
+        .running = true,
+    };
+}
+
+pub spec fn loop_watch_fd(inout l: EventLoop, in fd: i32, in token: u64, in interest: i32) -> LoopErr!void caps(io.net, unsafe_ffi);
+pub impl fn loop_watch_fd(inout l: EventLoop, in fd: i32, in token: u64, in interest: i32) -> LoopErr!void caps(io.net, unsafe_ffi) {
+    aio.poller_add(l.poller, fd, token, interest) catch {
+        return error.CtlFailed;
+    };
+    return;
+}
+
+pub spec fn loop_mod_fd(inout l: EventLoop, in fd: i32, in token: u64, in interest: i32) -> LoopErr!void caps(io.net, unsafe_ffi);
+pub impl fn loop_mod_fd(inout l: EventLoop, in fd: i32, in token: u64, in interest: i32) -> LoopErr!void caps(io.net, unsafe_ffi) {
+    aio.poller_mod(l.poller, fd, token, interest) catch {
+        return error.CtlFailed;
+    };
+    return;
+}
+
+pub spec fn loop_unwatch_fd(inout l: EventLoop, in fd: i32) -> LoopErr!void caps(io.net, unsafe_ffi);
+pub impl fn loop_unwatch_fd(inout l: EventLoop, in fd: i32) -> LoopErr!void caps(io.net, unsafe_ffi) {
+    aio.poller_del(l.poller, fd) catch {
+        return error.CtlFailed;
+    };
+    return;
+}
+
+pub spec fn loop_schedule_after_ms(inout l: EventLoop, in timer_id: u64, in delay_ms: i64) -> bool caps(clock, unsafe_ffi);
+pub impl fn loop_schedule_after_ms(inout l: EventLoop, in timer_id: u64, in delay_ms: i64) -> bool caps(clock, unsafe_ffi) {
+    let now: i64 = time.clock_monotonic_ns();
+    let dl: i64 = now + delay_ms * 1000000;
+    return tq.tq_schedule(l.timers, timer_id, dl, 0);
+}
+
+pub spec fn loop_schedule_every_ms(inout l: EventLoop, in timer_id: u64, in interval_ms: i64) -> bool caps(clock, unsafe_ffi);
+pub impl fn loop_schedule_every_ms(inout l: EventLoop, in timer_id: u64, in interval_ms: i64) -> bool caps(clock, unsafe_ffi) {
+    let now: i64 = time.clock_monotonic_ns();
+    let iv: i64 = interval_ms * 1000000;
+    return tq.tq_schedule(l.timers, timer_id, now + iv, iv);
+}
+
+pub spec fn loop_cancel_timer(inout l: EventLoop, in timer_id: u64) -> bool caps(pure);
+pub impl fn loop_cancel_timer(inout l: EventLoop, in timer_id: u64) -> bool caps(pure) {
+    return tq.tq_cancel(l.timers, timer_id);
+}
+
+pub spec fn loop_wake(in l: EventLoop) -> void caps(io.net, unsafe_ffi);
+pub impl fn loop_wake(in l: EventLoop) -> void caps(io.net, unsafe_ffi) {
+    let _rc: i32 = jig_os_wakeup_signal(l.wake_fd);
+}
+
+pub spec fn loop_stop(inout l: EventLoop) -> void caps(io.net, unsafe_ffi);
+pub impl fn loop_stop(inout l: EventLoop) -> void caps(io.net, unsafe_ffi) {
+    l.running = false;
+    let _rc: i32 = jig_os_wakeup_signal(l.wake_fd);
+}
+
+pub spec fn loop_is_running(in l: EventLoop) -> bool caps(pure);
+pub impl fn loop_is_running(in l: EventLoop) -> bool caps(pure) {
+    return l.running;
+}
+
+pub spec fn loop_poll_once(inout l: EventLoop, in tokens: []u64, in flags: []i32, in max_wait_ms: i32) -> LoopErr!LoopTick caps(io.net, clock, unsafe_ffi);
+pub impl fn loop_poll_once(inout l: EventLoop, in tokens: []u64, in flags: []i32, in max_wait_ms: i32) -> LoopErr!LoopTick caps(io.net, clock, unsafe_ffi) {
+    let now0: i64 = time.clock_monotonic_ns();
+    let due0: tq.DueTimer = tq.tq_pop_due(l.timers, now0);
+    if (due0.fired) {
+        return LoopTick { .io_count = 0, .has_timer = true, .timer_id = due0.id, .woke_up = false };
+    }
+    var wait_ms: i32 = tq.tq_next_timeout_ms(l.timers, now0, max_wait_ms);
+    if (wait_ms > 0 && wait_ms < max_wait_ms) { wait_ms = wait_ms + 1; }
+    let n: usize = aio.poller_wait_raw(l.poller, tokens, flags, wait_ms) catch {
+        return error.PollFailed;
+    };
+    var woke: bool = false;
+    var out_n: usize = 0;
+    var i: usize = 0;
+    while (i < n) {
+        if (tokens[i] == wake_token()) {
+            let _dr: i32 = jig_os_wakeup_drain(l.wake_fd);
+            woke = true;
+        } else {
+            tokens[out_n] = tokens[i];
+            flags[out_n] = flags[i];
+            out_n = out_n + 1;
+        }
+        i = i + 1;
+    }
+    let now1: i64 = time.clock_monotonic_ns();
+    let due1: tq.DueTimer = tq.tq_pop_due(l.timers, now1);
+    if (due1.fired) {
+        return LoopTick { .io_count = out_n, .has_timer = true, .timer_id = due1.id, .woke_up = woke };
+    }
+    return LoopTick { .io_count = out_n, .has_timer = false, .timer_id = 0, .woke_up = woke };
+}
+
+pub spec fn loop_deinit(sink l: EventLoop) -> void caps(io.net, unsafe_ffi);
+pub impl fn loop_deinit(sink l: EventLoop) -> void caps(io.net, unsafe_ffi) {
+    jig_os_wakeup_close(l.wake_fd);
+    aio.poller_close(l.poller);
+}
+
+// Non-blocking fd I/O helpers for reactor callbacks
+pub spec fn fd_read_nb(in fd: i32, in buf: []u8) -> LoopErr!usize caps(io.net, unsafe_ffi);
+pub impl fn fd_read_nb(in fd: i32, in buf: []u8) -> LoopErr!usize caps(io.net, unsafe_ffi) {
+    let n: i64 = jig_os_fd_read_nb(fd, buf);
+    if (n == -2) { return error.WouldBlock; }
+    if (n < 0) { return error.IoFailed; }
+    return @as(usize, n);
+}
+
+pub spec fn fd_write_nb(in fd: i32, in data: []const u8) -> LoopErr!usize caps(io.net, unsafe_ffi);
+pub impl fn fd_write_nb(in fd: i32, in data: []const u8) -> LoopErr!usize caps(io.net, unsafe_ffi) {
+    let n: i64 = jig_os_fd_write_nb(fd, data);
+    if (n == -2) { return error.WouldBlock; }
+    if (n < 0) { return error.IoFailed; }
+    return @as(usize, n);
+}
+
+pub spec fn tcp_connect_nb(in host: []const u8, in port: i32) -> LoopErr!i32 caps(io.net, unsafe_ffi);
+pub impl fn tcp_connect_nb(in host: []const u8, in port: i32) -> LoopErr!i32 caps(io.net, unsafe_ffi) {
+    let fd: i32 = jig_os_tcp_connect_nb(host, port);
+    if (fd < 0) { return error.IoFailed; }
+    return fd;
+}
+
+pub spec fn tcp_connect_check(in fd: i32) -> bool caps(io.net, unsafe_ffi);
+pub impl fn tcp_connect_check(in fd: i32) -> bool caps(io.net, unsafe_ffi) {
+    return jig_os_tcp_connect_check(fd) == 0;
+}

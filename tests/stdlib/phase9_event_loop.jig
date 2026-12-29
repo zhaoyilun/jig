@@ -1,0 +1,161 @@
+import ev = "std/event_loop";
+import net = "std/net";
+import mem = "std/mem";
+
+impl fn main() -> i64 caps(io.stdout, io.net, clock, unsafe_ffi) {
+    var loop: ev.EventLoop = ev.loop_create() catch { return 1; };
+    if (!ev.loop_is_running(loop)) {
+        ev.loop_deinit(loop);
+        return 2;
+    }
+
+    var tokens: [16]u64 = [0; 16];
+    var flags: [16]i32 = [0; 16];
+
+    // 1. Cross-thread / immediate wakeup via eventfd
+    ev.loop_wake(loop);
+    let t_wake: ev.LoopTick = ev.loop_poll_once(loop, tokens[0..16], flags[0..16], 100) catch {
+        ev.loop_deinit(loop);
+        return 3;
+    };
+    if (!t_wake.woke_up) {
+        ev.loop_deinit(loop);
+        return 4;
+    }
+
+    // 2. One-shot & repeating timers + cancel
+    if (!ev.loop_schedule_after_ms(loop, 101, 5)) {
+        ev.loop_deinit(loop);
+        return 5;
+    }
+    if (!ev.loop_schedule_every_ms(loop, 202, 5000)) {
+        ev.loop_deinit(loop);
+        return 6;
+    }
+    if (!ev.loop_cancel_timer(loop, 202)) {
+        ev.loop_deinit(loop);
+        return 7;
+    }
+    let t_tmr: ev.LoopTick = ev.loop_poll_once(loop, tokens[0..16], flags[0..16], 200) catch {
+        ev.loop_deinit(loop);
+        return 8;
+    };
+    if (!t_tmr.has_timer || t_tmr.timer_id != 101) {
+        ev.loop_deinit(loop);
+        return 9;
+    }
+
+    // 3. Real non-blocking TCP loopback echo driven by EventLoop
+    var listener: net.TcpListener = net.tcp_listener_listen_v6(0) catch {
+        ev.loop_deinit(loop);
+        return 10;
+    };
+    let port: i32 = net.tcp_listener_local_port(listener);
+    net.tcp_listener_set_nonblocking(listener, true) catch {
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 11;
+    };
+    ev.loop_watch_fd(loop, listener.fd, 1, ev.interest_read()) catch {
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 12;
+    };
+
+    let cfd: i32 = ev.tcp_connect_nb("127.0.0.1", port) catch {
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 13;
+    };
+
+    // Wait for listener readability and accept
+    let t_acc: ev.LoopTick = ev.loop_poll_once(loop, tokens[0..16], flags[0..16], 500) catch {
+        net.tcp_close_fd(cfd);
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 14;
+    };
+    if (t_acc.io_count == 0 || tokens[0] != 1) {
+        net.tcp_close_fd(cfd);
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 15;
+    }
+    let sfd: i32 = net.tcp_accept_nb_fd(listener);
+    if (sfd < 0) {
+        net.tcp_close_fd(cfd);
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 16;
+    }
+    ev.loop_watch_fd(loop, sfd, 2, ev.interest_read()) catch {
+        net.tcp_close_fd(sfd);
+        net.tcp_close_fd(cfd);
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 17;
+    };
+
+    // Non-blocking write from client -> epoll read on server -> echo back -> read on client
+    let wn: usize = ev.fd_write_nb(cfd, "ping") catch {
+        net.tcp_close_fd(sfd);
+        net.tcp_close_fd(cfd);
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 18;
+    };
+    if (wn != 4) {
+        net.tcp_close_fd(sfd);
+        net.tcp_close_fd(cfd);
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 19;
+    }
+
+    let t_rd: ev.LoopTick = ev.loop_poll_once(loop, tokens[0..16], flags[0..16], 500) catch {
+        net.tcp_close_fd(sfd);
+        net.tcp_close_fd(cfd);
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 20;
+    };
+    if (t_rd.io_count == 0 || tokens[0] != 2) {
+        net.tcp_close_fd(sfd);
+        net.tcp_close_fd(cfd);
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 21;
+    }
+
+    var sbuf: [16]u8 = [0; 16];
+    let rn: usize = ev.fd_read_nb(sfd, sbuf[0..16]) catch {
+        net.tcp_close_fd(sfd);
+        net.tcp_close_fd(cfd);
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 22;
+    };
+    if (rn != 4 || !mem.mem_eql(sbuf[0..4], "ping")) {
+        net.tcp_close_fd(sfd);
+        net.tcp_close_fd(cfd);
+        net.tcp_listener_close(listener);
+        ev.loop_deinit(loop);
+        return 23;
+    }
+
+    let _unw1: bool = true;
+    ev.loop_unwatch_fd(loop, sfd) catch {};
+    ev.loop_unwatch_fd(loop, listener.fd) catch {};
+    net.tcp_close_fd(sfd);
+    net.tcp_close_fd(cfd);
+    net.tcp_listener_close(listener);
+    ev.loop_stop(loop);
+    if (ev.loop_is_running(loop)) {
+        ev.loop_deinit(loop);
+        return 24;
+    }
+    ev.loop_deinit(loop);
+
+    println_i64(24);
+    return 0;
+}

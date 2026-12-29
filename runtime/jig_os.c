@@ -27,8 +27,10 @@
 #include <pthread.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <dlfcn.h>
 #ifdef __linux__
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
 #include <sys/event.h>
 #endif
@@ -1723,4 +1725,312 @@ int64_t jig_os_dns_resolve_v4(const void* host_sl) {
     freeaddrinfo(res);
     return (int64_t)ip;
 }
+
+/* ==================== Wave 30 (Phase 9): Non-blocking IO, Wakeup & TLS 1.2/1.3 ==================== */
+
+int64_t jig_os_fd_read_nb(int32_t fd, const void* buf_sl) {
+    const JigSliceU8* sl = (const JigSliceU8*)buf_sl;
+    if (!sl || fd < 0) return -1;
+    if (sl->len == 0) return 0;
+    ssize_t n;
+    do {
+        n = read(fd, sl->ptr, sl->len);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
+        return -1;
+    }
+    return (int64_t)n;
+}
+
+int64_t jig_os_fd_write_nb(int32_t fd, const void* buf_sl) {
+    const JigConstSliceU8* sl = (const JigConstSliceU8*)buf_sl;
+    if (!sl || fd < 0) return -1;
+    if (sl->len == 0) return 0;
+    ssize_t n;
+    do {
+        n = write(fd, sl->ptr, sl->len);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
+        return -1;
+    }
+    return (int64_t)n;
+}
+
+int32_t jig_os_tcp_connect_nb(const void* host_sl, int32_t port) {
+    char hbuf[512];
+    if (jig_os_copy_cstr(host_sl, hbuf, sizeof(hbuf)) < 0) return -1;
+    char pbuf[16];
+    snprintf(pbuf, sizeof(pbuf), "%d", port);
+    struct addrinfo hints, *res = NULL, *p = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(hbuf, pbuf, &hints, &res) != 0) return -1;
+    int fd = -1;
+    for (p = res; p != NULL; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd < 0) continue;
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        int rc = connect(fd, p->ai_addr, p->ai_addrlen);
+        if (rc == 0 || (rc < 0 && errno == EINPROGRESS)) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    return fd;
+}
+
+int32_t jig_os_tcp_connect_check(int32_t fd) {
+    if (fd < 0) return -1;
+    int err = 0;
+    socklen_t len = sizeof(err);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0) return -1;
+    return err == 0 ? 0 : -1;
+}
+
+int32_t jig_os_wakeup_create(void) {
+#ifdef __linux__
+    return eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+#else
+    return -1;
+#endif
+}
+
+int32_t jig_os_wakeup_signal(int32_t wfd) {
+    if (wfd < 0) return -1;
+    uint64_t one = 1;
+    ssize_t n = write(wfd, &one, sizeof(one));
+    if (n == (ssize_t)sizeof(one)) return 0;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+    return -1;
+}
+
+int32_t jig_os_wakeup_drain(int32_t wfd) {
+    if (wfd < 0) return -1;
+    uint64_t val = 0;
+    ssize_t n = read(wfd, &val, sizeof(val));
+    if (n == (ssize_t)sizeof(val)) return 0;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+    return -1;
+}
+
+void jig_os_wakeup_close(int32_t wfd) {
+    if (wfd >= 0) close(wfd);
+}
+
+/* Dynamic OpenSSL 3.x / 1.1.x TLS 1.2/1.3 Loader (zero mandatory link dependency) */
+typedef void* (*jig_ssl_method_fn)(void);
+typedef void* (*jig_ssl_ctx_new_fn)(const void*);
+typedef void  (*jig_ssl_ctx_free_fn)(void*);
+typedef int   (*jig_ssl_ctx_def_verify_fn)(void*);
+typedef void  (*jig_ssl_ctx_set_verify_fn)(void*, int, void*);
+typedef int   (*jig_ssl_ctx_use_file_fn)(void*, const char*, int);
+typedef void* (*jig_ssl_new_fn)(void*);
+typedef void  (*jig_ssl_free_fn)(void*);
+typedef int   (*jig_ssl_set_fd_fn)(void*, int);
+typedef long  (*jig_ssl_ctrl_fn)(void*, int, long, void*);
+typedef int   (*jig_ssl_set1_host_fn)(void*, const char*);
+typedef int   (*jig_ssl_handshake_fn)(void*);
+typedef int   (*jig_ssl_rw_fn)(void*, void*, int);
+typedef int   (*jig_ssl_write_fn)(void*, const void*, int);
+typedef int   (*jig_ssl_shutdown_fn)(void*);
+
+typedef struct {
+    int ready;
+    void* lib;
+    jig_ssl_method_fn client_method;
+    jig_ssl_method_fn server_method;
+    jig_ssl_ctx_new_fn ctx_new;
+    jig_ssl_ctx_free_fn ctx_free;
+    jig_ssl_ctx_def_verify_fn ctx_set_default_verify_paths;
+    jig_ssl_ctx_set_verify_fn ctx_set_verify;
+    jig_ssl_ctx_use_file_fn ctx_use_cert_file;
+    jig_ssl_ctx_use_file_fn ctx_use_key_file;
+    jig_ssl_new_fn ssl_new;
+    jig_ssl_free_fn ssl_free;
+    jig_ssl_set_fd_fn ssl_set_fd;
+    jig_ssl_ctrl_fn ssl_ctrl;
+    jig_ssl_set1_host_fn ssl_set1_host;
+    jig_ssl_handshake_fn ssl_connect;
+    jig_ssl_handshake_fn ssl_accept;
+    jig_ssl_rw_fn ssl_read;
+    jig_ssl_write_fn ssl_write;
+    jig_ssl_shutdown_fn ssl_shutdown;
+} JigSslApi;
+
+static JigSslApi g_ssl_api;
+static pthread_once_t g_ssl_once = PTHREAD_ONCE_INIT;
+
+static void jig_ssl_init_once(void) {
+    memset(&g_ssl_api, 0, sizeof(g_ssl_api));
+    void* h = dlopen("libssl.so.3", RTLD_LAZY | RTLD_LOCAL);
+    if (!h) h = dlopen("libssl.so.1.1", RTLD_LAZY | RTLD_LOCAL);
+    if (!h) h = dlopen("libssl.so", RTLD_LAZY | RTLD_LOCAL);
+    if (!h) return;
+    g_ssl_api.lib = h;
+    g_ssl_api.client_method = (jig_ssl_method_fn)dlsym(h, "TLS_client_method");
+    g_ssl_api.server_method = (jig_ssl_method_fn)dlsym(h, "TLS_server_method");
+    g_ssl_api.ctx_new = (jig_ssl_ctx_new_fn)dlsym(h, "SSL_CTX_new");
+    g_ssl_api.ctx_free = (jig_ssl_ctx_free_fn)dlsym(h, "SSL_CTX_free");
+    g_ssl_api.ctx_set_default_verify_paths = (jig_ssl_ctx_def_verify_fn)dlsym(h, "SSL_CTX_set_default_verify_paths");
+    g_ssl_api.ctx_set_verify = (jig_ssl_ctx_set_verify_fn)dlsym(h, "SSL_CTX_set_verify");
+    g_ssl_api.ctx_use_cert_file = (jig_ssl_ctx_use_file_fn)dlsym(h, "SSL_CTX_use_certificate_file");
+    g_ssl_api.ctx_use_key_file = (jig_ssl_ctx_use_file_fn)dlsym(h, "SSL_CTX_use_PrivateKey_file");
+    g_ssl_api.ssl_new = (jig_ssl_new_fn)dlsym(h, "SSL_new");
+    g_ssl_api.ssl_free = (jig_ssl_free_fn)dlsym(h, "SSL_free");
+    g_ssl_api.ssl_set_fd = (jig_ssl_set_fd_fn)dlsym(h, "SSL_set_fd");
+    g_ssl_api.ssl_ctrl = (jig_ssl_ctrl_fn)dlsym(h, "SSL_ctrl");
+    g_ssl_api.ssl_set1_host = (jig_ssl_set1_host_fn)dlsym(h, "SSL_set1_host");
+    g_ssl_api.ssl_connect = (jig_ssl_handshake_fn)dlsym(h, "SSL_connect");
+    g_ssl_api.ssl_accept = (jig_ssl_handshake_fn)dlsym(h, "SSL_accept");
+    g_ssl_api.ssl_read = (jig_ssl_rw_fn)dlsym(h, "SSL_read");
+    g_ssl_api.ssl_write = (jig_ssl_write_fn)dlsym(h, "SSL_write");
+    g_ssl_api.ssl_shutdown = (jig_ssl_shutdown_fn)dlsym(h, "SSL_shutdown");
+    if (g_ssl_api.client_method && g_ssl_api.server_method && g_ssl_api.ctx_new &&
+        g_ssl_api.ctx_free && g_ssl_api.ssl_new && g_ssl_api.ssl_free &&
+        g_ssl_api.ssl_set_fd && g_ssl_api.ssl_connect && g_ssl_api.ssl_accept &&
+        g_ssl_api.ssl_read && g_ssl_api.ssl_write && g_ssl_api.ssl_shutdown) {
+        g_ssl_api.ready = 1;
+    }
+}
+
+typedef struct {
+    void* ssl;
+    void* owned_ctx;
+    int32_t fd;
+} JigTlsConn;
+
+int32_t jig_os_tls_available(void) {
+    pthread_once(&g_ssl_once, jig_ssl_init_once);
+    return g_ssl_api.ready;
+}
+
+int64_t jig_os_tls_connect(const void* host_sl, int32_t port, bool verify_peer) {
+    if (!jig_os_tls_available()) return 0;
+    char hbuf[512];
+    if (jig_os_copy_cstr(host_sl, hbuf, sizeof(hbuf)) < 0) return 0;
+    int fd = jig_os_tcp_connect(host_sl, port);
+    if (fd < 0) return 0;
+    void* ctx = g_ssl_api.ctx_new(g_ssl_api.client_method());
+    if (!ctx) { close(fd); return 0; }
+    if (verify_peer) {
+        if (g_ssl_api.ctx_set_default_verify_paths) g_ssl_api.ctx_set_default_verify_paths(ctx);
+        if (g_ssl_api.ctx_set_verify) g_ssl_api.ctx_set_verify(ctx, 1 /* SSL_VERIFY_PEER */, NULL);
+    } else {
+        if (g_ssl_api.ctx_set_verify) g_ssl_api.ctx_set_verify(ctx, 0 /* SSL_VERIFY_NONE */, NULL);
+    }
+    void* ssl = g_ssl_api.ssl_new(ctx);
+    if (!ssl) { g_ssl_api.ctx_free(ctx); close(fd); return 0; }
+    /* SNI: SSL_CTRL_SET_TLSEXT_HOSTNAME = 55, TLSEXT_NAMETYPE_host_name = 0 */
+    if (g_ssl_api.ssl_ctrl) g_ssl_api.ssl_ctrl(ssl, 55, 0, hbuf);
+    if (verify_peer && g_ssl_api.ssl_set1_host) g_ssl_api.ssl_set1_host(ssl, hbuf);
+    g_ssl_api.ssl_set_fd(ssl, fd);
+    if (g_ssl_api.ssl_connect(ssl) != 1) {
+        g_ssl_api.ssl_free(ssl);
+        g_ssl_api.ctx_free(ctx);
+        close(fd);
+        return 0;
+    }
+    JigTlsConn* conn = (JigTlsConn*)malloc(sizeof(JigTlsConn));
+    if (!conn) {
+        g_ssl_api.ssl_shutdown(ssl);
+        g_ssl_api.ssl_free(ssl);
+        g_ssl_api.ctx_free(ctx);
+        close(fd);
+        return 0;
+    }
+    conn->ssl = ssl;
+    conn->owned_ctx = ctx;
+    conn->fd = fd;
+    return (int64_t)(uintptr_t)conn;
+}
+
+int64_t jig_os_tls_server_ctx_create(const void* cert_path_sl, const void* key_path_sl) {
+    if (!jig_os_tls_available()) return 0;
+    char cbuf[1024], kbuf[1024];
+    if (jig_os_copy_cstr(cert_path_sl, cbuf, sizeof(cbuf)) < 0) return 0;
+    if (jig_os_copy_cstr(key_path_sl, kbuf, sizeof(kbuf)) < 0) return 0;
+    void* ctx = g_ssl_api.ctx_new(g_ssl_api.server_method());
+    if (!ctx) return 0;
+    /* SSL_FILETYPE_PEM = 1 */
+    if (!g_ssl_api.ctx_use_cert_file || g_ssl_api.ctx_use_cert_file(ctx, cbuf, 1) != 1) {
+        g_ssl_api.ctx_free(ctx);
+        return 0;
+    }
+    if (!g_ssl_api.ctx_use_key_file || g_ssl_api.ctx_use_key_file(ctx, kbuf, 1) != 1) {
+        g_ssl_api.ctx_free(ctx);
+        return 0;
+    }
+    return (int64_t)(uintptr_t)ctx;
+}
+
+void jig_os_tls_server_ctx_destroy(int64_t ctx_handle) {
+    if (!ctx_handle || !jig_os_tls_available()) return;
+    g_ssl_api.ctx_free((void*)(uintptr_t)ctx_handle);
+}
+
+int64_t jig_os_tls_accept_fd(int64_t ctx_handle, int32_t client_fd) {
+    if (!ctx_handle || client_fd < 0 || !jig_os_tls_available()) {
+        if (client_fd >= 0) close(client_fd);
+        return 0;
+    }
+    void* ctx = (void*)(uintptr_t)ctx_handle;
+    void* ssl = g_ssl_api.ssl_new(ctx);
+    if (!ssl) { close(client_fd); return 0; }
+    g_ssl_api.ssl_set_fd(ssl, client_fd);
+    if (g_ssl_api.ssl_accept(ssl) != 1) {
+        g_ssl_api.ssl_free(ssl);
+        close(client_fd);
+        return 0;
+    }
+    JigTlsConn* conn = (JigTlsConn*)malloc(sizeof(JigTlsConn));
+    if (!conn) {
+        g_ssl_api.ssl_shutdown(ssl);
+        g_ssl_api.ssl_free(ssl);
+        close(client_fd);
+        return 0;
+    }
+    conn->ssl = ssl;
+    conn->owned_ctx = NULL;
+    conn->fd = client_fd;
+    return (int64_t)(uintptr_t)conn;
+}
+
+int64_t jig_os_tls_read(int64_t conn_handle, const void* buf_sl) {
+    if (!conn_handle || !buf_sl || !jig_os_tls_available()) return -1;
+    JigTlsConn* conn = (JigTlsConn*)(uintptr_t)conn_handle;
+    const JigSliceU8* sl = (const JigSliceU8*)buf_sl;
+    if (sl->len == 0) return 0;
+    int cap = sl->len > 1073741824 ? 1073741824 : (int)sl->len;
+    int n = g_ssl_api.ssl_read(conn->ssl, sl->ptr, cap);
+    return n < 0 ? -1 : (int64_t)n;
+}
+
+int64_t jig_os_tls_write(int64_t conn_handle, const void* buf_sl) {
+    if (!conn_handle || !buf_sl || !jig_os_tls_available()) return -1;
+    JigTlsConn* conn = (JigTlsConn*)(uintptr_t)conn_handle;
+    const JigConstSliceU8* sl = (const JigConstSliceU8*)buf_sl;
+    if (sl->len == 0) return 0;
+    int cap = sl->len > 1073741824 ? 1073741824 : (int)sl->len;
+    int n = g_ssl_api.ssl_write(conn->ssl, sl->ptr, cap);
+    return n < 0 ? -1 : (int64_t)n;
+}
+
+void jig_os_tls_close(int64_t conn_handle) {
+    if (!conn_handle || !jig_os_tls_available()) return;
+    JigTlsConn* conn = (JigTlsConn*)(uintptr_t)conn_handle;
+    if (conn->ssl) {
+        g_ssl_api.ssl_shutdown(conn->ssl);
+        g_ssl_api.ssl_free(conn->ssl);
+    }
+    if (conn->owned_ctx) {
+        g_ssl_api.ctx_free(conn->owned_ctx);
+    }
+    if (conn->fd >= 0) close(conn->fd);
+    free(conn);
+}
+
 #endif

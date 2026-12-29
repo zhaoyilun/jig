@@ -176,3 +176,8 @@ pub spec fn dns_resolve_v4(in host: []const u8) -> i64 caps(io.net, unsafe_ffi);
 pub impl fn dns_resolve_v4(in host: []const u8) -> i64 caps(io.net, unsafe_ffi) {
     return jig_os_dns_resolve_v4(host);
 }
+
+pub spec fn tcp_accept_fd(inout l: TcpListener, in timeout_ms: i32) -> i32 caps(io.net, unsafe_ffi);
+pub impl fn tcp_accept_fd(inout l: TcpListener, in timeout_ms: i32) -> i32 caps(io.net, unsafe_ffi) {
+    return jig_os_tcp_accept(l.fd, timeout_ms);
+}

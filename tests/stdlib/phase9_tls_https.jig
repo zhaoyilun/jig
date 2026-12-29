@@ -1,0 +1,104 @@
+import tls = "std/tls";
+import https = "std/https";
+import net = "std/net";
+import env = "std/env";
+import cli = "std/cli";
+import mem = "std/mem";
+
+impl fn parse_port(in s: []const u8) -> i32 caps(pure) {
+    let n: usize = s.len;
+    var val: i32 = 0;
+    var i: usize = 0;
+    while (i < n) {
+        let b: u8 = s[i];
+        if (b >= 48 && b <= 57) {
+            val = val * 10 + @as(i32, b - 48);
+        }
+        i = i + 1;
+    }
+    return val;
+}
+
+impl fn main() -> i64 caps(io.stdout, io.net, io.fs, env, unsafe_ffi) {
+    if (!tls.tls_available()) { return 1; }
+
+    // Pure HTTPS framing check
+    let sample: []const u8 = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let bstart: usize = https.https_find_body_start(sample, sample.len);
+    if (bstart != 38) { return 2; }
+
+    // 1. Real TLS 1.3 / HTTPS Client test against loopback HTTPS server (when JIG_HTTPS_PORT is set)
+    if (env.env_has("JIG_HTTPS_PORT")) {
+        var pbuf: [16]u8 = [0; 16];
+        let plen: i64 = env.env_get_into("JIG_HTTPS_PORT", pbuf[0..16]);
+        if (plen <= 0) { return 3; }
+        let port: i32 = parse_port(pbuf[0..@as(usize, plen)]);
+        var rbuf: [1024]u8 = [0; 1024];
+        let resp: https.HttpsResponse = https.https_get_host_port("127.0.0.1", port, "/hello", false, rbuf[0..1024]) catch {
+            return 4;
+        };
+        if (resp.status != 200) { return 5; }
+        let body: []const u8 = rbuf[resp.body_start..(resp.body_start + resp.body_len)];
+        if (!mem.mem_eql(body, "hello-tls13-jig")) { return 6; }
+    }
+
+    // 2. Real TLS 1.3 Server test (when JIG_TLS_CERT & JIG_TLS_KEY are set)
+    if (env.env_has("JIG_TLS_CERT") && env.env_has("JIG_TLS_KEY")) {
+        var cbuf: [256]u8 = [0; 256];
+        var kbuf: [256]u8 = [0; 256];
+        let clen: i64 = env.env_get_into("JIG_TLS_CERT", cbuf[0..256]);
+        let klen: i64 = env.env_get_into("JIG_TLS_KEY", kbuf[0..256]);
+        if (clen <= 0 || klen <= 0) { return 7; }
+        let cert_path: []const u8 = cbuf[0..@as(usize, clen)];
+        let key_path: []const u8 = kbuf[0..@as(usize, klen)];
+
+        let ctx: tls.TlsServerCtx = tls.tls_server_ctx_create(cert_path, key_path) catch {
+            return 8;
+        };
+        var listener: net.TcpListener = net.tcp_listener_listen_v6(0) catch {
+            tls.tls_server_ctx_destroy(ctx);
+            return 9;
+        };
+        let lport: i32 = net.tcp_listener_local_port(listener);
+        println_i64(@as(i64, lport));
+        cli.stdout_flush();
+
+        let cfd: i32 = net.tcp_accept_fd(listener, 5000);
+        if (cfd < 0) {
+            net.tcp_listener_close(listener);
+            tls.tls_server_ctx_destroy(ctx);
+            return 10;
+        }
+        let s: tls.TlsStream = tls.tls_accept_fd(ctx, cfd) catch {
+            net.tcp_listener_close(listener);
+            tls.tls_server_ctx_destroy(ctx);
+            return 11;
+        };
+        var req_buf: [512]u8 = [0; 512];
+        let rn: usize = tls.tls_read(s, req_buf[0..512]) catch {
+            tls.tls_close(s);
+            net.tcp_listener_close(listener);
+            tls.tls_server_ctx_destroy(ctx);
+            return 12;
+        };
+        if (rn == 0) {
+            tls.tls_close(s);
+            net.tcp_listener_close(listener);
+            tls.tls_server_ctx_destroy(ctx);
+            return 13;
+        }
+        let reply: []const u8 = "HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\njig-tls-srv-ok!";
+        tls.tls_write_all(s, reply) catch {
+            tls.tls_close(s);
+            net.tcp_listener_close(listener);
+            tls.tls_server_ctx_destroy(ctx);
+            return 14;
+        };
+        tls.tls_close(s);
+        net.tcp_listener_close(listener);
+        tls.tls_server_ctx_destroy(ctx);
+    }
+
+    println_i64(20);
+    return 0;
+}

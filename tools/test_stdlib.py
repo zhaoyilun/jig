@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Phased Jig Standard Library Verification & Multi-Backend Gate Runner (Waves 21-29)."""
+"""Phased Jig Standard Library Verification & Multi-Backend Gate Runner (Waves 21-30)."""
 
 import argparse
 import os
 import subprocess
 import sys
+import socket
+import ssl
 import tempfile
+import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JIG_BIN = os.environ.get("JIG_BIN", os.path.join(ROOT, "zig-out", "bin", "jig"))
@@ -141,6 +144,21 @@ PHASES = {
             ("tests/stdlib/phase8_eco.jig", "13\n", "", ["c11", "qbe"]),
         ],
     },
+    9: {
+        "name": "Phase 9 (Wave 30): Full Async EventLoop Reactor & TLS 1.3 / HTTPS/1.1",
+        "verify_pure": [
+            ("stdlib/timer_queue.jig", "stdlib/timer_queue.lock.json"),
+        ],
+        "check_only": [
+            "stdlib/event_loop.jig",
+            "stdlib/tls.jig",
+            "stdlib/https.jig",
+        ],
+        "tests": [
+            ("tests/stdlib/phase9_event_loop.jig", "24\n", "", ["c11", "qbe"]),
+        ],
+        "tls_e2e_test": ("tests/stdlib/phase9_tls_https.jig", ["c11", "qbe"]),
+    },
 }
 
 
@@ -196,6 +214,72 @@ def run_phase(phase_id):
                 else:
                     print(f"  [PASS] {base} [{backend}]")
 
+
+    # Gate 4: Optional live TLS 1.3 Client + Server loopback e2e harness
+    if "tls_e2e_test" in cfg:
+        test_path, backends = cfg["tls_e2e_test"]
+        base = os.path.splitext(os.path.basename(test_path))[0]
+        with tempfile.TemporaryDirectory(prefix="jig_tls_e2e_") as tmp:
+            cert = os.path.join(tmp, "cert.pem")
+            key = os.path.join(tmp, "key.pem")
+            gen = run_cmd([
+                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost"
+            ])
+            if gen.returncode != 0:
+                print(f"  [FAIL] openssl cert gen: {gen.stderr.strip()}")
+                failures += 1
+            else:
+                srv_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                srv_ctx.load_cert_chain(certfile=cert, keyfile=key)
+                lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                lsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                lsock.bind(("127.0.0.1", 0))
+                https_port = lsock.getsockname()[1]
+                lsock.listen(len(backends) + 2)
+
+                def _serve():
+                    for _ in range(len(backends)):
+                        try:
+                            conn, _ = lsock.accept()
+                            with srv_ctx.wrap_socket(conn, server_side=True) as tc:
+                                _ = tc.recv(4096)
+                                tc.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\nhello-tls13-jig")
+                        except Exception:
+                            break
+
+                t = threading.Thread(target=_serve, daemon=True)
+                t.start()
+                for backend in backends:
+                    out_bin = os.path.join(tmp, f"{base}_{backend}")
+                    bres = run_cmd([JIG_BIN, "build", test_path, f"--backend={backend}", "-o", out_bin])
+                    if bres.returncode != 0:
+                        print(f"  [FAIL] build ({backend}) {test_path}: {bres.stdout.strip()} {bres.stderr.strip()}")
+                        failures += 1
+                        continue
+                    run_env = dict(ENV, JIG_HTTPS_PORT=str(https_port), JIG_TLS_CERT=cert, JIG_TLS_KEY=key)
+                    proc = subprocess.Popen([out_bin], env=run_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                    try:
+                        port_line = proc.stdout.readline().strip()
+                        jig_port = int(port_line)
+                        cli_ctx = ssl._create_unverified_context()
+                        with socket.create_connection(("127.0.0.1", jig_port), timeout=5) as raw:
+                            with cli_ctx.wrap_socket(raw, server_hostname="localhost") as ss:
+                                ver = ss.version()
+                                ss.sendall(b"GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                                resp = ss.recv(4096)
+                        rest, err = proc.communicate(timeout=5)
+                        if proc.returncode != 0 or rest.strip() != "20" or b"jig-tls-srv-ok!" not in resp:
+                            print(f"  [FAIL] {base} [{backend}]: rc={proc.returncode} rest={rest!r} resp={resp!r} err={err!r}")
+                            failures += 1
+                        else:
+                            print(f"  [PASS] {base} [{backend}] ({ver} client+server)")
+                    except Exception as ex:
+                        proc.kill()
+                        print(f"  [FAIL] {base} [{backend}]: {ex}")
+                        failures += 1
+                lsock.close()
+
     if failures == 0:
         print(f"=== Phase {phase_id} ALL GATES PASSED ===")
         return 0
@@ -205,7 +289,7 @@ def run_phase(phase_id):
 
 def main():
     parser = argparse.ArgumentParser(description="Run phased Jig stdlib test gates.")
-    parser.add_argument("--phase", default="0", help="Phase number (0..8) or 'all'")
+    parser.add_argument("--phase", default="0", help="Phase number (0..9) or 'all'")
     args = parser.parse_args()
     if args.phase == "all":
         rc = 0
