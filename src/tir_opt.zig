@@ -762,6 +762,349 @@ fn foldTempsAndConstsFn(allocator: std.mem.Allocator, f: *tir.TirFn) !void {
     f.blocks = new_blocks;
 }
 
+fn isAggTyForInline(ty: types.TypeId, pool: *const types.TypePool) bool {
+    return switch (pool.get(ty)) {
+        .struct_type => |st| st.layout_kind != .packed_bits,
+        .enum_type, .optional, .error_union, .array, .slice => true,
+        else => false,
+    };
+}
+
+fn isSmallPureLeaf(callee: *const tir.TirFn, pool: *const types.TypePool) bool {
+    if (callee.has_unsafe or !callee.caps.isPure()) return false;
+    if (callee.blocks.len != 1) return false;
+    const bb = callee.blocks[0];
+    if (bb.terminator != .ret) return false;
+    if (bb.stmts.len > 24) return false;
+    if (isAggTyForInline(callee.ret_ty, pool)) return false;
+    for (callee.locals) |loc| {
+        if (loc.kind == .param) {
+            if (loc.pass_mode == .inout) return false;
+            if (isAggTyForInline(loc.ty, pool)) return false;
+        }
+    }
+    for (bb.stmts) |st| {
+        switch (st) {
+            .asm_stmt, .ptr_store => return false,
+            .assert_stmt => {},
+            .assign => |a| {
+                if (a.dst.projections.len > 0) return false;
+                switch (a.src) {
+                    .use, .unary, .binary, .cast, .bit_cast, .bit_builtin => {},
+                    else => return false,
+                }
+                if (a.src == .binary) {
+                    switch (a.src.binary.op) {
+                        .div, .mod => return false,
+                        else => {},
+                    }
+                }
+            },
+        }
+    }
+    return true;
+}
+
+fn remapLocal(map: *const std.AutoHashMap(tir.LocalId, tir.LocalId), id: tir.LocalId) tir.LocalId {
+    return map.get(id) orelse id;
+}
+
+fn remapPlace(allocator: std.mem.Allocator, map: *const std.AutoHashMap(tir.LocalId, tir.LocalId), p: tir.Place) !tir.Place {
+    if (p.projections.len == 0) {
+        return .{ .local = remapLocal(map, p.local), .projections = &.{} };
+    }
+    const projs = try allocator.alloc(tir.Projection, p.projections.len);
+    for (p.projections, 0..) |pr, i| {
+        projs[i] = switch (pr) {
+            .index => |ix| .{ .index = .{
+                .idx_local = remapLocal(map, ix.idx_local),
+                .elem_ty = ix.elem_ty,
+                .span = ix.span,
+                .bounds_hoisted = ix.bounds_hoisted,
+            } },
+            else => pr,
+        };
+    }
+    return .{ .local = remapLocal(map, p.local), .projections = projs };
+}
+
+fn remapOperand(allocator: std.mem.Allocator, map: *const std.AutoHashMap(tir.LocalId, tir.LocalId), op: tir.Operand) !tir.Operand {
+    return switch (op) {
+        .copy => |p| .{ .copy = try remapPlace(allocator, map, p) },
+        .move_sink => |p| .{ .move_sink = try remapPlace(allocator, map, p) },
+        else => op,
+    };
+}
+
+fn remapRvalue(allocator: std.mem.Allocator, map: *const std.AutoHashMap(tir.LocalId, tir.LocalId), rv: tir.Rvalue) !tir.Rvalue {
+    return switch (rv) {
+        .use => |op| .{ .use = try remapOperand(allocator, map, op) },
+        .unary => |u| .{ .unary = .{ .op = u.op, .operand = try remapOperand(allocator, map, u.operand), .ty = u.ty } },
+        .binary => |b| .{ .binary = .{
+            .op = b.op,
+            .left = try remapOperand(allocator, map, b.left),
+            .right = try remapOperand(allocator, map, b.right),
+            .ty = b.ty,
+            .span = b.span,
+            .overflow_proved_local = b.overflow_proved_local,
+        } },
+        .cast => |c| .{ .cast = .{ .operand = try remapOperand(allocator, map, c.operand), .target_ty = c.target_ty } },
+        .bit_cast => |bc| .{ .bit_cast = .{ .operand = try remapOperand(allocator, map, bc.operand), .src_ty = bc.src_ty, .target_ty = bc.target_ty } },
+        .bit_builtin => |bbu| blk: {
+            var nb = bbu;
+            nb.operand = try remapOperand(allocator, map, bbu.operand);
+            break :blk .{ .bit_builtin = nb };
+        },
+        else => rv,
+    };
+}
+
+fn inlineSmallLeafCalls(
+    allocator: std.mem.Allocator,
+    funcs: []tir.TirFn,
+    pool: *const types.TypePool,
+) !void {
+    var fn_map = std.StringHashMap(*const tir.TirFn).init(allocator);
+    defer fn_map.deinit();
+    for (funcs) |*cf| {
+        if (isSmallPureLeaf(cf, pool)) {
+            try fn_map.put(cf.name, cf);
+        }
+    }
+    if (fn_map.count() == 0) return;
+
+    for (funcs) |*f| {
+        if (f.has_unsafe) continue;
+        var max_loc: tir.LocalId = 0;
+        for (f.locals) |l| {
+            if (l.id > max_loc) max_loc = l.id;
+        }
+        var locals_list = std.ArrayList(tir.LocalDecl).init(allocator);
+        try locals_list.appendSlice(f.locals);
+        var changed = false;
+
+        const new_blocks = try allocator.dupe(tir.BasicBlock, f.blocks);
+        for (new_blocks) |*bb| {
+            if (bb.terminator != .call) continue;
+            const c = bb.terminator.call;
+            if (c.unwind_err_bb != null) continue;
+            const callee = fn_map.get(c.callee_name) orelse continue;
+            if (std.mem.eql(u8, callee.name, f.name)) continue;
+
+            var param_ids = std.ArrayList(tir.LocalId).init(allocator);
+            defer param_ids.deinit();
+            for (callee.locals) |cl| {
+                if (cl.kind == .param) try param_ids.append(cl.id);
+            }
+            if (param_ids.items.len != c.args.len) continue;
+
+            var remap = std.AutoHashMap(tir.LocalId, tir.LocalId).init(allocator);
+            defer remap.deinit();
+            for (callee.locals) |cl| {
+                max_loc += 1;
+                try remap.put(cl.id, max_loc);
+                var cloned_loc = cl;
+                cloned_loc.id = max_loc;
+                cloned_loc.kind = .temp;
+                cloned_loc.pass_mode = .in;
+                try locals_list.append(cloned_loc);
+            }
+
+            var stmts_list = std.ArrayList(tir.TirStmt).init(allocator);
+            try stmts_list.appendSlice(bb.stmts);
+
+            for (param_ids.items, 0..) |pid, ai| {
+                try stmts_list.append(.{ .assign = .{
+                    .dst = .{ .local = remapLocal(&remap, pid), .projections = &.{} },
+                    .src = .{ .use = c.args[ai] },
+                    .span = c.span,
+                } });
+            }
+
+            const cbb = callee.blocks[0];
+            for (cbb.stmts) |cst| {
+                switch (cst) {
+                    .assign => |ca| {
+                        try stmts_list.append(.{ .assign = .{
+                            .dst = try remapPlace(allocator, &remap, ca.dst),
+                            .src = try remapRvalue(allocator, &remap, ca.src),
+                            .span = ca.span,
+                        } });
+                    },
+                    .assert_stmt => |cas| {
+                        try stmts_list.append(.{ .assert_stmt = .{
+                            .cond = try remapOperand(allocator, &remap, cas.cond),
+                            .span = cas.span,
+                        } });
+                    },
+                    else => {},
+                }
+            }
+
+            if (c.dst) |dst| {
+                if (cbb.terminator.ret.value) |rv| {
+                    try stmts_list.append(.{ .assign = .{
+                        .dst = dst,
+                        .src = .{ .use = try remapOperand(allocator, &remap, rv) },
+                        .span = c.span,
+                    } });
+                }
+            }
+
+            bb.stmts = try stmts_list.toOwnedSlice();
+            bb.terminator = .{ .goto = c.next_bb };
+            changed = true;
+        }
+        if (changed) {
+            f.locals = try locals_list.toOwnedSlice();
+            f.blocks = new_blocks;
+        }
+    }
+}
+
+fn substConstOp(const_map: *const std.AutoHashMap(tir.LocalId, tir.Operand), op: tir.Operand) tir.Operand {
+    return switch (op) {
+        .copy, .move_sink => |p| if (p.projections.len == 0) (const_map.get(p.local) orelse op) else op,
+        else => op,
+    };
+}
+
+fn tryFoldIntBinary(op: ast.BinOp, lv: i128, rv: i128, ty: types.TypeId, pool: *const types.TypePool) ?tir.Operand {
+    const info = pool.get(ty);
+    const is_u = switch (info) {
+        .int_type => |im| !im.is_signed,
+        else => false,
+    };
+    const bits: u16 = switch (info) {
+        .int_type => |im| im.effectiveBits(),
+        else => 64,
+    };
+    switch (op) {
+        .add => {
+            const sum = lv + rv;
+            if (is_u) {
+                const max_u: i128 = if (bits >= 64) std.math.maxInt(u64) else (@as(i128, 1) << @intCast(bits)) - 1;
+                if (sum >= 0 and sum <= max_u) return .{ .const_int = .{ .value = sum, .ty = ty } };
+            } else {
+                const min_s: i128 = if (bits >= 64) std.math.minInt(i64) else -(@as(i128, 1) << @intCast(bits - 1));
+                const max_s: i128 = if (bits >= 64) std.math.maxInt(i64) else (@as(i128, 1) << @intCast(bits - 1)) - 1;
+                if (sum >= min_s and sum <= max_s) return .{ .const_int = .{ .value = sum, .ty = ty } };
+            }
+            return null;
+        },
+        .sub => {
+            const diff = lv - rv;
+            if (is_u) {
+                const max_u: i128 = if (bits >= 64) std.math.maxInt(u64) else (@as(i128, 1) << @intCast(bits)) - 1;
+                if (diff >= 0 and diff <= max_u) return .{ .const_int = .{ .value = diff, .ty = ty } };
+            } else {
+                const min_s: i128 = if (bits >= 64) std.math.minInt(i64) else -(@as(i128, 1) << @intCast(bits - 1));
+                const max_s: i128 = if (bits >= 64) std.math.maxInt(i64) else (@as(i128, 1) << @intCast(bits - 1)) - 1;
+                if (diff >= min_s and diff <= max_s) return .{ .const_int = .{ .value = diff, .ty = ty } };
+            }
+            return null;
+        },
+        .mul => {
+            if (lv >= -1000000 and lv <= 1000000 and rv >= -1000000 and rv <= 1000000) {
+                const prod = lv * rv;
+                if (is_u) {
+                    const max_u: i128 = if (bits >= 64) std.math.maxInt(u64) else (@as(i128, 1) << @intCast(bits)) - 1;
+                    if (prod >= 0 and prod <= max_u) return .{ .const_int = .{ .value = prod, .ty = ty } };
+                } else {
+                    const min_s: i128 = if (bits >= 64) std.math.minInt(i64) else -(@as(i128, 1) << @intCast(bits - 1));
+                    const max_s: i128 = if (bits >= 64) std.math.maxInt(i64) else (@as(i128, 1) << @intCast(bits - 1)) - 1;
+                    if (prod >= min_s and prod <= max_s) return .{ .const_int = .{ .value = prod, .ty = ty } };
+                }
+            }
+            return null;
+        },
+        .bit_and => return .{ .const_int = .{ .value = lv & rv, .ty = ty } },
+        .bit_or => return .{ .const_int = .{ .value = lv | rv, .ty = ty } },
+        .bit_xor => return .{ .const_int = .{ .value = lv ^ rv, .ty = ty } },
+        .eq => return .{ .const_bool = (lv == rv) },
+        .ne => return .{ .const_bool = (lv != rv) },
+        .lt => return .{ .const_bool = (lv < rv) },
+        .le => return .{ .const_bool = (lv <= rv) },
+        .gt => return .{ .const_bool = (lv > rv) },
+        .ge => return .{ .const_bool = (lv >= rv) },
+        else => return null,
+    }
+}
+
+fn propagateConstsInBlocks(allocator: std.mem.Allocator, f: *tir.TirFn, pool: *const types.TypePool) !void {
+    const new_blocks = try allocator.dupe(tir.BasicBlock, f.blocks);
+    for (new_blocks) |*bb| {
+        var const_map = std.AutoHashMap(tir.LocalId, tir.Operand).init(allocator);
+        defer const_map.deinit();
+        var out_stmts = std.ArrayList(tir.TirStmt).init(allocator);
+        for (bb.stmts) |st| {
+            switch (st) {
+                .assign => |a| {
+                    var new_src = a.src;
+                    switch (new_src) {
+                        .use => |op| new_src = .{ .use = substConstOp(&const_map, op) },
+                        .unary => |u| new_src = .{ .unary = .{ .op = u.op, .operand = substConstOp(&const_map, u.operand), .ty = u.ty } },
+                        .binary => |b| {
+                            const nl = substConstOp(&const_map, b.left);
+                            const nr = substConstOp(&const_map, b.right);
+                            if (nl == .const_int and nr == .const_int) {
+                                if (tryFoldIntBinary(b.op, nl.const_int.value, nr.const_int.value, b.ty, pool)) |folded| {
+                                    new_src = .{ .use = folded };
+                                } else {
+                                    new_src = .{ .binary = .{
+                                        .op = b.op,
+                                        .left = nl,
+                                        .right = nr,
+                                        .ty = b.ty,
+                                        .span = b.span,
+                                        .overflow_proved_local = b.overflow_proved_local,
+                                    } };
+                                }
+                            } else {
+                                new_src = .{ .binary = .{
+                                    .op = b.op,
+                                    .left = nl,
+                                    .right = nr,
+                                    .ty = b.ty,
+                                    .span = b.span,
+                                    .overflow_proved_local = b.overflow_proved_local,
+                                } };
+                            }
+                        },
+                        .cast => |c| new_src = .{ .cast = .{ .operand = substConstOp(&const_map, c.operand), .target_ty = c.target_ty } },
+                        else => {},
+                    }
+                    if (a.dst.projections.len == 0) {
+                        if (new_src == .use and (new_src.use == .const_int or new_src.use == .const_bool)) {
+                            const dst_ty = localType(f, a.dst.local);
+                            if (new_src.use == .const_bool and dst_ty == types.bool_ty) {
+                                try const_map.put(a.dst.local, new_src.use);
+                            } else if (new_src.use == .const_int) {
+                                try const_map.put(a.dst.local, .{ .const_int = .{ .value = new_src.use.const_int.value, .ty = dst_ty } });
+                            } else {
+                                _ = const_map.remove(a.dst.local);
+                            }
+                        } else {
+                            _ = const_map.remove(a.dst.local);
+                        }
+                    } else {
+                        _ = const_map.remove(a.dst.local);
+                    }
+                    try out_stmts.append(.{ .assign = .{ .dst = a.dst, .src = new_src, .span = a.span } });
+                },
+                .assert_stmt => |as| {
+                    const nc = substConstOp(&const_map, as.cond);
+                    if (nc == .const_bool and nc.const_bool) continue;
+                    try out_stmts.append(.{ .assert_stmt = .{ .cond = nc, .span = as.span } });
+                },
+                else => try out_stmts.append(st),
+            }
+        }
+        bb.stmts = try out_stmts.toOwnedSlice();
+    }
+    f.blocks = new_blocks;
+}
+
 pub fn optimizeModule(
     allocator: std.mem.Allocator,
     mono_mod: *mono.MonoTirModule,
@@ -770,9 +1113,11 @@ pub fn optimizeModule(
 ) !void {
     if (opt_level == .debug) return;
     const funcs = try allocator.dupe(tir.TirFn, mono_mod.functions);
+    try inlineSmallLeafCalls(allocator, funcs, pool);
     for (funcs) |*f| {
         if (f.has_unsafe) continue;
         try optimizeFn(allocator, f, pool);
+        try propagateConstsInBlocks(allocator, f, pool);
         try foldTempsAndConstsFn(allocator, f);
     }
     mono_mod.functions = funcs;

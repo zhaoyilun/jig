@@ -1488,7 +1488,9 @@ fn emitPlaceAddr(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![
                                 if (can_elide_bounds) ctx.stats.elided_bounds_checks += 1;
                             } else {
                                 ctx.stats.retained_checks += 1;
-                                try w.print("    call $jig_check_bounds(l {s}, l %sl{d})\n", .{ idx_v.repr, p.local });
+                                const ok_c = ctx.freshTmp();
+                                const lbl = ctx.freshTmp();
+                                try w.print("    %t{d} =w cultl {s}, %sl{d}\n    jnz %t{d}, @bok_{d}, @bfail_{d}\n@bfail_{d}\n    call $jig_panic()\n    hlt\n@bok_{d}\n", .{ ok_c, idx_v.repr, p.local, ok_c, lbl, lbl, lbl, lbl });
                             }
                             data_base = try std.fmt.allocPrint(ctx.allocator, "%sd{d}", .{p.local});
                         } else {
@@ -1499,9 +1501,11 @@ fn emitPlaceAddr(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![
                                 ctx.stats.retained_checks += 1;
                                 const len_addr_r = ctx.freshTmp();
                                 const len_r = ctx.freshTmp();
+                                const ok_c = ctx.freshTmp();
+                                const lbl = ctx.freshTmp();
                                 try w.print("    %t{d} =l add {s}, 8\n", .{ len_addr_r, addr });
                                 try w.print("    %t{d} =l loadl %t{d}\n", .{ len_r, len_addr_r });
-                                try w.print("    call $jig_check_bounds(l {s}, l %t{d})\n", .{ idx_v.repr, len_r });
+                                try w.print("    %t{d} =w cultl {s}, %t{d}\n    jnz %t{d}, @bok_{d}, @bfail_{d}\n@bfail_{d}\n    call $jig_panic()\n    hlt\n@bok_{d}\n", .{ ok_c, idx_v.repr, len_r, ok_c, lbl, lbl, lbl, lbl });
                             }
                             try w.print("    %t{d} =l loadl {s}\n", .{ ptr_r, addr });
                             data_base = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{ptr_r});
@@ -1512,7 +1516,9 @@ fn emitPlaceAddr(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, p: tir.Place) ![
                             if (can_elide_bounds) ctx.stats.elided_bounds_checks += 1;
                         } else {
                             ctx.stats.retained_checks += 1;
-                            try w.print("    call $jig_check_bounds(l {s}, l {d})\n", .{ idx_v.repr, ar.len });
+                            const ok_c = ctx.freshTmp();
+                            const lbl = ctx.freshTmp();
+                            try w.print("    %t{d} =w cultl {s}, {d}\n    jnz %t{d}, @bok_{d}, @bfail_{d}\n@bfail_{d}\n    call $jig_panic()\n    hlt\n@bok_{d}\n", .{ ok_c, idx_v.repr, ar.len, ok_c, lbl, lbl, lbl, lbl });
                         }
                     },
                     else => {},
@@ -1720,12 +1726,21 @@ fn emitQbeRvalue(ctx: *QbeCtx, w: anytype, f: *const tir.TirFn, rv: tir.Rvalue) 
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .shl => {
-                    try w.print("    %t{d} =l call $jig_shl_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
+                    if (b.right == .const_int and b.right.const_int.value >= 0 and b.right.const_int.value < 64) {
+                        try w.print("    %t{d} =l shl {s}, {d}\n", .{ r, lv.repr, b.right.const_int.value });
+                    } else {
+                        try w.print("    %t{d} =l call $jig_shl_i64(l {s}, l {s})\n", .{ r, lv.repr, rv_op.repr });
+                    }
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .shr => {
-                    const helper = if (is_unsigned) "jig_shr_u64" else "jig_shr_i64";
-                    try w.print("    %t{d} =l call ${s}(l {s}, l {s})\n", .{ r, helper, lv.repr, rv_op.repr });
+                    if (b.right == .const_int and b.right.const_int.value >= 0 and b.right.const_int.value < 64) {
+                        const sop = if (is_unsigned) "shr" else "sar";
+                        try w.print("    %t{d} =l {s} {s}, {d}\n", .{ r, sop, lv.repr, b.right.const_int.value });
+                    } else {
+                        const helper = if (is_unsigned) "jig_shr_u64" else "jig_shr_i64";
+                        try w.print("    %t{d} =l call ${s}(l {s}, l {s})\n", .{ r, helper, lv.repr, rv_op.repr });
+                    }
                     return .{ .repr = try std.fmt.allocPrint(ctx.allocator, "%t{d}", .{r}), .cls = "l", .is_unsigned = is_unsigned };
                 },
                 .add_wrap, .sub_wrap, .mul_wrap, .bit_and, .bit_or, .bit_xor, .and_op, .or_op => {
