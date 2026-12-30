@@ -20,6 +20,7 @@ Gate L2-B (Zero-CC QBE + Prebuilt libjig_qbe_rt.a on Full SIMD Suite):
 """
 import hashlib
 import os
+import resource
 import shutil
 import subprocess
 import sys
@@ -446,6 +447,36 @@ impl fn main() -> void caps(io.stdout, alloc) {
             m3c_lines = r_m3c.stdout.strip().splitlines()
             assert m3c_lines == ["PURE_JIG_L3_M3C_OK", "2081", "2488", "100"], f"L3-M3C MISMATCH: {m3c_lines}"
             print(f"  [PASS L3-M3c-Nested] 112B cross-module nested struct/array + chained R/W + Arena(T) (ZERO CC/as/QBE/Zig): {m3c_lines}")
+
+            # Gate L3-M4: 41-module selfhost native x86-64 Stage 2 == Stage 3 bit-identical fixed point!
+            def _bump_stack():
+                try:
+                    soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+                    want = 64 * 1024 * 1024
+                    if hard != resource.RLIM_INFINITY and want > hard:
+                        want = hard
+                    if soft < want:
+                        resource.setrlimit(resource.RLIMIT_STACK, (want, hard))
+                except Exception:
+                    pass
+            s2_bin = os.path.join(td, "jig_l3_stage2")
+            s3_bin = os.path.join(td, "jig_l3_stage3")
+            subprocess.run([os.path.join(BUILD, "jig"), "build", "--backend=native", "-o", s2_bin, "selfhost/src/main.jig"],
+                           cwd=ROOT, env=l3_ld_env, check=True, preexec_fn=_bump_stack)
+            subprocess.run([s2_bin, "build", "--backend=native", "-o", s3_bin, "selfhost/src/main.jig"],
+                           cwd=ROOT, env=l3_ld_env, check=True, preexec_fn=_bump_stack)
+            b2 = open(s2_bin, "rb").read()
+            b3 = open(s3_bin, "rb").read()
+            h2 = hashlib.sha256(b2).hexdigest()
+            h3 = hashlib.sha256(b3).hexdigest()
+            assert b2 == b3, f"L3-M4 FIXED-POINT MISMATCH: {len(b2)}({h2[:12]}) != {len(b3)}({h3[:12]})"
+            # Verify Stage 3 independently compiles & executes m3c multi-module program
+            s3_m3c = os.path.join(td, "m3c_by_s3")
+            subprocess.run([s3_bin, "build", "--backend=native", "-o", s3_m3c, m3c_main],
+                           cwd=ROOT, env=l3_ld_env, check=True, preexec_fn=_bump_stack)
+            r_s3 = run([s3_m3c], env=empty_env)
+            assert r_s3.stdout.strip().splitlines() == ["PURE_JIG_L3_M3C_OK", "2081", "2488", "100"]
+            print(f"  [PASS L3-M4-Selfhost] 41-module L3 Native x86-64 Stage2 == Stage3 BIT-IDENTICAL ({len(b3):,} B, sha256={h3[:16]}..., ZERO CC/as/QBE/Zig)!")
     finally:
         if jailed and os.path.exists(ZIG_OUT_JAILED):
             os.rename(ZIG_OUT_JAILED, ZIG_OUT)
