@@ -707,3 +707,203 @@ pub impl fn build_elf64_obj_multi(
 
     return total_len;
 }
+
+// ============================================================================
+// L3-M5: Windows x86-64 COFF Relocatable Object (.obj) Emitter
+// Standard IMAGE_FILE_MACHINE_AMD64 (0x8664), .text + .rdata + IMAGE_REL_AMD64_REL32
+// ============================================================================
+
+pub spec fn build_coff64_obj_multi(
+    in code: []const u8,
+    in code_len: usize,
+    in rodata: []const u8,
+    in rodata_len: usize,
+    in sym_pool: []const u8,
+    in def_starts: []const usize,
+    in def_lens: []const usize,
+    in def_offs: []const usize,
+    in def_cnt: usize,
+    in str_patch_pos: []const usize,
+    in str_ro_offs: []const usize,
+    in str_reloc_cnt: usize,
+    in ext_starts: []const usize,
+    in ext_lens: []const usize,
+    in ext_cnt: usize,
+    in ext_patch_pos: []const usize,
+    in ext_patch_sym: []const usize,
+    in ext_reloc_cnt: usize,
+    inout out: []u8
+) -> usize caps(pure);
+
+pub impl fn build_coff64_obj_multi(
+    in code: []const u8,
+    in code_len: usize,
+    in rodata: []const u8,
+    in rodata_len: usize,
+    in sym_pool: []const u8,
+    in def_starts: []const usize,
+    in def_lens: []const usize,
+    in def_offs: []const usize,
+    in def_cnt: usize,
+    in str_patch_pos: []const usize,
+    in str_ro_offs: []const usize,
+    in str_reloc_cnt: usize,
+    in ext_starts: []const usize,
+    in ext_lens: []const usize,
+    in ext_cnt: usize,
+    in ext_patch_pos: []const usize,
+    in ext_patch_sym: []const usize,
+    in ext_reloc_cnt: usize,
+    inout out: []u8
+) -> usize caps(pure) {
+    // Layout:
+    //   0..20        : COFF File Header (20B)
+    //   20..100      : 2 Section Headers (.text, .rdata) (80B)
+    //   text_off     : .text raw data (aligned 16)
+    //   rdata_off    : .rdata raw data (aligned 16, min 1B)
+    //   reloc_off    : .text COFF relocations (10B each)
+    //   symtab_off   : COFF symbol table (18B each: .text, .rdata, def_cnt, ext_cnt)
+    //   strtab_off   : COFF string table (4B u32 size + NUL-terminated names > 8B)
+    let text_off: usize = 112; // align_up(100, 16)
+    let rdata_off: usize = align_up(text_off + code_len, 16);
+    var rdata_sz: usize = rodata_len;
+    if (rdata_sz == 0) { rdata_sz = 1; }
+    let total_relocs: usize = str_reloc_cnt + ext_reloc_cnt;
+    let reloc_off: usize = align_up(rdata_off + rdata_sz, 4);
+    let reloc_size: usize = total_relocs * 10;
+    let total_syms: usize = 2 + def_cnt + ext_cnt;
+    let symtab_off: usize = align_up(reloc_off + reloc_size, 4);
+    let symtab_size: usize = total_syms * 18;
+    let strtab_off: usize = symtab_off + symtab_size;
+
+    // Pre-calculate COFF string table size (starts at 4 for the leading u32 size)
+    var strtab_len: usize = 4;
+    var di_sz: usize = 0;
+    while (di_sz < def_cnt) {
+        if (def_lens[di_sz] > 8) { strtab_len = strtab_len + def_lens[di_sz] + 1; }
+        di_sz = di_sz + 1;
+    }
+    var xi_sz: usize = 0;
+    while (xi_sz < ext_cnt) {
+        if (ext_lens[xi_sz] > 8) { strtab_len = strtab_len + ext_lens[xi_sz] + 1; }
+        xi_sz = xi_sz + 1;
+    }
+
+    let total_len: usize = strtab_off + strtab_len;
+    if (total_len > out.len) { return 0; }
+
+    var zi: usize = 0;
+    while (zi < total_len) { out[zi] = 0; zi = zi + 1; }
+
+    // 1. COFF File Header (20B)
+    wr_u16(out, 0, 0x8664); // IMAGE_FILE_MACHINE_AMD64
+    wr_u16(out, 2, 2);      // NumberOfSections = 2 (.text, .rdata)
+    wr_u32(out, 4, 0);      // TimeDateStamp = 0 (deterministic)
+    wr_u32(out, 8, @as(u32, symtab_off));
+    wr_u32(out, 12, @as(u32, total_syms));
+    wr_u16(out, 16, 0);     // SizeOfOptionalHeader = 0
+    wr_u16(out, 18, 0);     // Characteristics = 0
+
+    // 2. Section Header 1: .text (offset 20..60)
+    wr_bytes(out, 20, ".text");
+    wr_u32(out, 20 + 16, @as(u32, code_len));
+    wr_u32(out, 20 + 20, @as(u32, text_off));
+    if (total_relocs > 0) {
+        wr_u32(out, 20 + 24, @as(u32, reloc_off));
+        wr_u16(out, 20 + 32, @as(u16, total_relocs));
+    }
+    wr_u32(out, 20 + 36, 0x60500020); // CNT_CODE | ALIGN_16BYTES | MEM_EXECUTE | MEM_READ
+
+    // 3. Section Header 2: .rdata (offset 60..100)
+    wr_bytes(out, 60, ".rdata");
+    wr_u32(out, 60 + 16, @as(u32, rdata_sz));
+    wr_u32(out, 60 + 20, @as(u32, rdata_off));
+    wr_u32(out, 60 + 36, 0x40300040); // CNT_INITIALIZED_DATA | ALIGN_4BYTES | MEM_READ
+
+    // 4. Raw .text + .rdata
+    wr_bytes(out, text_off, code[0..code_len]);
+    if (rodata_len > 0) {
+        wr_bytes(out, rdata_off, rodata[0..rodata_len]);
+    }
+
+    // 5. COFF Relocations (10B each: VirtualAddress u32, SymbolTableIndex u32, Type u16 = 4 REL32)
+    var si: usize = 0;
+    while (si < str_reloc_cnt) {
+        let ppos: usize = str_patch_pos[si];
+        // COFF IMAGE_REL_AMD64_REL32 uses inline 32-bit addend in .text
+        wr_u32(out, text_off + ppos, @as(u32, str_ro_offs[si]));
+        let ro: usize = reloc_off + si * 10;
+        wr_u32(out, ro + 0, @as(u32, ppos));
+        wr_u32(out, ro + 4, 1); // sym 1 = .rdata
+        wr_u16(out, ro + 8, 4); // IMAGE_REL_AMD64_REL32
+        si = si + 1;
+    }
+    var xi: usize = 0;
+    while (xi < ext_reloc_cnt) {
+        let ro2: usize = reloc_off + (str_reloc_cnt + xi) * 10;
+        wr_u32(out, ro2 + 0, @as(u32, ext_patch_pos[xi]));
+        wr_u32(out, ro2 + 4, @as(u32, 2 + def_cnt + ext_patch_sym[xi]));
+        wr_u16(out, ro2 + 8, 4); // IMAGE_REL_AMD64_REL32
+        xi = xi + 1;
+    }
+
+    // 6. COFF Symbol Table (18B each) + String Table
+    wr_u32(out, strtab_off, @as(u32, strtab_len));
+    var str_pos: usize = 4;
+
+    // Sym 0: .text (SectionNumber=1, StorageClass=3 STATIC)
+    let s0: usize = symtab_off;
+    wr_bytes(out, s0, ".text");
+    wr_u16(out, s0 + 12, 1);
+    out[s0 + 16] = 3;
+
+    // Sym 1: .rdata (SectionNumber=2, StorageClass=3 STATIC)
+    let s1: usize = symtab_off + 18;
+    wr_bytes(out, s1, ".rdata");
+    wr_u16(out, s1 + 12, 2);
+    out[s1 + 16] = 3;
+
+    // Defined global functions (SectionNumber=1, Type=0x20, StorageClass=2 EXTERNAL)
+    var di: usize = 0;
+    while (di < def_cnt) {
+        let so: usize = symtab_off + (2 + di) * 18;
+        let ns: usize = def_starts[di];
+        let nl: usize = def_lens[di];
+        if (nl <= 8) {
+            wr_bytes(out, so, sym_pool[ns..(ns + nl)]);
+        } else {
+            wr_u32(out, so + 0, 0);
+            wr_u32(out, so + 4, @as(u32, str_pos));
+            wr_bytes(out, strtab_off + str_pos, sym_pool[ns..(ns + nl)]);
+            str_pos = str_pos + nl + 1;
+        }
+        wr_u32(out, so + 8, @as(u32, def_offs[di]));
+        wr_u16(out, so + 12, 1);    // .text
+        wr_u16(out, so + 14, 0x20); // DT_FUNCTION
+        out[so + 16] = 2;           // IMAGE_SYM_CLASS_EXTERNAL
+        di = di + 1;
+    }
+
+    // External undefined symbols (SectionNumber=0, Type=0x20, StorageClass=2 EXTERNAL)
+    var ei: usize = 0;
+    while (ei < ext_cnt) {
+        let so2: usize = symtab_off + (2 + def_cnt + ei) * 18;
+        let ns2: usize = ext_starts[ei];
+        let nl2: usize = ext_lens[ei];
+        if (nl2 <= 8) {
+            wr_bytes(out, so2, sym_pool[ns2..(ns2 + nl2)]);
+        } else {
+            wr_u32(out, so2 + 0, 0);
+            wr_u32(out, so2 + 4, @as(u32, str_pos));
+            wr_bytes(out, strtab_off + str_pos, sym_pool[ns2..(ns2 + nl2)]);
+            str_pos = str_pos + nl2 + 1;
+        }
+        wr_u32(out, so2 + 8, 0);
+        wr_u16(out, so2 + 12, 0);    // UNDEFINED
+        wr_u16(out, so2 + 14, 0x20); // DT_FUNCTION
+        out[so2 + 16] = 2;           // IMAGE_SYM_CLASS_EXTERNAL
+        ei = ei + 1;
+    }
+
+    return total_len;
+}

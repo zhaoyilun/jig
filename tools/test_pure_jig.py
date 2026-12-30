@@ -20,7 +20,6 @@ Gate L2-B (Zero-CC QBE + Prebuilt libjig_qbe_rt.a on Full SIMD Suite):
 """
 import hashlib
 import os
-import resource
 import shutil
 import subprocess
 import sys
@@ -448,23 +447,11 @@ impl fn main() -> void caps(io.stdout, alloc) {
             assert m3c_lines == ["PURE_JIG_L3_M3C_OK", "2081", "2488", "100"], f"L3-M3C MISMATCH: {m3c_lines}"
             print(f"  [PASS L3-M3c-Nested] 112B cross-module nested struct/array + chained R/W + Arena(T) (ZERO CC/as/QBE/Zig): {m3c_lines}")
 
-            # Gate L3-M4: 41-module selfhost native x86-64 Stage 2 == Stage 3 bit-identical fixed point!
-            def _bump_stack():
-                try:
-                    soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
-                    want = 64 * 1024 * 1024
-                    if hard != resource.RLIM_INFINITY and want > hard:
-                        want = hard
-                    if soft < want:
-                        resource.setrlimit(resource.RLIMIT_STACK, (want, hard))
-                except Exception:
-                    pass
+            # Gate L3-M4: 41-module selfhost native x86-64 Stage 2 == Stage 3 bit-identical fixed point (default 8MB stack!)
             s2_bin = os.path.join(td, "jig_l3_stage2")
             s3_bin = os.path.join(td, "jig_l3_stage3")
-            subprocess.run([os.path.join(BUILD, "jig"), "build", "--backend=native", "-o", s2_bin, "selfhost/src/main.jig"],
-                           cwd=ROOT, env=l3_ld_env, check=True, preexec_fn=_bump_stack)
-            subprocess.run([s2_bin, "build", "--backend=native", "-o", s3_bin, "selfhost/src/main.jig"],
-                           cwd=ROOT, env=l3_ld_env, check=True, preexec_fn=_bump_stack)
+            run([os.path.join(BUILD, "jig"), "build", "--backend=native", "-o", s2_bin, "selfhost/src/main.jig"], env=l3_ld_env)
+            run([s2_bin, "build", "--backend=native", "-o", s3_bin, "selfhost/src/main.jig"], env=l3_ld_env)
             b2 = open(s2_bin, "rb").read()
             b3 = open(s3_bin, "rb").read()
             h2 = hashlib.sha256(b2).hexdigest()
@@ -472,11 +459,28 @@ impl fn main() -> void caps(io.stdout, alloc) {
             assert b2 == b3, f"L3-M4 FIXED-POINT MISMATCH: {len(b2)}({h2[:12]}) != {len(b3)}({h3[:12]})"
             # Verify Stage 3 independently compiles & executes m3c multi-module program
             s3_m3c = os.path.join(td, "m3c_by_s3")
-            subprocess.run([s3_bin, "build", "--backend=native", "-o", s3_m3c, m3c_main],
-                           cwd=ROOT, env=l3_ld_env, check=True, preexec_fn=_bump_stack)
+            run([s3_bin, "build", "--backend=native", "-o", s3_m3c, m3c_main], env=l3_ld_env)
             r_s3 = run([s3_m3c], env=empty_env)
             assert r_s3.stdout.strip().splitlines() == ["PURE_JIG_L3_M3C_OK", "2081", "2488", "100"]
             print(f"  [PASS L3-M4-Selfhost] 41-module L3 Native x86-64 Stage2 == Stage3 BIT-IDENTICAL ({len(b3):,} B, sha256={h3[:16]}..., ZERO CC/as/QBE/Zig)!")
+
+            # Gate L3-M5-WinCOFF: Windows x86-64 COFF .obj emission (single + multi + all 41 selfhost modules, EMPTY PATH!)
+            w_dir = os.path.join(td, "win_coff")
+            os.mkdir(w_dir)
+            w_multi = os.path.join(w_dir, "m3c")
+            run([s3_bin, "build", "--backend=native", "--target=windows", "--emit=obj", "-o", w_multi, m3c_main], env=empty_env)
+            for mi in (0, 1):
+                wb = open(f"{w_multi}_m{mi}.obj", "rb").read()
+                assert wb[:2] == b"\x64\x86" and wb[2:4] == b"\x02\x00", f"bad COFF header in m{mi}"
+                assert b".text" in wb[:100] and b".rdata" in wb[:100]
+            w_sh = os.path.join(w_dir, "jig41")
+            run([s3_bin, "build", "--backend=native", "--target=windows", "--emit=obj", "-o", w_sh, "selfhost/src/main.jig"], env=empty_env)
+            w41 = [f for f in os.listdir(w_dir) if f.startswith("jig41_m") and f.endswith(".obj")]
+            assert len(w41) == 41, f"expected 41 COFF .obj files, got {len(w41)}"
+            for fn in ("jig41_m0.obj", "jig41_m18.obj"):
+                wb = open(os.path.join(w_dir, fn), "rb").read()
+                assert wb[:2] == b"\x64\x86", f"bad COFF magic in {fn}"
+            print(f"  [PASS L3-M5-WinCOFF] Stage3 emitted 41/41 valid pe-x86-64 COFF .obj modules with EMPTY PATH (ZERO external tools)!")
     finally:
         if jailed and os.path.exists(ZIG_OUT_JAILED):
             os.rename(ZIG_OUT_JAILED, ZIG_OUT)

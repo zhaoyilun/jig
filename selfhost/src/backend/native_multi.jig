@@ -410,8 +410,8 @@ impl fn append_usize_dec(inout buf: []u8, inout pos: usize, in v: usize) -> void
     }
 }
 
-pub spec fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi);
-pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi) {
+pub spec fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool, in target_win: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi);
+pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool, in target_win: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi) {
     var mg: mod_graph.ModuleGraph = mod_graph.graph_init();
     let ok_g: bool = mod_graph.load_module_graph(mg, entry_path);
     if (!ok_g || mg.mod_count == 0) {
@@ -608,7 +608,7 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
 
         let is_entry: bool = (mid == 0);
         let olen: usize = be_native.emit_native_x64_mod_obj(
-            head, msrc, decl_arena, param_arena, mpfx_b[0..mpfx_len], is_entry, m2_pre, obj_s,
+            head, msrc, decl_arena, param_arena, mpfx_b[0..mpfx_len], is_entry, target_win, m2_pre, obj_s,
         );
 
         decl_arena.deinit();
@@ -633,7 +633,11 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         let _o1: bool = diag.append_slice(obj_ps, obj_pl, out_path);
         let _o2: bool = diag.append_slice(obj_ps, obj_pl, "_m");
         append_usize_dec(obj_ps, obj_pl, mid);
-        let _o3: bool = diag.append_slice(obj_ps, obj_pl, ".o");
+        if (target_win) {
+            let _o3w: bool = diag.append_slice(obj_ps, obj_pl, ".obj");
+        } else {
+            let _o3: bool = diag.append_slice(obj_ps, obj_pl, ".o");
+        }
         let _wro: bool = fs.fs_write_file_str(obj_p[0..obj_pl], obj_buf[0..olen]);
 
         let _l6: bool = diag.append_slice(ld_s, ld_len, " \"");
@@ -643,7 +647,7 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         ti = ti + 1;
     }
 
-    if (emit_obj_only) {
+    if (emit_obj_only || target_win) {
         return @as(i64, mg.topo_count);
     }
 

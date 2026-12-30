@@ -929,9 +929,9 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
         var bos: []u8 = out_buf[0..131072];
         if (backend_native) {
             var handled_multi: bool = false;
-            if (!target_win && out_path_len > 0) {
+            if (out_path_len > 0) {
                 let op_nm: []const u8 = out_path_buf[0..out_path_len];
-                let nm_res: i64 = be_native_multi.emit_program_native_multi(file_path, op_nm, emit_obj) catch -1;
+                let nm_res: i64 = be_native_multi.emit_program_native_multi(file_path, op_nm, emit_obj, target_win) catch -1;
                 if (nm_res < 0) {
                     println_str("{\"ok\":false,\"error\":\"native_multi_emit_failed\"}");
                     return;

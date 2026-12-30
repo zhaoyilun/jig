@@ -653,7 +653,7 @@ impl fn emit_runtime_stubs(inout st: NativeState) -> usize caps(pure) {
 
 // ---- Lexer & Symbol Table Helpers ----
 
-impl fn nx_peek(in st: NativeState, in src: []const u8) -> lex.Token caps(pure) {
+impl fn nx_peek(inout st: NativeState, in src: []const u8) -> lex.Token caps(pure) {
     var lx: lex.Lexer = lex.lexer_init();
     lx.idx = st.lx_idx;
     if (lx.idx >= st.end_b) { lx.idx = src.len; return lex.lexer_next(lx, src); }
@@ -677,7 +677,7 @@ impl fn nx_next(inout st: NativeState, in src: []const u8) -> lex.Token caps(pur
     return tk;
 }
 
-impl fn find_struct(in st: NativeState, in src: []const u8, in ns: usize, in nl: usize) -> i32 caps(pure) {
+impl fn find_struct(inout st: NativeState, in src: []const u8, in ns: usize, in nl: usize) -> i32 caps(pure) {
     var i: usize = 0;
     while (i < st.st_cnt) {
         if (st.st_name_lens[i] == nl && diag.slices_equal(src[st.st_name_starts[i]..st.st_name_starts[i] + nl], src[ns..ns + nl])) {
@@ -688,7 +688,7 @@ impl fn find_struct(in st: NativeState, in src: []const u8, in ns: usize, in nl:
     return -1;
 }
 
-impl fn struct_field_count(in st: NativeState, in sid: i32) -> usize caps(pure) {
+impl fn struct_field_count(inout st: NativeState, in sid: i32) -> usize caps(pure) {
     if (sid < 0) { return 0; }
     if (sid >= 1000) {
         let xid: usize = @as(usize, sid - 1000);
@@ -700,7 +700,7 @@ impl fn struct_field_count(in st: NativeState, in sid: i32) -> usize caps(pure) 
     return 0;
 }
 
-impl fn struct_byte_size(in st: NativeState, in sid: i32) -> usize caps(pure) {
+impl fn struct_byte_size(inout st: NativeState, in sid: i32) -> usize caps(pure) {
     if (sid < 0) { return 8; }
     if (sid >= 1000) {
         let xid: usize = @as(usize, sid - 1000);
@@ -712,7 +712,7 @@ impl fn struct_byte_size(in st: NativeState, in sid: i32) -> usize caps(pure) {
     return 8;
 }
 
-impl fn field_byte_offset(in st: NativeState, in sid: i32, in fi: i32) -> usize caps(pure) {
+impl fn field_byte_offset(inout st: NativeState, in sid: i32, in fi: i32) -> usize caps(pure) {
     if (sid < 0 || fi < 0) { return 0; }
     if (sid >= 1000) {
         let xid: usize = @as(usize, sid - 1000);
@@ -730,7 +730,7 @@ impl fn field_byte_offset(in st: NativeState, in sid: i32, in fi: i32) -> usize 
     return @as(usize, fi) * 8;
 }
 
-impl fn field_byte_size(in st: NativeState, in sid: i32, in fi: i32) -> usize caps(pure) {
+impl fn field_byte_size(inout st: NativeState, in sid: i32, in fi: i32) -> usize caps(pure) {
     if (sid < 0 || fi < 0) { return 8; }
     if (sid >= 1000) {
         let xid: usize = @as(usize, sid - 1000);
@@ -748,7 +748,7 @@ impl fn field_byte_size(in st: NativeState, in sid: i32, in fi: i32) -> usize ca
     return 8;
 }
 
-impl fn field_kind_of(in st: NativeState, in sid: i32, in fi: i32) -> u8 caps(pure) {
+impl fn field_kind_of(inout st: NativeState, in sid: i32, in fi: i32) -> u8 caps(pure) {
     if (sid < 0 || fi < 0) { return VK_INT; }
     if (sid >= 1000) {
         let xid: usize = @as(usize, sid - 1000);
@@ -766,7 +766,7 @@ impl fn field_kind_of(in st: NativeState, in sid: i32, in fi: i32) -> u8 caps(pu
     return VK_INT;
 }
 
-impl fn field_sub_sid_of(in st: NativeState, in sid: i32, in fi: i32) -> i32 caps(pure) {
+impl fn field_sub_sid_of(inout st: NativeState, in sid: i32, in fi: i32) -> i32 caps(pure) {
     if (sid < 0 || fi < 0) { return -1; }
     if (sid >= 1000) {
         let xid: usize = @as(usize, sid - 1000);
@@ -786,7 +786,7 @@ impl fn field_sub_sid_of(in st: NativeState, in sid: i32, in fi: i32) -> i32 cap
     return -1;
 }
 
-impl fn find_struct_field(in st: NativeState, in src: []const u8, in sid: i32, in fs: usize, in fl: usize) -> i32 caps(pure) {
+impl fn find_struct_field(inout st: NativeState, in src: []const u8, in sid: i32, in fs: usize, in fl: usize) -> i32 caps(pure) {
     if (sid < 0) { return -1; }
     if (sid >= 1000) {
         return nm2.m2_find_xfield(st.m2, sid - 1000, src[fs..fs + fl]);
@@ -805,7 +805,7 @@ impl fn find_struct_field(in st: NativeState, in src: []const u8, in sid: i32, i
     return -1;
 }
 
-impl fn find_fn_idx(in st: NativeState, in src: []const u8, in ns: usize, in nl: usize) -> i32 caps(pure) {
+impl fn find_fn_idx(inout st: NativeState, in src: []const u8, in ns: usize, in nl: usize) -> i32 caps(pure) {
     var i: usize = 0;
     while (i < st.fn_cnt) {
         if (st.fn_name_lens[i] == nl && diag.slices_equal(src[st.fn_name_starts[i]..st.fn_name_starts[i] + nl], src[ns..ns + nl])) {
@@ -816,7 +816,7 @@ impl fn find_fn_idx(in st: NativeState, in src: []const u8, in ns: usize, in nl:
     return -1;
 }
 
-impl fn find_ext_idx(in st: NativeState, in src: []const u8, in ns: usize, in nl: usize) -> i32 caps(pure) {
+impl fn find_ext_idx(inout st: NativeState, in src: []const u8, in ns: usize, in nl: usize) -> i32 caps(pure) {
     var i: usize = 0;
     while (i < st.ext_cnt) {
         if (st.ext_name_lens[i] == nl && diag.slices_equal(src[st.ext_name_starts[i]..st.ext_name_starts[i] + nl], src[ns..ns + nl])) {
@@ -827,7 +827,7 @@ impl fn find_ext_idx(in st: NativeState, in src: []const u8, in ns: usize, in nl
     return -1;
 }
 
-impl fn nx_find_var(in st: NativeState, in src: []const u8, in n_start: usize, in n_len: usize) -> i64 caps(pure) {
+impl fn nx_find_var(inout st: NativeState, in src: []const u8, in n_start: usize, in n_len: usize) -> i64 caps(pure) {
     var i: usize = 0;
     while (i < st.var_cnt) {
         if (st.var_lens[i] == n_len && diag.slices_equal(src[st.var_starts[i]..st.var_starts[i] + n_len], src[n_start..n_start + n_len])) {
@@ -943,7 +943,7 @@ impl fn find_body_span(in src: []const u8, in from_b: usize) -> BodySpan caps(pu
 
 // Parse type annotation starting right after `:` in source (used for params, struct fields, locals)
 impl fn parse_type_hint(
-    in st: NativeState,
+    inout st: NativeState,
     in src: []const u8,
     inout lx: lex.Lexer,
     inout out_kind: u8,
@@ -2834,6 +2834,11 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         if (nx_peek(st, src).kind == TK_LPAREN) { let _lp: lex.Token = nx_next(st, src); }
         nx_expr(st, src);
         if (nx_peek(st, src).kind == TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
+        while (st.lx_idx < st.end_b) {
+            let ap: lex.Token = nx_peek(st, src);
+            if (ap.kind == TK_EOF || ap.kind == TK_SEMICOLON) { break; }
+            let _sk_a: lex.Token = nx_next(st, src);
+        }
         if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
         em3(st, 0x48, 0x85, 0xC0);
         let j_ok: usize = em_jne_placeholder(st);
@@ -3634,6 +3639,9 @@ pub impl fn emit_native_x64_full(
         let ex_ln: []const usize = st.m2.ext_lens[0..st.m2.ext_cnt];
         let ex_pp: []const usize = st.ext_patch_pos[0..st.ext_reloc_cnt];
         let ex_ps: []const usize = st.ext_patch_sym[0..st.ext_reloc_cnt];
+        if (target_win) {
+            return nobj.build_coff64_obj_multi(code_cs, st.code_len, ro_s, st.rodata_len, pool_s, d_st, d_ln, d_of, st.m2.def_cnt, sp_pos, sp_ro, st.str_reloc_cnt, ex_st, ex_ln, st.m2.ext_cnt, ex_pp, ex_ps, st.ext_reloc_cnt, out);
+        }
         return nobj.build_elf64_obj_multi(code_cs, st.code_len, ro_s, st.rodata_len, pool_s, d_st, d_ln, d_of, st.m2.def_cnt, sp_pos, sp_ro, st.str_reloc_cnt, ex_st, ex_ln, st.m2.ext_cnt, ex_pp, ex_ps, st.ext_reloc_cnt, out);
     }
     if (target_win) {
@@ -3651,6 +3659,7 @@ pub spec fn emit_native_x64_mod_obj(
     in param_arena: Arena(ast.ParamNode),
     in mod_pfx: []const u8,
     in is_entry_mod: bool,
+    in target_win: bool,
     inout m2_pre: nm2.M2Meta,
     inout out: []u8
 ) -> usize caps(pure);
@@ -3662,6 +3671,7 @@ pub impl fn emit_native_x64_mod_obj(
     in param_arena: Arena(ast.ParamNode),
     in mod_pfx: []const u8,
     in is_entry_mod: bool,
+    in target_win: bool,
     inout m2_pre: nm2.M2Meta,
     inout out: []u8
 ) -> usize caps(pure) {
@@ -3971,5 +3981,8 @@ pub impl fn emit_native_x64_mod_obj(
     let ex_ln: []const usize = st.m2.ext_lens[0..st.m2.ext_cnt];
     let ex_pp: []const usize = st.ext_patch_pos[0..st.ext_reloc_cnt];
     let ex_ps: []const usize = st.ext_patch_sym[0..st.ext_reloc_cnt];
+    if (target_win) {
+        return nobj.build_coff64_obj_multi(code_cs, st.code_len, ro_s, st.rodata_len, pool_s, d_st, d_ln, d_of, st.m2.def_cnt, sp_pos, sp_ro, st.str_reloc_cnt, ex_st, ex_ln, st.m2.ext_cnt, ex_pp, ex_ps, st.ext_reloc_cnt, out);
+    }
     return nobj.build_elf64_obj_multi(code_cs, st.code_len, ro_s, st.rodata_len, pool_s, d_st, d_ln, d_of, st.m2.def_cnt, sp_pos, sp_ro, st.str_reloc_cnt, ex_st, ex_ln, st.m2.ext_cnt, ex_pp, ex_ps, st.ext_reloc_cnt, out);
 }
