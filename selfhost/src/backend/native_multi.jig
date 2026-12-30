@@ -31,6 +31,10 @@ const TK_KW_STRUCT: u16 = 21;
 const TK_LPAREN: u16 = 100;
 const TK_RPAREN: u16 = 101;
 const TK_COLON: u16 = 107;
+const TK_LBRACKET: u16 = 104;
+const TK_RBRACKET: u16 = 105;
+const TK_DOT: u16 = 109;
+const TK_QUESTION: u16 = 142;
 
 const MAX_EXP_CONSTS: usize = 512;
 const MAX_EXP_VARS: usize = 256;
@@ -55,9 +59,13 @@ struct CrossExports {
     s_ln: [128]usize,
     s_fbase: [128]usize,
     s_fcnt: [128]usize,
+    s_bytes: [128]usize,
     s_cnt: usize,
     sf_st: [1024]usize,
     sf_ln: [1024]usize,
+    sf_kind: [1024]u8,
+    sf_size: [1024]usize,
+    sf_sub: [1024]i32,
     sf_cnt: usize,
     f_mod: [512]usize,
     f_st: [512]usize,
@@ -73,8 +81,8 @@ impl fn ce_init() -> CrossExports caps(pure) {
         .c_mod = [0; 512], .c_st = [0; 512], .c_ln = [0; 512], .c_val = [0; 512], .c_cnt = 0,
         .e_mod = [0; 256], .e_est = [0; 256], .e_eln = [0; 256],
         .e_vst = [0; 256], .e_vln = [0; 256], .e_val = [0; 256], .e_cnt = 0,
-        .s_mod = [0; 128], .s_st = [0; 128], .s_ln = [0; 128], .s_fbase = [0; 128], .s_fcnt = [0; 128], .s_cnt = 0,
-        .sf_st = [0; 1024], .sf_ln = [0; 1024], .sf_cnt = 0,
+        .s_mod = [0; 128], .s_st = [0; 128], .s_ln = [0; 128], .s_fbase = [0; 128], .s_fcnt = [0; 128], .s_bytes = [0; 128], .s_cnt = 0,
+        .sf_st = [0; 1024], .sf_ln = [0; 1024], .sf_kind = [0; 1024], .sf_size = [0; 1024], .sf_sub = [0; 1024], .sf_cnt = 0,
         .f_mod = [0; 512], .f_st = [0; 512], .f_ln = [0; 512], .f_inout = [0; 512], .f_cnt = 0,
     };
 }
@@ -114,8 +122,21 @@ impl fn parse_i64_lit(in s: []const u8) -> i64 caps(pure) {
     return @as(i64, uv);
 }
 
-spec fn scan_module_exports(inout ce: CrossExports, in mid: usize, in src: []const u8) -> void caps(pure);
-impl fn scan_module_exports(inout ce: CrossExports, in mid: usize, in src: []const u8) -> void caps(pure) {
+spec fn ce_find_struct_in_mod(in ce: CrossExports, in mod_id: usize, in sname: []const u8) -> i32 caps(pure);
+impl fn ce_find_struct_in_mod(in ce: CrossExports, in mod_id: usize, in sname: []const u8) -> i32 caps(pure) {
+    var i: usize = 0;
+    while (i < ce.s_cnt) {
+        if (ce.s_mod[i] == mod_id && ce.s_ln[i] == sname.len &&
+            diag.slices_equal(ce.pool[ce.s_st[i]..(ce.s_st[i] + ce.s_ln[i])], sname)) {
+            return @as(i32, i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+spec fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph, in mid: usize, in src: []const u8) -> void caps(pure);
+impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph, in mid: usize, in src: []const u8) -> void caps(pure) {
     var lx: lex.Lexer = lex.lexer_init();
     var depth: usize = 0;
     while (lx.idx < src.len) {
@@ -213,17 +234,119 @@ impl fn scan_module_exports(inout ce: CrossExports, in mid: usize, in src: []con
                             let sfi: usize = ce.sf_cnt;
                             ce.sf_st[sfi] = ce_intern(ce, fnm);
                             ce.sf_ln[sfi] = fnm.len;
+                            var fk: u8 = 0;
+                            var fsz: usize = 8;
+                            var fsub: i32 = -1;
+                            let t0: lex.Token = lex.lexer_next(lx, src);
+                            var done_ft: bool = false;
+                            if (t0.kind == TK_LBRACKET) {
+                                let t1: lex.Token = lex.lexer_next(lx, src);
+                                if (t1.kind == TK_RBRACKET) {
+                                    // slice []u8 or []const u8 or []i64 -> 16 bytes
+                                    let t2: lex.Token = lex.lexer_next(lx, src);
+                                    var ew: []const u8 = src[t2.lexeme.start..t2.lexeme.start + t2.lexeme.len];
+                                    if (diag.slices_equal(ew, "const")) {
+                                        let t3: lex.Token = lex.lexer_next(lx, src);
+                                        ew = src[t3.lexeme.start..t3.lexeme.start + t3.lexeme.len];
+                                    }
+                                    if (diag.slices_equal(ew, "u8")) { fk = 4; } else { fk = 5; }
+                                    fsz = 16;
+                                } else if (t1.kind == TK_INT_LIT) {
+                                    let alen: usize = @as(usize, parse_i64_lit(src[t1.lexeme.start..t1.lexeme.start + t1.lexeme.len]));
+                                    let _rb: lex.Token = lex.lexer_next(lx, src);
+                                    let te: lex.Token = lex.lexer_next(lx, src);
+                                    let ew2: []const u8 = src[te.lexeme.start..te.lexeme.start + te.lexeme.len];
+                                    if (diag.slices_equal(ew2, "u8") || diag.slices_equal(ew2, "bool")) {
+                                        fk = 3;
+                                        fsz = ((alen + 7) / 8) * 8;
+                                    } else {
+                                        let dep_a: i64 = mod_graph.find_import_target(mg, mid, ew2);
+                                        if (dep_a >= 0) {
+                                            let tda: lex.Token = lex.lexer_next(lx, src);
+                                            if (tda.kind == TK_DOT) {
+                                                let tsa: lex.Token = lex.lexer_next(lx, src);
+                                                let sna: []const u8 = src[tsa.lexeme.start..tsa.lexeme.start + tsa.lexeme.len];
+                                                let dsia: i32 = ce_find_struct_in_mod(ce, @as(usize, dep_a), sna);
+                                                if (dsia >= 0) {
+                                                    fk = 11;
+                                                    fsub = dsia;
+                                                    fsz = alen * ce.s_bytes[@as(usize, dsia)];
+                                                } else {
+                                                    fk = 2;
+                                                    fsz = alen * 8;
+                                                }
+                                            }
+                                        } else {
+                                            let loc_s: i32 = ce_find_struct_in_mod(ce, mid, ew2);
+                                            if (loc_s >= 0) {
+                                                fk = 11;
+                                                fsub = loc_s;
+                                                fsz = alen * ce.s_bytes[@as(usize, loc_s)];
+                                            } else {
+                                                fk = 2;
+                                                fsz = alen * 8;
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if (t0.kind == TK_QUESTION) {
+                                let tq: lex.Token = lex.lexer_next(lx, src);
+                                let qw: []const u8 = src[tq.lexeme.start..tq.lexeme.start + tq.lexeme.len];
+                                if (diag.slices_equal(qw, "Handle")) {
+                                    fk = 10;
+                                    fsz = 8;
+                                } else {
+                                    fk = 7;
+                                    fsz = 16;
+                                }
+                            } else if (t0.kind == TK_IDENT) {
+                                let w0: []const u8 = src[t0.lexeme.start..t0.lexeme.start + t0.lexeme.len];
+                                if (diag.slices_equal(w0, "f64")) {
+                                    fk = 1; fsz = 8;
+                                } else if (diag.slices_equal(w0, "Arena")) {
+                                    fk = 9; fsz = 56;
+                                } else {
+                                    let dep_i: i64 = mod_graph.find_import_target(mg, mid, w0);
+                                    if (dep_i >= 0) {
+                                        let td: lex.Token = lex.lexer_next(lx, src);
+                                        if (td.kind == TK_DOT) {
+                                            let ts2: lex.Token = lex.lexer_next(lx, src);
+                                            let sn2: []const u8 = src[ts2.lexeme.start..ts2.lexeme.start + ts2.lexeme.len];
+                                            let dsi: i32 = ce_find_struct_in_mod(ce, @as(usize, dep_i), sn2);
+                                            if (dsi >= 0) {
+                                                fk = 6;
+                                                fsub = dsi;
+                                                fsz = ce.s_bytes[@as(usize, dsi)];
+                                            }
+                                        }
+                                    } else {
+                                        let lsi: i32 = ce_find_struct_in_mod(ce, mid, w0);
+                                        if (lsi >= 0) {
+                                            fk = 6;
+                                            fsub = lsi;
+                                            fsz = ce.s_bytes[@as(usize, lsi)];
+                                        }
+                                    }
+                                }
+                            }
+                            if (fsz == 0) { fsz = 8; }
+                            ce.sf_kind[sfi] = fk;
+                            ce.sf_size[sfi] = fsz;
+                            ce.sf_sub[sfi] = fsub;
                             ce.sf_cnt = sfi + 1;
                             ce.s_fcnt[si] = ce.s_fcnt[si] + 1;
-                            // skip field type up to comma or rbrace
-                            var pd2: usize = 0;
-                            while (lx.idx < src.len) {
-                                let tt: lex.Token = lex.lexer_next(lx, src);
-                                if (tt.kind == TK_EOF) { break; }
-                                if (tt.kind == TK_LPAREN) { pd2 = pd2 + 1; }
-                                else if (tt.kind == TK_RPAREN && pd2 > 0) { pd2 = pd2 - 1; }
-                                else if (pd2 == 0 && tt.kind == TK_COMMA) { break; }
-                                else if (pd2 == 0 && tt.kind == TK_RBRACE) { sd = sd - 1; break; }
+                            ce.s_bytes[si] = ce.s_bytes[si] + fsz;
+                            // skip remaining tokens up to comma or rbrace
+                            if (!done_ft) {
+                                var pd2: usize = 0;
+                                while (lx.idx < src.len) {
+                                    let tt: lex.Token = lex.lexer_next(lx, src);
+                                    if (tt.kind == TK_EOF) { break; }
+                                    if (tt.kind == TK_LPAREN) { pd2 = pd2 + 1; }
+                                    else if (tt.kind == TK_RPAREN && pd2 > 0) { pd2 = pd2 - 1; }
+                                    else if (pd2 == 0 && tt.kind == TK_COMMA) { break; }
+                                    else if (pd2 == 0 && tt.kind == TK_RBRACE) { sd = sd - 1; break; }
+                                }
                             }
                         }
                     }
@@ -303,14 +426,15 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
     var src_s: []u8 = src_buf[0..262144];
 
     // Pass 1: collect pub const & pub enum exports across all modules
-    var mi0: usize = 0;
-    while (mi0 < mg.mod_count) {
+    var ti0: usize = 0;
+    while (ti0 < mg.topo_count) {
+        let mi0: usize = mg.topo_order[ti0];
         let mp0: []const u8 = mg.path_buf[mg.mod_path_st[mi0]..(mg.mod_path_st[mi0] + mg.mod_path_ln[mi0])];
         let nr0: i64 = fs.fs_read_into(mp0, src_s);
         if (nr0 > 0) {
-            scan_module_exports(ce, mi0, src_buf[0..@as(usize, nr0)]);
+            scan_module_exports(ce, mg, mi0, src_buf[0..@as(usize, nr0)]);
         }
-        mi0 = mi0 + 1;
+        ti0 = ti0 + 1;
     }
 
     // Prepare ld command script (ZERO cc, ZERO as, ZERO qbe, ZERO zig!)
@@ -388,17 +512,77 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
                 }
                 evi = evi + 1;
             }
-            // Register imported structs (alias.Struct -> fields)
+            // Register imported structs (alias.Struct -> fields with exact byte sizes & sub-struct links)
+            // Pre-register any transitive sub-structs BEFORE m2_begin_xstruct so xfld[] stays contiguous!
             var si2: usize = 0;
             while (si2 < ce.s_cnt) {
                 if (ce.s_mod[si2] == dep_mid) {
+                    var sfi_p: usize = 0;
+                    while (sfi_p < ce.s_fcnt[si2]) {
+                        let fidx_p: usize = ce.s_fbase[si2] + sfi_p;
+                        if (ce.sf_sub[fidx_p] >= 0) {
+                            let sub_si: usize = @as(usize, ce.sf_sub[fidx_p]);
+                            let sub_sn: []const u8 = ce.pool[ce.s_st[sub_si]..(ce.s_st[sub_si] + ce.s_ln[sub_si])];
+                            var chk_sx: i32 = nm2.m2_find_xstruct(m2_pre, alias, sub_sn);
+                            if (chk_sx < 0) { chk_sx = nm2.m2_find_xstruct(m2_pre, "__sub", sub_sn); }
+                            if (chk_sx < 0) {
+                                // Pre-register level-2 sub-structs of sub_si first
+                                var s2p: usize = 0;
+                                while (s2p < ce.s_fcnt[sub_si]) {
+                                    let sf2_i: usize = ce.s_fbase[sub_si] + s2p;
+                                    if (ce.sf_sub[sf2_i] >= 0) {
+                                        let sub2_si: usize = @as(usize, ce.sf_sub[sf2_i]);
+                                        let sub2_sn: []const u8 = ce.pool[ce.s_st[sub2_si]..(ce.s_st[sub2_si] + ce.s_ln[sub2_si])];
+                                        var chk2: i32 = nm2.m2_find_xstruct(m2_pre, alias, sub2_sn);
+                                        if (chk2 < 0) { chk2 = nm2.m2_find_xstruct(m2_pre, "__sub", sub2_sn); }
+                                        if (chk2 < 0) {
+                                            let sx2: i32 = nm2.m2_begin_xstruct(m2_pre, "__sub", sub2_sn);
+                                            var ss2: usize = 0;
+                                            while (ss2 < ce.s_fcnt[sub2_si]) {
+                                                let sf2_k: usize = ce.s_fbase[sub2_si] + ss2;
+                                                let ss2n: []const u8 = ce.pool[ce.sf_st[sf2_k]..(ce.sf_st[sf2_k] + ce.sf_ln[sf2_k])];
+                                                nm2.m2_add_xfield(m2_pre, sx2, ss2n, ce.sf_kind[sf2_k], ce.sf_size[sf2_k], -1);
+                                                ss2 = ss2 + 1;
+                                            }
+                                        }
+                                    }
+                                    s2p = s2p + 1;
+                                }
+                                let sx1: i32 = nm2.m2_begin_xstruct(m2_pre, "__sub", sub_sn);
+                                var ssfi: usize = 0;
+                                while (ssfi < ce.s_fcnt[sub_si]) {
+                                    let sf_i: usize = ce.s_fbase[sub_si] + ssfi;
+                                    let ssfn: []const u8 = ce.pool[ce.sf_st[sf_i]..(ce.sf_st[sf_i] + ce.sf_ln[sf_i])];
+                                    var sub2_enc: i32 = -1;
+                                    if (ce.sf_sub[sf_i] >= 0) {
+                                        let sub2_si2: usize = @as(usize, ce.sf_sub[sf_i]);
+                                        let sub2_sn2: []const u8 = ce.pool[ce.s_st[sub2_si2]..(ce.s_st[sub2_si2] + ce.s_ln[sub2_si2])];
+                                        var sx2_f: i32 = nm2.m2_find_xstruct(m2_pre, alias, sub2_sn2);
+                                        if (sx2_f < 0) { sx2_f = nm2.m2_find_xstruct(m2_pre, "__sub", sub2_sn2); }
+                                        if (sx2_f >= 0) { sub2_enc = sx2_f; }
+                                    }
+                                    nm2.m2_add_xfield(m2_pre, sx1, ssfn, ce.sf_kind[sf_i], ce.sf_size[sf_i], sub2_enc);
+                                    ssfi = ssfi + 1;
+                                }
+                            }
+                        }
+                        sfi_p = sfi_p + 1;
+                    }
                     let sn: []const u8 = ce.pool[ce.s_st[si2]..(ce.s_st[si2] + ce.s_ln[si2])];
                     let xsid: i32 = nm2.m2_begin_xstruct(m2_pre, alias, sn);
                     var sfi2: usize = 0;
                     while (sfi2 < ce.s_fcnt[si2]) {
                         let fidx: usize = ce.s_fbase[si2] + sfi2;
                         let sfn: []const u8 = ce.pool[ce.sf_st[fidx]..(ce.sf_st[fidx] + ce.sf_ln[fidx])];
-                        nm2.m2_add_xfield(m2_pre, xsid, sfn, 0);
+                        var sub_enc: i32 = -1;
+                        if (ce.sf_sub[fidx] >= 0) {
+                            let sub_si: usize = @as(usize, ce.sf_sub[fidx]);
+                            let sub_sn: []const u8 = ce.pool[ce.s_st[sub_si]..(ce.s_st[sub_si] + ce.s_ln[sub_si])];
+                            var sub_x: i32 = nm2.m2_find_xstruct(m2_pre, alias, sub_sn);
+                            if (sub_x < 0) { sub_x = nm2.m2_find_xstruct(m2_pre, "__sub", sub_sn); }
+                            if (sub_x >= 0) { sub_enc = sub_x; }
+                        }
+                        nm2.m2_add_xfield(m2_pre, xsid, sfn, ce.sf_kind[fidx], ce.sf_size[fidx], sub_enc);
                         sfi2 = sfi2 + 1;
                     }
                 }

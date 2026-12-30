@@ -387,6 +387,65 @@ impl fn main() -> void caps(io.stdout) {
             m3b_lines = r_m3b.stdout.strip().splitlines()
             assert m3b_lines == ["PURE_JIG_L3_M3B_OK", "341", "123", "198", "60"], f"L3-M3B MISMATCH: {m3b_lines}"
             print(f"  [PASS L3-M3b-ABI] Cross-module 48B sret + inout + string/subslice ABI (ZERO CC/as/QBE/Zig): {m3b_lines}")
+
+            # Gate L3-M3c: Real byte-level nested struct + embedded arrays + chained field read/write + 112B Arena(T)
+            m3c_dir = os.path.join(td, "l3_m3c_proj")
+            os.makedirs(m3c_dir, exist_ok=True)
+            with open(os.path.join(m3c_dir, "types_m3c.jig"), "w") as f:
+                f.write("""pub struct Inner { pub x: i64, pub y: i64 }
+pub struct Outer {
+    pub tag: i64,
+    pub inner: Inner,
+    pub bytes: [16]u8,
+    pub vals: [4]i64,
+    pub items: [2]Inner,
+    pub tail: i64,
+}
+pub impl fn make_outer(in seed: i64) -> Outer caps(pure) {
+    var o: Outer = Outer {
+        .tag = seed,
+        .inner = Inner { .x = seed + 10, .y = seed + 20 },
+        .bytes = [0; 16],
+        .vals = [0; 4],
+        .items = [0; 4],
+        .tail = seed + 99,
+    };
+    o.bytes[3] = 65; o.bytes[15] = 90; o.vals[2] = 1234;
+    o.items[0].x = 111; o.items[1].y = 222;
+    return o;
+}
+pub impl fn mutate_outer(inout o: Outer, in delta: i64) -> i64 caps(pure) {
+    o.inner.x = o.inner.x + delta;
+    o.items[1].x = o.items[0].x + o.items[1].y;
+    o.vals[3] = o.vals[2] + @as(i64, o.bytes[3]) + @as(i64, o.bytes[15]);
+    return o.inner.x + o.items[1].x + o.vals[3] + o.tail;
+}
+""")
+            m3c_main = os.path.join(m3c_dir, "main_m3c.jig")
+            m3c_bin = os.path.join(m3c_dir, "app_m3c")
+            with open(m3c_main, "w") as f:
+                f.write("""import tp = "./types_m3c.jig";
+impl fn main() -> void caps(io.stdout, alloc) {
+    var o: tp.Outer = tp.make_outer(100);
+    let sum: i64 = tp.mutate_outer(o, 50);
+    var ar: Arena(tp.Outer) = Arena(tp.Outer).init();
+    let h: Handle(tp.Outer) = ar.alloc(o) catch 0;
+    let got_opt: ?tp.Outer = ar.get(h);
+    if (got_opt == null) { println_str("ERR_NULL"); return; }
+    let got: tp.Outer = got_opt.?;
+    let check: i64 = got.inner.x + got.inner.y + got.vals[3] + got.items[1].x + got.items[1].y + @as(i64, got.bytes[3]) + got.tail;
+    ar.deinit();
+    println_str("PURE_JIG_L3_M3C_OK");
+    println_i64(sum);
+    println_i64(check);
+    println_i64(got.tag);
+}
+""")
+            run([os.path.join(BUILD, "jig"), "build", "--backend=native", "-o", m3c_bin, m3c_main], env=l3_ld_env)
+            r_m3c = run([m3c_bin], env=empty_env)
+            m3c_lines = r_m3c.stdout.strip().splitlines()
+            assert m3c_lines == ["PURE_JIG_L3_M3C_OK", "2081", "2488", "100"], f"L3-M3C MISMATCH: {m3c_lines}"
+            print(f"  [PASS L3-M3c-Nested] 112B cross-module nested struct/array + chained R/W + Arena(T) (ZERO CC/as/QBE/Zig): {m3c_lines}")
     finally:
         if jailed and os.path.exists(ZIG_OUT_JAILED):
             os.rename(ZIG_OUT_JAILED, ZIG_OUT)

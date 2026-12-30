@@ -61,10 +61,14 @@ pub struct M2Meta {
     xst_ln: [128]usize,
     xst_base: [128]usize,
     xst_fcnt: [128]usize,
+    xst_bytes: [128]usize,
     xst_cnt: usize,
     xfld_st: [1024]usize,
     xfld_ln: [1024]usize,
     xfld_kind: [1024]u8,
+    xfld_off: [1024]usize,
+    xfld_size: [1024]usize,
+    xfld_sub: [1024]i32,
     xfld_cnt: usize,
     // Cross-module function inout param bitmasks (alias.fn -> bitmask)
     xfn_st: [256]usize,
@@ -113,10 +117,14 @@ pub impl fn m2_init() -> M2Meta caps(pure) {
         .xst_ln = [0; 128],
         .xst_base = [0; 128],
         .xst_fcnt = [0; 128],
+        .xst_bytes = [0; 128],
         .xst_cnt = 0,
         .xfld_st = [0; 1024],
         .xfld_ln = [0; 1024],
         .xfld_kind = [0; 1024],
+        .xfld_off = [0; 1024],
+        .xfld_size = [0; 1024],
+        .xfld_sub = [0; 1024],
         .xfld_cnt = 0,
         .xfn_st = [0; 256],
         .xfn_ln = [0; 256],
@@ -357,20 +365,27 @@ pub impl fn m2_begin_xstruct(inout m: M2Meta, in alias: []const u8, in sname: []
     m.xst_ln[idx] = alias.len + 1 + sname.len;
     m.xst_base[idx] = m.xfld_cnt;
     m.xst_fcnt[idx] = 0;
+    m.xst_bytes[idx] = 0;
     m.xst_cnt = idx + 1;
     return @as(i32, idx);
 }
 
-pub spec fn m2_add_xfield(inout m: M2Meta, in xsid: i32, in fname: []const u8, in fkind: u8) -> void caps(pure);
-pub impl fn m2_add_xfield(inout m: M2Meta, in xsid: i32, in fname: []const u8, in fkind: u8) -> void caps(pure) {
+pub spec fn m2_add_xfield(inout m: M2Meta, in xsid: i32, in fname: []const u8, in fkind: u8, in fsize: usize, in fsub: i32) -> void caps(pure);
+pub impl fn m2_add_xfield(inout m: M2Meta, in xsid: i32, in fname: []const u8, in fkind: u8, in fsize: usize, in fsub: i32) -> void caps(pure) {
     if (xsid < 0 || @as(usize, xsid) >= m.xst_cnt || m.xfld_cnt >= 1024) { return; }
+    let us: usize = @as(usize, xsid);
     let fi: usize = m.xfld_cnt;
+    var sz: usize = fsize;
+    if (sz == 0) { sz = 8; }
     m.xfld_st[fi] = m2_intern(m, fname);
     m.xfld_ln[fi] = fname.len;
     m.xfld_kind[fi] = fkind;
+    m.xfld_off[fi] = m.xst_bytes[us];
+    m.xfld_size[fi] = sz;
+    m.xfld_sub[fi] = fsub;
     m.xfld_cnt = fi + 1;
-    let us: usize = @as(usize, xsid);
     m.xst_fcnt[us] = m.xst_fcnt[us] + 1;
+    m.xst_bytes[us] = m.xst_bytes[us] + sz;
 }
 
 pub spec fn m2_find_xstruct(in m: M2Meta, in alias: []const u8, in sname: []const u8) -> i32 caps(pure);
