@@ -1,0 +1,322 @@
+// Self-Hosted Jig Compiler — L3-M2 Metadata, Symbol Pool, Enums, Consts & Cross-Module Imports
+// Keeps NativeState compact while supporting:
+//   - Multi-module ELF64 .o symbol pool (m<id>_<mod>_<sym> + runtime FFI symbols)
+//   - Module-level and imported `const` integer folding
+//   - `enum` declarations and `Enum.Variant` tag resolution
+//   - Cross-module `alias.fn(...)` / `alias.CONST` / `alias.Enum.Variant` resolution
+
+import diag = "../diag.jig";
+
+pub const M2_MAX_POOL: usize = 8192;
+pub const M2_MAX_DEFS: usize = 128;
+pub const M2_MAX_EXTS: usize = 128;
+pub const M2_MAX_CONSTS: usize = 256;
+pub const M2_MAX_ENUMS: usize = 32;
+pub const M2_MAX_VARIANTS: usize = 128;
+pub const M2_MAX_IMPS: usize = 32;
+
+pub struct M2Meta {
+    sym_pool: [8192]u8,
+    sym_len: usize,
+    // Exported global functions for multi-module ELF64 .o
+    def_starts: [128]usize,
+    def_lens: [128]usize,
+    def_offs: [128]usize,
+    def_cnt: usize,
+    // Undefined external / cross-module symbols for PLT32 relocations
+    ext_starts: [128]usize,
+    ext_lens: [128]usize,
+    ext_cnt: usize,
+    // Module prefix (e.g. "m1_diag_") when compiling in multi-module mode
+    mod_pfx: [64]u8,
+    mod_pfx_len: usize,
+    is_entry_mod: bool,
+    // Import alias -> target module prefix (both stored in sym_pool)
+    imp_alias_st: [32]usize,
+    imp_alias_ln: [32]usize,
+    imp_pfx_st: [32]usize,
+    imp_pfx_ln: [32]usize,
+    imp_cnt: usize,
+    // Integer constants table (local "FOO" and imported "alias.FOO" in sym_pool)
+    cn_st: [256]usize,
+    cn_ln: [256]usize,
+    cn_val: [256]i64,
+    cn_cnt: usize,
+    // Enum definitions (names & variants in sym_pool)
+    en_st: [32]usize,
+    en_ln: [32]usize,
+    en_base: [32]usize,
+    en_vcnt: [32]usize,
+    en_cnt: usize,
+    ev_st: [128]usize,
+    ev_ln: [128]usize,
+    ev_val: [128]i64,
+    ev_cnt: usize,
+    // Error-union & optional return tracking
+    fn_ret_err: [128]bool,
+    cur_fn_is_err: bool,
+    last_is_opt: bool,
+}
+
+pub spec fn m2_init() -> M2Meta caps(pure);
+pub impl fn m2_init() -> M2Meta caps(pure) {
+    return M2Meta {
+        .sym_pool = [0; 8192],
+        .sym_len = 0,
+        .def_starts = [0; 128],
+        .def_lens = [0; 128],
+        .def_offs = [0; 128],
+        .def_cnt = 0,
+        .ext_starts = [0; 128],
+        .ext_lens = [0; 128],
+        .ext_cnt = 0,
+        .mod_pfx = [0; 64],
+        .mod_pfx_len = 0,
+        .is_entry_mod = true,
+        .imp_alias_st = [0; 32],
+        .imp_alias_ln = [0; 32],
+        .imp_pfx_st = [0; 32],
+        .imp_pfx_ln = [0; 32],
+        .imp_cnt = 0,
+        .cn_st = [0; 256],
+        .cn_ln = [0; 256],
+        .cn_val = [0; 256],
+        .cn_cnt = 0,
+        .en_st = [0; 32],
+        .en_ln = [0; 32],
+        .en_base = [0; 32],
+        .en_vcnt = [0; 32],
+        .en_cnt = 0,
+        .ev_st = [0; 128],
+        .ev_ln = [0; 128],
+        .ev_val = [0; 128],
+        .ev_cnt = 0,
+        .fn_ret_err = [false; 128],
+        .cur_fn_is_err = false,
+        .last_is_opt = false,
+    };
+}
+
+pub spec fn m2_intern(inout m: M2Meta, in s: []const u8) -> usize caps(pure);
+pub impl fn m2_intern(inout m: M2Meta, in s: []const u8) -> usize caps(pure) {
+    let st: usize = m.sym_len;
+    if (st + s.len + 1 >= M2_MAX_POOL) { return 0; }
+    var i: usize = 0;
+    while (i < s.len) {
+        m.sym_pool[st + i] = s[i];
+        i = i + 1;
+    }
+    m.sym_pool[st + s.len] = 0;
+    m.sym_len = st + s.len + 1;
+    return st;
+}
+
+pub spec fn m2_intern_pair(inout m: M2Meta, in a: []const u8, in b: []const u8) -> usize caps(pure);
+pub impl fn m2_intern_pair(inout m: M2Meta, in a: []const u8, in b: []const u8) -> usize caps(pure) {
+    let st: usize = m.sym_len;
+    let tot: usize = a.len + b.len;
+    if (st + tot + 1 >= M2_MAX_POOL) { return 0; }
+    var i: usize = 0;
+    while (i < a.len) { m.sym_pool[st + i] = a[i]; i = i + 1; }
+    var j: usize = 0;
+    while (j < b.len) { m.sym_pool[st + a.len + j] = b[j]; j = j + 1; }
+    m.sym_pool[st + tot] = 0;
+    m.sym_len = st + tot + 1;
+    return st;
+}
+
+pub spec fn m2_intern_triple(inout m: M2Meta, in a: []const u8, in sep: u8, in b: []const u8) -> usize caps(pure);
+pub impl fn m2_intern_triple(inout m: M2Meta, in a: []const u8, in sep: u8, in b: []const u8) -> usize caps(pure) {
+    let st: usize = m.sym_len;
+    let tot: usize = a.len + 1 + b.len;
+    if (st + tot + 1 >= M2_MAX_POOL) { return 0; }
+    var i: usize = 0;
+    while (i < a.len) { m.sym_pool[st + i] = a[i]; i = i + 1; }
+    m.sym_pool[st + a.len] = sep;
+    var j: usize = 0;
+    while (j < b.len) { m.sym_pool[st + a.len + 1 + j] = b[j]; j = j + 1; }
+    m.sym_pool[st + tot] = 0;
+    m.sym_len = st + tot + 1;
+    return st;
+}
+
+pub spec fn m2_add_def(inout m: M2Meta, in name: []const u8, in off: usize) -> void caps(pure);
+pub impl fn m2_add_def(inout m: M2Meta, in name: []const u8, in off: usize) -> void caps(pure) {
+    if (m.def_cnt >= M2_MAX_DEFS) { return; }
+    let idx: usize = m.def_cnt;
+    if (m.mod_pfx_len > 0 && !(m.is_entry_mod && diag.slices_equal(name, "main"))) {
+        let pfx: []const u8 = m.mod_pfx[0..m.mod_pfx_len];
+        let st: usize = m2_intern_pair(m, pfx, name);
+        m.def_starts[idx] = st;
+        m.def_lens[idx] = m.mod_pfx_len + name.len;
+    } else {
+        let st: usize = m2_intern(m, name);
+        m.def_starts[idx] = st;
+        m.def_lens[idx] = name.len;
+    }
+    m.def_offs[idx] = off;
+    m.def_cnt = m.def_cnt + 1;
+}
+
+pub spec fn m2_get_or_add_ext(inout m: M2Meta, in name: []const u8) -> usize caps(pure);
+pub impl fn m2_get_or_add_ext(inout m: M2Meta, in name: []const u8) -> usize caps(pure) {
+    var i: usize = 0;
+    while (i < m.ext_cnt) {
+        let es: usize = m.ext_starts[i];
+        let el: usize = m.ext_lens[i];
+        if (el == name.len && diag.slices_equal(m.sym_pool[es..es + el], name)) {
+            return i;
+        }
+        i = i + 1;
+    }
+    if (m.ext_cnt >= M2_MAX_EXTS) { return 0; }
+    let idx: usize = m.ext_cnt;
+    let st: usize = m2_intern(m, name);
+    m.ext_starts[idx] = st;
+    m.ext_lens[idx] = name.len;
+    m.ext_cnt = m.ext_cnt + 1;
+    return idx;
+}
+
+pub spec fn m2_get_or_add_ext_pair(inout m: M2Meta, in pfx: []const u8, in name: []const u8) -> usize caps(pure);
+pub impl fn m2_get_or_add_ext_pair(inout m: M2Meta, in pfx: []const u8, in name: []const u8) -> usize caps(pure) {
+    var tmp: [128]u8 = [0; 128];
+    var ti: usize = 0;
+    var i: usize = 0;
+    while (i < pfx.len && ti < 127) { tmp[ti] = pfx[i]; ti = ti + 1; i = i + 1; }
+    var j: usize = 0;
+    while (j < name.len && ti < 127) { tmp[ti] = name[j]; ti = ti + 1; j = j + 1; }
+    return m2_get_or_add_ext(m, tmp[0..ti]);
+}
+
+pub spec fn m2_add_import(inout m: M2Meta, in alias: []const u8, in pfx: []const u8) -> void caps(pure);
+pub impl fn m2_add_import(inout m: M2Meta, in alias: []const u8, in pfx: []const u8) -> void caps(pure) {
+    if (m.imp_cnt >= M2_MAX_IMPS) { return; }
+    let idx: usize = m.imp_cnt;
+    m.imp_alias_st[idx] = m2_intern(m, alias);
+    m.imp_alias_ln[idx] = alias.len;
+    m.imp_pfx_st[idx] = m2_intern(m, pfx);
+    m.imp_pfx_ln[idx] = pfx.len;
+    m.imp_cnt = m.imp_cnt + 1;
+}
+
+pub spec fn m2_find_import(in m: M2Meta, in alias: []const u8) -> i32 caps(pure);
+pub impl fn m2_find_import(in m: M2Meta, in alias: []const u8) -> i32 caps(pure) {
+    var i: usize = 0;
+    while (i < m.imp_cnt) {
+        let s: usize = m.imp_alias_st[i];
+        let l: usize = m.imp_alias_ln[i];
+        if (l == alias.len && diag.slices_equal(m.sym_pool[s..s + l], alias)) {
+            return @as(i32, i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+pub spec fn m2_add_const(inout m: M2Meta, in name: []const u8, in val: i64) -> void caps(pure);
+pub impl fn m2_add_const(inout m: M2Meta, in name: []const u8, in val: i64) -> void caps(pure) {
+    if (m.cn_cnt >= M2_MAX_CONSTS) { return; }
+    let idx: usize = m.cn_cnt;
+    m.cn_st[idx] = m2_intern(m, name);
+    m.cn_ln[idx] = name.len;
+    m.cn_val[idx] = val;
+    m.cn_cnt = m.cn_cnt + 1;
+}
+
+pub spec fn m2_add_const_qualified(inout m: M2Meta, in alias: []const u8, in name: []const u8, in val: i64) -> void caps(pure);
+pub impl fn m2_add_const_qualified(inout m: M2Meta, in alias: []const u8, in name: []const u8, in val: i64) -> void caps(pure) {
+    if (m.cn_cnt >= M2_MAX_CONSTS) { return; }
+    let idx: usize = m.cn_cnt;
+    m.cn_st[idx] = m2_intern_triple(m, alias, 46, name);
+    m.cn_ln[idx] = alias.len + 1 + name.len;
+    m.cn_val[idx] = val;
+    m.cn_cnt = m.cn_cnt + 1;
+}
+
+pub spec fn m2_find_const(in m: M2Meta, in name: []const u8) -> i32 caps(pure);
+pub impl fn m2_find_const(in m: M2Meta, in name: []const u8) -> i32 caps(pure) {
+    var i: usize = 0;
+    while (i < m.cn_cnt) {
+        let s: usize = m.cn_st[i];
+        let l: usize = m.cn_ln[i];
+        if (l == name.len && diag.slices_equal(m.sym_pool[s..s + l], name)) {
+            return @as(i32, i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+pub spec fn m2_find_const_qualified(in m: M2Meta, in alias: []const u8, in name: []const u8) -> i32 caps(pure);
+pub impl fn m2_find_const_qualified(in m: M2Meta, in alias: []const u8, in name: []const u8) -> i32 caps(pure) {
+    var tmp: [128]u8 = [0; 128];
+    var ti: usize = 0;
+    var i: usize = 0;
+    while (i < alias.len && ti < 126) { tmp[ti] = alias[i]; ti = ti + 1; i = i + 1; }
+    tmp[ti] = 46; ti = ti + 1;
+    var j: usize = 0;
+    while (j < name.len && ti < 127) { tmp[ti] = name[j]; ti = ti + 1; j = j + 1; }
+    return m2_find_const(m, tmp[0..ti]);
+}
+
+pub spec fn m2_begin_enum(inout m: M2Meta, in ename: []const u8) -> i32 caps(pure);
+pub impl fn m2_begin_enum(inout m: M2Meta, in ename: []const u8) -> i32 caps(pure) {
+    if (m.en_cnt >= M2_MAX_ENUMS) { return -1; }
+    let idx: usize = m.en_cnt;
+    m.en_st[idx] = m2_intern(m, ename);
+    m.en_ln[idx] = ename.len;
+    m.en_base[idx] = m.ev_cnt;
+    m.en_vcnt[idx] = 0;
+    m.en_cnt = m.en_cnt + 1;
+    return @as(i32, idx);
+}
+
+pub spec fn m2_add_variant(inout m: M2Meta, in eid: i32, in vname: []const u8, in val: i64) -> void caps(pure);
+pub impl fn m2_add_variant(inout m: M2Meta, in eid: i32, in vname: []const u8, in val: i64) -> void caps(pure) {
+    if (eid < 0 || m.ev_cnt >= M2_MAX_VARIANTS) { return; }
+    let idx: usize = m.ev_cnt;
+    m.ev_st[idx] = m2_intern(m, vname);
+    m.ev_ln[idx] = vname.len;
+    m.ev_val[idx] = val;
+    m.ev_cnt = m.ev_cnt + 1;
+    let ueid: usize = @as(usize, eid);
+    m.en_vcnt[ueid] = m.en_vcnt[ueid] + 1;
+}
+
+pub spec fn m2_find_enum_variant(in m: M2Meta, in ename: []const u8, in vname: []const u8) -> i32 caps(pure);
+pub impl fn m2_find_enum_variant(in m: M2Meta, in ename: []const u8, in vname: []const u8) -> i32 caps(pure) {
+    var i: usize = 0;
+    while (i < m.en_cnt) {
+        let es: usize = m.en_st[i];
+        let el: usize = m.en_ln[i];
+        if (el == ename.len && diag.slices_equal(m.sym_pool[es..es + el], ename)) {
+            let base: usize = m.en_base[i];
+            let cnt: usize = m.en_vcnt[i];
+            var j: usize = 0;
+            while (j < cnt) {
+                let vi: usize = base + j;
+                let vs: usize = m.ev_st[vi];
+                let vl: usize = m.ev_ln[vi];
+                if (vl == vname.len && diag.slices_equal(m.sym_pool[vs..vs + vl], vname)) {
+                    return @as(i32, vi);
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+pub spec fn m2_hash_error_tag(in tag: []const u8) -> i64 caps(pure);
+pub impl fn m2_hash_error_tag(in tag: []const u8) -> i64 caps(pure) {
+    var h: u64 = 1;
+    var i: usize = 0;
+    while (i < tag.len) {
+        h = ((h * 31) + @as(u64, tag[i])) & 65535;
+        i = i + 1;
+    }
+    if (h == 0) { h = 1; }
+    return @as(i64, h);
+}

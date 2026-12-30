@@ -104,7 +104,7 @@ pub const MAX_FNS: usize = 512;
 pub const MAX_FN_PARAMS: usize = 2048;
 pub const MAX_STRUCTS: usize = 128;
 pub const MAX_FIELDS: usize = 1024;
-pub const MAX_CONSTS: usize = 1024;
+pub const MAX_CONSTS: usize = 2048;
 pub const MAX_ERRORS: usize = 64;
 pub const MAX_LOCALS: usize = 192;
 
@@ -635,10 +635,10 @@ pub struct GlobalSymTable {
     fld_inn_c_ln: [1024]usize,
     fld_count: usize,
 
-    const_mod: [1024]usize,
-    const_name_st: [1024]usize,
-    const_name_ln: [1024]usize,
-    const_kind: [1024]u8,
+    const_mod: [2048]usize,
+    const_name_st: [2048]usize,
+    const_name_ln: [2048]usize,
+    const_kind: [2048]u8,
     const_count: usize,
 
     err_name_st: [64]usize,
@@ -683,10 +683,10 @@ pub impl fn sym_table_init() -> GlobalSymTable caps(pure) {
         .fld_inn_c_st = [0; 1024],
         .fld_inn_c_ln = [0; 1024],
         .fld_count = 0,
-        .const_mod = [0; 1024],
-        .const_name_st = [0; 1024],
-        .const_name_ln = [0; 1024],
-        .const_kind = [0; 1024],
+        .const_mod = [0; 2048],
+        .const_name_st = [0; 2048],
+        .const_name_ln = [0; 2048],
+        .const_kind = [0; 2048],
         .const_count = 0,
         .err_name_st = [0; 64],
         .err_name_ln = [0; 64],

@@ -103,7 +103,7 @@ const CT_NULL: u8 = 10;
 const MAX_FNS: usize = 512;
 const MAX_FN_PARAMS: usize = 2048;
 const MAX_FIELDS: usize = 1024;
-const MAX_CONSTS: usize = 1024;
+const MAX_CONSTS: usize = 2048;
 
 
 spec fn emit_runtime_header(inout o: ct.C11Out, in freestanding: bool) -> void caps(io.fs, io.stdout, unsafe_ffi);
@@ -951,8 +951,8 @@ pub impl fn emit_program_c11(
     var st: ct.GlobalSymTable = ct.sym_table_init();
     emit_runtime_header(o, freestanding);
 
-    var src_buf: [131072]u8 = [0; 131072];
-    var src_s: []u8 = src_buf[0..131072];
+    var src_buf: [262144]u8 = [0; 262144];
+    var src_s: []u8 = src_buf[0..262144];
 
     // Pass 1: Declarations (errors, enums, consts, structs, extern fns, impl fn forward decls)
     var ti: usize = 0;

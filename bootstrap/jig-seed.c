@@ -728,22 +728,23 @@ static bool m5_loader_is_std_import(jig_slice_u8_const raw_path);
 #ifndef JIG_ERR_InvalidPath
 #define JIG_ERR_InvalidPath 6
 #endif
-typedef struct m26_fs_File {
+typedef struct m28_fs_File {
     int32_t fd;
-} m26_fs_File;
-JIG_DEFINE_STRUCT_HELPERS(m26_fs_File)
-typedef struct m26_fs_DirIter {
+} m28_fs_File;
+JIG_DEFINE_STRUCT_HELPERS(m28_fs_File)
+typedef struct m28_fs_DirIter {
     uint64_t handle;
-} m26_fs_DirIter;
-JIG_DEFINE_STRUCT_HELPERS(m26_fs_DirIter)
-typedef struct m26_fs_FileStat {
+} m28_fs_DirIter;
+JIG_DEFINE_STRUCT_HELPERS(m28_fs_DirIter)
+typedef struct m28_fs_FileStat {
     uint64_t size;
     bool is_dir;
-} m26_fs_FileStat;
-JIG_DEFINE_STRUCT_HELPERS(m26_fs_FileStat)
+} m28_fs_FileStat;
+JIG_DEFINE_STRUCT_HELPERS(m28_fs_FileStat)
 extern int64_t jig_os_fs_read_file_byte_count(const void* path);
 extern int64_t jig_os_fs_read_into(const void* path, const void* out);
 extern bool jig_os_fs_write_file_str(const void* path, const void* data);
+extern void jig_os_fs_chmod_exec(const void* path);
 extern bool jig_os_fs_append_str(const void* path, const void* data);
 extern int32_t jig_os_fs_open(const void* path, int32_t mode);
 extern int64_t jig_os_fs_read(int32_t fd, const void* buf);
@@ -757,22 +758,23 @@ extern uint64_t jig_os_fs_open_dir(const void* path);
 extern int64_t jig_os_fs_next_dir_into(uint64_t handle, const void* out);
 extern void jig_os_fs_close(int32_t fd);
 extern void jig_os_fs_dir_close(uint64_t handle);
-static int64_t m26_fs_fs_read_file_byte_count(jig_slice_u8_const path);
-static int64_t m26_fs_fs_read_into(jig_slice_u8_const path, jig_slice_u8 out);
-static bool m26_fs_fs_write_file_str(jig_slice_u8_const path, jig_slice_u8_const data);
-static bool m26_fs_fs_append_str(jig_slice_u8_const path, jig_slice_u8_const data);
-static jig_res_void m26_fs_map_fs_err(int32_t code);
-static jig_res_m26_fs_File m26_fs_fs_open(jig_slice_u8_const path, int32_t mode);
-static jig_res_usize m26_fs_fs_read(m26_fs_File* restrict f, jig_slice_u8 buf);
-static jig_res_void m26_fs_fs_write_all(m26_fs_File* restrict f, jig_slice_u8_const data);
-static jig_res_u64 m26_fs_fs_seek(m26_fs_File* restrict f, int64_t offset, int32_t whence);
-static jig_res_m26_fs_FileStat m26_fs_fs_stat(jig_slice_u8_const path);
-static jig_res_void m26_fs_fs_mkdir(jig_slice_u8_const path);
-static jig_res_void m26_fs_fs_unlink(jig_slice_u8_const path);
-static jig_res_m26_fs_DirIter m26_fs_fs_open_dir(jig_slice_u8_const path);
-static jig_res_usize m26_fs_fs_next_dir_into(m26_fs_DirIter* restrict d, jig_slice_u8 out);
-static void m26_fs_fs_close(m26_fs_File f);
-static void m26_fs_fs_dir_close(m26_fs_DirIter d);
+static int64_t m28_fs_fs_read_file_byte_count(jig_slice_u8_const path);
+static int64_t m28_fs_fs_read_into(jig_slice_u8_const path, jig_slice_u8 out);
+static bool m28_fs_fs_write_file_str(jig_slice_u8_const path, jig_slice_u8_const data);
+static void m28_fs_fs_chmod_exec(jig_slice_u8_const path);
+static bool m28_fs_fs_append_str(jig_slice_u8_const path, jig_slice_u8_const data);
+static jig_res_void m28_fs_map_fs_err(int32_t code);
+static jig_res_m28_fs_File m28_fs_fs_open(jig_slice_u8_const path, int32_t mode);
+static jig_res_usize m28_fs_fs_read(m28_fs_File* restrict f, jig_slice_u8 buf);
+static jig_res_void m28_fs_fs_write_all(m28_fs_File* restrict f, jig_slice_u8_const data);
+static jig_res_u64 m28_fs_fs_seek(m28_fs_File* restrict f, int64_t offset, int32_t whence);
+static jig_res_m28_fs_FileStat m28_fs_fs_stat(jig_slice_u8_const path);
+static jig_res_void m28_fs_fs_mkdir(jig_slice_u8_const path);
+static jig_res_void m28_fs_fs_unlink(jig_slice_u8_const path);
+static jig_res_m28_fs_DirIter m28_fs_fs_open_dir(jig_slice_u8_const path);
+static jig_res_usize m28_fs_fs_next_dir_into(m28_fs_DirIter* restrict d, jig_slice_u8 out);
+static void m28_fs_fs_close(m28_fs_File f);
+static void m28_fs_fs_dir_close(m28_fs_DirIter d);
 /* === Module: selfhost/src/mod_graph.jig === */
 #define m6_mod_graph_MAX_MODS ((size_t)(64))
 #define m6_mod_graph_MAX_EDGES ((size_t)(512))
@@ -824,43 +826,43 @@ static bool m6_mod_graph_load_module_graph(m6_mod_graph_ModuleGraph* restrict g,
 static int64_t m6_mod_graph_find_import_target(m6_mod_graph_ModuleGraph g, size_t mod_idx, jig_slice_u8_const alias);
 static bool m6_mod_graph_append_mod_prefix(m6_mod_graph_ModuleGraph g, size_t mod_idx, jig_slice_u8* restrict out, size_t* restrict pos);
 /* === Module: stdlib/sha256.jig === */
-static const uint32_t m30_sha256_SHA256_K[64] = { 1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580, 3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344, 430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298 };
-typedef struct m30_sha256_Sha256Ctx {
+static const uint32_t m32_sha256_SHA256_K[64] = { 1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580, 3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344, 430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298 };
+typedef struct m32_sha256_Sha256Ctx {
     uint32_t h[8];
     uint8_t buf[64];
     size_t buf_len;
     uint64_t total_len;
-} m30_sha256_Sha256Ctx;
-JIG_DEFINE_STRUCT_HELPERS(m30_sha256_Sha256Ctx)
-static inline m30_sha256_Sha256Ctx m30_sha256_Sha256Ctx_with_h(m30_sha256_Sha256Ctx _s, const uint32_t* _src) { memcpy(_s.h, _src, sizeof(_s.h)); return _s; }
-static inline m30_sha256_Sha256Ctx m30_sha256_Sha256Ctx_with_buf(m30_sha256_Sha256Ctx _s, const uint8_t* _src) { memcpy(_s.buf, _src, sizeof(_s.buf)); return _s; }
-typedef struct m30_sha256_Sha256Digest {
+} m32_sha256_Sha256Ctx;
+JIG_DEFINE_STRUCT_HELPERS(m32_sha256_Sha256Ctx)
+static inline m32_sha256_Sha256Ctx m32_sha256_Sha256Ctx_with_h(m32_sha256_Sha256Ctx _s, const uint32_t* _src) { memcpy(_s.h, _src, sizeof(_s.h)); return _s; }
+static inline m32_sha256_Sha256Ctx m32_sha256_Sha256Ctx_with_buf(m32_sha256_Sha256Ctx _s, const uint8_t* _src) { memcpy(_s.buf, _src, sizeof(_s.buf)); return _s; }
+typedef struct m32_sha256_Sha256Digest {
     uint8_t bytes[32];
-} m30_sha256_Sha256Digest;
-JIG_DEFINE_STRUCT_HELPERS(m30_sha256_Sha256Digest)
-static inline m30_sha256_Sha256Digest m30_sha256_Sha256Digest_with_bytes(m30_sha256_Sha256Digest _s, const uint8_t* _src) { memcpy(_s.bytes, _src, sizeof(_s.bytes)); return _s; }
-static uint32_t m30_sha256_sha256_add32(uint32_t a, uint32_t b);
-static uint64_t m30_sha256_sha256_add64(uint64_t a, uint64_t b);
-static uint64_t m30_sha256_sha256_mul64(uint64_t a, uint64_t b);
-static uint32_t m30_sha256_sha256_rotr(uint32_t x, uint32_t n);
-static uint32_t m30_sha256_sha256_ch(uint32_t x, uint32_t y, uint32_t z);
-static uint32_t m30_sha256_sha256_maj(uint32_t x, uint32_t y, uint32_t z);
-static uint32_t m30_sha256_sha256_pack_be32(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3);
-static uint8_t m30_sha256_sha256_u32_byte(uint32_t w, uint32_t shift);
-static uint8_t m30_sha256_sha256_u64_byte(uint64_t v, uint64_t shift);
-static uint32_t m30_sha256_sha256_s0(uint32_t x);
-static uint32_t m30_sha256_sha256_s1(uint32_t x);
-static uint32_t m30_sha256_sha256_big_s0(uint32_t x);
-static uint32_t m30_sha256_sha256_big_s1(uint32_t x);
-static m30_sha256_Sha256Ctx m30_sha256_sha256_init(void);
-static void m30_sha256_sha256_expand_schedule(jig_slice_u8_const block, jig_slice_u32* restrict w);
-static void m30_sha256_sha256_compress(m30_sha256_Sha256Ctx* restrict ctx, jig_slice_u8_const block);
-static void m30_sha256_sha256_flush_block(m30_sha256_Sha256Ctx* restrict ctx);
-static void m30_sha256_sha256_update(m30_sha256_Sha256Ctx* restrict ctx, jig_slice_u8_const data);
-static m30_sha256_Sha256Digest m30_sha256_sha256_final(m30_sha256_Sha256Ctx* restrict ctx);
-static m30_sha256_Sha256Digest m30_sha256_sha256_oneshot(jig_slice_u8_const data);
-static uint8_t m30_sha256_hex_nib(uint8_t v);
-static size_t m30_sha256_sha256_to_hex(m30_sha256_Sha256Digest d, jig_slice_u8* restrict out);
+} m32_sha256_Sha256Digest;
+JIG_DEFINE_STRUCT_HELPERS(m32_sha256_Sha256Digest)
+static inline m32_sha256_Sha256Digest m32_sha256_Sha256Digest_with_bytes(m32_sha256_Sha256Digest _s, const uint8_t* _src) { memcpy(_s.bytes, _src, sizeof(_s.bytes)); return _s; }
+static uint32_t m32_sha256_sha256_add32(uint32_t a, uint32_t b);
+static uint64_t m32_sha256_sha256_add64(uint64_t a, uint64_t b);
+static uint64_t m32_sha256_sha256_mul64(uint64_t a, uint64_t b);
+static uint32_t m32_sha256_sha256_rotr(uint32_t x, uint32_t n);
+static uint32_t m32_sha256_sha256_ch(uint32_t x, uint32_t y, uint32_t z);
+static uint32_t m32_sha256_sha256_maj(uint32_t x, uint32_t y, uint32_t z);
+static uint32_t m32_sha256_sha256_pack_be32(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3);
+static uint8_t m32_sha256_sha256_u32_byte(uint32_t w, uint32_t shift);
+static uint8_t m32_sha256_sha256_u64_byte(uint64_t v, uint64_t shift);
+static uint32_t m32_sha256_sha256_s0(uint32_t x);
+static uint32_t m32_sha256_sha256_s1(uint32_t x);
+static uint32_t m32_sha256_sha256_big_s0(uint32_t x);
+static uint32_t m32_sha256_sha256_big_s1(uint32_t x);
+static m32_sha256_Sha256Ctx m32_sha256_sha256_init(void);
+static void m32_sha256_sha256_expand_schedule(jig_slice_u8_const block, jig_slice_u32* restrict w);
+static void m32_sha256_sha256_compress(m32_sha256_Sha256Ctx* restrict ctx, jig_slice_u8_const block);
+static void m32_sha256_sha256_flush_block(m32_sha256_Sha256Ctx* restrict ctx);
+static void m32_sha256_sha256_update(m32_sha256_Sha256Ctx* restrict ctx, jig_slice_u8_const data);
+static m32_sha256_Sha256Digest m32_sha256_sha256_final(m32_sha256_Sha256Ctx* restrict ctx);
+static m32_sha256_Sha256Digest m32_sha256_sha256_oneshot(jig_slice_u8_const data);
+static uint8_t m32_sha256_hex_nib(uint8_t v);
+static size_t m32_sha256_sha256_to_hex(m32_sha256_Sha256Digest d, jig_slice_u8* restrict out);
 /* === Module: selfhost/src/spec_lock_emit.jig === */
 #define m8_spec_lock_emit_DECL_SPEC_FN ((uint8_t)(0))
 #define m8_spec_lock_emit_DECL_STRUCT ((uint8_t)(3))
@@ -898,48 +900,48 @@ static uint8_t m9_spec_lock_check_spec_lock_policy(bool require_lock, bool manif
 static m9_spec_lock_SpecLockDigest m9_spec_lock_digest_from_bytes(jig_slice_u8_const data);
 static bool m9_spec_lock_digest_is_valid_hex(m9_spec_lock_SpecLockDigest dig);
 /* === Module: selfhost/src/types.jig === */
-#define m31_types_TY_INVALID ((uint32_t)(0))
-#define m31_types_TY_VOID ((uint32_t)(1))
-#define m31_types_TY_NEVER ((uint32_t)(2))
-#define m31_types_TY_BOOL ((uint32_t)(3))
-#define m31_types_TY_I8 ((uint32_t)(4))
-#define m31_types_TY_I16 ((uint32_t)(5))
-#define m31_types_TY_I32 ((uint32_t)(6))
-#define m31_types_TY_I64 ((uint32_t)(7))
-#define m31_types_TY_I128 ((uint32_t)(8))
-#define m31_types_TY_ISIZE ((uint32_t)(9))
-#define m31_types_TY_U8 ((uint32_t)(10))
-#define m31_types_TY_U16 ((uint32_t)(11))
-#define m31_types_TY_U32 ((uint32_t)(12))
-#define m31_types_TY_U64 ((uint32_t)(13))
-#define m31_types_TY_U128 ((uint32_t)(14))
-#define m31_types_TY_USIZE ((uint32_t)(15))
-#define m31_types_TY_F32 ((uint32_t)(16))
-#define m31_types_TY_F64 ((uint32_t)(17))
-#define m31_types_TY_UNTYPED_INT ((uint32_t)(18))
-#define m31_types_TY_UNTYPED_FLOAT ((uint32_t)(19))
-#define m31_types_TY_STRING ((uint32_t)(20))
-#define m31_types_TY_ANYOPAQUE ((uint32_t)(21))
-#define m31_types_TY_FIRST_DYNAMIC ((uint32_t)(22))
-#define m31_types_TKIND_INVALID ((uint8_t)(0))
-#define m31_types_TKIND_VOID ((uint8_t)(1))
-#define m31_types_TKIND_NEVER ((uint8_t)(2))
-#define m31_types_TKIND_BOOL ((uint8_t)(3))
-#define m31_types_TKIND_INT ((uint8_t)(4))
-#define m31_types_TKIND_FLOAT ((uint8_t)(5))
-#define m31_types_TKIND_SLICE ((uint8_t)(6))
-#define m31_types_TKIND_ARRAY ((uint8_t)(7))
-#define m31_types_TKIND_OPTIONAL ((uint8_t)(8))
-#define m31_types_TKIND_ERROR_UNION ((uint8_t)(9))
-#define m31_types_TKIND_STRUCT ((uint8_t)(10))
-#define m31_types_TKIND_ENUM ((uint8_t)(11))
-#define m31_types_TKIND_HANDLE ((uint8_t)(12))
-#define m31_types_TKIND_ARENA ((uint8_t)(13))
-#define m31_types_TKIND_RAW_PTR ((uint8_t)(14))
-#define m31_types_TKIND_BORROW_REF ((uint8_t)(15))
-#define m31_types_TKIND_TASK ((uint8_t)(16))
-#define m31_types_TKIND_CHANNEL ((uint8_t)(17))
-typedef struct m31_types_CapSet {
+#define m33_types_TY_INVALID ((uint32_t)(0))
+#define m33_types_TY_VOID ((uint32_t)(1))
+#define m33_types_TY_NEVER ((uint32_t)(2))
+#define m33_types_TY_BOOL ((uint32_t)(3))
+#define m33_types_TY_I8 ((uint32_t)(4))
+#define m33_types_TY_I16 ((uint32_t)(5))
+#define m33_types_TY_I32 ((uint32_t)(6))
+#define m33_types_TY_I64 ((uint32_t)(7))
+#define m33_types_TY_I128 ((uint32_t)(8))
+#define m33_types_TY_ISIZE ((uint32_t)(9))
+#define m33_types_TY_U8 ((uint32_t)(10))
+#define m33_types_TY_U16 ((uint32_t)(11))
+#define m33_types_TY_U32 ((uint32_t)(12))
+#define m33_types_TY_U64 ((uint32_t)(13))
+#define m33_types_TY_U128 ((uint32_t)(14))
+#define m33_types_TY_USIZE ((uint32_t)(15))
+#define m33_types_TY_F32 ((uint32_t)(16))
+#define m33_types_TY_F64 ((uint32_t)(17))
+#define m33_types_TY_UNTYPED_INT ((uint32_t)(18))
+#define m33_types_TY_UNTYPED_FLOAT ((uint32_t)(19))
+#define m33_types_TY_STRING ((uint32_t)(20))
+#define m33_types_TY_ANYOPAQUE ((uint32_t)(21))
+#define m33_types_TY_FIRST_DYNAMIC ((uint32_t)(22))
+#define m33_types_TKIND_INVALID ((uint8_t)(0))
+#define m33_types_TKIND_VOID ((uint8_t)(1))
+#define m33_types_TKIND_NEVER ((uint8_t)(2))
+#define m33_types_TKIND_BOOL ((uint8_t)(3))
+#define m33_types_TKIND_INT ((uint8_t)(4))
+#define m33_types_TKIND_FLOAT ((uint8_t)(5))
+#define m33_types_TKIND_SLICE ((uint8_t)(6))
+#define m33_types_TKIND_ARRAY ((uint8_t)(7))
+#define m33_types_TKIND_OPTIONAL ((uint8_t)(8))
+#define m33_types_TKIND_ERROR_UNION ((uint8_t)(9))
+#define m33_types_TKIND_STRUCT ((uint8_t)(10))
+#define m33_types_TKIND_ENUM ((uint8_t)(11))
+#define m33_types_TKIND_HANDLE ((uint8_t)(12))
+#define m33_types_TKIND_ARENA ((uint8_t)(13))
+#define m33_types_TKIND_RAW_PTR ((uint8_t)(14))
+#define m33_types_TKIND_BORROW_REF ((uint8_t)(15))
+#define m33_types_TKIND_TASK ((uint8_t)(16))
+#define m33_types_TKIND_CHANNEL ((uint8_t)(17))
+typedef struct m33_types_CapSet {
     bool io_stdout;
     bool io_fs;
     bool io_net;
@@ -950,86 +952,86 @@ typedef struct m31_types_CapSet {
     bool rand;
     bool unsafe_ffi;
     bool conc_spawn;
-} m31_types_CapSet;
-JIG_DEFINE_STRUCT_HELPERS(m31_types_CapSet)
-static m31_types_CapSet m31_types_cap_empty(void);
-static m31_types_CapSet m31_types_cap_union(m31_types_CapSet a, m31_types_CapSet b);
-static bool m31_types_cap_is_subset(m31_types_CapSet sub, m31_types_CapSet sup);
-static bool m31_types_cap_subset_refl(m31_types_CapSet a);
-static bool m31_types_cap_subset_trans(m31_types_CapSet a, m31_types_CapSet b, m31_types_CapSet c);
-static bool m31_types_cap_union_upper_bound(m31_types_CapSet a, m31_types_CapSet b);
-typedef struct m31_types_IntMeta {
+} m33_types_CapSet;
+JIG_DEFINE_STRUCT_HELPERS(m33_types_CapSet)
+static m33_types_CapSet m33_types_cap_empty(void);
+static m33_types_CapSet m33_types_cap_union(m33_types_CapSet a, m33_types_CapSet b);
+static bool m33_types_cap_is_subset(m33_types_CapSet sub, m33_types_CapSet sup);
+static bool m33_types_cap_subset_refl(m33_types_CapSet a);
+static bool m33_types_cap_subset_trans(m33_types_CapSet a, m33_types_CapSet b, m33_types_CapSet c);
+static bool m33_types_cap_union_upper_bound(m33_types_CapSet a, m33_types_CapSet b);
+typedef struct m33_types_IntMeta {
     uint16_t bits;
     bool is_signed;
     bool is_ptr_sized;
-} m31_types_IntMeta;
-JIG_DEFINE_STRUCT_HELPERS(m31_types_IntMeta)
-static uint16_t m31_types_int_effective_bits(m31_types_IntMeta m, uint16_t ptr_bits);
-static uint64_t m31_types_int_byte_size(m31_types_IntMeta m, uint16_t ptr_bits);
-typedef struct m31_types_TargetSpec {
+} m33_types_IntMeta;
+JIG_DEFINE_STRUCT_HELPERS(m33_types_IntMeta)
+static uint16_t m33_types_int_effective_bits(m33_types_IntMeta m, uint16_t ptr_bits);
+static uint64_t m33_types_int_byte_size(m33_types_IntMeta m, uint16_t ptr_bits);
+typedef struct m33_types_TargetSpec {
     uint64_t ptr_bytes;
     uint64_t ptr_align;
     bool is_freestanding;
-} m31_types_TargetSpec;
-JIG_DEFINE_STRUCT_HELPERS(m31_types_TargetSpec)
-static m31_types_TargetSpec m31_types_target_host_64(void);
-static m31_types_TargetSpec m31_types_target_wasm32(void);
-typedef struct m31_types_TypePool {
+} m33_types_TargetSpec;
+JIG_DEFINE_STRUCT_HELPERS(m33_types_TargetSpec)
+static m33_types_TargetSpec m33_types_target_host_64(void);
+static m33_types_TargetSpec m33_types_target_wasm32(void);
+typedef struct m33_types_TypePool {
     uint32_t next_id;
     uint32_t struct_count;
     uint32_t enum_count;
-} m31_types_TypePool;
-JIG_DEFINE_STRUCT_HELPERS(m31_types_TypePool)
-static m31_types_TypePool m31_types_type_pool_init(void);
-static bool m31_types_is_primitive_id(uint32_t tid);
-static bool m31_types_is_int_id(uint32_t tid);
-static bool m31_types_is_signed_int_id(uint32_t tid);
-static uint32_t m31_types_type_pool_alloc_id(m31_types_TypePool* restrict pool);
-static bool m31_types_is_sendable_kind(uint8_t kind, bool has_borrow_field);
-static uint64_t m31_types_align_up(uint64_t offset, uint64_t alignment);
+} m33_types_TypePool;
+JIG_DEFINE_STRUCT_HELPERS(m33_types_TypePool)
+static m33_types_TypePool m33_types_type_pool_init(void);
+static bool m33_types_is_primitive_id(uint32_t tid);
+static bool m33_types_is_int_id(uint32_t tid);
+static bool m33_types_is_signed_int_id(uint32_t tid);
+static uint32_t m33_types_type_pool_alloc_id(m33_types_TypePool* restrict pool);
+static bool m33_types_is_sendable_kind(uint8_t kind, bool has_borrow_field);
+static uint64_t m33_types_align_up(uint64_t offset, uint64_t alignment);
 /* === Module: selfhost/src/borrow_check.jig === */
-#define m32_borrow_check_BC_OK ((uint16_t)(0))
-#define m32_borrow_check_BC_ERR_MUT_ALIAS ((uint16_t)(1))
-#define m32_borrow_check_BC_ERR_USE_AFTER_MOVE ((uint16_t)(2))
-#define m32_borrow_check_BC_ERR_UNCONSUMED_LINEAR ((uint16_t)(3))
-#define m32_borrow_check_BC_ERR_BORROW_ESCAPE ((uint16_t)(4))
-typedef struct m32_borrow_check_PlaceKey {
+#define m34_borrow_check_BC_OK ((uint16_t)(0))
+#define m34_borrow_check_BC_ERR_MUT_ALIAS ((uint16_t)(1))
+#define m34_borrow_check_BC_ERR_USE_AFTER_MOVE ((uint16_t)(2))
+#define m34_borrow_check_BC_ERR_UNCONSUMED_LINEAR ((uint16_t)(3))
+#define m34_borrow_check_BC_ERR_BORROW_ESCAPE ((uint16_t)(4))
+typedef struct m34_borrow_check_PlaceKey {
     uint32_t base_local;
     bool has_field;
     uint32_t field_idx;
     bool has_index;
     bool is_const_index;
     int64_t index_const;
-} m32_borrow_check_PlaceKey;
-JIG_DEFINE_STRUCT_HELPERS(m32_borrow_check_PlaceKey)
-static m32_borrow_check_PlaceKey m32_borrow_check_place_local(uint32_t local_id);
-static m32_borrow_check_PlaceKey m32_borrow_check_place_field(uint32_t local_id, uint32_t fidx);
-static bool m32_borrow_check_classify_place_overlap(m32_borrow_check_PlaceKey a, m32_borrow_check_PlaceKey b);
-static bool m32_borrow_check_overlap_is_reflexive(m32_borrow_check_PlaceKey a);
-static bool m32_borrow_check_overlap_is_symmetric(m32_borrow_check_PlaceKey a, m32_borrow_check_PlaceKey b);
-static bool m32_borrow_check_disjoint_fields_never_overlap(uint32_t base, uint32_t f1, uint32_t f2);
-static bool m32_borrow_check_disjoint_locals_never_overlap(uint32_t b1, uint32_t b2);
-typedef struct m32_borrow_check_LinearState {
+} m34_borrow_check_PlaceKey;
+JIG_DEFINE_STRUCT_HELPERS(m34_borrow_check_PlaceKey)
+static m34_borrow_check_PlaceKey m34_borrow_check_place_local(uint32_t local_id);
+static m34_borrow_check_PlaceKey m34_borrow_check_place_field(uint32_t local_id, uint32_t fidx);
+static bool m34_borrow_check_classify_place_overlap(m34_borrow_check_PlaceKey a, m34_borrow_check_PlaceKey b);
+static bool m34_borrow_check_overlap_is_reflexive(m34_borrow_check_PlaceKey a);
+static bool m34_borrow_check_overlap_is_symmetric(m34_borrow_check_PlaceKey a, m34_borrow_check_PlaceKey b);
+static bool m34_borrow_check_disjoint_fields_never_overlap(uint32_t base, uint32_t f1, uint32_t f2);
+static bool m34_borrow_check_disjoint_locals_never_overlap(uint32_t b1, uint32_t b2);
+typedef struct m34_borrow_check_LinearState {
     bool is_linear;
     bool moved;
     uint32_t borrowed_shared;
     bool borrowed_mut;
-} m32_borrow_check_LinearState;
-JIG_DEFINE_STRUCT_HELPERS(m32_borrow_check_LinearState)
-static m32_borrow_check_LinearState m32_borrow_check_linear_init(bool is_lin);
-static uint16_t m32_borrow_check_check_sink_linearity(m32_borrow_check_LinearState st);
-static uint16_t m32_borrow_check_try_move_value(m32_borrow_check_LinearState* restrict st);
-static uint16_t m32_borrow_check_check_mut_borrow(m32_borrow_check_LinearState st);
-static bool m32_borrow_check_is_param_provably_disjoint(bool is_inout, bool is_unsafe_fn, bool is_raw_ptr, bool alias_found);
+} m34_borrow_check_LinearState;
+JIG_DEFINE_STRUCT_HELPERS(m34_borrow_check_LinearState)
+static m34_borrow_check_LinearState m34_borrow_check_linear_init(bool is_lin);
+static uint16_t m34_borrow_check_check_sink_linearity(m34_borrow_check_LinearState st);
+static uint16_t m34_borrow_check_try_move_value(m34_borrow_check_LinearState* restrict st);
+static uint16_t m34_borrow_check_check_mut_borrow(m34_borrow_check_LinearState st);
+static bool m34_borrow_check_is_param_provably_disjoint(bool is_inout, bool is_unsafe_fn, bool is_raw_ptr, bool alias_found);
 /* === Module: selfhost/src/pkg.jig === */
-typedef struct m33_pkg_PkgPolicy {
+typedef struct m35_pkg_PkgPolicy {
     bool forbid_unsafe;
     bool require_spec_lock;
-} m33_pkg_PkgPolicy;
-JIG_DEFINE_STRUCT_HELPERS(m33_pkg_PkgPolicy)
-static m33_pkg_PkgPolicy m33_pkg_pkg_policy_default(void);
-static bool m33_pkg_is_safe_rel_path(jig_slice_u8_const path);
-static size_t m33_pkg_merkle_combine_hex(jig_slice_u8_const left, jig_slice_u8_const right, jig_slice_u8* restrict out_hex);
+} m35_pkg_PkgPolicy;
+JIG_DEFINE_STRUCT_HELPERS(m35_pkg_PkgPolicy)
+static m35_pkg_PkgPolicy m35_pkg_pkg_policy_default(void);
+static bool m35_pkg_is_safe_rel_path(jig_slice_u8_const path);
+static size_t m35_pkg_merkle_combine_hex(jig_slice_u8_const left, jig_slice_u8_const right, jig_slice_u8* restrict out_hex);
 /* === Module: selfhost/src/sema.jig === */
 #define m10_sema_DECL_SPEC_FN ((uint8_t)(0))
 #define m10_sema_DECL_IMPL_FN ((uint8_t)(1))
@@ -1128,7 +1130,7 @@ typedef struct m10_sema_SemaResult {
 } m10_sema_SemaResult;
 JIG_DEFINE_STRUCT_HELPERS(m10_sema_SemaResult)
 static m10_sema_SemaResult m10_sema_sema_err(uint16_t code, m1_diag_Span sp, size_t count);
-static m31_types_CapSet m10_sema_build_capset(jig_opt_handle chead, jig_slice_u8_const src, jig_arena_m3_ast_CapNode cap_arena);
+static m33_types_CapSet m10_sema_build_capset(jig_opt_handle chead, jig_slice_u8_const src, jig_arena_m3_ast_CapNode cap_arena);
 static bool m10_sema_has_pure_mixed_caps(jig_opt_handle chead, jig_slice_u8_const src, jig_arena_m3_ast_CapNode cap_arena);
 static bool m10_sema_is_prim_scalar_name(jig_slice_u8_const s);
 static bool m10_sema_type_contains_anytype(jig_handle_t th, jig_slice_u8_const src, jig_arena_m3_ast_TypeNode types_arena);
@@ -1215,24 +1217,24 @@ static uint64_t m13_mono_fnv1a_hash(jig_slice_u8_const data);
 static bool m13_mono_append_mangled_fn(jig_slice_u8* restrict out, size_t* restrict pos, jig_slice_u8_const mod_id, jig_slice_u8_const fn_name);
 static size_t m13_mono_emit_dump_mono(jig_slice_u8_const mod_id, jig_opt_handle decl_head, jig_opt_handle fn_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_FieldNode field_arena, jig_arena_m3_ast_VariantNode var_arena, jig_arena_m11_tir_TirFn fn_arena, jig_slice_u8* restrict out);
 /* === Module: selfhost/src/smt/vcgen.jig === */
-#define m34_vcgen_SYM_INT_CONST ((uint8_t)(0))
-#define m34_vcgen_SYM_BOOL_CONST ((uint8_t)(1))
-#define m34_vcgen_SYM_VAR ((uint8_t)(2))
-#define m34_vcgen_SYM_UNOP ((uint8_t)(3))
-#define m34_vcgen_SYM_BINOP ((uint8_t)(4))
-#define m34_vcgen_SYM_ITE ((uint8_t)(5))
-#define m34_vcgen_SYM_FIELD ((uint8_t)(6))
-#define m34_vcgen_SYM_SLICE_LEN ((uint8_t)(7))
-#define m34_vcgen_OB_POSTCOND ((uint8_t)(0))
-#define m34_vcgen_OB_PRECOND ((uint8_t)(1))
-#define m34_vcgen_OB_INVARIANT ((uint8_t)(2))
-#define m34_vcgen_OB_BOUNDS ((uint8_t)(3))
-#define m34_vcgen_OB_DIV_ZERO ((uint8_t)(4))
-#define m34_vcgen_OB_OVERFLOW ((uint8_t)(5))
-#define m34_vcgen_OB_SHIFT_OOB ((uint8_t)(6))
-#define m34_vcgen_OB_VACUITY ((uint8_t)(7))
-#define m34_vcgen_OB_STRUCT_INV ((uint8_t)(8))
-typedef struct m34_vcgen_SymNode {
+#define m36_vcgen_SYM_INT_CONST ((uint8_t)(0))
+#define m36_vcgen_SYM_BOOL_CONST ((uint8_t)(1))
+#define m36_vcgen_SYM_VAR ((uint8_t)(2))
+#define m36_vcgen_SYM_UNOP ((uint8_t)(3))
+#define m36_vcgen_SYM_BINOP ((uint8_t)(4))
+#define m36_vcgen_SYM_ITE ((uint8_t)(5))
+#define m36_vcgen_SYM_FIELD ((uint8_t)(6))
+#define m36_vcgen_SYM_SLICE_LEN ((uint8_t)(7))
+#define m36_vcgen_OB_POSTCOND ((uint8_t)(0))
+#define m36_vcgen_OB_PRECOND ((uint8_t)(1))
+#define m36_vcgen_OB_INVARIANT ((uint8_t)(2))
+#define m36_vcgen_OB_BOUNDS ((uint8_t)(3))
+#define m36_vcgen_OB_DIV_ZERO ((uint8_t)(4))
+#define m36_vcgen_OB_OVERFLOW ((uint8_t)(5))
+#define m36_vcgen_OB_SHIFT_OOB ((uint8_t)(6))
+#define m36_vcgen_OB_VACUITY ((uint8_t)(7))
+#define m36_vcgen_OB_STRUCT_INV ((uint8_t)(8))
+typedef struct m36_vcgen_SymNode {
     uint8_t kind;
     uint8_t op;
     int64_t int_val;
@@ -1243,9 +1245,9 @@ typedef struct m34_vcgen_SymNode {
     jig_opt_handle cond;
     bool is_bv;
     uint16_t bit_width;
-} m34_vcgen_SymNode;
-JIG_DEFINE_STRUCT_HELPERS(m34_vcgen_SymNode)
-typedef struct m34_vcgen_VcObligation {
+} m36_vcgen_SymNode;
+JIG_DEFINE_STRUCT_HELPERS(m36_vcgen_SymNode)
+typedef struct m36_vcgen_VcObligation {
     uint8_t kind;
     m1_diag_SliceSpan fn_name;
     m1_diag_Span span;
@@ -1253,66 +1255,66 @@ typedef struct m34_vcgen_VcObligation {
     size_t query_start;
     size_t query_len;
     jig_opt_handle next;
-} m34_vcgen_VcObligation;
-JIG_DEFINE_STRUCT_HELPERS(m34_vcgen_VcObligation)
-typedef struct m34_vcgen_ProvedSite {
+} m36_vcgen_VcObligation;
+JIG_DEFINE_STRUCT_HELPERS(m36_vcgen_VcObligation)
+typedef struct m36_vcgen_ProvedSite {
     uint8_t kind;
     size_t byte_start;
     bool proved;
     jig_opt_handle next;
-} m34_vcgen_ProvedSite;
-JIG_DEFINE_STRUCT_HELPERS(m34_vcgen_ProvedSite)
-static m34_vcgen_SymNode m34_vcgen_sym_int(int64_t v);
-static m34_vcgen_SymNode m34_vcgen_sym_bool(bool b);
-static m34_vcgen_SymNode m34_vcgen_sym_var(m1_diag_SliceSpan name, bool is_bv, uint16_t width);
-static m34_vcgen_SymNode m34_vcgen_sym_binop(uint8_t op, jig_handle_t l, jig_handle_t r, bool is_bv);
-static bool m34_vcgen_emit_smt_preamble(jig_slice_u8* restrict out, size_t* restrict pos, bool use_bv);
-#define m34_vcgen_TK_EOF ((uint16_t)(0))
-#define m34_vcgen_TK_IDENT ((uint16_t)(2))
-#define m34_vcgen_TK_INT_LIT ((uint16_t)(3))
-#define m34_vcgen_TK_KW_INVARIANT ((uint16_t)(17))
-#define m34_vcgen_TK_KW_LET ((uint16_t)(29))
-#define m34_vcgen_TK_KW_VAR ((uint16_t)(30))
-#define m34_vcgen_TK_KW_IF ((uint16_t)(34))
-#define m34_vcgen_TK_KW_ELSE ((uint16_t)(35))
-#define m34_vcgen_TK_KW_WHILE ((uint16_t)(36))
-#define m34_vcgen_TK_KW_RETURN ((uint16_t)(37))
-#define m34_vcgen_TK_KW_TRUE ((uint16_t)(40))
-#define m34_vcgen_TK_KW_FALSE ((uint16_t)(41))
-#define m34_vcgen_TK_KW_ASSERT ((uint16_t)(42))
-#define m34_vcgen_TK_KW_RESULT ((uint16_t)(43))
-#define m34_vcgen_TK_KW_OLD ((uint16_t)(44))
-#define m34_vcgen_TK_LPAREN ((uint16_t)(100))
-#define m34_vcgen_TK_RPAREN ((uint16_t)(101))
-#define m34_vcgen_TK_LBRACE ((uint16_t)(102))
-#define m34_vcgen_TK_RBRACE ((uint16_t)(103))
-#define m34_vcgen_TK_COMMA ((uint16_t)(106))
-#define m34_vcgen_TK_COLON ((uint16_t)(107))
-#define m34_vcgen_TK_SEMICOLON ((uint16_t)(108))
-#define m34_vcgen_TK_DOT ((uint16_t)(109))
-#define m34_vcgen_TK_EQ ((uint16_t)(114))
-#define m34_vcgen_TK_EQ_EQ ((uint16_t)(115))
-#define m34_vcgen_TK_BANG ((uint16_t)(116))
-#define m34_vcgen_TK_BANG_EQ ((uint16_t)(117))
-#define m34_vcgen_TK_LT ((uint16_t)(118))
-#define m34_vcgen_TK_LT_EQ ((uint16_t)(119))
-#define m34_vcgen_TK_GT ((uint16_t)(120))
-#define m34_vcgen_TK_GT_EQ ((uint16_t)(121))
-#define m34_vcgen_TK_PLUS ((uint16_t)(122))
-#define m34_vcgen_TK_PLUS_EQ ((uint16_t)(123))
-#define m34_vcgen_TK_MINUS ((uint16_t)(124))
-#define m34_vcgen_TK_MINUS_EQ ((uint16_t)(125))
-#define m34_vcgen_TK_STAR ((uint16_t)(126))
-#define m34_vcgen_TK_SLASH ((uint16_t)(128))
-#define m34_vcgen_TK_PERCENT ((uint16_t)(130))
-#define m34_vcgen_TK_AMP_AMP ((uint16_t)(132))
-#define m34_vcgen_TK_PIPE_PIPE ((uint16_t)(134))
-#define m34_vcgen_DECL_SPEC_FN ((uint8_t)(0))
-#define m34_vcgen_DECL_IMPL_FN ((uint8_t)(1))
-#define m34_vcgen_DECL_STRUCT ((uint8_t)(3))
-#define m34_vcgen_CONTRACT_REQUIRES ((uint8_t)(0))
-#define m34_vcgen_CONTRACT_ENSURES ((uint8_t)(1))
-typedef struct m34_vcgen_WpEnv {
+} m36_vcgen_ProvedSite;
+JIG_DEFINE_STRUCT_HELPERS(m36_vcgen_ProvedSite)
+static m36_vcgen_SymNode m36_vcgen_sym_int(int64_t v);
+static m36_vcgen_SymNode m36_vcgen_sym_bool(bool b);
+static m36_vcgen_SymNode m36_vcgen_sym_var(m1_diag_SliceSpan name, bool is_bv, uint16_t width);
+static m36_vcgen_SymNode m36_vcgen_sym_binop(uint8_t op, jig_handle_t l, jig_handle_t r, bool is_bv);
+static bool m36_vcgen_emit_smt_preamble(jig_slice_u8* restrict out, size_t* restrict pos, bool use_bv);
+#define m36_vcgen_TK_EOF ((uint16_t)(0))
+#define m36_vcgen_TK_IDENT ((uint16_t)(2))
+#define m36_vcgen_TK_INT_LIT ((uint16_t)(3))
+#define m36_vcgen_TK_KW_INVARIANT ((uint16_t)(17))
+#define m36_vcgen_TK_KW_LET ((uint16_t)(29))
+#define m36_vcgen_TK_KW_VAR ((uint16_t)(30))
+#define m36_vcgen_TK_KW_IF ((uint16_t)(34))
+#define m36_vcgen_TK_KW_ELSE ((uint16_t)(35))
+#define m36_vcgen_TK_KW_WHILE ((uint16_t)(36))
+#define m36_vcgen_TK_KW_RETURN ((uint16_t)(37))
+#define m36_vcgen_TK_KW_TRUE ((uint16_t)(40))
+#define m36_vcgen_TK_KW_FALSE ((uint16_t)(41))
+#define m36_vcgen_TK_KW_ASSERT ((uint16_t)(42))
+#define m36_vcgen_TK_KW_RESULT ((uint16_t)(43))
+#define m36_vcgen_TK_KW_OLD ((uint16_t)(44))
+#define m36_vcgen_TK_LPAREN ((uint16_t)(100))
+#define m36_vcgen_TK_RPAREN ((uint16_t)(101))
+#define m36_vcgen_TK_LBRACE ((uint16_t)(102))
+#define m36_vcgen_TK_RBRACE ((uint16_t)(103))
+#define m36_vcgen_TK_COMMA ((uint16_t)(106))
+#define m36_vcgen_TK_COLON ((uint16_t)(107))
+#define m36_vcgen_TK_SEMICOLON ((uint16_t)(108))
+#define m36_vcgen_TK_DOT ((uint16_t)(109))
+#define m36_vcgen_TK_EQ ((uint16_t)(114))
+#define m36_vcgen_TK_EQ_EQ ((uint16_t)(115))
+#define m36_vcgen_TK_BANG ((uint16_t)(116))
+#define m36_vcgen_TK_BANG_EQ ((uint16_t)(117))
+#define m36_vcgen_TK_LT ((uint16_t)(118))
+#define m36_vcgen_TK_LT_EQ ((uint16_t)(119))
+#define m36_vcgen_TK_GT ((uint16_t)(120))
+#define m36_vcgen_TK_GT_EQ ((uint16_t)(121))
+#define m36_vcgen_TK_PLUS ((uint16_t)(122))
+#define m36_vcgen_TK_PLUS_EQ ((uint16_t)(123))
+#define m36_vcgen_TK_MINUS ((uint16_t)(124))
+#define m36_vcgen_TK_MINUS_EQ ((uint16_t)(125))
+#define m36_vcgen_TK_STAR ((uint16_t)(126))
+#define m36_vcgen_TK_SLASH ((uint16_t)(128))
+#define m36_vcgen_TK_PERCENT ((uint16_t)(130))
+#define m36_vcgen_TK_AMP_AMP ((uint16_t)(132))
+#define m36_vcgen_TK_PIPE_PIPE ((uint16_t)(134))
+#define m36_vcgen_DECL_SPEC_FN ((uint8_t)(0))
+#define m36_vcgen_DECL_IMPL_FN ((uint8_t)(1))
+#define m36_vcgen_DECL_STRUCT ((uint8_t)(3))
+#define m36_vcgen_CONTRACT_REQUIRES ((uint8_t)(0))
+#define m36_vcgen_CONTRACT_ENSURES ((uint8_t)(1))
+typedef struct m36_vcgen_WpEnv {
     uint8_t decl_names[4096];
     size_t decl_names_len;
     size_t dn_st[128];
@@ -1332,43 +1334,43 @@ typedef struct m34_vcgen_WpEnv {
     size_t fact_len;
     size_t call_seq;
     size_t ssa_seq;
-} m34_vcgen_WpEnv;
-JIG_DEFINE_STRUCT_HELPERS(m34_vcgen_WpEnv)
-static inline m34_vcgen_WpEnv m34_vcgen_WpEnv_with_decl_names(m34_vcgen_WpEnv _s, const uint8_t* _src) { memcpy(_s.decl_names, _src, sizeof(_s.decl_names)); return _s; }
-static inline m34_vcgen_WpEnv m34_vcgen_WpEnv_with_dn_st(m34_vcgen_WpEnv _s, const size_t* _src) { memcpy(_s.dn_st, _src, sizeof(_s.dn_st)); return _s; }
-static inline m34_vcgen_WpEnv m34_vcgen_WpEnv_with_dn_ln(m34_vcgen_WpEnv _s, const size_t* _src) { memcpy(_s.dn_ln, _src, sizeof(_s.dn_ln)); return _s; }
-static inline m34_vcgen_WpEnv m34_vcgen_WpEnv_with_dn_is_bool(m34_vcgen_WpEnv _s, const bool* _src) { memcpy(_s.dn_is_bool, _src, sizeof(_s.dn_is_bool)); return _s; }
-static inline m34_vcgen_WpEnv m34_vcgen_WpEnv_with_map_pool(m34_vcgen_WpEnv _s, const uint8_t* _src) { memcpy(_s.map_pool, _src, sizeof(_s.map_pool)); return _s; }
-static inline m34_vcgen_WpEnv m34_vcgen_WpEnv_with_mk_st(m34_vcgen_WpEnv _s, const size_t* _src) { memcpy(_s.mk_st, _src, sizeof(_s.mk_st)); return _s; }
-static inline m34_vcgen_WpEnv m34_vcgen_WpEnv_with_mk_ln(m34_vcgen_WpEnv _s, const size_t* _src) { memcpy(_s.mk_ln, _src, sizeof(_s.mk_ln)); return _s; }
-static inline m34_vcgen_WpEnv m34_vcgen_WpEnv_with_mv_st(m34_vcgen_WpEnv _s, const size_t* _src) { memcpy(_s.mv_st, _src, sizeof(_s.mv_st)); return _s; }
-static inline m34_vcgen_WpEnv m34_vcgen_WpEnv_with_mv_ln(m34_vcgen_WpEnv _s, const size_t* _src) { memcpy(_s.mv_ln, _src, sizeof(_s.mv_ln)); return _s; }
-static inline m34_vcgen_WpEnv m34_vcgen_WpEnv_with_decl_buf(m34_vcgen_WpEnv _s, const uint8_t* _src) { memcpy(_s.decl_buf, _src, sizeof(_s.decl_buf)); return _s; }
-static inline m34_vcgen_WpEnv m34_vcgen_WpEnv_with_fact_buf(m34_vcgen_WpEnv _s, const uint8_t* _src) { memcpy(_s.fact_buf, _src, sizeof(_s.fact_buf)); return _s; }
-static m34_vcgen_WpEnv m34_vcgen_wp_env_init(void);
-static void m34_vcgen_env_ensure_decl(m34_vcgen_WpEnv* restrict env, jig_slice_u8_const name, bool is_bool);
-static bool m34_vcgen_env_is_bool_sym(m34_vcgen_WpEnv env, jig_slice_u8_const name);
-static void m34_vcgen_env_set_map(m34_vcgen_WpEnv* restrict env, jig_slice_u8_const key, jig_slice_u8_const val);
-static bool m34_vcgen_env_resolve(m34_vcgen_WpEnv env, jig_slice_u8_const key, jig_slice_u8* restrict out, size_t* restrict pos);
-static void m34_vcgen_env_add_fact(m34_vcgen_WpEnv* restrict env, jig_slice_u8_const pc, jig_slice_u8_const formula);
-static bool m34_vcgen_is_bool_type_name(jig_slice_u8_const tn);
-static bool m34_vcgen_is_unsigned_type_name(jig_slice_u8_const tn);
-static jig_opt_handle m34_vcgen_find_struct_decl(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_slice_u8_const sname);
-static jig_opt_handle m34_vcgen_find_spec_fn_decl(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_slice_u8_const fname);
-static bool m34_vcgen_declare_typed_var(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8_const var_name, jig_slice_u8_const type_name, bool add_unsigned_bound, m34_vcgen_WpEnv* restrict env);
-static uint8_t m34_vcgen_smt_op_prec(uint16_t kind);
-static bool m34_vcgen_emit_smt_subst_atom(jig_slice_u8_const src, m2_lexer_Lexer* restrict lx, size_t end_off, jig_slice_u8_const sk_pool, jig_slice_usize_const sk_st, jig_slice_usize_const sk_ln, jig_slice_u8_const sv_pool, jig_slice_usize_const sv_st, jig_slice_usize_const sv_ln, size_t s_cnt, jig_slice_u8* restrict out, size_t* restrict pos);
-static bool m34_vcgen_emit_smt_subst(jig_slice_u8_const src, m2_lexer_Lexer* restrict lx, size_t end_off, uint8_t min_prec, jig_slice_u8_const sk_pool, jig_slice_usize_const sk_st, jig_slice_usize_const sk_ln, jig_slice_u8_const sv_pool, jig_slice_usize_const sv_st, jig_slice_usize_const sv_ln, size_t s_cnt, jig_slice_u8* restrict out, size_t* restrict pos);
-static bool m34_vcgen_emit_smt_atom_wp(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, m2_lexer_Lexer* restrict lx, size_t end_off, m34_vcgen_WpEnv* restrict env, jig_slice_u8* restrict out, size_t* restrict pos);
-static bool m34_vcgen_emit_smt_prec_wp(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, m2_lexer_Lexer* restrict lx, size_t end_off, uint8_t min_prec, m34_vcgen_WpEnv* restrict env, jig_slice_u8* restrict out, size_t* restrict pos);
-static size_t m34_vcgen_find_matching_delim(jig_slice_u8_const src, size_t start_idx, uint16_t open_k, uint16_t close_k);
-static size_t m34_vcgen_find_stmt_semi(jig_slice_u8_const src, size_t start_idx, size_t end_off);
-static void m34_vcgen_emit_check_sat_obligation(m34_vcgen_WpEnv env, jig_slice_u8_const pc, jig_slice_u8_const goal_smt, jig_slice_u8* restrict smt_out, size_t* restrict smt_pos);
-static void m34_vcgen_collect_mutated_vars(jig_slice_u8_const src, size_t body_start, size_t body_end, jig_slice_u8* restrict pool, size_t* restrict pool_len, jig_slice_usize* restrict v_st, jig_slice_usize* restrict v_ln, size_t* restrict v_cnt);
-static void m34_vcgen_encode_struct_lit_assign(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8_const target_name, size_t brace_inner_start, size_t brace_inner_end, jig_slice_u8_const pc, m34_vcgen_WpEnv* restrict env);
-static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, size_t blk_start, size_t blk_end, jig_slice_u8_const init_pc, m34_vcgen_WpEnv* restrict env, jig_slice_u8* restrict smt_out, size_t* restrict smt_pos, size_t* restrict extra_obs);
-static size_t m34_vcgen_verify_fn_wp(jig_opt_handle decl_head, m3_ast_DeclNode spec_decl, size_t impl_body_start, size_t impl_body_end, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8* restrict smt_out, size_t* restrict smt_pos);
-static bool m34_vcgen_emit_obligation_query(jig_slice_u8_const src, m1_diag_SliceSpan req_raw, m1_diag_SliceSpan ens_raw, jig_slice_u8_const param_names, jig_slice_u8* restrict out, size_t* restrict pos);
+} m36_vcgen_WpEnv;
+JIG_DEFINE_STRUCT_HELPERS(m36_vcgen_WpEnv)
+static inline m36_vcgen_WpEnv m36_vcgen_WpEnv_with_decl_names(m36_vcgen_WpEnv _s, const uint8_t* _src) { memcpy(_s.decl_names, _src, sizeof(_s.decl_names)); return _s; }
+static inline m36_vcgen_WpEnv m36_vcgen_WpEnv_with_dn_st(m36_vcgen_WpEnv _s, const size_t* _src) { memcpy(_s.dn_st, _src, sizeof(_s.dn_st)); return _s; }
+static inline m36_vcgen_WpEnv m36_vcgen_WpEnv_with_dn_ln(m36_vcgen_WpEnv _s, const size_t* _src) { memcpy(_s.dn_ln, _src, sizeof(_s.dn_ln)); return _s; }
+static inline m36_vcgen_WpEnv m36_vcgen_WpEnv_with_dn_is_bool(m36_vcgen_WpEnv _s, const bool* _src) { memcpy(_s.dn_is_bool, _src, sizeof(_s.dn_is_bool)); return _s; }
+static inline m36_vcgen_WpEnv m36_vcgen_WpEnv_with_map_pool(m36_vcgen_WpEnv _s, const uint8_t* _src) { memcpy(_s.map_pool, _src, sizeof(_s.map_pool)); return _s; }
+static inline m36_vcgen_WpEnv m36_vcgen_WpEnv_with_mk_st(m36_vcgen_WpEnv _s, const size_t* _src) { memcpy(_s.mk_st, _src, sizeof(_s.mk_st)); return _s; }
+static inline m36_vcgen_WpEnv m36_vcgen_WpEnv_with_mk_ln(m36_vcgen_WpEnv _s, const size_t* _src) { memcpy(_s.mk_ln, _src, sizeof(_s.mk_ln)); return _s; }
+static inline m36_vcgen_WpEnv m36_vcgen_WpEnv_with_mv_st(m36_vcgen_WpEnv _s, const size_t* _src) { memcpy(_s.mv_st, _src, sizeof(_s.mv_st)); return _s; }
+static inline m36_vcgen_WpEnv m36_vcgen_WpEnv_with_mv_ln(m36_vcgen_WpEnv _s, const size_t* _src) { memcpy(_s.mv_ln, _src, sizeof(_s.mv_ln)); return _s; }
+static inline m36_vcgen_WpEnv m36_vcgen_WpEnv_with_decl_buf(m36_vcgen_WpEnv _s, const uint8_t* _src) { memcpy(_s.decl_buf, _src, sizeof(_s.decl_buf)); return _s; }
+static inline m36_vcgen_WpEnv m36_vcgen_WpEnv_with_fact_buf(m36_vcgen_WpEnv _s, const uint8_t* _src) { memcpy(_s.fact_buf, _src, sizeof(_s.fact_buf)); return _s; }
+static m36_vcgen_WpEnv m36_vcgen_wp_env_init(void);
+static void m36_vcgen_env_ensure_decl(m36_vcgen_WpEnv* restrict env, jig_slice_u8_const name, bool is_bool);
+static bool m36_vcgen_env_is_bool_sym(m36_vcgen_WpEnv env, jig_slice_u8_const name);
+static void m36_vcgen_env_set_map(m36_vcgen_WpEnv* restrict env, jig_slice_u8_const key, jig_slice_u8_const val);
+static bool m36_vcgen_env_resolve(m36_vcgen_WpEnv env, jig_slice_u8_const key, jig_slice_u8* restrict out, size_t* restrict pos);
+static void m36_vcgen_env_add_fact(m36_vcgen_WpEnv* restrict env, jig_slice_u8_const pc, jig_slice_u8_const formula);
+static bool m36_vcgen_is_bool_type_name(jig_slice_u8_const tn);
+static bool m36_vcgen_is_unsigned_type_name(jig_slice_u8_const tn);
+static jig_opt_handle m36_vcgen_find_struct_decl(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_slice_u8_const sname);
+static jig_opt_handle m36_vcgen_find_spec_fn_decl(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_slice_u8_const fname);
+static bool m36_vcgen_declare_typed_var(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8_const var_name, jig_slice_u8_const type_name, bool add_unsigned_bound, m36_vcgen_WpEnv* restrict env);
+static uint8_t m36_vcgen_smt_op_prec(uint16_t kind);
+static bool m36_vcgen_emit_smt_subst_atom(jig_slice_u8_const src, m2_lexer_Lexer* restrict lx, size_t end_off, jig_slice_u8_const sk_pool, jig_slice_usize_const sk_st, jig_slice_usize_const sk_ln, jig_slice_u8_const sv_pool, jig_slice_usize_const sv_st, jig_slice_usize_const sv_ln, size_t s_cnt, jig_slice_u8* restrict out, size_t* restrict pos);
+static bool m36_vcgen_emit_smt_subst(jig_slice_u8_const src, m2_lexer_Lexer* restrict lx, size_t end_off, uint8_t min_prec, jig_slice_u8_const sk_pool, jig_slice_usize_const sk_st, jig_slice_usize_const sk_ln, jig_slice_u8_const sv_pool, jig_slice_usize_const sv_st, jig_slice_usize_const sv_ln, size_t s_cnt, jig_slice_u8* restrict out, size_t* restrict pos);
+static bool m36_vcgen_emit_smt_atom_wp(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, m2_lexer_Lexer* restrict lx, size_t end_off, m36_vcgen_WpEnv* restrict env, jig_slice_u8* restrict out, size_t* restrict pos);
+static bool m36_vcgen_emit_smt_prec_wp(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, m2_lexer_Lexer* restrict lx, size_t end_off, uint8_t min_prec, m36_vcgen_WpEnv* restrict env, jig_slice_u8* restrict out, size_t* restrict pos);
+static size_t m36_vcgen_find_matching_delim(jig_slice_u8_const src, size_t start_idx, uint16_t open_k, uint16_t close_k);
+static size_t m36_vcgen_find_stmt_semi(jig_slice_u8_const src, size_t start_idx, size_t end_off);
+static void m36_vcgen_emit_check_sat_obligation(m36_vcgen_WpEnv env, jig_slice_u8_const pc, jig_slice_u8_const goal_smt, jig_slice_u8* restrict smt_out, size_t* restrict smt_pos);
+static void m36_vcgen_collect_mutated_vars(jig_slice_u8_const src, size_t body_start, size_t body_end, jig_slice_u8* restrict pool, size_t* restrict pool_len, jig_slice_usize* restrict v_st, jig_slice_usize* restrict v_ln, size_t* restrict v_cnt);
+static void m36_vcgen_encode_struct_lit_assign(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8_const target_name, size_t brace_inner_start, size_t brace_inner_end, jig_slice_u8_const pc, m36_vcgen_WpEnv* restrict env);
+static bool m36_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, size_t blk_start, size_t blk_end, jig_slice_u8_const init_pc, m36_vcgen_WpEnv* restrict env, jig_slice_u8* restrict smt_out, size_t* restrict smt_pos, size_t* restrict extra_obs);
+static size_t m36_vcgen_verify_fn_wp(jig_opt_handle decl_head, m3_ast_DeclNode spec_decl, size_t impl_body_start, size_t impl_body_end, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8* restrict smt_out, size_t* restrict smt_pos);
+static bool m36_vcgen_emit_obligation_query(jig_slice_u8_const src, m1_diag_SliceSpan req_raw, m1_diag_SliceSpan ens_raw, jig_slice_u8_const param_names, jig_slice_u8* restrict out, size_t* restrict pos);
 /* === Module: selfhost/src/smt/tir_bridge.jig === */
 #define m14_tir_bridge_DECL_SPEC_FN ((uint8_t)(0))
 #define m14_tir_bridge_DECL_IMPL_FN ((uint8_t)(1))
@@ -1403,13 +1405,13 @@ static m14_tir_bridge_BridgeStats m14_tir_bridge_bridge_module_to_smt(jig_opt_ha
 #ifndef JIG_ERR_NonZeroExit
 #define JIG_ERR_NonZeroExit 12
 #endif
-typedef struct m28_process_ChildProcess {
+typedef struct m30_process_ChildProcess {
     int32_t pid;
     int32_t stdin_fd;
     int32_t stdout_fd;
     int32_t stderr_fd;
-} m28_process_ChildProcess;
-JIG_DEFINE_STRUCT_HELPERS(m28_process_ChildProcess)
+} m30_process_ChildProcess;
+JIG_DEFINE_STRUCT_HELPERS(m30_process_ChildProcess)
 extern int32_t jig_os_proc_spawn(const void* argv, const void* out_fds);
 extern int32_t jig_os_proc_spawn1(const void* prog, const void* out_fds);
 extern int32_t jig_os_proc_spawn2(const void* prog, const void* arg1, const void* out_fds);
@@ -1418,15 +1420,15 @@ extern int64_t jig_os_proc_read_fd(int32_t fd, const void* buf);
 extern void jig_os_proc_close_fd(int32_t fd);
 extern int32_t jig_os_proc_wait(int32_t pid, int32_t stdin_fd, int32_t stdout_fd, int32_t stderr_fd);
 extern void jig_os_proc_kill_and_wait(int32_t pid, int32_t stdin_fd, int32_t stdout_fd, int32_t stderr_fd);
-static jig_res_m28_process_ChildProcess m28_process_proc_spawn(jig_slice_slice_u8_const argv);
-static jig_res_m28_process_ChildProcess m28_process_proc_spawn1(jig_slice_u8_const prog);
-static jig_res_m28_process_ChildProcess m28_process_proc_spawn2(jig_slice_u8_const prog, jig_slice_u8_const arg1);
-static jig_res_usize m28_process_proc_write_stdin(m28_process_ChildProcess* restrict p, jig_slice_u8_const data);
-static void m28_process_proc_close_stdin(m28_process_ChildProcess* restrict p);
-static jig_res_usize m28_process_proc_read_stdout(m28_process_ChildProcess* restrict p, jig_slice_u8 buf);
-static jig_res_usize m28_process_proc_read_stderr(m28_process_ChildProcess* restrict p, jig_slice_u8 buf);
-static jig_res_i32 m28_process_proc_wait(m28_process_ChildProcess p);
-static void m28_process_proc_kill_and_wait(m28_process_ChildProcess p);
+static jig_res_m30_process_ChildProcess m30_process_proc_spawn(jig_slice_slice_u8_const argv);
+static jig_res_m30_process_ChildProcess m30_process_proc_spawn1(jig_slice_u8_const prog);
+static jig_res_m30_process_ChildProcess m30_process_proc_spawn2(jig_slice_u8_const prog, jig_slice_u8_const arg1);
+static jig_res_usize m30_process_proc_write_stdin(m30_process_ChildProcess* restrict p, jig_slice_u8_const data);
+static void m30_process_proc_close_stdin(m30_process_ChildProcess* restrict p);
+static jig_res_usize m30_process_proc_read_stdout(m30_process_ChildProcess* restrict p, jig_slice_u8 buf);
+static jig_res_usize m30_process_proc_read_stderr(m30_process_ChildProcess* restrict p, jig_slice_u8 buf);
+static jig_res_i32 m30_process_proc_wait(m30_process_ChildProcess p);
+static void m30_process_proc_kill_and_wait(m30_process_ChildProcess p);
 /* === Module: selfhost/src/smt/z3_pipe.jig === */
 #define m15_z3_pipe_Z3_UNSAT ((uint8_t)(0))
 #define m15_z3_pipe_Z3_SAT ((uint8_t)(1))
@@ -1443,114 +1445,114 @@ JIG_DEFINE_STRUCT_HELPERS(m15_z3_pipe_Z3BatchResult)
 static size_t m15_z3_pipe_vc_cache_key(jig_slice_u8_const query, jig_slice_u8* restrict hex_out);
 static jig_res_m15_z3_pipe_Z3BatchResult m15_z3_pipe_run_z3_batch(jig_slice_u8_const smt_script);
 /* === Module: selfhost/src/backend/c11_types.jig === */
-#define m35_c11_types_TK_EOF ((uint16_t)(0))
-#define m35_c11_types_TK_IDENT ((uint16_t)(2))
-#define m35_c11_types_TK_INT_LIT ((uint16_t)(3))
-#define m35_c11_types_TK_STRING_LIT ((uint16_t)(5))
-#define m35_c11_types_TK_KW_INVARIANT ((uint16_t)(17))
-#define m35_c11_types_TK_KW_CATCH ((uint16_t)(25))
-#define m35_c11_types_TK_KW_NULL ((uint16_t)(26))
-#define m35_c11_types_TK_KW_CONST ((uint16_t)(28))
-#define m35_c11_types_TK_KW_LET ((uint16_t)(29))
-#define m35_c11_types_TK_KW_VAR ((uint16_t)(30))
-#define m35_c11_types_TK_KW_IF ((uint16_t)(34))
-#define m35_c11_types_TK_KW_ELSE ((uint16_t)(35))
-#define m35_c11_types_TK_KW_WHILE ((uint16_t)(36))
-#define m35_c11_types_TK_KW_RETURN ((uint16_t)(37))
-#define m35_c11_types_TK_KW_BREAK ((uint16_t)(38))
-#define m35_c11_types_TK_KW_CONTINUE ((uint16_t)(39))
-#define m35_c11_types_TK_KW_TRUE ((uint16_t)(40))
-#define m35_c11_types_TK_KW_FALSE ((uint16_t)(41))
-#define m35_c11_types_TK_KW_ASSERT ((uint16_t)(42))
-#define m35_c11_types_TK_KW_ERROR ((uint16_t)(46))
-#define m35_c11_types_TK_KW_TRY ((uint16_t)(47))
-#define m35_c11_types_TK_BUILTIN ((uint16_t)(70))
-#define m35_c11_types_TK_LPAREN ((uint16_t)(100))
-#define m35_c11_types_TK_RPAREN ((uint16_t)(101))
-#define m35_c11_types_TK_LBRACE ((uint16_t)(102))
-#define m35_c11_types_TK_RBRACE ((uint16_t)(103))
-#define m35_c11_types_TK_LBRACKET ((uint16_t)(104))
-#define m35_c11_types_TK_RBRACKET ((uint16_t)(105))
-#define m35_c11_types_TK_COMMA ((uint16_t)(106))
-#define m35_c11_types_TK_COLON ((uint16_t)(107))
-#define m35_c11_types_TK_SEMICOLON ((uint16_t)(108))
-#define m35_c11_types_TK_DOT ((uint16_t)(109))
-#define m35_c11_types_TK_DOT_DOT ((uint16_t)(110))
-#define m35_c11_types_TK_EQ ((uint16_t)(114))
-#define m35_c11_types_TK_EQ_EQ ((uint16_t)(115))
-#define m35_c11_types_TK_BANG ((uint16_t)(116))
-#define m35_c11_types_TK_BANG_EQ ((uint16_t)(117))
-#define m35_c11_types_TK_LT ((uint16_t)(118))
-#define m35_c11_types_TK_LT_EQ ((uint16_t)(119))
-#define m35_c11_types_TK_GT ((uint16_t)(120))
-#define m35_c11_types_TK_GT_EQ ((uint16_t)(121))
-#define m35_c11_types_TK_PLUS ((uint16_t)(122))
-#define m35_c11_types_TK_MINUS ((uint16_t)(124))
-#define m35_c11_types_TK_STAR ((uint16_t)(126))
-#define m35_c11_types_TK_SLASH ((uint16_t)(128))
-#define m35_c11_types_TK_PERCENT ((uint16_t)(130))
-#define m35_c11_types_TK_AMP ((uint16_t)(131))
-#define m35_c11_types_TK_AMP_AMP ((uint16_t)(132))
-#define m35_c11_types_TK_PIPE ((uint16_t)(133))
-#define m35_c11_types_TK_PIPE_PIPE ((uint16_t)(134))
-#define m35_c11_types_TK_CARET ((uint16_t)(135))
-#define m35_c11_types_TK_TILDE ((uint16_t)(136))
-#define m35_c11_types_TK_LT_LT ((uint16_t)(137))
-#define m35_c11_types_TK_GT_GT ((uint16_t)(138))
-#define m35_c11_types_TK_PLUS_PCT ((uint16_t)(139))
-#define m35_c11_types_TK_MINUS_PCT ((uint16_t)(140))
-#define m35_c11_types_TK_STAR_PCT ((uint16_t)(141))
-#define m35_c11_types_TK_QUESTION ((uint16_t)(142))
-#define m35_c11_types_PASS_INOUT ((uint8_t)(1))
-#define m35_c11_types_TY_PRIMITIVE ((uint8_t)(0))
-#define m35_c11_types_TY_NAMED ((uint8_t)(1))
-#define m35_c11_types_TY_SLICE ((uint8_t)(2))
-#define m35_c11_types_TY_OPTIONAL ((uint8_t)(3))
-#define m35_c11_types_TY_ERROR_UNION ((uint8_t)(4))
-#define m35_c11_types_TY_ARRAY ((uint8_t)(5))
-#define m35_c11_types_TY_ARENA ((uint8_t)(6))
-#define m35_c11_types_TY_HANDLE ((uint8_t)(7))
-#define m35_c11_types_DECL_IMPL_FN ((uint8_t)(1))
-#define m35_c11_types_DECL_EXTERN_FN ((uint8_t)(2))
-#define m35_c11_types_DECL_STRUCT ((uint8_t)(3))
-#define m35_c11_types_DECL_ENUM ((uint8_t)(4))
-#define m35_c11_types_DECL_ERROR_SET ((uint8_t)(5))
-#define m35_c11_types_DECL_CONST ((uint8_t)(7))
-#define m35_c11_types_CT_VOID ((uint8_t)(0))
-#define m35_c11_types_CT_PRIM ((uint8_t)(1))
-#define m35_c11_types_CT_STRUCT ((uint8_t)(2))
-#define m35_c11_types_CT_SLICE ((uint8_t)(3))
-#define m35_c11_types_CT_OPT ((uint8_t)(4))
-#define m35_c11_types_CT_RES ((uint8_t)(5))
-#define m35_c11_types_CT_ARRAY ((uint8_t)(6))
-#define m35_c11_types_CT_ARENA ((uint8_t)(7))
-#define m35_c11_types_CT_HANDLE ((uint8_t)(8))
-#define m35_c11_types_CT_ENUM ((uint8_t)(9))
-#define m35_c11_types_CT_NULL ((uint8_t)(10))
-#define m35_c11_types_MAX_FNS ((size_t)(512))
-#define m35_c11_types_MAX_FN_PARAMS ((size_t)(2048))
-#define m35_c11_types_MAX_STRUCTS ((size_t)(128))
-#define m35_c11_types_MAX_FIELDS ((size_t)(1024))
-#define m35_c11_types_MAX_CONSTS ((size_t)(1024))
-#define m35_c11_types_MAX_ERRORS ((size_t)(64))
-#define m35_c11_types_MAX_LOCALS ((size_t)(192))
-typedef struct m35_c11_types_C11Out {
+#define m37_c11_types_TK_EOF ((uint16_t)(0))
+#define m37_c11_types_TK_IDENT ((uint16_t)(2))
+#define m37_c11_types_TK_INT_LIT ((uint16_t)(3))
+#define m37_c11_types_TK_STRING_LIT ((uint16_t)(5))
+#define m37_c11_types_TK_KW_INVARIANT ((uint16_t)(17))
+#define m37_c11_types_TK_KW_CATCH ((uint16_t)(25))
+#define m37_c11_types_TK_KW_NULL ((uint16_t)(26))
+#define m37_c11_types_TK_KW_CONST ((uint16_t)(28))
+#define m37_c11_types_TK_KW_LET ((uint16_t)(29))
+#define m37_c11_types_TK_KW_VAR ((uint16_t)(30))
+#define m37_c11_types_TK_KW_IF ((uint16_t)(34))
+#define m37_c11_types_TK_KW_ELSE ((uint16_t)(35))
+#define m37_c11_types_TK_KW_WHILE ((uint16_t)(36))
+#define m37_c11_types_TK_KW_RETURN ((uint16_t)(37))
+#define m37_c11_types_TK_KW_BREAK ((uint16_t)(38))
+#define m37_c11_types_TK_KW_CONTINUE ((uint16_t)(39))
+#define m37_c11_types_TK_KW_TRUE ((uint16_t)(40))
+#define m37_c11_types_TK_KW_FALSE ((uint16_t)(41))
+#define m37_c11_types_TK_KW_ASSERT ((uint16_t)(42))
+#define m37_c11_types_TK_KW_ERROR ((uint16_t)(46))
+#define m37_c11_types_TK_KW_TRY ((uint16_t)(47))
+#define m37_c11_types_TK_BUILTIN ((uint16_t)(70))
+#define m37_c11_types_TK_LPAREN ((uint16_t)(100))
+#define m37_c11_types_TK_RPAREN ((uint16_t)(101))
+#define m37_c11_types_TK_LBRACE ((uint16_t)(102))
+#define m37_c11_types_TK_RBRACE ((uint16_t)(103))
+#define m37_c11_types_TK_LBRACKET ((uint16_t)(104))
+#define m37_c11_types_TK_RBRACKET ((uint16_t)(105))
+#define m37_c11_types_TK_COMMA ((uint16_t)(106))
+#define m37_c11_types_TK_COLON ((uint16_t)(107))
+#define m37_c11_types_TK_SEMICOLON ((uint16_t)(108))
+#define m37_c11_types_TK_DOT ((uint16_t)(109))
+#define m37_c11_types_TK_DOT_DOT ((uint16_t)(110))
+#define m37_c11_types_TK_EQ ((uint16_t)(114))
+#define m37_c11_types_TK_EQ_EQ ((uint16_t)(115))
+#define m37_c11_types_TK_BANG ((uint16_t)(116))
+#define m37_c11_types_TK_BANG_EQ ((uint16_t)(117))
+#define m37_c11_types_TK_LT ((uint16_t)(118))
+#define m37_c11_types_TK_LT_EQ ((uint16_t)(119))
+#define m37_c11_types_TK_GT ((uint16_t)(120))
+#define m37_c11_types_TK_GT_EQ ((uint16_t)(121))
+#define m37_c11_types_TK_PLUS ((uint16_t)(122))
+#define m37_c11_types_TK_MINUS ((uint16_t)(124))
+#define m37_c11_types_TK_STAR ((uint16_t)(126))
+#define m37_c11_types_TK_SLASH ((uint16_t)(128))
+#define m37_c11_types_TK_PERCENT ((uint16_t)(130))
+#define m37_c11_types_TK_AMP ((uint16_t)(131))
+#define m37_c11_types_TK_AMP_AMP ((uint16_t)(132))
+#define m37_c11_types_TK_PIPE ((uint16_t)(133))
+#define m37_c11_types_TK_PIPE_PIPE ((uint16_t)(134))
+#define m37_c11_types_TK_CARET ((uint16_t)(135))
+#define m37_c11_types_TK_TILDE ((uint16_t)(136))
+#define m37_c11_types_TK_LT_LT ((uint16_t)(137))
+#define m37_c11_types_TK_GT_GT ((uint16_t)(138))
+#define m37_c11_types_TK_PLUS_PCT ((uint16_t)(139))
+#define m37_c11_types_TK_MINUS_PCT ((uint16_t)(140))
+#define m37_c11_types_TK_STAR_PCT ((uint16_t)(141))
+#define m37_c11_types_TK_QUESTION ((uint16_t)(142))
+#define m37_c11_types_PASS_INOUT ((uint8_t)(1))
+#define m37_c11_types_TY_PRIMITIVE ((uint8_t)(0))
+#define m37_c11_types_TY_NAMED ((uint8_t)(1))
+#define m37_c11_types_TY_SLICE ((uint8_t)(2))
+#define m37_c11_types_TY_OPTIONAL ((uint8_t)(3))
+#define m37_c11_types_TY_ERROR_UNION ((uint8_t)(4))
+#define m37_c11_types_TY_ARRAY ((uint8_t)(5))
+#define m37_c11_types_TY_ARENA ((uint8_t)(6))
+#define m37_c11_types_TY_HANDLE ((uint8_t)(7))
+#define m37_c11_types_DECL_IMPL_FN ((uint8_t)(1))
+#define m37_c11_types_DECL_EXTERN_FN ((uint8_t)(2))
+#define m37_c11_types_DECL_STRUCT ((uint8_t)(3))
+#define m37_c11_types_DECL_ENUM ((uint8_t)(4))
+#define m37_c11_types_DECL_ERROR_SET ((uint8_t)(5))
+#define m37_c11_types_DECL_CONST ((uint8_t)(7))
+#define m37_c11_types_CT_VOID ((uint8_t)(0))
+#define m37_c11_types_CT_PRIM ((uint8_t)(1))
+#define m37_c11_types_CT_STRUCT ((uint8_t)(2))
+#define m37_c11_types_CT_SLICE ((uint8_t)(3))
+#define m37_c11_types_CT_OPT ((uint8_t)(4))
+#define m37_c11_types_CT_RES ((uint8_t)(5))
+#define m37_c11_types_CT_ARRAY ((uint8_t)(6))
+#define m37_c11_types_CT_ARENA ((uint8_t)(7))
+#define m37_c11_types_CT_HANDLE ((uint8_t)(8))
+#define m37_c11_types_CT_ENUM ((uint8_t)(9))
+#define m37_c11_types_CT_NULL ((uint8_t)(10))
+#define m37_c11_types_MAX_FNS ((size_t)(512))
+#define m37_c11_types_MAX_FN_PARAMS ((size_t)(2048))
+#define m37_c11_types_MAX_STRUCTS ((size_t)(128))
+#define m37_c11_types_MAX_FIELDS ((size_t)(1024))
+#define m37_c11_types_MAX_CONSTS ((size_t)(2048))
+#define m37_c11_types_MAX_ERRORS ((size_t)(64))
+#define m37_c11_types_MAX_LOCALS ((size_t)(192))
+typedef struct m37_c11_types_C11Out {
     uint8_t path_buf[512];
     size_t path_len;
     bool to_file;
     uint8_t buf[16384];
     size_t pos;
     size_t total_bytes;
-} m35_c11_types_C11Out;
-JIG_DEFINE_STRUCT_HELPERS(m35_c11_types_C11Out)
-static inline m35_c11_types_C11Out m35_c11_types_C11Out_with_path_buf(m35_c11_types_C11Out _s, const uint8_t* _src) { memcpy(_s.path_buf, _src, sizeof(_s.path_buf)); return _s; }
-static inline m35_c11_types_C11Out m35_c11_types_C11Out_with_buf(m35_c11_types_C11Out _s, const uint8_t* _src) { memcpy(_s.buf, _src, sizeof(_s.buf)); return _s; }
-static m35_c11_types_C11Out m35_c11_types_out_init(jig_slice_u8_const path);
-static void m35_c11_types_out_flush(m35_c11_types_C11Out* restrict o);
-static void m35_c11_types_w_str(m35_c11_types_C11Out* restrict o, jig_slice_u8_const s);
-static void m35_c11_types_w_byte(m35_c11_types_C11Out* restrict o, uint8_t b);
-static void m35_c11_types_w_usize(m35_c11_types_C11Out* restrict o, size_t v);
-typedef struct m35_c11_types_CTypeDesc {
+} m37_c11_types_C11Out;
+JIG_DEFINE_STRUCT_HELPERS(m37_c11_types_C11Out)
+static inline m37_c11_types_C11Out m37_c11_types_C11Out_with_path_buf(m37_c11_types_C11Out _s, const uint8_t* _src) { memcpy(_s.path_buf, _src, sizeof(_s.path_buf)); return _s; }
+static inline m37_c11_types_C11Out m37_c11_types_C11Out_with_buf(m37_c11_types_C11Out _s, const uint8_t* _src) { memcpy(_s.buf, _src, sizeof(_s.buf)); return _s; }
+static m37_c11_types_C11Out m37_c11_types_out_init(jig_slice_u8_const path);
+static void m37_c11_types_out_flush(m37_c11_types_C11Out* restrict o);
+static void m37_c11_types_w_str(m37_c11_types_C11Out* restrict o, jig_slice_u8_const s);
+static void m37_c11_types_w_byte(m37_c11_types_C11Out* restrict o, uint8_t b);
+static void m37_c11_types_w_usize(m37_c11_types_C11Out* restrict o, size_t v);
+typedef struct m37_c11_types_CTypeDesc {
     uint8_t kind;
     bool is_const;
     size_t arr_len;
@@ -1560,20 +1562,20 @@ typedef struct m35_c11_types_CTypeDesc {
     uint8_t inner_kind;
     uint8_t inner_c_name[96];
     size_t inner_c_name_len;
-} m35_c11_types_CTypeDesc;
-JIG_DEFINE_STRUCT_HELPERS(m35_c11_types_CTypeDesc)
-static inline m35_c11_types_CTypeDesc m35_c11_types_CTypeDesc_with_c_name(m35_c11_types_CTypeDesc _s, const uint8_t* _src) { memcpy(_s.c_name, _src, sizeof(_s.c_name)); return _s; }
-static inline m35_c11_types_CTypeDesc m35_c11_types_CTypeDesc_with_inner_c_name(m35_c11_types_CTypeDesc _s, const uint8_t* _src) { memcpy(_s.inner_c_name, _src, sizeof(_s.inner_c_name)); return _s; }
-static m35_c11_types_CTypeDesc m35_c11_types_ctype_void(void);
-static m35_c11_types_CTypeDesc m35_c11_types_ctype_prim(jig_slice_u8_const cname);
-static bool m35_c11_types_prim_to_c(jig_slice_u8_const jname, jig_slice_u8* restrict out, size_t* restrict pos);
-static bool m35_c11_types_prim_slice_suffix(jig_slice_u8_const jname, jig_slice_u8* restrict out, size_t* restrict pos);
-static bool m35_c11_types_is_prim_name(jig_slice_u8_const jname);
-static size_t m35_c11_types_resolve_named_c_type(m6_mod_graph_ModuleGraph* restrict g, size_t cur_mod, jig_slice_u8_const raw_name, jig_slice_u8* restrict out, size_t* restrict pos);
-static m35_c11_types_CTypeDesc m35_c11_types_resolve_ast_type(m6_mod_graph_ModuleGraph* restrict g, size_t cur_mod, jig_arena_m3_ast_TypeNode types_arena, jig_handle_t th, jig_slice_u8_const src);
-static size_t m35_c11_types_parse_usize_lit(jig_slice_u8_const s);
-static m35_c11_types_CTypeDesc m35_c11_types_resolve_type_from_lexer(m6_mod_graph_ModuleGraph* restrict g, size_t cur_mod, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src);
-typedef struct m35_c11_types_GlobalSymTable {
+} m37_c11_types_CTypeDesc;
+JIG_DEFINE_STRUCT_HELPERS(m37_c11_types_CTypeDesc)
+static inline m37_c11_types_CTypeDesc m37_c11_types_CTypeDesc_with_c_name(m37_c11_types_CTypeDesc _s, const uint8_t* _src) { memcpy(_s.c_name, _src, sizeof(_s.c_name)); return _s; }
+static inline m37_c11_types_CTypeDesc m37_c11_types_CTypeDesc_with_inner_c_name(m37_c11_types_CTypeDesc _s, const uint8_t* _src) { memcpy(_s.inner_c_name, _src, sizeof(_s.inner_c_name)); return _s; }
+static m37_c11_types_CTypeDesc m37_c11_types_ctype_void(void);
+static m37_c11_types_CTypeDesc m37_c11_types_ctype_prim(jig_slice_u8_const cname);
+static bool m37_c11_types_prim_to_c(jig_slice_u8_const jname, jig_slice_u8* restrict out, size_t* restrict pos);
+static bool m37_c11_types_prim_slice_suffix(jig_slice_u8_const jname, jig_slice_u8* restrict out, size_t* restrict pos);
+static bool m37_c11_types_is_prim_name(jig_slice_u8_const jname);
+static size_t m37_c11_types_resolve_named_c_type(m6_mod_graph_ModuleGraph* restrict g, size_t cur_mod, jig_slice_u8_const raw_name, jig_slice_u8* restrict out, size_t* restrict pos);
+static m37_c11_types_CTypeDesc m37_c11_types_resolve_ast_type(m6_mod_graph_ModuleGraph* restrict g, size_t cur_mod, jig_arena_m3_ast_TypeNode types_arena, jig_handle_t th, jig_slice_u8_const src);
+static size_t m37_c11_types_parse_usize_lit(jig_slice_u8_const s);
+static m37_c11_types_CTypeDesc m37_c11_types_resolve_type_from_lexer(m6_mod_graph_ModuleGraph* restrict g, size_t cur_mod, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src);
+typedef struct m37_c11_types_GlobalSymTable {
     uint8_t str_pool[65536];
     size_t str_len;
     size_t fn_mod[512];
@@ -1608,59 +1610,59 @@ typedef struct m35_c11_types_GlobalSymTable {
     size_t fld_inn_c_st[1024];
     size_t fld_inn_c_ln[1024];
     size_t fld_count;
-    size_t const_mod[1024];
-    size_t const_name_st[1024];
-    size_t const_name_ln[1024];
-    uint8_t const_kind[1024];
+    size_t const_mod[2048];
+    size_t const_name_st[2048];
+    size_t const_name_ln[2048];
+    uint8_t const_kind[2048];
     size_t const_count;
     size_t err_name_st[64];
     size_t err_name_ln[64];
     size_t err_count;
-} m35_c11_types_GlobalSymTable;
-JIG_DEFINE_STRUCT_HELPERS(m35_c11_types_GlobalSymTable)
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_str_pool(m35_c11_types_GlobalSymTable _s, const uint8_t* _src) { memcpy(_s.str_pool, _src, sizeof(_s.str_pool)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_mod(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_mod, _src, sizeof(_s.fn_mod)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_name_st(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_name_st, _src, sizeof(_s.fn_name_st)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_name_ln(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_name_ln, _src, sizeof(_s.fn_name_ln)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_is_extern(m35_c11_types_GlobalSymTable _s, const bool* _src) { memcpy(_s.fn_is_extern, _src, sizeof(_s.fn_is_extern)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_ret_kind(m35_c11_types_GlobalSymTable _s, const uint8_t* _src) { memcpy(_s.fn_ret_kind, _src, sizeof(_s.fn_ret_kind)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_ret_c_st(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_ret_c_st, _src, sizeof(_s.fn_ret_c_st)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_ret_c_ln(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_ret_c_ln, _src, sizeof(_s.fn_ret_c_ln)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_ret_inn_kind(m35_c11_types_GlobalSymTable _s, const uint8_t* _src) { memcpy(_s.fn_ret_inn_kind, _src, sizeof(_s.fn_ret_inn_kind)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_ret_inn_st(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_ret_inn_st, _src, sizeof(_s.fn_ret_inn_st)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_ret_inn_ln(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_ret_inn_ln, _src, sizeof(_s.fn_ret_inn_ln)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_param_st(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_param_st, _src, sizeof(_s.fn_param_st)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_param_cnt(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_param_cnt, _src, sizeof(_s.fn_param_cnt)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_inout_mask(m35_c11_types_GlobalSymTable _s, const uint64_t* _src) { memcpy(_s.fn_inout_mask, _src, sizeof(_s.fn_inout_mask)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_slice_mask(m35_c11_types_GlobalSymTable _s, const uint64_t* _src) { memcpy(_s.fn_slice_mask, _src, sizeof(_s.fn_slice_mask)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_const_slice_mask(m35_c11_types_GlobalSymTable _s, const uint64_t* _src) { memcpy(_s.fn_const_slice_mask, _src, sizeof(_s.fn_const_slice_mask)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fn_opt_mask(m35_c11_types_GlobalSymTable _s, const uint64_t* _src) { memcpy(_s.fn_opt_mask, _src, sizeof(_s.fn_opt_mask)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_param_c_st(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.param_c_st, _src, sizeof(_s.param_c_st)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_param_c_ln(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.param_c_ln, _src, sizeof(_s.param_c_ln)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_param_kind(m35_c11_types_GlobalSymTable _s, const uint8_t* _src) { memcpy(_s.param_kind, _src, sizeof(_s.param_kind)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fld_struct_st(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_struct_st, _src, sizeof(_s.fld_struct_st)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fld_struct_ln(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_struct_ln, _src, sizeof(_s.fld_struct_ln)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fld_name_st(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_name_st, _src, sizeof(_s.fld_name_st)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fld_name_ln(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_name_ln, _src, sizeof(_s.fld_name_ln)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fld_kind(m35_c11_types_GlobalSymTable _s, const uint8_t* _src) { memcpy(_s.fld_kind, _src, sizeof(_s.fld_kind)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fld_is_const(m35_c11_types_GlobalSymTable _s, const bool* _src) { memcpy(_s.fld_is_const, _src, sizeof(_s.fld_is_const)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fld_c_st(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_c_st, _src, sizeof(_s.fld_c_st)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fld_c_ln(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_c_ln, _src, sizeof(_s.fld_c_ln)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fld_inn_c_st(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_inn_c_st, _src, sizeof(_s.fld_inn_c_st)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_fld_inn_c_ln(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_inn_c_ln, _src, sizeof(_s.fld_inn_c_ln)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_const_mod(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.const_mod, _src, sizeof(_s.const_mod)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_const_name_st(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.const_name_st, _src, sizeof(_s.const_name_st)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_const_name_ln(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.const_name_ln, _src, sizeof(_s.const_name_ln)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_const_kind(m35_c11_types_GlobalSymTable _s, const uint8_t* _src) { memcpy(_s.const_kind, _src, sizeof(_s.const_kind)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_err_name_st(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.err_name_st, _src, sizeof(_s.err_name_st)); return _s; }
-static inline m35_c11_types_GlobalSymTable m35_c11_types_GlobalSymTable_with_err_name_ln(m35_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.err_name_ln, _src, sizeof(_s.err_name_ln)); return _s; }
-static m35_c11_types_GlobalSymTable m35_c11_types_sym_table_init(void);
-static m1_diag_SliceSpan m35_c11_types_sym_intern(m35_c11_types_GlobalSymTable* restrict st, jig_slice_u8_const s);
-static int64_t m35_c11_types_sym_find_fn(m35_c11_types_GlobalSymTable* restrict st, size_t mod_idx, jig_slice_u8_const name);
-static int64_t m35_c11_types_sym_find_const(m35_c11_types_GlobalSymTable* restrict st, size_t mod_idx, jig_slice_u8_const name);
-static int64_t m35_c11_types_sym_find_field(m35_c11_types_GlobalSymTable* restrict st, jig_slice_u8_const struct_c, jig_slice_u8_const fname);
-static size_t m35_c11_types_sym_add_error(m35_c11_types_GlobalSymTable* restrict st, jig_slice_u8_const ename);
-typedef struct m35_c11_types_LocalSymTable {
+} m37_c11_types_GlobalSymTable;
+JIG_DEFINE_STRUCT_HELPERS(m37_c11_types_GlobalSymTable)
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_str_pool(m37_c11_types_GlobalSymTable _s, const uint8_t* _src) { memcpy(_s.str_pool, _src, sizeof(_s.str_pool)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_mod(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_mod, _src, sizeof(_s.fn_mod)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_name_st(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_name_st, _src, sizeof(_s.fn_name_st)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_name_ln(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_name_ln, _src, sizeof(_s.fn_name_ln)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_is_extern(m37_c11_types_GlobalSymTable _s, const bool* _src) { memcpy(_s.fn_is_extern, _src, sizeof(_s.fn_is_extern)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_ret_kind(m37_c11_types_GlobalSymTable _s, const uint8_t* _src) { memcpy(_s.fn_ret_kind, _src, sizeof(_s.fn_ret_kind)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_ret_c_st(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_ret_c_st, _src, sizeof(_s.fn_ret_c_st)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_ret_c_ln(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_ret_c_ln, _src, sizeof(_s.fn_ret_c_ln)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_ret_inn_kind(m37_c11_types_GlobalSymTable _s, const uint8_t* _src) { memcpy(_s.fn_ret_inn_kind, _src, sizeof(_s.fn_ret_inn_kind)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_ret_inn_st(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_ret_inn_st, _src, sizeof(_s.fn_ret_inn_st)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_ret_inn_ln(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_ret_inn_ln, _src, sizeof(_s.fn_ret_inn_ln)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_param_st(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_param_st, _src, sizeof(_s.fn_param_st)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_param_cnt(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fn_param_cnt, _src, sizeof(_s.fn_param_cnt)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_inout_mask(m37_c11_types_GlobalSymTable _s, const uint64_t* _src) { memcpy(_s.fn_inout_mask, _src, sizeof(_s.fn_inout_mask)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_slice_mask(m37_c11_types_GlobalSymTable _s, const uint64_t* _src) { memcpy(_s.fn_slice_mask, _src, sizeof(_s.fn_slice_mask)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_const_slice_mask(m37_c11_types_GlobalSymTable _s, const uint64_t* _src) { memcpy(_s.fn_const_slice_mask, _src, sizeof(_s.fn_const_slice_mask)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fn_opt_mask(m37_c11_types_GlobalSymTable _s, const uint64_t* _src) { memcpy(_s.fn_opt_mask, _src, sizeof(_s.fn_opt_mask)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_param_c_st(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.param_c_st, _src, sizeof(_s.param_c_st)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_param_c_ln(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.param_c_ln, _src, sizeof(_s.param_c_ln)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_param_kind(m37_c11_types_GlobalSymTable _s, const uint8_t* _src) { memcpy(_s.param_kind, _src, sizeof(_s.param_kind)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fld_struct_st(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_struct_st, _src, sizeof(_s.fld_struct_st)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fld_struct_ln(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_struct_ln, _src, sizeof(_s.fld_struct_ln)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fld_name_st(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_name_st, _src, sizeof(_s.fld_name_st)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fld_name_ln(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_name_ln, _src, sizeof(_s.fld_name_ln)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fld_kind(m37_c11_types_GlobalSymTable _s, const uint8_t* _src) { memcpy(_s.fld_kind, _src, sizeof(_s.fld_kind)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fld_is_const(m37_c11_types_GlobalSymTable _s, const bool* _src) { memcpy(_s.fld_is_const, _src, sizeof(_s.fld_is_const)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fld_c_st(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_c_st, _src, sizeof(_s.fld_c_st)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fld_c_ln(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_c_ln, _src, sizeof(_s.fld_c_ln)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fld_inn_c_st(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_inn_c_st, _src, sizeof(_s.fld_inn_c_st)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_fld_inn_c_ln(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.fld_inn_c_ln, _src, sizeof(_s.fld_inn_c_ln)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_const_mod(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.const_mod, _src, sizeof(_s.const_mod)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_const_name_st(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.const_name_st, _src, sizeof(_s.const_name_st)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_const_name_ln(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.const_name_ln, _src, sizeof(_s.const_name_ln)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_const_kind(m37_c11_types_GlobalSymTable _s, const uint8_t* _src) { memcpy(_s.const_kind, _src, sizeof(_s.const_kind)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_err_name_st(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.err_name_st, _src, sizeof(_s.err_name_st)); return _s; }
+static inline m37_c11_types_GlobalSymTable m37_c11_types_GlobalSymTable_with_err_name_ln(m37_c11_types_GlobalSymTable _s, const size_t* _src) { memcpy(_s.err_name_ln, _src, sizeof(_s.err_name_ln)); return _s; }
+static m37_c11_types_GlobalSymTable m37_c11_types_sym_table_init(void);
+static m1_diag_SliceSpan m37_c11_types_sym_intern(m37_c11_types_GlobalSymTable* restrict st, jig_slice_u8_const s);
+static int64_t m37_c11_types_sym_find_fn(m37_c11_types_GlobalSymTable* restrict st, size_t mod_idx, jig_slice_u8_const name);
+static int64_t m37_c11_types_sym_find_const(m37_c11_types_GlobalSymTable* restrict st, size_t mod_idx, jig_slice_u8_const name);
+static int64_t m37_c11_types_sym_find_field(m37_c11_types_GlobalSymTable* restrict st, jig_slice_u8_const struct_c, jig_slice_u8_const fname);
+static size_t m37_c11_types_sym_add_error(m37_c11_types_GlobalSymTable* restrict st, jig_slice_u8_const ename);
+typedef struct m37_c11_types_LocalSymTable {
     uint8_t pool[16384];
     size_t pool_len;
     size_t name_st[192];
@@ -1674,115 +1676,115 @@ typedef struct m35_c11_types_LocalSymTable {
     size_t inn_c_st[192];
     size_t inn_c_ln[192];
     size_t count;
-} m35_c11_types_LocalSymTable;
-JIG_DEFINE_STRUCT_HELPERS(m35_c11_types_LocalSymTable)
-static inline m35_c11_types_LocalSymTable m35_c11_types_LocalSymTable_with_pool(m35_c11_types_LocalSymTable _s, const uint8_t* _src) { memcpy(_s.pool, _src, sizeof(_s.pool)); return _s; }
-static inline m35_c11_types_LocalSymTable m35_c11_types_LocalSymTable_with_name_st(m35_c11_types_LocalSymTable _s, const size_t* _src) { memcpy(_s.name_st, _src, sizeof(_s.name_st)); return _s; }
-static inline m35_c11_types_LocalSymTable m35_c11_types_LocalSymTable_with_name_ln(m35_c11_types_LocalSymTable _s, const size_t* _src) { memcpy(_s.name_ln, _src, sizeof(_s.name_ln)); return _s; }
-static inline m35_c11_types_LocalSymTable m35_c11_types_LocalSymTable_with_is_ptr(m35_c11_types_LocalSymTable _s, const bool* _src) { memcpy(_s.is_ptr, _src, sizeof(_s.is_ptr)); return _s; }
-static inline m35_c11_types_LocalSymTable m35_c11_types_LocalSymTable_with_kind(m35_c11_types_LocalSymTable _s, const uint8_t* _src) { memcpy(_s.kind, _src, sizeof(_s.kind)); return _s; }
-static inline m35_c11_types_LocalSymTable m35_c11_types_LocalSymTable_with_is_const(m35_c11_types_LocalSymTable _s, const bool* _src) { memcpy(_s.is_const, _src, sizeof(_s.is_const)); return _s; }
-static inline m35_c11_types_LocalSymTable m35_c11_types_LocalSymTable_with_c_st(m35_c11_types_LocalSymTable _s, const size_t* _src) { memcpy(_s.c_st, _src, sizeof(_s.c_st)); return _s; }
-static inline m35_c11_types_LocalSymTable m35_c11_types_LocalSymTable_with_c_ln(m35_c11_types_LocalSymTable _s, const size_t* _src) { memcpy(_s.c_ln, _src, sizeof(_s.c_ln)); return _s; }
-static inline m35_c11_types_LocalSymTable m35_c11_types_LocalSymTable_with_inn_kind(m35_c11_types_LocalSymTable _s, const uint8_t* _src) { memcpy(_s.inn_kind, _src, sizeof(_s.inn_kind)); return _s; }
-static inline m35_c11_types_LocalSymTable m35_c11_types_LocalSymTable_with_inn_c_st(m35_c11_types_LocalSymTable _s, const size_t* _src) { memcpy(_s.inn_c_st, _src, sizeof(_s.inn_c_st)); return _s; }
-static inline m35_c11_types_LocalSymTable m35_c11_types_LocalSymTable_with_inn_c_ln(m35_c11_types_LocalSymTable _s, const size_t* _src) { memcpy(_s.inn_c_ln, _src, sizeof(_s.inn_c_ln)); return _s; }
-static m35_c11_types_LocalSymTable m35_c11_types_locals_init(void);
-static void m35_c11_types_locals_add(m35_c11_types_LocalSymTable* restrict lt, jig_slice_u8_const name, bool is_ptr, m35_c11_types_CTypeDesc td);
-static int64_t m35_c11_types_locals_find(m35_c11_types_LocalSymTable* restrict lt, jig_slice_u8_const name);
+} m37_c11_types_LocalSymTable;
+JIG_DEFINE_STRUCT_HELPERS(m37_c11_types_LocalSymTable)
+static inline m37_c11_types_LocalSymTable m37_c11_types_LocalSymTable_with_pool(m37_c11_types_LocalSymTable _s, const uint8_t* _src) { memcpy(_s.pool, _src, sizeof(_s.pool)); return _s; }
+static inline m37_c11_types_LocalSymTable m37_c11_types_LocalSymTable_with_name_st(m37_c11_types_LocalSymTable _s, const size_t* _src) { memcpy(_s.name_st, _src, sizeof(_s.name_st)); return _s; }
+static inline m37_c11_types_LocalSymTable m37_c11_types_LocalSymTable_with_name_ln(m37_c11_types_LocalSymTable _s, const size_t* _src) { memcpy(_s.name_ln, _src, sizeof(_s.name_ln)); return _s; }
+static inline m37_c11_types_LocalSymTable m37_c11_types_LocalSymTable_with_is_ptr(m37_c11_types_LocalSymTable _s, const bool* _src) { memcpy(_s.is_ptr, _src, sizeof(_s.is_ptr)); return _s; }
+static inline m37_c11_types_LocalSymTable m37_c11_types_LocalSymTable_with_kind(m37_c11_types_LocalSymTable _s, const uint8_t* _src) { memcpy(_s.kind, _src, sizeof(_s.kind)); return _s; }
+static inline m37_c11_types_LocalSymTable m37_c11_types_LocalSymTable_with_is_const(m37_c11_types_LocalSymTable _s, const bool* _src) { memcpy(_s.is_const, _src, sizeof(_s.is_const)); return _s; }
+static inline m37_c11_types_LocalSymTable m37_c11_types_LocalSymTable_with_c_st(m37_c11_types_LocalSymTable _s, const size_t* _src) { memcpy(_s.c_st, _src, sizeof(_s.c_st)); return _s; }
+static inline m37_c11_types_LocalSymTable m37_c11_types_LocalSymTable_with_c_ln(m37_c11_types_LocalSymTable _s, const size_t* _src) { memcpy(_s.c_ln, _src, sizeof(_s.c_ln)); return _s; }
+static inline m37_c11_types_LocalSymTable m37_c11_types_LocalSymTable_with_inn_kind(m37_c11_types_LocalSymTable _s, const uint8_t* _src) { memcpy(_s.inn_kind, _src, sizeof(_s.inn_kind)); return _s; }
+static inline m37_c11_types_LocalSymTable m37_c11_types_LocalSymTable_with_inn_c_st(m37_c11_types_LocalSymTable _s, const size_t* _src) { memcpy(_s.inn_c_st, _src, sizeof(_s.inn_c_st)); return _s; }
+static inline m37_c11_types_LocalSymTable m37_c11_types_LocalSymTable_with_inn_c_ln(m37_c11_types_LocalSymTable _s, const size_t* _src) { memcpy(_s.inn_c_ln, _src, sizeof(_s.inn_c_ln)); return _s; }
+static m37_c11_types_LocalSymTable m37_c11_types_locals_init(void);
+static void m37_c11_types_locals_add(m37_c11_types_LocalSymTable* restrict lt, jig_slice_u8_const name, bool is_ptr, m37_c11_types_CTypeDesc td);
+static int64_t m37_c11_types_locals_find(m37_c11_types_LocalSymTable* restrict lt, jig_slice_u8_const name);
 /* === Module: selfhost/src/backend/c11_expr.jig === */
-#define m36_c11_expr_TK_EOF ((uint16_t)(0))
-#define m36_c11_expr_TK_IDENT ((uint16_t)(2))
-#define m36_c11_expr_TK_INT_LIT ((uint16_t)(3))
-#define m36_c11_expr_TK_STRING_LIT ((uint16_t)(5))
-#define m36_c11_expr_TK_KW_INVARIANT ((uint16_t)(17))
-#define m36_c11_expr_TK_KW_CATCH ((uint16_t)(25))
-#define m36_c11_expr_TK_KW_NULL ((uint16_t)(26))
-#define m36_c11_expr_TK_KW_CONST ((uint16_t)(28))
-#define m36_c11_expr_TK_KW_LET ((uint16_t)(29))
-#define m36_c11_expr_TK_KW_VAR ((uint16_t)(30))
-#define m36_c11_expr_TK_KW_IF ((uint16_t)(34))
-#define m36_c11_expr_TK_KW_ELSE ((uint16_t)(35))
-#define m36_c11_expr_TK_KW_WHILE ((uint16_t)(36))
-#define m36_c11_expr_TK_KW_RETURN ((uint16_t)(37))
-#define m36_c11_expr_TK_KW_BREAK ((uint16_t)(38))
-#define m36_c11_expr_TK_KW_CONTINUE ((uint16_t)(39))
-#define m36_c11_expr_TK_KW_TRUE ((uint16_t)(40))
-#define m36_c11_expr_TK_KW_FALSE ((uint16_t)(41))
-#define m36_c11_expr_TK_KW_ASSERT ((uint16_t)(42))
-#define m36_c11_expr_TK_KW_ERROR ((uint16_t)(46))
-#define m36_c11_expr_TK_KW_TRY ((uint16_t)(47))
-#define m36_c11_expr_TK_BUILTIN ((uint16_t)(70))
-#define m36_c11_expr_TK_LPAREN ((uint16_t)(100))
-#define m36_c11_expr_TK_RPAREN ((uint16_t)(101))
-#define m36_c11_expr_TK_LBRACE ((uint16_t)(102))
-#define m36_c11_expr_TK_RBRACE ((uint16_t)(103))
-#define m36_c11_expr_TK_LBRACKET ((uint16_t)(104))
-#define m36_c11_expr_TK_RBRACKET ((uint16_t)(105))
-#define m36_c11_expr_TK_COMMA ((uint16_t)(106))
-#define m36_c11_expr_TK_COLON ((uint16_t)(107))
-#define m36_c11_expr_TK_SEMICOLON ((uint16_t)(108))
-#define m36_c11_expr_TK_DOT ((uint16_t)(109))
-#define m36_c11_expr_TK_DOT_DOT ((uint16_t)(110))
-#define m36_c11_expr_TK_EQ ((uint16_t)(114))
-#define m36_c11_expr_TK_EQ_EQ ((uint16_t)(115))
-#define m36_c11_expr_TK_BANG ((uint16_t)(116))
-#define m36_c11_expr_TK_BANG_EQ ((uint16_t)(117))
-#define m36_c11_expr_TK_LT ((uint16_t)(118))
-#define m36_c11_expr_TK_LT_EQ ((uint16_t)(119))
-#define m36_c11_expr_TK_GT ((uint16_t)(120))
-#define m36_c11_expr_TK_GT_EQ ((uint16_t)(121))
-#define m36_c11_expr_TK_PLUS ((uint16_t)(122))
-#define m36_c11_expr_TK_MINUS ((uint16_t)(124))
-#define m36_c11_expr_TK_STAR ((uint16_t)(126))
-#define m36_c11_expr_TK_SLASH ((uint16_t)(128))
-#define m36_c11_expr_TK_PERCENT ((uint16_t)(130))
-#define m36_c11_expr_TK_AMP ((uint16_t)(131))
-#define m36_c11_expr_TK_AMP_AMP ((uint16_t)(132))
-#define m36_c11_expr_TK_PIPE ((uint16_t)(133))
-#define m36_c11_expr_TK_PIPE_PIPE ((uint16_t)(134))
-#define m36_c11_expr_TK_CARET ((uint16_t)(135))
-#define m36_c11_expr_TK_TILDE ((uint16_t)(136))
-#define m36_c11_expr_TK_LT_LT ((uint16_t)(137))
-#define m36_c11_expr_TK_GT_GT ((uint16_t)(138))
-#define m36_c11_expr_TK_PLUS_PCT ((uint16_t)(139))
-#define m36_c11_expr_TK_MINUS_PCT ((uint16_t)(140))
-#define m36_c11_expr_TK_STAR_PCT ((uint16_t)(141))
-#define m36_c11_expr_TK_QUESTION ((uint16_t)(142))
-#define m36_c11_expr_CT_VOID ((uint8_t)(0))
-#define m36_c11_expr_CT_PRIM ((uint8_t)(1))
-#define m36_c11_expr_CT_STRUCT ((uint8_t)(2))
-#define m36_c11_expr_CT_SLICE ((uint8_t)(3))
-#define m36_c11_expr_CT_OPT ((uint8_t)(4))
-#define m36_c11_expr_CT_RES ((uint8_t)(5))
-#define m36_c11_expr_CT_ARRAY ((uint8_t)(6))
-#define m36_c11_expr_CT_ARENA ((uint8_t)(7))
-#define m36_c11_expr_CT_HANDLE ((uint8_t)(8))
-#define m36_c11_expr_CT_ENUM ((uint8_t)(9))
-#define m36_c11_expr_CT_NULL ((uint8_t)(10))
-#define m36_c11_expr_MAX_FNS ((size_t)(512))
-#define m36_c11_expr_MAX_FN_PARAMS ((size_t)(2048))
-#define m36_c11_expr_MAX_FIELDS ((size_t)(1024))
-#define m36_c11_expr_MAX_CONSTS ((size_t)(1024))
-typedef struct m36_c11_expr_ExprVal {
+#define m38_c11_expr_TK_EOF ((uint16_t)(0))
+#define m38_c11_expr_TK_IDENT ((uint16_t)(2))
+#define m38_c11_expr_TK_INT_LIT ((uint16_t)(3))
+#define m38_c11_expr_TK_STRING_LIT ((uint16_t)(5))
+#define m38_c11_expr_TK_KW_INVARIANT ((uint16_t)(17))
+#define m38_c11_expr_TK_KW_CATCH ((uint16_t)(25))
+#define m38_c11_expr_TK_KW_NULL ((uint16_t)(26))
+#define m38_c11_expr_TK_KW_CONST ((uint16_t)(28))
+#define m38_c11_expr_TK_KW_LET ((uint16_t)(29))
+#define m38_c11_expr_TK_KW_VAR ((uint16_t)(30))
+#define m38_c11_expr_TK_KW_IF ((uint16_t)(34))
+#define m38_c11_expr_TK_KW_ELSE ((uint16_t)(35))
+#define m38_c11_expr_TK_KW_WHILE ((uint16_t)(36))
+#define m38_c11_expr_TK_KW_RETURN ((uint16_t)(37))
+#define m38_c11_expr_TK_KW_BREAK ((uint16_t)(38))
+#define m38_c11_expr_TK_KW_CONTINUE ((uint16_t)(39))
+#define m38_c11_expr_TK_KW_TRUE ((uint16_t)(40))
+#define m38_c11_expr_TK_KW_FALSE ((uint16_t)(41))
+#define m38_c11_expr_TK_KW_ASSERT ((uint16_t)(42))
+#define m38_c11_expr_TK_KW_ERROR ((uint16_t)(46))
+#define m38_c11_expr_TK_KW_TRY ((uint16_t)(47))
+#define m38_c11_expr_TK_BUILTIN ((uint16_t)(70))
+#define m38_c11_expr_TK_LPAREN ((uint16_t)(100))
+#define m38_c11_expr_TK_RPAREN ((uint16_t)(101))
+#define m38_c11_expr_TK_LBRACE ((uint16_t)(102))
+#define m38_c11_expr_TK_RBRACE ((uint16_t)(103))
+#define m38_c11_expr_TK_LBRACKET ((uint16_t)(104))
+#define m38_c11_expr_TK_RBRACKET ((uint16_t)(105))
+#define m38_c11_expr_TK_COMMA ((uint16_t)(106))
+#define m38_c11_expr_TK_COLON ((uint16_t)(107))
+#define m38_c11_expr_TK_SEMICOLON ((uint16_t)(108))
+#define m38_c11_expr_TK_DOT ((uint16_t)(109))
+#define m38_c11_expr_TK_DOT_DOT ((uint16_t)(110))
+#define m38_c11_expr_TK_EQ ((uint16_t)(114))
+#define m38_c11_expr_TK_EQ_EQ ((uint16_t)(115))
+#define m38_c11_expr_TK_BANG ((uint16_t)(116))
+#define m38_c11_expr_TK_BANG_EQ ((uint16_t)(117))
+#define m38_c11_expr_TK_LT ((uint16_t)(118))
+#define m38_c11_expr_TK_LT_EQ ((uint16_t)(119))
+#define m38_c11_expr_TK_GT ((uint16_t)(120))
+#define m38_c11_expr_TK_GT_EQ ((uint16_t)(121))
+#define m38_c11_expr_TK_PLUS ((uint16_t)(122))
+#define m38_c11_expr_TK_MINUS ((uint16_t)(124))
+#define m38_c11_expr_TK_STAR ((uint16_t)(126))
+#define m38_c11_expr_TK_SLASH ((uint16_t)(128))
+#define m38_c11_expr_TK_PERCENT ((uint16_t)(130))
+#define m38_c11_expr_TK_AMP ((uint16_t)(131))
+#define m38_c11_expr_TK_AMP_AMP ((uint16_t)(132))
+#define m38_c11_expr_TK_PIPE ((uint16_t)(133))
+#define m38_c11_expr_TK_PIPE_PIPE ((uint16_t)(134))
+#define m38_c11_expr_TK_CARET ((uint16_t)(135))
+#define m38_c11_expr_TK_TILDE ((uint16_t)(136))
+#define m38_c11_expr_TK_LT_LT ((uint16_t)(137))
+#define m38_c11_expr_TK_GT_GT ((uint16_t)(138))
+#define m38_c11_expr_TK_PLUS_PCT ((uint16_t)(139))
+#define m38_c11_expr_TK_MINUS_PCT ((uint16_t)(140))
+#define m38_c11_expr_TK_STAR_PCT ((uint16_t)(141))
+#define m38_c11_expr_TK_QUESTION ((uint16_t)(142))
+#define m38_c11_expr_CT_VOID ((uint8_t)(0))
+#define m38_c11_expr_CT_PRIM ((uint8_t)(1))
+#define m38_c11_expr_CT_STRUCT ((uint8_t)(2))
+#define m38_c11_expr_CT_SLICE ((uint8_t)(3))
+#define m38_c11_expr_CT_OPT ((uint8_t)(4))
+#define m38_c11_expr_CT_RES ((uint8_t)(5))
+#define m38_c11_expr_CT_ARRAY ((uint8_t)(6))
+#define m38_c11_expr_CT_ARENA ((uint8_t)(7))
+#define m38_c11_expr_CT_HANDLE ((uint8_t)(8))
+#define m38_c11_expr_CT_ENUM ((uint8_t)(9))
+#define m38_c11_expr_CT_NULL ((uint8_t)(10))
+#define m38_c11_expr_MAX_FNS ((size_t)(512))
+#define m38_c11_expr_MAX_FN_PARAMS ((size_t)(2048))
+#define m38_c11_expr_MAX_FIELDS ((size_t)(1024))
+#define m38_c11_expr_MAX_CONSTS ((size_t)(2048))
+typedef struct m38_c11_expr_ExprVal {
     uint8_t buf[1536];
     size_t len;
-    m35_c11_types_CTypeDesc td;
+    m37_c11_types_CTypeDesc td;
     bool is_ptr;
-} m36_c11_expr_ExprVal;
-JIG_DEFINE_STRUCT_HELPERS(m36_c11_expr_ExprVal)
-static inline m36_c11_expr_ExprVal m36_c11_expr_ExprVal_with_buf(m36_c11_expr_ExprVal _s, const uint8_t* _src) { memcpy(_s.buf, _src, sizeof(_s.buf)); return _s; }
-static m36_c11_expr_ExprVal m36_c11_expr_expr_empty(void);
-static void m36_c11_expr_ev_str(m36_c11_expr_ExprVal* restrict ev, jig_slice_u8_const s);
-static void m36_c11_expr_ev_byte(m36_c11_expr_ExprVal* restrict ev, uint8_t b);
-static void m36_c11_expr_ev_set(m36_c11_expr_ExprVal* restrict ev, jig_slice_u8_const s);
-static void m36_c11_expr_coerce_expr(m36_c11_expr_ExprVal ev, uint8_t exp_kind, jig_slice_u8_const exp_c, bool exp_is_const_slice, jig_slice_u8* restrict out, size_t* restrict pos);
-static uint8_t m36_c11_expr_binop_prec(uint16_t kind);
-static void m36_c11_expr_append_binop_c(uint16_t kind, jig_slice_u8* restrict out, size_t* restrict pos);
-static void m36_c11_expr_parse_call_args_and_emit(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, m35_c11_types_LocalSymTable* restrict lt, size_t cur_mod, int64_t fn_idx, jig_slice_u8_const callee_name, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, m36_c11_expr_ExprVal* restrict out);
-static void m36_c11_expr_emit_struct_lit(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, m35_c11_types_LocalSymTable* restrict lt, size_t cur_mod, jig_slice_u8_const struct_c, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, m36_c11_expr_ExprVal* restrict out);
-static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, m35_c11_types_LocalSymTable* restrict lt, size_t cur_mod, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, m36_c11_expr_ExprVal* restrict out);
-static void m36_c11_expr_parse_expr_prec(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, m35_c11_types_LocalSymTable* restrict lt, size_t cur_mod, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, uint8_t min_prec, m36_c11_expr_ExprVal* restrict out);
+} m38_c11_expr_ExprVal;
+JIG_DEFINE_STRUCT_HELPERS(m38_c11_expr_ExprVal)
+static inline m38_c11_expr_ExprVal m38_c11_expr_ExprVal_with_buf(m38_c11_expr_ExprVal _s, const uint8_t* _src) { memcpy(_s.buf, _src, sizeof(_s.buf)); return _s; }
+static m38_c11_expr_ExprVal m38_c11_expr_expr_empty(void);
+static void m38_c11_expr_ev_str(m38_c11_expr_ExprVal* restrict ev, jig_slice_u8_const s);
+static void m38_c11_expr_ev_byte(m38_c11_expr_ExprVal* restrict ev, uint8_t b);
+static void m38_c11_expr_ev_set(m38_c11_expr_ExprVal* restrict ev, jig_slice_u8_const s);
+static void m38_c11_expr_coerce_expr(m38_c11_expr_ExprVal ev, uint8_t exp_kind, jig_slice_u8_const exp_c, bool exp_is_const_slice, jig_slice_u8* restrict out, size_t* restrict pos);
+static uint8_t m38_c11_expr_binop_prec(uint16_t kind);
+static void m38_c11_expr_append_binop_c(uint16_t kind, jig_slice_u8* restrict out, size_t* restrict pos);
+static void m38_c11_expr_parse_call_args_and_emit(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, m37_c11_types_LocalSymTable* restrict lt, size_t cur_mod, int64_t fn_idx, jig_slice_u8_const callee_name, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, m38_c11_expr_ExprVal* restrict out);
+static void m38_c11_expr_emit_struct_lit(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, m37_c11_types_LocalSymTable* restrict lt, size_t cur_mod, jig_slice_u8_const struct_c, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, m38_c11_expr_ExprVal* restrict out);
+static void m38_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, m37_c11_types_LocalSymTable* restrict lt, size_t cur_mod, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, m38_c11_expr_ExprVal* restrict out);
+static void m38_c11_expr_parse_expr_prec(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, m37_c11_types_LocalSymTable* restrict lt, size_t cur_mod, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, uint8_t min_prec, m38_c11_expr_ExprVal* restrict out);
 /* === Module: selfhost/src/backend/c11_multi.jig === */
 #define m16_c11_multi_TK_EOF ((uint16_t)(0))
 #define m16_c11_multi_TK_IDENT ((uint16_t)(2))
@@ -1875,13 +1877,13 @@ static void m36_c11_expr_parse_expr_prec(m6_mod_graph_ModuleGraph* restrict mg, 
 #define m16_c11_multi_MAX_FNS ((size_t)(512))
 #define m16_c11_multi_MAX_FN_PARAMS ((size_t)(2048))
 #define m16_c11_multi_MAX_FIELDS ((size_t)(1024))
-#define m16_c11_multi_MAX_CONSTS ((size_t)(1024))
-static void m16_c11_multi_emit_runtime_header(m35_c11_types_C11Out* restrict o, bool freestanding);
-static void m16_c11_multi_emit_mod_prefix_out(m6_mod_graph_ModuleGraph* restrict mg, size_t mid, m35_c11_types_C11Out* restrict o);
+#define m16_c11_multi_MAX_CONSTS ((size_t)(2048))
+static void m16_c11_multi_emit_runtime_header(m37_c11_types_C11Out* restrict o, bool freestanding);
+static void m16_c11_multi_emit_mod_prefix_out(m6_mod_graph_ModuleGraph* restrict mg, size_t mid, m37_c11_types_C11Out* restrict o);
 static m1_diag_SliceSpan m16_c11_multi_find_fn_body_span(jig_slice_u8_const src, size_t start_off);
-static void m16_c11_multi_emit_const_decl(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, size_t cur_mod, jig_slice_u8_const cur_path, m3_ast_DeclNode d, jig_arena_m3_ast_TypeNode types_arena, jig_slice_u8_const src, m35_c11_types_C11Out* restrict o);
-static m35_c11_types_CTypeDesc m16_c11_multi_emit_fn_sig(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, size_t cur_mod, m3_ast_DeclNode d, bool is_extern, bool record_in_sym, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_ParamNode param_arena, jig_slice_u8_const src, m35_c11_types_C11Out* restrict o);
-static void m16_c11_multi_emit_block_stmts(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, m35_c11_types_LocalSymTable* restrict lt, size_t cur_mod, m35_c11_types_CTypeDesc fn_ret, size_t* restrict try_id, m2_lexer_Lexer* restrict lx, size_t end_off, jig_slice_u8_const src, m35_c11_types_C11Out* restrict o);
+static void m16_c11_multi_emit_const_decl(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, size_t cur_mod, jig_slice_u8_const cur_path, m3_ast_DeclNode d, jig_arena_m3_ast_TypeNode types_arena, jig_slice_u8_const src, m37_c11_types_C11Out* restrict o);
+static m37_c11_types_CTypeDesc m16_c11_multi_emit_fn_sig(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, size_t cur_mod, m3_ast_DeclNode d, bool is_extern, bool record_in_sym, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_ParamNode param_arena, jig_slice_u8_const src, m37_c11_types_C11Out* restrict o);
+static void m16_c11_multi_emit_block_stmts(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, m37_c11_types_LocalSymTable* restrict lt, size_t cur_mod, m37_c11_types_CTypeDesc fn_ret, size_t* restrict try_id, m2_lexer_Lexer* restrict lx, size_t end_off, jig_slice_u8_const src, m37_c11_types_C11Out* restrict o);
 static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path, jig_slice_u8_const out_c_path, bool freestanding);
 /* === Module: selfhost/src/backend/qbe.jig === */
 #define m17_qbe_DECL_IMPL_FN ((uint8_t)(1))
@@ -1980,53 +1982,455 @@ static size_t m17_qbe_qbe_expr(m17_qbe_QbeState* restrict st, jig_slice_u8_const
 static void m17_qbe_qbe_block(m17_qbe_QbeState* restrict st, jig_slice_u8_const mod_id, jig_slice_u8_const src, jig_slice_u8* restrict out);
 static void m17_qbe_qbe_stmt(m17_qbe_QbeState* restrict st, jig_slice_u8_const mod_id, jig_slice_u8_const src, jig_slice_u8* restrict out);
 static size_t m17_qbe_emit_qbe_module(jig_slice_u8_const mod_id, jig_slice_u8_const file_path, jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_slice_u8* restrict out);
+/* === Module: selfhost/src/backend/native_obj.jig === */
+static void m39_native_obj_wr_u16(jig_slice_u8* restrict out, size_t off, uint16_t v);
+static void m39_native_obj_wr_u32(jig_slice_u8* restrict out, size_t off, uint32_t v);
+static void m39_native_obj_wr_u64(jig_slice_u8* restrict out, size_t off, uint64_t v);
+static void m39_native_obj_wr_i64(jig_slice_u8* restrict out, size_t off, int64_t v);
+static void m39_native_obj_wr_bytes(jig_slice_u8* restrict out, size_t off, jig_slice_u8_const data);
+static size_t m39_native_obj_align_up(size_t v, size_t a);
+static void m39_native_obj_patch_code_i32(jig_slice_u8* restrict code, size_t pos, int32_t v);
+static size_t m39_native_obj_build_elf64_exec(jig_slice_u8* restrict code, size_t code_len, jig_slice_u8_const rodata, size_t rodata_len, jig_slice_usize_const str_patch_pos, jig_slice_usize_const str_ro_offs, size_t str_reloc_cnt, jig_slice_u8* restrict out);
+static size_t m39_native_obj_build_pe64_exec(jig_slice_u8* restrict code, size_t code_len, jig_slice_u8_const rodata, size_t rodata_len, jig_slice_usize_const str_patch_pos, jig_slice_usize_const str_ro_offs, size_t str_reloc_cnt, jig_slice_usize_const iat_patch_pos, jig_slice_u8_const iat_slot, size_t iat_reloc_cnt, jig_slice_u8* restrict out);
+static size_t m39_native_obj_build_elf64_obj(jig_slice_u8_const code, size_t code_len, jig_slice_u8_const rodata, size_t rodata_len, size_t main_off, jig_slice_u8_const src, jig_slice_usize_const str_patch_pos, jig_slice_usize_const str_ro_offs, size_t str_reloc_cnt, jig_slice_usize_const ext_name_starts, jig_slice_usize_const ext_name_lens, size_t ext_cnt, jig_slice_usize_const ext_patch_pos, jig_slice_usize_const ext_patch_sym, size_t ext_reloc_cnt, jig_slice_u8* restrict out);
+static size_t m39_native_obj_build_elf64_obj_multi(jig_slice_u8_const code, size_t code_len, jig_slice_u8_const rodata, size_t rodata_len, jig_slice_u8_const sym_pool, jig_slice_usize_const def_starts, jig_slice_usize_const def_lens, jig_slice_usize_const def_offs, size_t def_cnt, jig_slice_usize_const str_patch_pos, jig_slice_usize_const str_ro_offs, size_t str_reloc_cnt, jig_slice_usize_const ext_starts, jig_slice_usize_const ext_lens, size_t ext_cnt, jig_slice_usize_const ext_patch_pos, jig_slice_usize_const ext_patch_sym, size_t ext_reloc_cnt, jig_slice_u8* restrict out);
+/* === Module: selfhost/src/backend/native_m2.jig === */
+#define m40_native_m2_M2_MAX_POOL ((size_t)(8192))
+#define m40_native_m2_M2_MAX_DEFS ((size_t)(128))
+#define m40_native_m2_M2_MAX_EXTS ((size_t)(128))
+#define m40_native_m2_M2_MAX_CONSTS ((size_t)(256))
+#define m40_native_m2_M2_MAX_ENUMS ((size_t)(32))
+#define m40_native_m2_M2_MAX_VARIANTS ((size_t)(128))
+#define m40_native_m2_M2_MAX_IMPS ((size_t)(32))
+typedef struct m40_native_m2_M2Meta {
+    uint8_t sym_pool[8192];
+    size_t sym_len;
+    size_t def_starts[128];
+    size_t def_lens[128];
+    size_t def_offs[128];
+    size_t def_cnt;
+    size_t ext_starts[128];
+    size_t ext_lens[128];
+    size_t ext_cnt;
+    uint8_t mod_pfx[64];
+    size_t mod_pfx_len;
+    bool is_entry_mod;
+    size_t imp_alias_st[32];
+    size_t imp_alias_ln[32];
+    size_t imp_pfx_st[32];
+    size_t imp_pfx_ln[32];
+    size_t imp_cnt;
+    size_t cn_st[256];
+    size_t cn_ln[256];
+    int64_t cn_val[256];
+    size_t cn_cnt;
+    size_t en_st[32];
+    size_t en_ln[32];
+    size_t en_base[32];
+    size_t en_vcnt[32];
+    size_t en_cnt;
+    size_t ev_st[128];
+    size_t ev_ln[128];
+    int64_t ev_val[128];
+    size_t ev_cnt;
+    bool fn_ret_err[128];
+    bool cur_fn_is_err;
+    bool last_is_opt;
+} m40_native_m2_M2Meta;
+JIG_DEFINE_STRUCT_HELPERS(m40_native_m2_M2Meta)
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_sym_pool(m40_native_m2_M2Meta _s, const uint8_t* _src) { memcpy(_s.sym_pool, _src, sizeof(_s.sym_pool)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_def_starts(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.def_starts, _src, sizeof(_s.def_starts)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_def_lens(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.def_lens, _src, sizeof(_s.def_lens)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_def_offs(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.def_offs, _src, sizeof(_s.def_offs)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_ext_starts(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.ext_starts, _src, sizeof(_s.ext_starts)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_ext_lens(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.ext_lens, _src, sizeof(_s.ext_lens)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_mod_pfx(m40_native_m2_M2Meta _s, const uint8_t* _src) { memcpy(_s.mod_pfx, _src, sizeof(_s.mod_pfx)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_imp_alias_st(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.imp_alias_st, _src, sizeof(_s.imp_alias_st)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_imp_alias_ln(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.imp_alias_ln, _src, sizeof(_s.imp_alias_ln)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_imp_pfx_st(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.imp_pfx_st, _src, sizeof(_s.imp_pfx_st)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_imp_pfx_ln(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.imp_pfx_ln, _src, sizeof(_s.imp_pfx_ln)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_cn_st(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.cn_st, _src, sizeof(_s.cn_st)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_cn_ln(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.cn_ln, _src, sizeof(_s.cn_ln)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_cn_val(m40_native_m2_M2Meta _s, const int64_t* _src) { memcpy(_s.cn_val, _src, sizeof(_s.cn_val)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_en_st(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.en_st, _src, sizeof(_s.en_st)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_en_ln(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.en_ln, _src, sizeof(_s.en_ln)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_en_base(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.en_base, _src, sizeof(_s.en_base)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_en_vcnt(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.en_vcnt, _src, sizeof(_s.en_vcnt)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_ev_st(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.ev_st, _src, sizeof(_s.ev_st)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_ev_ln(m40_native_m2_M2Meta _s, const size_t* _src) { memcpy(_s.ev_ln, _src, sizeof(_s.ev_ln)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_ev_val(m40_native_m2_M2Meta _s, const int64_t* _src) { memcpy(_s.ev_val, _src, sizeof(_s.ev_val)); return _s; }
+static inline m40_native_m2_M2Meta m40_native_m2_M2Meta_with_fn_ret_err(m40_native_m2_M2Meta _s, const bool* _src) { memcpy(_s.fn_ret_err, _src, sizeof(_s.fn_ret_err)); return _s; }
+static m40_native_m2_M2Meta m40_native_m2_m2_init(void);
+static size_t m40_native_m2_m2_intern(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const s);
+static size_t m40_native_m2_m2_intern_pair(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const a, jig_slice_u8_const b);
+static size_t m40_native_m2_m2_intern_triple(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const a, uint8_t sep, jig_slice_u8_const b);
+static void m40_native_m2_m2_add_def(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const name, size_t off);
+static size_t m40_native_m2_m2_get_or_add_ext(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const name);
+static size_t m40_native_m2_m2_get_or_add_ext_pair(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const pfx, jig_slice_u8_const name);
+static void m40_native_m2_m2_add_import(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const alias, jig_slice_u8_const pfx);
+static int32_t m40_native_m2_m2_find_import(m40_native_m2_M2Meta m, jig_slice_u8_const alias);
+static void m40_native_m2_m2_add_const(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const name, int64_t val);
+static void m40_native_m2_m2_add_const_qualified(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const alias, jig_slice_u8_const name, int64_t val);
+static int32_t m40_native_m2_m2_find_const(m40_native_m2_M2Meta m, jig_slice_u8_const name);
+static int32_t m40_native_m2_m2_find_const_qualified(m40_native_m2_M2Meta m, jig_slice_u8_const alias, jig_slice_u8_const name);
+static int32_t m40_native_m2_m2_begin_enum(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const ename);
+static void m40_native_m2_m2_add_variant(m40_native_m2_M2Meta* restrict m, int32_t eid, jig_slice_u8_const vname, int64_t val);
+static int32_t m40_native_m2_m2_find_enum_variant(m40_native_m2_M2Meta m, jig_slice_u8_const ename, jig_slice_u8_const vname);
+static int64_t m40_native_m2_m2_hash_error_tag(jig_slice_u8_const tag);
+/* === Module: selfhost/src/backend/native_x64.jig === */
+#define m18_native_x64_DECL_IMPL_FN ((uint8_t)(1))
+#define m18_native_x64_DECL_EXTERN_FN ((uint8_t)(2))
+#define m18_native_x64_DECL_STRUCT ((uint8_t)(3))
+#define m18_native_x64_DECL_ENUM ((uint8_t)(4))
+#define m18_native_x64_DECL_CONST ((uint8_t)(7))
+#define m18_native_x64_PASS_INOUT ((uint8_t)(1))
+#define m18_native_x64_TK_EOF ((uint16_t)(0))
+#define m18_native_x64_TK_IDENT ((uint16_t)(2))
+#define m18_native_x64_TK_INT_LIT ((uint16_t)(3))
+#define m18_native_x64_TK_FLOAT_LIT ((uint16_t)(4))
+#define m18_native_x64_TK_STRING_LIT ((uint16_t)(5))
+#define m18_native_x64_TK_KW_INVARIANT ((uint16_t)(17))
+#define m18_native_x64_TK_KW_LET ((uint16_t)(29))
+#define m18_native_x64_TK_KW_ENUM ((uint16_t)(22))
+#define m18_native_x64_TK_KW_MATCH ((uint16_t)(23))
+#define m18_native_x64_TK_KW_CATCH ((uint16_t)(25))
+#define m18_native_x64_TK_KW_NULL ((uint16_t)(26))
+#define m18_native_x64_TK_KW_CONST ((uint16_t)(28))
+#define m18_native_x64_TK_KW_VAR ((uint16_t)(30))
+#define m18_native_x64_TK_KW_UNSAFE ((uint16_t)(33))
+#define m18_native_x64_TK_KW_ERROR ((uint16_t)(46))
+#define m18_native_x64_TK_KW_TRY ((uint16_t)(47))
+#define m18_native_x64_TK_KW_IF ((uint16_t)(34))
+#define m18_native_x64_TK_KW_ELSE ((uint16_t)(35))
+#define m18_native_x64_TK_KW_WHILE ((uint16_t)(36))
+#define m18_native_x64_TK_KW_RETURN ((uint16_t)(37))
+#define m18_native_x64_TK_KW_BREAK ((uint16_t)(38))
+#define m18_native_x64_TK_KW_CONTINUE ((uint16_t)(39))
+#define m18_native_x64_TK_KW_TRUE ((uint16_t)(40))
+#define m18_native_x64_TK_KW_FALSE ((uint16_t)(41))
+#define m18_native_x64_TK_KW_ASSERT ((uint16_t)(42))
+#define m18_native_x64_TK_BUILTIN ((uint16_t)(70))
+#define m18_native_x64_TK_LPAREN ((uint16_t)(100))
+#define m18_native_x64_TK_RPAREN ((uint16_t)(101))
+#define m18_native_x64_TK_LBRACE ((uint16_t)(102))
+#define m18_native_x64_TK_RBRACE ((uint16_t)(103))
+#define m18_native_x64_TK_LBRACKET ((uint16_t)(104))
+#define m18_native_x64_TK_RBRACKET ((uint16_t)(105))
+#define m18_native_x64_TK_COMMA ((uint16_t)(106))
+#define m18_native_x64_TK_COLON ((uint16_t)(107))
+#define m18_native_x64_TK_SEMICOLON ((uint16_t)(108))
+#define m18_native_x64_TK_DOT ((uint16_t)(109))
+#define m18_native_x64_TK_DOT_DOT ((uint16_t)(110))
+#define m18_native_x64_TK_EQ ((uint16_t)(114))
+#define m18_native_x64_TK_EQ_EQ ((uint16_t)(115))
+#define m18_native_x64_TK_BANG ((uint16_t)(116))
+#define m18_native_x64_TK_BANG_EQ ((uint16_t)(117))
+#define m18_native_x64_TK_LT ((uint16_t)(118))
+#define m18_native_x64_TK_LT_EQ ((uint16_t)(119))
+#define m18_native_x64_TK_GT ((uint16_t)(120))
+#define m18_native_x64_TK_GT_EQ ((uint16_t)(121))
+#define m18_native_x64_TK_PLUS ((uint16_t)(122))
+#define m18_native_x64_TK_MINUS ((uint16_t)(124))
+#define m18_native_x64_TK_STAR ((uint16_t)(126))
+#define m18_native_x64_TK_SLASH ((uint16_t)(128))
+#define m18_native_x64_TK_PERCENT ((uint16_t)(130))
+#define m18_native_x64_TK_AMP ((uint16_t)(131))
+#define m18_native_x64_TK_AMP_AMP ((uint16_t)(132))
+#define m18_native_x64_TK_PIPE ((uint16_t)(133))
+#define m18_native_x64_TK_PIPE_PIPE ((uint16_t)(134))
+#define m18_native_x64_TK_CARET ((uint16_t)(135))
+#define m18_native_x64_TK_TILDE ((uint16_t)(136))
+#define m18_native_x64_TK_LT_LT ((uint16_t)(137))
+#define m18_native_x64_TK_GT_GT ((uint16_t)(138))
+#define m18_native_x64_TK_PLUS_PCT ((uint16_t)(139))
+#define m18_native_x64_TK_MINUS_PCT ((uint16_t)(140))
+#define m18_native_x64_TK_FAT_ARROW ((uint16_t)(113))
+#define m18_native_x64_TK_STAR_PCT ((uint16_t)(141))
+#define m18_native_x64_TK_QUESTION ((uint16_t)(142))
+#define m18_native_x64_VK_INT ((uint8_t)(0))
+#define m18_native_x64_VK_F64 ((uint8_t)(1))
+#define m18_native_x64_VK_ARR_I64 ((uint8_t)(2))
+#define m18_native_x64_VK_ARR_U8 ((uint8_t)(3))
+#define m18_native_x64_VK_SLICE_U8 ((uint8_t)(4))
+#define m18_native_x64_VK_SLICE_I64 ((uint8_t)(5))
+#define m18_native_x64_VK_STRUCT ((uint8_t)(6))
+#define m18_native_x64_VK_OPT_SCALAR ((uint8_t)(7))
+#define m18_native_x64_VK_OPT_STRUCT ((uint8_t)(8))
+#define m18_native_x64_VK_ARENA ((uint8_t)(9))
+#define m18_native_x64_VK_HANDLE ((uint8_t)(10))
+#define m18_native_x64_MAX_CODE ((size_t)(262144))
+#define m18_native_x64_MAX_RODATA ((size_t)(65536))
+#define m18_native_x64_MAX_FNS ((size_t)(128))
+#define m18_native_x64_MAX_EXTS ((size_t)(64))
+#define m18_native_x64_MAX_STRUCTS ((size_t)(32))
+#define m18_native_x64_MAX_FIELDS ((size_t)(256))
+#define m18_native_x64_MAX_CALL_RELOCS ((size_t)(1024))
+#define m18_native_x64_MAX_STR_RELOCS ((size_t)(1024))
+#define m18_native_x64_MAX_EXT_RELOCS ((size_t)(1024))
+#define m18_native_x64_MAX_IAT_RELOCS ((size_t)(64))
+#define m18_native_x64_MAX_BREAKS ((size_t)(64))
+typedef struct m18_native_x64_BodySpan {
+    size_t start;
+    size_t len;
+} m18_native_x64_BodySpan;
+JIG_DEFINE_STRUCT_HELPERS(m18_native_x64_BodySpan)
+typedef struct m18_native_x64_NativeState {
+    bool target_win;
+    bool emit_obj;
+    uint8_t code[262144];
+    size_t code_len;
+    uint8_t rodata[65536];
+    size_t rodata_len;
+    size_t rt_write_off;
+    size_t rt_println_str_off;
+    size_t rt_print_i64_off;
+    size_t rt_println_i64_off;
+    size_t rt_println_f64_off;
+    size_t st_name_starts[32];
+    size_t st_name_lens[32];
+    size_t st_field_base[32];
+    size_t st_field_cnt[32];
+    size_t st_cnt;
+    size_t fld_name_starts[256];
+    size_t fld_name_lens[256];
+    uint8_t fld_kind[256];
+    size_t fld_total;
+    size_t fn_name_starts[128];
+    size_t fn_name_lens[128];
+    size_t fn_offs[128];
+    bool fn_param_inout[1024];
+    bool fn_ret_f64[128];
+    size_t fn_cnt;
+    size_t main_off;
+    bool has_main;
+    size_t ext_name_starts[64];
+    size_t ext_name_lens[64];
+    size_t ext_cnt;
+    size_t call_patch_pos[1024];
+    size_t call_name_starts[1024];
+    size_t call_name_lens[1024];
+    size_t call_reloc_cnt;
+    size_t str_patch_pos[1024];
+    size_t str_ro_offs[1024];
+    size_t str_reloc_cnt;
+    size_t ext_patch_pos[1024];
+    size_t ext_patch_sym[1024];
+    size_t ext_reloc_cnt;
+    size_t iat_patch_pos[64];
+    uint8_t iat_slot[64];
+    size_t iat_reloc_cnt;
+    size_t lx_idx;
+    size_t end_b;
+    size_t var_starts[64];
+    size_t var_lens[64];
+    size_t var_bp_offs[64];
+    uint8_t var_kind[64];
+    int32_t var_struct_id[64];
+    size_t var_arr_len[64];
+    bool var_is_ref[64];
+    int8_t var_reg[64];
+    size_t var_cnt;
+    size_t used_regs;
+    size_t frame_bytes;
+    bool last_is_f64;
+    size_t loop_hdr_off;
+    size_t break_patches[64];
+    size_t break_cnt;
+    bool in_loop;
+    bool ok;
+    m40_native_m2_M2Meta m2;
+} m18_native_x64_NativeState;
+JIG_DEFINE_STRUCT_HELPERS(m18_native_x64_NativeState)
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_code(m18_native_x64_NativeState _s, const uint8_t* _src) { memcpy(_s.code, _src, sizeof(_s.code)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_rodata(m18_native_x64_NativeState _s, const uint8_t* _src) { memcpy(_s.rodata, _src, sizeof(_s.rodata)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_st_name_starts(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.st_name_starts, _src, sizeof(_s.st_name_starts)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_st_name_lens(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.st_name_lens, _src, sizeof(_s.st_name_lens)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_st_field_base(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.st_field_base, _src, sizeof(_s.st_field_base)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_st_field_cnt(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.st_field_cnt, _src, sizeof(_s.st_field_cnt)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_fld_name_starts(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.fld_name_starts, _src, sizeof(_s.fld_name_starts)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_fld_name_lens(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.fld_name_lens, _src, sizeof(_s.fld_name_lens)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_fld_kind(m18_native_x64_NativeState _s, const uint8_t* _src) { memcpy(_s.fld_kind, _src, sizeof(_s.fld_kind)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_fn_name_starts(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.fn_name_starts, _src, sizeof(_s.fn_name_starts)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_fn_name_lens(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.fn_name_lens, _src, sizeof(_s.fn_name_lens)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_fn_offs(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.fn_offs, _src, sizeof(_s.fn_offs)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_fn_param_inout(m18_native_x64_NativeState _s, const bool* _src) { memcpy(_s.fn_param_inout, _src, sizeof(_s.fn_param_inout)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_fn_ret_f64(m18_native_x64_NativeState _s, const bool* _src) { memcpy(_s.fn_ret_f64, _src, sizeof(_s.fn_ret_f64)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_ext_name_starts(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.ext_name_starts, _src, sizeof(_s.ext_name_starts)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_ext_name_lens(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.ext_name_lens, _src, sizeof(_s.ext_name_lens)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_call_patch_pos(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.call_patch_pos, _src, sizeof(_s.call_patch_pos)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_call_name_starts(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.call_name_starts, _src, sizeof(_s.call_name_starts)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_call_name_lens(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.call_name_lens, _src, sizeof(_s.call_name_lens)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_str_patch_pos(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.str_patch_pos, _src, sizeof(_s.str_patch_pos)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_str_ro_offs(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.str_ro_offs, _src, sizeof(_s.str_ro_offs)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_ext_patch_pos(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.ext_patch_pos, _src, sizeof(_s.ext_patch_pos)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_ext_patch_sym(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.ext_patch_sym, _src, sizeof(_s.ext_patch_sym)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_iat_patch_pos(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.iat_patch_pos, _src, sizeof(_s.iat_patch_pos)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_iat_slot(m18_native_x64_NativeState _s, const uint8_t* _src) { memcpy(_s.iat_slot, _src, sizeof(_s.iat_slot)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_var_starts(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.var_starts, _src, sizeof(_s.var_starts)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_var_lens(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.var_lens, _src, sizeof(_s.var_lens)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_var_bp_offs(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.var_bp_offs, _src, sizeof(_s.var_bp_offs)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_var_kind(m18_native_x64_NativeState _s, const uint8_t* _src) { memcpy(_s.var_kind, _src, sizeof(_s.var_kind)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_var_struct_id(m18_native_x64_NativeState _s, const int32_t* _src) { memcpy(_s.var_struct_id, _src, sizeof(_s.var_struct_id)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_var_arr_len(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.var_arr_len, _src, sizeof(_s.var_arr_len)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_var_is_ref(m18_native_x64_NativeState _s, const bool* _src) { memcpy(_s.var_is_ref, _src, sizeof(_s.var_is_ref)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_var_reg(m18_native_x64_NativeState _s, const int8_t* _src) { memcpy(_s.var_reg, _src, sizeof(_s.var_reg)); return _s; }
+static inline m18_native_x64_NativeState m18_native_x64_NativeState_with_break_patches(m18_native_x64_NativeState _s, const size_t* _src) { memcpy(_s.break_patches, _src, sizeof(_s.break_patches)); return _s; }
+static void m18_native_x64_em1(m18_native_x64_NativeState* restrict st, uint8_t b);
+static void m18_native_x64_em2(m18_native_x64_NativeState* restrict st, uint8_t a, uint8_t b);
+static void m18_native_x64_em3(m18_native_x64_NativeState* restrict st, uint8_t a, uint8_t b, uint8_t c);
+static void m18_native_x64_em4(m18_native_x64_NativeState* restrict st, uint8_t a, uint8_t b, uint8_t c, uint8_t d);
+static void m18_native_x64_em_u32_le(m18_native_x64_NativeState* restrict st, uint32_t v);
+static void m18_native_x64_em_i32_le(m18_native_x64_NativeState* restrict st, int32_t v);
+static void m18_native_x64_em_u64_le(m18_native_x64_NativeState* restrict st, uint64_t v);
+static void m18_native_x64_patch_i32_at(m18_native_x64_NativeState* restrict st, size_t pos, int32_t v);
+static void m18_native_x64_patch_rel32_to(m18_native_x64_NativeState* restrict st, size_t patch_pos, size_t target_off);
+static void m18_native_x64_em_call_off(m18_native_x64_NativeState* restrict st, size_t target_off);
+static void m18_native_x64_em_call_iat(m18_native_x64_NativeState* restrict st, uint8_t slot);
+static void m18_native_x64_em_lea_rax_rodata(m18_native_x64_NativeState* restrict st, size_t ro_off);
+static void m18_native_x64_em_mov_rax_imm64(m18_native_x64_NativeState* restrict st, int64_t val);
+static void m18_native_x64_em_mov_rax_from_reg(m18_native_x64_NativeState* restrict st, int8_t r);
+static void m18_native_x64_em_mov_reg_from_rax(m18_native_x64_NativeState* restrict st, int8_t r);
+static void m18_native_x64_em_load_rbp(m18_native_x64_NativeState* restrict st, size_t bp_off);
+static void m18_native_x64_em_store_rbp(m18_native_x64_NativeState* restrict st, size_t bp_off);
+static void m18_native_x64_em_lea_rdx_rbp(m18_native_x64_NativeState* restrict st, size_t bp_off);
+static void m18_native_x64_em_lea_rax_rbp(m18_native_x64_NativeState* restrict st, size_t bp_off);
+static void m18_native_x64_em_load_var_scalar(m18_native_x64_NativeState* restrict st, size_t vi);
+static void m18_native_x64_em_store_var_scalar(m18_native_x64_NativeState* restrict st, size_t vi);
+static size_t m18_native_x64_em_jmp_placeholder(m18_native_x64_NativeState* restrict st);
+static size_t m18_native_x64_em_je_placeholder(m18_native_x64_NativeState* restrict st);
+static size_t m18_native_x64_em_jne_placeholder(m18_native_x64_NativeState* restrict st);
+static size_t m18_native_x64_if_end_quote(size_t lex_start, size_t lex_len);
+static size_t m18_native_x64_add_string_literal(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src, size_t lex_start, size_t lex_len, size_t* restrict out_len);
+static uint64_t m18_native_x64_parse_f64_bits(jig_slice_u8_const src, size_t start, size_t len);
+static size_t m18_native_x64_emit_runtime_stubs(m18_native_x64_NativeState* restrict st);
+static m2_lexer_Token m18_native_x64_nx_peek(m18_native_x64_NativeState st, jig_slice_u8_const src);
+static m2_lexer_Token m18_native_x64_nx_next(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static int32_t m18_native_x64_find_struct(m18_native_x64_NativeState st, jig_slice_u8_const src, size_t ns, size_t nl);
+static int32_t m18_native_x64_find_struct_field(m18_native_x64_NativeState st, jig_slice_u8_const src, int32_t sid, size_t fs, size_t fl);
+static int32_t m18_native_x64_find_fn_idx(m18_native_x64_NativeState st, jig_slice_u8_const src, size_t ns, size_t nl);
+static int32_t m18_native_x64_find_ext_idx(m18_native_x64_NativeState st, jig_slice_u8_const src, size_t ns, size_t nl);
+static int64_t m18_native_x64_nx_find_var(m18_native_x64_NativeState st, jig_slice_u8_const src, size_t n_start, size_t n_len);
+static size_t m18_native_x64_nx_add_var(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src, size_t n_start, size_t n_len, uint8_t kind, int32_t struct_id, size_t arr_len, bool is_ref, bool allow_reg);
+static int64_t m18_native_x64_parse_u64_lit(jig_slice_u8_const src, size_t start, size_t len);
+static m18_native_x64_BodySpan m18_native_x64_find_body_span(jig_slice_u8_const src, size_t from_b);
+static void m18_native_x64_parse_type_hint(m18_native_x64_NativeState st, jig_slice_u8_const src, m2_lexer_Lexer* restrict lx, uint8_t* restrict out_kind, int32_t* restrict out_sid, size_t* restrict out_arr_len);
+static void m18_native_x64_nx_emit_aligned_call_off(m18_native_x64_NativeState* restrict st, size_t target_off);
+static void m18_native_x64_nx_emit_aligned_call_ext_idx(m18_native_x64_NativeState* restrict st, size_t sym_idx);
+static void m18_native_x64_nx_emit_aligned_call_ext_name(m18_native_x64_NativeState* restrict st, jig_slice_u8_const sym_name);
+static void m18_native_x64_nx_emit_aligned_call_named(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src, size_t name_start, size_t name_len);
+static void m18_native_x64_nx_primary(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static void m18_native_x64_nx_unary(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static void m18_native_x64_nx_mul(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static void m18_native_x64_nx_add(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static void m18_native_x64_nx_shift(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static void m18_native_x64_nx_bitand(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static void m18_native_x64_nx_bitxor(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static void m18_native_x64_nx_bitor(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static void m18_native_x64_nx_cmp(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static void m18_native_x64_nx_logand(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static void m18_native_x64_nx_expr(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static void m18_native_x64_nx_emit_epilogue(m18_native_x64_NativeState* restrict st);
+static void m18_native_x64_nx_skip_to_semi(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static void m18_native_x64_nx_stmt(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static void m18_native_x64_nx_block(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static size_t m18_native_x64_emit_native_x64_executable(jig_opt_handle head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, bool target_win, jig_slice_u8* restrict out);
+static size_t m18_native_x64_emit_native_x64_full(jig_opt_handle head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, bool target_win, bool emit_obj, jig_slice_u8* restrict out);
+static size_t m18_native_x64_emit_native_x64_mod_obj(jig_opt_handle head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_slice_u8_const mod_pfx, bool is_entry_mod, m40_native_m2_M2Meta m2_pre, jig_slice_u8* restrict out);
+/* === Module: selfhost/src/backend/native_multi.jig === */
+#define m19_native_multi_TK_EOF ((uint16_t)(0))
+#define m19_native_multi_TK_IDENT ((uint16_t)(2))
+#define m19_native_multi_TK_INT_LIT ((uint16_t)(3))
+#define m19_native_multi_TK_LBRACE ((uint16_t)(102))
+#define m19_native_multi_TK_RBRACE ((uint16_t)(103))
+#define m19_native_multi_TK_COMMA ((uint16_t)(106))
+#define m19_native_multi_TK_SEMI ((uint16_t)(108))
+#define m19_native_multi_TK_EQ ((uint16_t)(114))
+#define m19_native_multi_TK_MINUS ((uint16_t)(124))
+#define m19_native_multi_TK_KW_ENUM ((uint16_t)(22))
+#define m19_native_multi_TK_KW_CONST ((uint16_t)(28))
+#define m19_native_multi_MAX_EXP_CONSTS ((size_t)(512))
+#define m19_native_multi_MAX_EXP_VARS ((size_t)(256))
+typedef struct m19_native_multi_CrossExports {
+    uint8_t pool[32768];
+    size_t pool_len;
+    size_t c_mod[512];
+    size_t c_st[512];
+    size_t c_ln[512];
+    int64_t c_val[512];
+    size_t c_cnt;
+    size_t e_mod[256];
+    size_t e_est[256];
+    size_t e_eln[256];
+    size_t e_vst[256];
+    size_t e_vln[256];
+    int64_t e_val[256];
+    size_t e_cnt;
+} m19_native_multi_CrossExports;
+JIG_DEFINE_STRUCT_HELPERS(m19_native_multi_CrossExports)
+static inline m19_native_multi_CrossExports m19_native_multi_CrossExports_with_pool(m19_native_multi_CrossExports _s, const uint8_t* _src) { memcpy(_s.pool, _src, sizeof(_s.pool)); return _s; }
+static inline m19_native_multi_CrossExports m19_native_multi_CrossExports_with_c_mod(m19_native_multi_CrossExports _s, const size_t* _src) { memcpy(_s.c_mod, _src, sizeof(_s.c_mod)); return _s; }
+static inline m19_native_multi_CrossExports m19_native_multi_CrossExports_with_c_st(m19_native_multi_CrossExports _s, const size_t* _src) { memcpy(_s.c_st, _src, sizeof(_s.c_st)); return _s; }
+static inline m19_native_multi_CrossExports m19_native_multi_CrossExports_with_c_ln(m19_native_multi_CrossExports _s, const size_t* _src) { memcpy(_s.c_ln, _src, sizeof(_s.c_ln)); return _s; }
+static inline m19_native_multi_CrossExports m19_native_multi_CrossExports_with_c_val(m19_native_multi_CrossExports _s, const int64_t* _src) { memcpy(_s.c_val, _src, sizeof(_s.c_val)); return _s; }
+static inline m19_native_multi_CrossExports m19_native_multi_CrossExports_with_e_mod(m19_native_multi_CrossExports _s, const size_t* _src) { memcpy(_s.e_mod, _src, sizeof(_s.e_mod)); return _s; }
+static inline m19_native_multi_CrossExports m19_native_multi_CrossExports_with_e_est(m19_native_multi_CrossExports _s, const size_t* _src) { memcpy(_s.e_est, _src, sizeof(_s.e_est)); return _s; }
+static inline m19_native_multi_CrossExports m19_native_multi_CrossExports_with_e_eln(m19_native_multi_CrossExports _s, const size_t* _src) { memcpy(_s.e_eln, _src, sizeof(_s.e_eln)); return _s; }
+static inline m19_native_multi_CrossExports m19_native_multi_CrossExports_with_e_vst(m19_native_multi_CrossExports _s, const size_t* _src) { memcpy(_s.e_vst, _src, sizeof(_s.e_vst)); return _s; }
+static inline m19_native_multi_CrossExports m19_native_multi_CrossExports_with_e_vln(m19_native_multi_CrossExports _s, const size_t* _src) { memcpy(_s.e_vln, _src, sizeof(_s.e_vln)); return _s; }
+static inline m19_native_multi_CrossExports m19_native_multi_CrossExports_with_e_val(m19_native_multi_CrossExports _s, const int64_t* _src) { memcpy(_s.e_val, _src, sizeof(_s.e_val)); return _s; }
+static m19_native_multi_CrossExports m19_native_multi_ce_init(void);
+static size_t m19_native_multi_ce_intern(m19_native_multi_CrossExports* restrict ce, jig_slice_u8_const s);
+static int64_t m19_native_multi_parse_i64_lit(jig_slice_u8_const s);
+static void m19_native_multi_scan_module_exports(m19_native_multi_CrossExports* restrict ce, size_t mid, jig_slice_u8_const src);
+static void m19_native_multi_append_usize_dec(jig_slice_u8* restrict buf, size_t* restrict pos, size_t v);
+static jig_res_i64 m19_native_multi_emit_program_native_multi(jig_slice_u8_const entry_path, jig_slice_u8_const out_path, bool emit_obj_only);
 /* === Module: selfhost/src/backend/obj_cache.jig === */
-typedef struct m18_obj_cache_ObjCacheKey {
+typedef struct m20_obj_cache_ObjCacheKey {
     uint8_t hex[64];
     size_t len;
-} m18_obj_cache_ObjCacheKey;
-JIG_DEFINE_STRUCT_HELPERS(m18_obj_cache_ObjCacheKey)
-static inline m18_obj_cache_ObjCacheKey m18_obj_cache_ObjCacheKey_with_hex(m18_obj_cache_ObjCacheKey _s, const uint8_t* _src) { memcpy(_s.hex, _src, sizeof(_s.hex)); return _s; }
-static size_t m18_obj_cache_compute_unit_key(jig_slice_u8_const target, jig_slice_u8_const backend, jig_slice_u8_const opt_level, jig_slice_u8_const src_bytes, jig_slice_u8* restrict hex_out);
-static size_t m18_obj_cache_format_obj_cache_path(jig_slice_u8_const target, jig_slice_u8_const backend, jig_slice_u8_const opt_level, jig_slice_u8_const hex_key, jig_slice_u8* restrict out);
+} m20_obj_cache_ObjCacheKey;
+JIG_DEFINE_STRUCT_HELPERS(m20_obj_cache_ObjCacheKey)
+static inline m20_obj_cache_ObjCacheKey m20_obj_cache_ObjCacheKey_with_hex(m20_obj_cache_ObjCacheKey _s, const uint8_t* _src) { memcpy(_s.hex, _src, sizeof(_s.hex)); return _s; }
+static size_t m20_obj_cache_compute_unit_key(jig_slice_u8_const target, jig_slice_u8_const backend, jig_slice_u8_const opt_level, jig_slice_u8_const src_bytes, jig_slice_u8* restrict hex_out);
+static size_t m20_obj_cache_format_obj_cache_path(jig_slice_u8_const target, jig_slice_u8_const backend, jig_slice_u8_const opt_level, jig_slice_u8_const hex_key, jig_slice_u8* restrict out);
 /* === Module: selfhost/src/fmt.jig === */
-static size_t m19_fmt_format_source(jig_slice_u8_const src, jig_slice_u8* restrict out);
+static size_t m21_fmt_format_source(jig_slice_u8_const src, jig_slice_u8* restrict out);
 /* === Module: selfhost/src/docgen.jig === */
-#define m20_docgen_DECL_SPEC_FN ((uint8_t)(0))
-#define m20_docgen_DECL_STRUCT ((uint8_t)(3))
-#define m20_docgen_DECL_INTERFACE ((uint8_t)(6))
-static size_t m20_docgen_emit_llms_txt(jig_slice_u8_const mod_id, jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_slice_u8* restrict out);
+#define m22_docgen_DECL_SPEC_FN ((uint8_t)(0))
+#define m22_docgen_DECL_STRUCT ((uint8_t)(3))
+#define m22_docgen_DECL_INTERFACE ((uint8_t)(6))
+static size_t m22_docgen_emit_llms_txt(jig_slice_u8_const mod_id, jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_slice_u8* restrict out);
 /* === Module: selfhost/src/test_runner.jig === */
-#define m21_test_runner_DECL_TEST ((uint8_t)(9))
-#define m21_test_runner_DECL_BENCH ((uint8_t)(10))
-typedef struct m21_test_runner_RunnerSummary {
+#define m23_test_runner_DECL_TEST ((uint8_t)(9))
+#define m23_test_runner_DECL_BENCH ((uint8_t)(10))
+typedef struct m23_test_runner_RunnerSummary {
     size_t tests_found;
     size_t benches_found;
-} m21_test_runner_RunnerSummary;
-JIG_DEFINE_STRUCT_HELPERS(m21_test_runner_RunnerSummary)
-static m21_test_runner_RunnerSummary m21_test_runner_scan_test_and_bench_decls(jig_opt_handle decl_head, jig_arena_m3_ast_DeclNode decl_arena);
+} m23_test_runner_RunnerSummary;
+JIG_DEFINE_STRUCT_HELPERS(m23_test_runner_RunnerSummary)
+static m23_test_runner_RunnerSummary m23_test_runner_scan_test_and_bench_decls(jig_opt_handle decl_head, jig_arena_m3_ast_DeclNode decl_arena);
 /* === Module: selfhost/src/session.jig === */
-typedef struct m22_session_DaemonSession {
+typedef struct m24_session_DaemonSession {
     uint64_t requests_served;
     uint64_t cache_hits;
     uint64_t scratch_resets;
     uint64_t last_hash;
-} m22_session_DaemonSession;
-JIG_DEFINE_STRUCT_HELPERS(m22_session_DaemonSession)
-static m22_session_DaemonSession m22_session_session_init(void);
-static bool m22_session_session_begin_request(m22_session_DaemonSession* restrict s, uint64_t payload_hash);
-static void m22_session_session_reset_scratch(m22_session_DaemonSession* restrict s);
+} m24_session_DaemonSession;
+JIG_DEFINE_STRUCT_HELPERS(m24_session_DaemonSession)
+static m24_session_DaemonSession m24_session_session_init(void);
+static bool m24_session_session_begin_request(m24_session_DaemonSession* restrict s, uint64_t payload_hash);
+static void m24_session_session_reset_scratch(m24_session_DaemonSession* restrict s);
 /* === Module: selfhost/src/agent/server.jig === */
-static size_t m23_server_handle_agent_request(m22_session_DaemonSession* restrict s, jig_slice_u8_const req_json, jig_slice_u8* restrict resp_out);
+static size_t m25_server_handle_agent_request(m24_session_DaemonSession* restrict s, jig_slice_u8_const req_json, jig_slice_u8* restrict resp_out);
 /* === Module: selfhost/src/lsp/server.jig === */
-static size_t m24_server_handle_lsp_message(m22_session_DaemonSession* restrict s, jig_slice_u8_const body, jig_slice_u8* restrict resp_out);
+static size_t m26_server_handle_lsp_message(m24_session_DaemonSession* restrict s, jig_slice_u8_const body, jig_slice_u8* restrict resp_out);
 /* === Module: selfhost/src/mcp/server.jig === */
-static size_t m25_server_handle_mcp_request(m22_session_DaemonSession* restrict s, jig_slice_u8_const body, jig_slice_u8* restrict resp_out);
+static size_t m27_server_handle_mcp_request(m24_session_DaemonSession* restrict s, jig_slice_u8_const body, jig_slice_u8* restrict resp_out);
 /* === Module: stdlib/args.jig === */
 extern size_t jig_os_args_count(void);
 extern int64_t jig_os_args_get_into(size_t idx, const void* out);
-static size_t m27_args_args_count(void);
-static int64_t m27_args_args_get_into(size_t idx, jig_slice_u8 out);
+static size_t m29_args_args_count(void);
+static int64_t m29_args_args_get_into(size_t idx, jig_slice_u8 out);
 /* === Module: stdlib/cli.jig === */
 extern int64_t jig_os_cli_argc(void);
 extern int64_t jig_os_cli_argv_into(int64_t idx, const void* out);
@@ -2034,12 +2438,12 @@ extern int64_t jig_os_stdin_read_line_into(const void* out);
 extern int64_t jig_os_stdout_write_bytes(const void* data);
 extern void jig_os_stdout_flush(void);
 extern int64_t jig_os_stderr_write_bytes(const void* data);
-static int64_t m29_cli_cli_argc(void);
-static int64_t m29_cli_cli_argv_into(int64_t idx, jig_slice_u8 out);
-static int64_t m29_cli_stdin_read_line_into(jig_slice_u8 out);
-static int64_t m29_cli_stdout_write_bytes(jig_slice_u8_const data);
-static void m29_cli_stdout_flush(void);
-static int64_t m29_cli_stderr_write_bytes(jig_slice_u8_const data);
+static int64_t m31_cli_cli_argc(void);
+static int64_t m31_cli_cli_argv_into(int64_t idx, jig_slice_u8 out);
+static int64_t m31_cli_stdin_read_line_into(jig_slice_u8 out);
+static int64_t m31_cli_stdout_write_bytes(jig_slice_u8_const data);
+static void m31_cli_stdout_flush(void);
+static int64_t m31_cli_stderr_write_bytes(jig_slice_u8_const data);
 /* === Module: selfhost/src/main.jig === */
 #define m0_main_TK_EOF ((uint16_t)(0))
 #define m0_main_TK_IDENT ((uint16_t)(2))
@@ -3975,23 +4379,27 @@ static bool m5_loader_is_std_import(jig_slice_u8_const raw_path) {
     return (((((raw_path).ptr[jig_check_idx((size_t)(0), (raw_path).len, "jig", __LINE__)] == 115) && ((raw_path).ptr[jig_check_idx((size_t)(1), (raw_path).len, "jig", __LINE__)] == 116)) && ((raw_path).ptr[jig_check_idx((size_t)(2), (raw_path).len, "jig", __LINE__)] == 100)) && ((raw_path).ptr[jig_check_idx((size_t)(3), (raw_path).len, "jig", __LINE__)] == 47));
 }
 
-static int64_t m26_fs_fs_read_file_byte_count(jig_slice_u8_const path) {
+static int64_t m28_fs_fs_read_file_byte_count(jig_slice_u8_const path) {
     return jig_os_fs_read_file_byte_count(&(jig_slice_u8_const){ (path).ptr, (path).len });
 }
 
-static int64_t m26_fs_fs_read_into(jig_slice_u8_const path, jig_slice_u8 out) {
+static int64_t m28_fs_fs_read_into(jig_slice_u8_const path, jig_slice_u8 out) {
     return jig_os_fs_read_into(&(jig_slice_u8_const){ (path).ptr, (path).len }, &(jig_slice_u8){ (out).ptr, (out).len });
 }
 
-static bool m26_fs_fs_write_file_str(jig_slice_u8_const path, jig_slice_u8_const data) {
+static bool m28_fs_fs_write_file_str(jig_slice_u8_const path, jig_slice_u8_const data) {
     return jig_os_fs_write_file_str(&(jig_slice_u8_const){ (path).ptr, (path).len }, &(jig_slice_u8_const){ (data).ptr, (data).len });
 }
 
-static bool m26_fs_fs_append_str(jig_slice_u8_const path, jig_slice_u8_const data) {
+static void m28_fs_fs_chmod_exec(jig_slice_u8_const path) {
+    jig_os_fs_chmod_exec(&(jig_slice_u8_const){ (path).ptr, (path).len });
+}
+
+static bool m28_fs_fs_append_str(jig_slice_u8_const path, jig_slice_u8_const data) {
     return jig_os_fs_append_str(&(jig_slice_u8_const){ (path).ptr, (path).len }, &(jig_slice_u8_const){ (data).ptr, (data).len });
 }
 
-static jig_res_void m26_fs_map_fs_err(int32_t code) {
+static jig_res_void m28_fs_map_fs_err(int32_t code) {
     if ((code == (-1))) {
     return ((jig_res_void){ .err = JIG_ERR_NotFound });
     }
@@ -4011,27 +4419,27 @@ static jig_res_void m26_fs_map_fs_err(int32_t code) {
     return ((jig_res_void){ .err = 0 });
 }
 
-static jig_res_m26_fs_File m26_fs_fs_open(jig_slice_u8_const path, int32_t mode) {
+static jig_res_m28_fs_File m28_fs_fs_open(jig_slice_u8_const path, int32_t mode) {
     int32_t fd = jig_os_fs_open(&(jig_slice_u8_const){ (path).ptr, (path).len }, mode);
     if ((fd < 0)) {
     if ((fd == (-1))) {
-    return ((jig_res_m26_fs_File){ .err = JIG_ERR_NotFound });
+    return ((jig_res_m28_fs_File){ .err = JIG_ERR_NotFound });
     }
     if ((fd == (-2))) {
-    return ((jig_res_m26_fs_File){ .err = JIG_ERR_PermissionDenied });
+    return ((jig_res_m28_fs_File){ .err = JIG_ERR_PermissionDenied });
     }
     if ((fd == (-3))) {
-    return ((jig_res_m26_fs_File){ .err = JIG_ERR_AlreadyExists });
+    return ((jig_res_m28_fs_File){ .err = JIG_ERR_AlreadyExists });
     }
     if ((fd == (-6))) {
-    return ((jig_res_m26_fs_File){ .err = JIG_ERR_InvalidPath });
+    return ((jig_res_m28_fs_File){ .err = JIG_ERR_InvalidPath });
     }
-    return ((jig_res_m26_fs_File){ .err = JIG_ERR_IoError });
+    return ((jig_res_m28_fs_File){ .err = JIG_ERR_IoError });
     }
-    return ((jig_res_m26_fs_File){ .err = 0, .val = (((m26_fs_File){ .fd = fd })) });
+    return ((jig_res_m28_fs_File){ .err = 0, .val = (((m28_fs_File){ .fd = fd })) });
 }
 
-static jig_res_usize m26_fs_fs_read(m26_fs_File* restrict f, jig_slice_u8 buf) {
+static jig_res_usize m28_fs_fs_read(m28_fs_File* restrict f, jig_slice_u8 buf) {
     if ((f->fd < 0)) {
     return ((jig_res_usize){ .err = JIG_ERR_Closed });
     }
@@ -4042,7 +4450,7 @@ static jig_res_usize m26_fs_fs_read(m26_fs_File* restrict f, jig_slice_u8 buf) {
     return ((jig_res_usize){ .err = 0, .val = (((size_t)(n))) });
 }
 
-static jig_res_void m26_fs_fs_write_all(m26_fs_File* restrict f, jig_slice_u8_const data) {
+static jig_res_void m28_fs_fs_write_all(m28_fs_File* restrict f, jig_slice_u8_const data) {
     if ((f->fd < 0)) {
     return ((jig_res_void){ .err = JIG_ERR_Closed });
     }
@@ -4054,7 +4462,7 @@ static jig_res_void m26_fs_fs_write_all(m26_fs_File* restrict f, jig_slice_u8_co
     return ((jig_res_void){ .err = 0 });
 }
 
-static jig_res_u64 m26_fs_fs_seek(m26_fs_File* restrict f, int64_t offset, int32_t whence) {
+static jig_res_u64 m28_fs_fs_seek(m28_fs_File* restrict f, int64_t offset, int32_t whence) {
     if ((f->fd < 0)) {
     return ((jig_res_u64){ .err = JIG_ERR_Closed });
     }
@@ -4065,50 +4473,50 @@ static jig_res_u64 m26_fs_fs_seek(m26_fs_File* restrict f, int64_t offset, int32
     return ((jig_res_u64){ .err = 0, .val = (((uint64_t)(pos))) });
 }
 
-static jig_res_m26_fs_FileStat m26_fs_fs_stat(jig_slice_u8_const path) {
+static jig_res_m28_fs_FileStat m28_fs_fs_stat(jig_slice_u8_const path) {
     int64_t sz = jig_os_fs_stat_size(&(jig_slice_u8_const){ (path).ptr, (path).len });
     if ((sz < 0)) {
     if ((sz == (-1))) {
-    return ((jig_res_m26_fs_FileStat){ .err = JIG_ERR_NotFound });
+    return ((jig_res_m28_fs_FileStat){ .err = JIG_ERR_NotFound });
     }
     if ((sz == (-2))) {
-    return ((jig_res_m26_fs_FileStat){ .err = JIG_ERR_PermissionDenied });
+    return ((jig_res_m28_fs_FileStat){ .err = JIG_ERR_PermissionDenied });
     }
-    return ((jig_res_m26_fs_FileStat){ .err = JIG_ERR_IoError });
+    return ((jig_res_m28_fs_FileStat){ .err = JIG_ERR_IoError });
     }
     int32_t d = jig_os_fs_stat_is_dir(&(jig_slice_u8_const){ (path).ptr, (path).len });
-    return ((jig_res_m26_fs_FileStat){ .err = 0, .val = (((m26_fs_FileStat){ .size = ((uint64_t)(sz)), .is_dir = (d == 1) })) });
+    return ((jig_res_m28_fs_FileStat){ .err = 0, .val = (((m28_fs_FileStat){ .size = ((uint64_t)(sz)), .is_dir = (d == 1) })) });
 }
 
-static jig_res_void m26_fs_fs_mkdir(jig_slice_u8_const path) {
+static jig_res_void m28_fs_fs_mkdir(jig_slice_u8_const path) {
     int32_t rc = jig_os_fs_mkdir(&(jig_slice_u8_const){ (path).ptr, (path).len });
     if ((rc < 0)) {
-    jig_res_void _try_0 = m26_fs_map_fs_err(rc);
+    jig_res_void _try_0 = m28_fs_map_fs_err(rc);
     if (_try_0.err != 0) return ((jig_res_void){ .err = _try_0.err });
     }
     return ((jig_res_void){ .err = 0 });
     return ((jig_res_void){ .err = 0 });
 }
 
-static jig_res_void m26_fs_fs_unlink(jig_slice_u8_const path) {
+static jig_res_void m28_fs_fs_unlink(jig_slice_u8_const path) {
     int32_t rc = jig_os_fs_unlink(&(jig_slice_u8_const){ (path).ptr, (path).len });
     if ((rc < 0)) {
-    jig_res_void _try_0 = m26_fs_map_fs_err(rc);
+    jig_res_void _try_0 = m28_fs_map_fs_err(rc);
     if (_try_0.err != 0) return ((jig_res_void){ .err = _try_0.err });
     }
     return ((jig_res_void){ .err = 0 });
     return ((jig_res_void){ .err = 0 });
 }
 
-static jig_res_m26_fs_DirIter m26_fs_fs_open_dir(jig_slice_u8_const path) {
+static jig_res_m28_fs_DirIter m28_fs_fs_open_dir(jig_slice_u8_const path) {
     uint64_t h = jig_os_fs_open_dir(&(jig_slice_u8_const){ (path).ptr, (path).len });
     if ((h == 0)) {
-    return ((jig_res_m26_fs_DirIter){ .err = JIG_ERR_NotFound });
+    return ((jig_res_m28_fs_DirIter){ .err = JIG_ERR_NotFound });
     }
-    return ((jig_res_m26_fs_DirIter){ .err = 0, .val = (((m26_fs_DirIter){ .handle = h })) });
+    return ((jig_res_m28_fs_DirIter){ .err = 0, .val = (((m28_fs_DirIter){ .handle = h })) });
 }
 
-static jig_res_usize m26_fs_fs_next_dir_into(m26_fs_DirIter* restrict d, jig_slice_u8 out) {
+static jig_res_usize m28_fs_fs_next_dir_into(m28_fs_DirIter* restrict d, jig_slice_u8 out) {
     if ((d->handle == 0)) {
     return ((jig_res_usize){ .err = JIG_ERR_Closed });
     }
@@ -4119,12 +4527,12 @@ static jig_res_usize m26_fs_fs_next_dir_into(m26_fs_DirIter* restrict d, jig_sli
     return ((jig_res_usize){ .err = 0, .val = (((size_t)(n))) });
 }
 
-static void m26_fs_fs_close(m26_fs_File f) {
+static void m28_fs_fs_close(m28_fs_File f) {
     int32_t fd = (f).fd;
     jig_os_fs_close(fd);
 }
 
-static void m26_fs_fs_dir_close(m26_fs_DirIter d) {
+static void m28_fs_fs_dir_close(m28_fs_DirIter d) {
     uint64_t h = (d).handle;
     jig_os_fs_dir_close(h);
 }
@@ -4265,7 +4673,7 @@ static bool m6_mod_graph_dfs_visit(m6_mod_graph_ModuleGraph* restrict g, size_t 
     size_t pln = g->mod_path_ln[(size_t)(mod_idx)];
     bool _cp = m1_diag_append_slice(&(cur_path_s), &(cur_path_ln), ((jig_slice_u8_const){ (jig_arr_subslice_u8((g->path_buf), (sizeof(g->path_buf) / sizeof((g->path_buf)[0])), (size_t)(pst), (size_t)((jig_add_u64((uint64_t)(pst), (uint64_t)(pln)))))).ptr, (jig_arr_subslice_u8((g->path_buf), (sizeof(g->path_buf) / sizeof((g->path_buf)[0])), (size_t)(pst), (size_t)((jig_add_u64((uint64_t)(pst), (uint64_t)(pln)))))).len }));
     jig_slice_u8_const cur_path = ((jig_slice_u8_const){ (jig_arr_subslice_u8((cur_path_b), (sizeof(cur_path_b) / sizeof((cur_path_b)[0])), (size_t)(0), (size_t)(cur_path_ln))).ptr, (jig_arr_subslice_u8((cur_path_b), (sizeof(cur_path_b) / sizeof((cur_path_b)[0])), (size_t)(0), (size_t)(cur_path_ln))).len });
-    int64_t nr = m26_fs_fs_read_into(cur_path, (*fbuf));
+    int64_t nr = m28_fs_fs_read_into(cur_path, (*fbuf));
     if ((nr < 0)) {
     g->io_error = true;
     return false;
@@ -4389,38 +4797,38 @@ static bool m6_mod_graph_append_mod_prefix(m6_mod_graph_ModuleGraph g, size_t mo
     return m1_diag_append_slice(out, pos, stem);
 }
 
-static uint32_t m30_sha256_sha256_add32(uint32_t a, uint32_t b) {
+static uint32_t m32_sha256_sha256_add32(uint32_t a, uint32_t b) {
     if (!((((a + b)) == ((b + a))))) jig_panic("assert failed", "jig", 0);
     return (a + b);
 }
 
-static uint64_t m30_sha256_sha256_add64(uint64_t a, uint64_t b) {
+static uint64_t m32_sha256_sha256_add64(uint64_t a, uint64_t b) {
     if (!((((a + b)) == ((b + a))))) jig_panic("assert failed", "jig", 0);
     return (a + b);
 }
 
-static uint64_t m30_sha256_sha256_mul64(uint64_t a, uint64_t b) {
+static uint64_t m32_sha256_sha256_mul64(uint64_t a, uint64_t b) {
     if (!((((a * b)) == ((b * a))))) jig_panic("assert failed", "jig", 0);
     return (a * b);
 }
 
-static uint32_t m30_sha256_sha256_rotr(uint32_t x, uint32_t n) {
+static uint32_t m32_sha256_sha256_rotr(uint32_t x, uint32_t n) {
     uint32_t r = (((x >> n)) | ((x << (jig_sub_i64((int64_t)(32), (int64_t)(n))))));
     if (!((((r & ((~r)))) == 0))) jig_panic("assert failed", "jig", 0);
     return r;
 }
 
-static uint32_t m30_sha256_sha256_ch(uint32_t x, uint32_t y, uint32_t z) {
+static uint32_t m32_sha256_sha256_ch(uint32_t x, uint32_t y, uint32_t z) {
     if (!((((((x & y)) & ((((~x)) & z)))) == 0))) jig_panic("assert failed", "jig", 0);
     return (((x & y)) ^ ((((~x)) & z)));
 }
 
-static uint32_t m30_sha256_sha256_maj(uint32_t x, uint32_t y, uint32_t z) {
+static uint32_t m32_sha256_sha256_maj(uint32_t x, uint32_t y, uint32_t z) {
     if (!(((((((x & y)) ^ ((x & z))) ^ ((y & z)))) == (((((x & y)) | ((x & z))) | ((y & z))))))) jig_panic("assert failed", "jig", 0);
     return ((((x & y)) ^ ((x & z))) ^ ((y & z)));
 }
 
-static uint32_t m30_sha256_sha256_pack_be32(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3) {
+static uint32_t m32_sha256_sha256_pack_be32(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3) {
     uint32_t w0 = (((uint32_t)(b0)) << 24);
     uint32_t w1 = (((uint32_t)(b1)) << 16);
     uint32_t w2 = (((uint32_t)(b2)) << 8);
@@ -4428,55 +4836,55 @@ static uint32_t m30_sha256_sha256_pack_be32(uint8_t b0, uint8_t b1, uint8_t b2, 
     return (((w0 | w1) | w2) | w3);
 }
 
-static uint8_t m30_sha256_sha256_u32_byte(uint32_t w, uint32_t shift) {
+static uint8_t m32_sha256_sha256_u32_byte(uint32_t w, uint32_t shift) {
     return ((uint8_t)((((w >> shift)) & 255)));
 }
 
-static uint8_t m30_sha256_sha256_u64_byte(uint64_t v, uint64_t shift) {
+static uint8_t m32_sha256_sha256_u64_byte(uint64_t v, uint64_t shift) {
     return ((uint8_t)((((v >> shift)) & 255)));
 }
 
-static uint32_t m30_sha256_sha256_s0(uint32_t x) {
-    return ((m30_sha256_sha256_rotr(x, 7) ^ m30_sha256_sha256_rotr(x, 18)) ^ ((x >> 3)));
+static uint32_t m32_sha256_sha256_s0(uint32_t x) {
+    return ((m32_sha256_sha256_rotr(x, 7) ^ m32_sha256_sha256_rotr(x, 18)) ^ ((x >> 3)));
 }
 
-static uint32_t m30_sha256_sha256_s1(uint32_t x) {
-    return ((m30_sha256_sha256_rotr(x, 17) ^ m30_sha256_sha256_rotr(x, 19)) ^ ((x >> 10)));
+static uint32_t m32_sha256_sha256_s1(uint32_t x) {
+    return ((m32_sha256_sha256_rotr(x, 17) ^ m32_sha256_sha256_rotr(x, 19)) ^ ((x >> 10)));
 }
 
-static uint32_t m30_sha256_sha256_big_s0(uint32_t x) {
-    return ((m30_sha256_sha256_rotr(x, 2) ^ m30_sha256_sha256_rotr(x, 13)) ^ m30_sha256_sha256_rotr(x, 22));
+static uint32_t m32_sha256_sha256_big_s0(uint32_t x) {
+    return ((m32_sha256_sha256_rotr(x, 2) ^ m32_sha256_sha256_rotr(x, 13)) ^ m32_sha256_sha256_rotr(x, 22));
 }
 
-static uint32_t m30_sha256_sha256_big_s1(uint32_t x) {
-    return ((m30_sha256_sha256_rotr(x, 6) ^ m30_sha256_sha256_rotr(x, 11)) ^ m30_sha256_sha256_rotr(x, 25));
+static uint32_t m32_sha256_sha256_big_s1(uint32_t x) {
+    return ((m32_sha256_sha256_rotr(x, 6) ^ m32_sha256_sha256_rotr(x, 11)) ^ m32_sha256_sha256_rotr(x, 25));
 }
 
-static m30_sha256_Sha256Ctx m30_sha256_sha256_init(void) {
+static m32_sha256_Sha256Ctx m32_sha256_sha256_init(void) {
     uint8_t zbuf[64] = {0};
-    return m30_sha256_Sha256Ctx_with_buf(((m30_sha256_Sha256Ctx){ .h = { 1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225 }, .buf = {0}, .buf_len = 0, .total_len = 0 }), zbuf);
+    return m32_sha256_Sha256Ctx_with_buf(((m32_sha256_Sha256Ctx){ .h = { 1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225 }, .buf = {0}, .buf_len = 0, .total_len = 0 }), zbuf);
 }
 
-static void m30_sha256_sha256_expand_schedule(jig_slice_u8_const block, jig_slice_u32* restrict w) {
+static void m32_sha256_sha256_expand_schedule(jig_slice_u8_const block, jig_slice_u32* restrict w) {
     size_t j = 0;
     while ((j < 16)) {
-    w->ptr[jig_check_idx((size_t)(j), w->len, "jig", __LINE__)] = m30_sha256_sha256_pack_be32((block).ptr[jig_check_idx((size_t)(jig_mul_u64((uint64_t)(j), (uint64_t)(4))), (block).len, "jig", __LINE__)], (block).ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(j), (uint64_t)(4))), (uint64_t)(1))), (block).len, "jig", __LINE__)], (block).ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(j), (uint64_t)(4))), (uint64_t)(2))), (block).len, "jig", __LINE__)], (block).ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(j), (uint64_t)(4))), (uint64_t)(3))), (block).len, "jig", __LINE__)]);
+    w->ptr[jig_check_idx((size_t)(j), w->len, "jig", __LINE__)] = m32_sha256_sha256_pack_be32((block).ptr[jig_check_idx((size_t)(jig_mul_u64((uint64_t)(j), (uint64_t)(4))), (block).len, "jig", __LINE__)], (block).ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(j), (uint64_t)(4))), (uint64_t)(1))), (block).len, "jig", __LINE__)], (block).ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(j), (uint64_t)(4))), (uint64_t)(2))), (block).len, "jig", __LINE__)], (block).ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(j), (uint64_t)(4))), (uint64_t)(3))), (block).len, "jig", __LINE__)]);
     j = jig_add_u64((uint64_t)(j), (uint64_t)(1));
     }
     while ((j < 64)) {
-    uint32_t s0 = m30_sha256_sha256_s0(w->ptr[jig_check_idx((size_t)(jig_sub_u64((uint64_t)(j), (uint64_t)(15))), w->len, "jig", __LINE__)]);
-    uint32_t s1 = m30_sha256_sha256_s1(w->ptr[jig_check_idx((size_t)(jig_sub_u64((uint64_t)(j), (uint64_t)(2))), w->len, "jig", __LINE__)]);
-    uint32_t t1 = m30_sha256_sha256_add32(w->ptr[jig_check_idx((size_t)(jig_sub_u64((uint64_t)(j), (uint64_t)(16))), w->len, "jig", __LINE__)], s0);
-    uint32_t t2 = m30_sha256_sha256_add32(t1, w->ptr[jig_check_idx((size_t)(jig_sub_u64((uint64_t)(j), (uint64_t)(7))), w->len, "jig", __LINE__)]);
-    w->ptr[jig_check_idx((size_t)(j), w->len, "jig", __LINE__)] = m30_sha256_sha256_add32(t2, s1);
+    uint32_t s0 = m32_sha256_sha256_s0(w->ptr[jig_check_idx((size_t)(jig_sub_u64((uint64_t)(j), (uint64_t)(15))), w->len, "jig", __LINE__)]);
+    uint32_t s1 = m32_sha256_sha256_s1(w->ptr[jig_check_idx((size_t)(jig_sub_u64((uint64_t)(j), (uint64_t)(2))), w->len, "jig", __LINE__)]);
+    uint32_t t1 = m32_sha256_sha256_add32(w->ptr[jig_check_idx((size_t)(jig_sub_u64((uint64_t)(j), (uint64_t)(16))), w->len, "jig", __LINE__)], s0);
+    uint32_t t2 = m32_sha256_sha256_add32(t1, w->ptr[jig_check_idx((size_t)(jig_sub_u64((uint64_t)(j), (uint64_t)(7))), w->len, "jig", __LINE__)]);
+    w->ptr[jig_check_idx((size_t)(j), w->len, "jig", __LINE__)] = m32_sha256_sha256_add32(t2, s1);
     j = jig_add_u64((uint64_t)(j), (uint64_t)(1));
     }
 }
 
-static void m30_sha256_sha256_compress(m30_sha256_Sha256Ctx* restrict ctx, jig_slice_u8_const block) {
+static void m32_sha256_sha256_compress(m32_sha256_Sha256Ctx* restrict ctx, jig_slice_u8_const block) {
     uint32_t w[64] = {0};
     jig_slice_u32 ws = jig_arr_subslice_u32((w), (sizeof(w) / sizeof((w)[0])), (size_t)(0), (size_t)(64));
-    m30_sha256_sha256_expand_schedule(block, &(ws));
+    m32_sha256_sha256_expand_schedule(block, &(ws));
     uint32_t a = ctx->h[(size_t)(0)];
     uint32_t b = ctx->h[(size_t)(1)];
     uint32_t c = ctx->h[(size_t)(2)];
@@ -4487,61 +4895,61 @@ static void m30_sha256_sha256_compress(m30_sha256_Sha256Ctx* restrict ctx, jig_s
     uint32_t h = ctx->h[(size_t)(7)];
     size_t r = 0;
     while ((r < 64)) {
-    uint32_t big_s1 = m30_sha256_sha256_big_s1(e);
-    uint32_t ch = m30_sha256_sha256_ch(e, f, g);
-    uint32_t t1a = m30_sha256_sha256_add32(h, big_s1);
-    uint32_t t1b = m30_sha256_sha256_add32(t1a, ch);
-    uint32_t t1c = m30_sha256_sha256_add32(t1b, m30_sha256_SHA256_K[(size_t)(r)]);
-    uint32_t temp1 = m30_sha256_sha256_add32(t1c, w[(size_t)(r)]);
-    uint32_t big_s0 = m30_sha256_sha256_big_s0(a);
-    uint32_t maj = m30_sha256_sha256_maj(a, b, c);
-    uint32_t temp2 = m30_sha256_sha256_add32(big_s0, maj);
+    uint32_t big_s1 = m32_sha256_sha256_big_s1(e);
+    uint32_t ch = m32_sha256_sha256_ch(e, f, g);
+    uint32_t t1a = m32_sha256_sha256_add32(h, big_s1);
+    uint32_t t1b = m32_sha256_sha256_add32(t1a, ch);
+    uint32_t t1c = m32_sha256_sha256_add32(t1b, m32_sha256_SHA256_K[(size_t)(r)]);
+    uint32_t temp1 = m32_sha256_sha256_add32(t1c, w[(size_t)(r)]);
+    uint32_t big_s0 = m32_sha256_sha256_big_s0(a);
+    uint32_t maj = m32_sha256_sha256_maj(a, b, c);
+    uint32_t temp2 = m32_sha256_sha256_add32(big_s0, maj);
     h = g;
     g = f;
     f = e;
-    e = m30_sha256_sha256_add32(d, temp1);
+    e = m32_sha256_sha256_add32(d, temp1);
     d = c;
     c = b;
     b = a;
-    a = m30_sha256_sha256_add32(temp1, temp2);
+    a = m32_sha256_sha256_add32(temp1, temp2);
     r = jig_add_u64((uint64_t)(r), (uint64_t)(1));
     }
-    ctx->h[(size_t)(0)] = m30_sha256_sha256_add32(ctx->h[(size_t)(0)], a);
-    ctx->h[(size_t)(1)] = m30_sha256_sha256_add32(ctx->h[(size_t)(1)], b);
-    ctx->h[(size_t)(2)] = m30_sha256_sha256_add32(ctx->h[(size_t)(2)], c);
-    ctx->h[(size_t)(3)] = m30_sha256_sha256_add32(ctx->h[(size_t)(3)], d);
-    ctx->h[(size_t)(4)] = m30_sha256_sha256_add32(ctx->h[(size_t)(4)], e);
-    ctx->h[(size_t)(5)] = m30_sha256_sha256_add32(ctx->h[(size_t)(5)], f);
-    ctx->h[(size_t)(6)] = m30_sha256_sha256_add32(ctx->h[(size_t)(6)], g);
-    ctx->h[(size_t)(7)] = m30_sha256_sha256_add32(ctx->h[(size_t)(7)], h);
+    ctx->h[(size_t)(0)] = m32_sha256_sha256_add32(ctx->h[(size_t)(0)], a);
+    ctx->h[(size_t)(1)] = m32_sha256_sha256_add32(ctx->h[(size_t)(1)], b);
+    ctx->h[(size_t)(2)] = m32_sha256_sha256_add32(ctx->h[(size_t)(2)], c);
+    ctx->h[(size_t)(3)] = m32_sha256_sha256_add32(ctx->h[(size_t)(3)], d);
+    ctx->h[(size_t)(4)] = m32_sha256_sha256_add32(ctx->h[(size_t)(4)], e);
+    ctx->h[(size_t)(5)] = m32_sha256_sha256_add32(ctx->h[(size_t)(5)], f);
+    ctx->h[(size_t)(6)] = m32_sha256_sha256_add32(ctx->h[(size_t)(6)], g);
+    ctx->h[(size_t)(7)] = m32_sha256_sha256_add32(ctx->h[(size_t)(7)], h);
 }
 
-static void m30_sha256_sha256_flush_block(m30_sha256_Sha256Ctx* restrict ctx) {
+static void m32_sha256_sha256_flush_block(m32_sha256_Sha256Ctx* restrict ctx) {
     uint8_t blk[64] = {0};
     size_t k = 0;
     while ((k < 64)) {
     blk[(size_t)(k)] = ctx->buf[(size_t)(k)];
     k = jig_add_u64((uint64_t)(k), (uint64_t)(1));
     }
-    m30_sha256_sha256_compress(ctx, ((jig_slice_u8_const){ (jig_arr_subslice_u8((blk), (sizeof(blk) / sizeof((blk)[0])), (size_t)(0), (size_t)(64))).ptr, (jig_arr_subslice_u8((blk), (sizeof(blk) / sizeof((blk)[0])), (size_t)(0), (size_t)(64))).len }));
+    m32_sha256_sha256_compress(ctx, ((jig_slice_u8_const){ (jig_arr_subslice_u8((blk), (sizeof(blk) / sizeof((blk)[0])), (size_t)(0), (size_t)(64))).ptr, (jig_arr_subslice_u8((blk), (sizeof(blk) / sizeof((blk)[0])), (size_t)(0), (size_t)(64))).len }));
     ctx->buf_len = 0;
 }
 
-static void m30_sha256_sha256_update(m30_sha256_Sha256Ctx* restrict ctx, jig_slice_u8_const data) {
-    ctx->total_len = m30_sha256_sha256_add64(ctx->total_len, ((uint64_t)((data).len)));
+static void m32_sha256_sha256_update(m32_sha256_Sha256Ctx* restrict ctx, jig_slice_u8_const data) {
+    ctx->total_len = m32_sha256_sha256_add64(ctx->total_len, ((uint64_t)((data).len)));
     size_t i = 0;
     while ((i < (data).len)) {
     ctx->buf[(size_t)(ctx->buf_len)] = (data).ptr[jig_check_idx((size_t)(i), (data).len, "jig", __LINE__)];
     ctx->buf_len = jig_add_u64((uint64_t)(ctx->buf_len), (uint64_t)(1));
     if ((ctx->buf_len == 64)) {
-    m30_sha256_sha256_flush_block(ctx);
+    m32_sha256_sha256_flush_block(ctx);
     }
     i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
     }
 }
 
-static m30_sha256_Sha256Digest m30_sha256_sha256_final(m30_sha256_Sha256Ctx* restrict ctx) {
-    uint64_t bit_len = m30_sha256_sha256_mul64(ctx->total_len, 8);
+static m32_sha256_Sha256Digest m32_sha256_sha256_final(m32_sha256_Sha256Ctx* restrict ctx) {
+    uint64_t bit_len = m32_sha256_sha256_mul64(ctx->total_len, 8);
     ctx->buf[(size_t)(ctx->buf_len)] = 128;
     ctx->buf_len = jig_add_u64((uint64_t)(ctx->buf_len), (uint64_t)(1));
     if ((ctx->buf_len > 56)) {
@@ -4549,54 +4957,54 @@ static m30_sha256_Sha256Digest m30_sha256_sha256_final(m30_sha256_Sha256Ctx* res
     ctx->buf[(size_t)(ctx->buf_len)] = 0;
     ctx->buf_len = jig_add_u64((uint64_t)(ctx->buf_len), (uint64_t)(1));
     }
-    m30_sha256_sha256_flush_block(ctx);
+    m32_sha256_sha256_flush_block(ctx);
     }
     while ((ctx->buf_len < 56)) {
     ctx->buf[(size_t)(ctx->buf_len)] = 0;
     ctx->buf_len = jig_add_u64((uint64_t)(ctx->buf_len), (uint64_t)(1));
     }
-    ctx->buf[(size_t)(56)] = m30_sha256_sha256_u64_byte(bit_len, 56);
-    ctx->buf[(size_t)(57)] = m30_sha256_sha256_u64_byte(bit_len, 48);
-    ctx->buf[(size_t)(58)] = m30_sha256_sha256_u64_byte(bit_len, 40);
-    ctx->buf[(size_t)(59)] = m30_sha256_sha256_u64_byte(bit_len, 32);
-    ctx->buf[(size_t)(60)] = m30_sha256_sha256_u64_byte(bit_len, 24);
-    ctx->buf[(size_t)(61)] = m30_sha256_sha256_u64_byte(bit_len, 16);
-    ctx->buf[(size_t)(62)] = m30_sha256_sha256_u64_byte(bit_len, 8);
-    ctx->buf[(size_t)(63)] = m30_sha256_sha256_u64_byte(bit_len, 0);
+    ctx->buf[(size_t)(56)] = m32_sha256_sha256_u64_byte(bit_len, 56);
+    ctx->buf[(size_t)(57)] = m32_sha256_sha256_u64_byte(bit_len, 48);
+    ctx->buf[(size_t)(58)] = m32_sha256_sha256_u64_byte(bit_len, 40);
+    ctx->buf[(size_t)(59)] = m32_sha256_sha256_u64_byte(bit_len, 32);
+    ctx->buf[(size_t)(60)] = m32_sha256_sha256_u64_byte(bit_len, 24);
+    ctx->buf[(size_t)(61)] = m32_sha256_sha256_u64_byte(bit_len, 16);
+    ctx->buf[(size_t)(62)] = m32_sha256_sha256_u64_byte(bit_len, 8);
+    ctx->buf[(size_t)(63)] = m32_sha256_sha256_u64_byte(bit_len, 0);
     ctx->buf_len = 64;
-    m30_sha256_sha256_flush_block(ctx);
+    m32_sha256_sha256_flush_block(ctx);
     uint8_t out[32] = {0};
     size_t wi = 0;
     while ((wi < 8)) {
     uint32_t word = ctx->h[(size_t)(wi)];
-    out[(size_t)(jig_mul_u64((uint64_t)(wi), (uint64_t)(4)))] = m30_sha256_sha256_u32_byte(word, 24);
-    out[(size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(wi), (uint64_t)(4))), (uint64_t)(1)))] = m30_sha256_sha256_u32_byte(word, 16);
-    out[(size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(wi), (uint64_t)(4))), (uint64_t)(2)))] = m30_sha256_sha256_u32_byte(word, 8);
-    out[(size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(wi), (uint64_t)(4))), (uint64_t)(3)))] = m30_sha256_sha256_u32_byte(word, 0);
+    out[(size_t)(jig_mul_u64((uint64_t)(wi), (uint64_t)(4)))] = m32_sha256_sha256_u32_byte(word, 24);
+    out[(size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(wi), (uint64_t)(4))), (uint64_t)(1)))] = m32_sha256_sha256_u32_byte(word, 16);
+    out[(size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(wi), (uint64_t)(4))), (uint64_t)(2)))] = m32_sha256_sha256_u32_byte(word, 8);
+    out[(size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(wi), (uint64_t)(4))), (uint64_t)(3)))] = m32_sha256_sha256_u32_byte(word, 0);
     wi = jig_add_u64((uint64_t)(wi), (uint64_t)(1));
     }
-    return m30_sha256_Sha256Digest_with_bytes(((m30_sha256_Sha256Digest){ .bytes = {0} }), out);
+    return m32_sha256_Sha256Digest_with_bytes(((m32_sha256_Sha256Digest){ .bytes = {0} }), out);
 }
 
-static m30_sha256_Sha256Digest m30_sha256_sha256_oneshot(jig_slice_u8_const data) {
-    m30_sha256_Sha256Ctx ctx = m30_sha256_sha256_init();
-    m30_sha256_sha256_update(&(ctx), data);
-    return m30_sha256_sha256_final(&(ctx));
+static m32_sha256_Sha256Digest m32_sha256_sha256_oneshot(jig_slice_u8_const data) {
+    m32_sha256_Sha256Ctx ctx = m32_sha256_sha256_init();
+    m32_sha256_sha256_update(&(ctx), data);
+    return m32_sha256_sha256_final(&(ctx));
 }
 
-static uint8_t m30_sha256_hex_nib(uint8_t v) {
+static uint8_t m32_sha256_hex_nib(uint8_t v) {
     if ((v < 10)) {
     return jig_add_i64((int64_t)(48), (int64_t)(v));
     }
     return jig_add_i64((int64_t)(87), (int64_t)(v));
 }
 
-static size_t m30_sha256_sha256_to_hex(m30_sha256_Sha256Digest d, jig_slice_u8* restrict out) {
+static size_t m32_sha256_sha256_to_hex(m32_sha256_Sha256Digest d, jig_slice_u8* restrict out) {
     size_t i = 0;
     while ((i < 32)) {
     uint8_t b = (d).bytes[(size_t)(i)];
-    out->ptr[jig_check_idx((size_t)(jig_mul_u64((uint64_t)(i), (uint64_t)(2))), out->len, "jig", __LINE__)] = m30_sha256_hex_nib(jig_div_u64((uint64_t)(b), (uint64_t)(16)));
-    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(i), (uint64_t)(2))), (uint64_t)(1))), out->len, "jig", __LINE__)] = m30_sha256_hex_nib(jig_rem_u64((uint64_t)(b), (uint64_t)(16)));
+    out->ptr[jig_check_idx((size_t)(jig_mul_u64((uint64_t)(i), (uint64_t)(2))), out->len, "jig", __LINE__)] = m32_sha256_hex_nib(jig_div_u64((uint64_t)(b), (uint64_t)(16)));
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(i), (uint64_t)(2))), (uint64_t)(1))), out->len, "jig", __LINE__)] = m32_sha256_hex_nib(jig_rem_u64((uint64_t)(b), (uint64_t)(16)));
     i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
     }
     return 64;
@@ -4743,8 +5151,8 @@ static size_t m8_spec_lock_emit_hash_spec_fn(m3_ast_DeclNode decl, jig_slice_u8_
     }
     cur_ct = (ctn).next;
     }
-    m30_sha256_Sha256Digest d = m30_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).ptr, (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).len }));
-    return m30_sha256_sha256_to_hex(d, out_hex);
+    m32_sha256_Sha256Digest d = m32_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).ptr, (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).len }));
+    return m32_sha256_sha256_to_hex(d, out_hex);
 }
 
 static size_t m8_spec_lock_emit_hash_struct_decl(m3_ast_DeclNode decl, jig_slice_u8_const src, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_GenericParamNode gp_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8* restrict scratch, jig_slice_u8* restrict out_hex) {
@@ -4810,8 +5218,8 @@ static size_t m8_spec_lock_emit_hash_struct_decl(m3_ast_DeclNode decl, jig_slice
     cur_f = (fl).next;
     }
     bool _rbr = m1_diag_append_byte(scratch, &(pos), 125);
-    m30_sha256_Sha256Digest d = m30_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).ptr, (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).len }));
-    return m30_sha256_sha256_to_hex(d, out_hex);
+    m32_sha256_Sha256Digest d = m32_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).ptr, (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).len }));
+    return m32_sha256_sha256_to_hex(d, out_hex);
 }
 
 static size_t m8_spec_lock_emit_hash_enum_decl(m3_ast_DeclNode decl, jig_slice_u8_const src, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_VariantNode var_arena, jig_slice_u8* restrict scratch, jig_slice_u8* restrict out_hex) {
@@ -4850,8 +5258,8 @@ static size_t m8_spec_lock_emit_hash_enum_decl(m3_ast_DeclNode decl, jig_slice_u
     cur_v = (vn).next;
     }
     bool _rb = m1_diag_append_byte(scratch, &(pos), 125);
-    m30_sha256_Sha256Digest d = m30_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).ptr, (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).len }));
-    return m30_sha256_sha256_to_hex(d, out_hex);
+    m32_sha256_Sha256Digest d = m32_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).ptr, (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).len }));
+    return m32_sha256_sha256_to_hex(d, out_hex);
 }
 
 static size_t m8_spec_lock_emit_hash_error_set_decl(m3_ast_DeclNode decl, jig_slice_u8_const src, jig_arena_m3_ast_VariantNode var_arena, jig_slice_u8* restrict scratch, jig_slice_u8* restrict out_hex) {
@@ -4881,8 +5289,8 @@ static size_t m8_spec_lock_emit_hash_error_set_decl(m3_ast_DeclNode decl, jig_sl
     cur_v = (vn).next;
     }
     bool _rb = m1_diag_append_byte(scratch, &(pos), 125);
-    m30_sha256_Sha256Digest d = m30_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).ptr, (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).len }));
-    return m30_sha256_sha256_to_hex(d, out_hex);
+    m32_sha256_Sha256Digest d = m32_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).ptr, (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).len }));
+    return m32_sha256_sha256_to_hex(d, out_hex);
 }
 
 static size_t m8_spec_lock_emit_hash_interface_decl(m3_ast_DeclNode decl, jig_slice_u8_const src, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_MethodNode method_arena, jig_slice_u8* restrict scratch, jig_slice_u8* restrict out_hex) {
@@ -4937,8 +5345,8 @@ static size_t m8_spec_lock_emit_hash_interface_decl(m3_ast_DeclNode decl, jig_sl
     cur_m = (mn).next;
     }
     bool _rb = m1_diag_append_byte(scratch, &(pos), 125);
-    m30_sha256_Sha256Digest d = m30_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).ptr, (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).len }));
-    return m30_sha256_sha256_to_hex(d, out_hex);
+    m32_sha256_Sha256Digest d = m32_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).ptr, (jig_subslice_u8(*scratch, (size_t)(0), (size_t)(pos))).len }));
+    return m32_sha256_sha256_to_hex(d, out_hex);
 }
 
 static size_t m8_spec_lock_emit_emit_lock_manifest_json(jig_opt_handle decls_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_GenericParamNode gp_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_CapNode cap_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_FieldNode field_arena, jig_arena_m3_ast_VariantNode var_arena, jig_arena_m3_ast_MethodNode method_arena, jig_slice_u8* restrict scratch, jig_slice_u8* restrict out_buf) {
@@ -5178,10 +5586,10 @@ static size_t m7_interface_summary_emit_interface_summary_json(jig_slice_u8_cons
     }
     cur = (d).next;
     }
-    m30_sha256_Sha256Digest mod_digest = m30_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_subslice_u8(*canon_buf, (size_t)(0), (size_t)(cpos))).ptr, (jig_subslice_u8(*canon_buf, (size_t)(0), (size_t)(cpos))).len }));
+    m32_sha256_Sha256Digest mod_digest = m32_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_subslice_u8(*canon_buf, (size_t)(0), (size_t)(cpos))).ptr, (jig_subslice_u8(*canon_buf, (size_t)(0), (size_t)(cpos))).len }));
     uint8_t mod_hex[64] = {0};
     jig_slice_u8 mhs = jig_arr_subslice_u8((mod_hex), (sizeof(mod_hex) / sizeof((mod_hex)[0])), (size_t)(0), (size_t)(64));
-    size_t _mn = m30_sha256_sha256_to_hex(mod_digest, &(mhs));
+    size_t _mn = m32_sha256_sha256_to_hex(mod_digest, &(mhs));
     size_t opos = 0;
     bool _j1 = m1_diag_append_slice(out_buf, &(opos), ((jig_slice_u8_const){ (const uint8_t*)"{\"module_id\":", sizeof("{\"module_id\":") - 1 }));
     bool _j2 = m1_diag_append_json_str(out_buf, &(opos), mod_id);
@@ -5361,10 +5769,10 @@ static uint8_t m9_spec_lock_check_spec_lock_policy(bool require_lock, bool manif
 }
 
 static m9_spec_lock_SpecLockDigest m9_spec_lock_digest_from_bytes(jig_slice_u8_const data) {
-    m30_sha256_Sha256Digest d = m30_sha256_sha256_oneshot(data);
+    m32_sha256_Sha256Digest d = m32_sha256_sha256_oneshot(data);
     uint8_t hex[64] = {0};
     jig_slice_u8 hs = jig_arr_subslice_u8((hex), (sizeof(hex) / sizeof((hex)[0])), (size_t)(0), (size_t)(64));
-    size_t n = m30_sha256_sha256_to_hex(d, &(hs));
+    size_t n = m32_sha256_sha256_to_hex(d, &(hs));
     return m9_spec_lock_SpecLockDigest_with_hex(((m9_spec_lock_SpecLockDigest){ .hex = {0}, .len = n }), hex);
 }
 
@@ -5379,40 +5787,40 @@ static bool m9_spec_lock_digest_is_valid_hex(m9_spec_lock_SpecLockDigest dig) {
     return true;
 }
 
-static m31_types_CapSet m31_types_cap_empty(void) {
-    return ((m31_types_CapSet){ .io_stdout = false, .io_fs = false, .io_net = false, .io_proc = false, .alloc = false, .env = false, .clock = false, .rand = false, .unsafe_ffi = false, .conc_spawn = false });
+static m33_types_CapSet m33_types_cap_empty(void) {
+    return ((m33_types_CapSet){ .io_stdout = false, .io_fs = false, .io_net = false, .io_proc = false, .alloc = false, .env = false, .clock = false, .rand = false, .unsafe_ffi = false, .conc_spawn = false });
 }
 
-static m31_types_CapSet m31_types_cap_union(m31_types_CapSet a, m31_types_CapSet b) {
-    return ((m31_types_CapSet){ .io_stdout = ((a).io_stdout || (b).io_stdout), .io_fs = ((a).io_fs || (b).io_fs), .io_net = ((a).io_net || (b).io_net), .io_proc = ((a).io_proc || (b).io_proc), .alloc = ((a).alloc || (b).alloc), .env = ((a).env || (b).env), .clock = ((a).clock || (b).clock), .rand = ((a).rand || (b).rand), .unsafe_ffi = ((a).unsafe_ffi || (b).unsafe_ffi), .conc_spawn = ((a).conc_spawn || (b).conc_spawn) });
+static m33_types_CapSet m33_types_cap_union(m33_types_CapSet a, m33_types_CapSet b) {
+    return ((m33_types_CapSet){ .io_stdout = ((a).io_stdout || (b).io_stdout), .io_fs = ((a).io_fs || (b).io_fs), .io_net = ((a).io_net || (b).io_net), .io_proc = ((a).io_proc || (b).io_proc), .alloc = ((a).alloc || (b).alloc), .env = ((a).env || (b).env), .clock = ((a).clock || (b).clock), .rand = ((a).rand || (b).rand), .unsafe_ffi = ((a).unsafe_ffi || (b).unsafe_ffi), .conc_spawn = ((a).conc_spawn || (b).conc_spawn) });
 }
 
-static bool m31_types_cap_is_subset(m31_types_CapSet sub, m31_types_CapSet sup) {
+static bool m33_types_cap_is_subset(m33_types_CapSet sub, m33_types_CapSet sup) {
     return ((((((((((((!(sub).io_stdout) || (sup).io_stdout)) && (((!(sub).io_fs) || (sup).io_fs))) && (((!(sub).io_net) || (sup).io_net))) && (((!(sub).io_proc) || (sup).io_proc))) && (((!(sub).alloc) || (sup).alloc))) && (((!(sub).env) || (sup).env))) && (((!(sub).clock) || (sup).clock))) && (((!(sub).rand) || (sup).rand))) && (((!(sub).unsafe_ffi) || (sup).unsafe_ffi))) && (((!(sub).conc_spawn) || (sup).conc_spawn)));
 }
 
-static bool m31_types_cap_subset_refl(m31_types_CapSet a) {
-    return m31_types_cap_is_subset(a, a);
+static bool m33_types_cap_subset_refl(m33_types_CapSet a) {
+    return m33_types_cap_is_subset(a, a);
 }
 
-static bool m31_types_cap_subset_trans(m31_types_CapSet a, m31_types_CapSet b, m31_types_CapSet c) {
-    return m31_types_cap_is_subset(a, c);
+static bool m33_types_cap_subset_trans(m33_types_CapSet a, m33_types_CapSet b, m33_types_CapSet c) {
+    return m33_types_cap_is_subset(a, c);
 }
 
-static bool m31_types_cap_union_upper_bound(m31_types_CapSet a, m31_types_CapSet b) {
-    m31_types_CapSet u = m31_types_cap_union(a, b);
-    return (m31_types_cap_is_subset(a, u) && m31_types_cap_is_subset(b, u));
+static bool m33_types_cap_union_upper_bound(m33_types_CapSet a, m33_types_CapSet b) {
+    m33_types_CapSet u = m33_types_cap_union(a, b);
+    return (m33_types_cap_is_subset(a, u) && m33_types_cap_is_subset(b, u));
 }
 
-static uint16_t m31_types_int_effective_bits(m31_types_IntMeta m, uint16_t ptr_bits) {
+static uint16_t m33_types_int_effective_bits(m33_types_IntMeta m, uint16_t ptr_bits) {
     if ((m).is_ptr_sized) {
     return ptr_bits;
     }
     return (m).bits;
 }
 
-static uint64_t m31_types_int_byte_size(m31_types_IntMeta m, uint16_t ptr_bits) {
-    uint16_t eb = m31_types_int_effective_bits(m, ptr_bits);
+static uint64_t m33_types_int_byte_size(m33_types_IntMeta m, uint16_t ptr_bits) {
+    uint16_t eb = m33_types_int_effective_bits(m, ptr_bits);
     if ((eb <= 8)) {
     return 1;
     }
@@ -5428,37 +5836,37 @@ static uint64_t m31_types_int_byte_size(m31_types_IntMeta m, uint16_t ptr_bits) 
     return 16;
 }
 
-static m31_types_TargetSpec m31_types_target_host_64(void) {
-    return ((m31_types_TargetSpec){ .ptr_bytes = 8, .ptr_align = 8, .is_freestanding = false });
+static m33_types_TargetSpec m33_types_target_host_64(void) {
+    return ((m33_types_TargetSpec){ .ptr_bytes = 8, .ptr_align = 8, .is_freestanding = false });
 }
 
-static m31_types_TargetSpec m31_types_target_wasm32(void) {
-    return ((m31_types_TargetSpec){ .ptr_bytes = 4, .ptr_align = 4, .is_freestanding = false });
+static m33_types_TargetSpec m33_types_target_wasm32(void) {
+    return ((m33_types_TargetSpec){ .ptr_bytes = 4, .ptr_align = 4, .is_freestanding = false });
 }
 
-static m31_types_TypePool m31_types_type_pool_init(void) {
-    return ((m31_types_TypePool){ .next_id = 22, .struct_count = 0, .enum_count = 0 });
+static m33_types_TypePool m33_types_type_pool_init(void) {
+    return ((m33_types_TypePool){ .next_id = 22, .struct_count = 0, .enum_count = 0 });
 }
 
-static bool m31_types_is_primitive_id(uint32_t tid) {
+static bool m33_types_is_primitive_id(uint32_t tid) {
     return ((tid >= 1) && (tid < 22));
 }
 
-static bool m31_types_is_int_id(uint32_t tid) {
+static bool m33_types_is_int_id(uint32_t tid) {
     return ((((tid >= 4) && (tid <= 15))) || (tid == 18));
 }
 
-static bool m31_types_is_signed_int_id(uint32_t tid) {
+static bool m33_types_is_signed_int_id(uint32_t tid) {
     return ((tid >= 4) && (tid <= 9));
 }
 
-static uint32_t m31_types_type_pool_alloc_id(m31_types_TypePool* restrict pool) {
+static uint32_t m33_types_type_pool_alloc_id(m33_types_TypePool* restrict pool) {
     uint32_t id = pool->next_id;
     pool->next_id = jig_add_u64((uint64_t)(pool->next_id), (uint64_t)(1));
     return id;
 }
 
-static bool m31_types_is_sendable_kind(uint8_t kind, bool has_borrow_field) {
+static bool m33_types_is_sendable_kind(uint8_t kind, bool has_borrow_field) {
     if (has_borrow_field) {
     return false;
     }
@@ -5468,7 +5876,7 @@ static bool m31_types_is_sendable_kind(uint8_t kind, bool has_borrow_field) {
     return true;
 }
 
-static uint64_t m31_types_align_up(uint64_t offset, uint64_t alignment) {
+static uint64_t m33_types_align_up(uint64_t offset, uint64_t alignment) {
     if ((alignment == 1)) {
     return offset;
     }
@@ -5500,15 +5908,15 @@ static uint64_t m31_types_align_up(uint64_t offset, uint64_t alignment) {
     return jig_add_u64((uint64_t)(offset), (uint64_t)((jig_sub_i64((int64_t)(16), (int64_t)(r16)))));
 }
 
-static m32_borrow_check_PlaceKey m32_borrow_check_place_local(uint32_t local_id) {
-    return ((m32_borrow_check_PlaceKey){ .base_local = local_id, .has_field = false, .field_idx = 0, .has_index = false, .is_const_index = false, .index_const = 0 });
+static m34_borrow_check_PlaceKey m34_borrow_check_place_local(uint32_t local_id) {
+    return ((m34_borrow_check_PlaceKey){ .base_local = local_id, .has_field = false, .field_idx = 0, .has_index = false, .is_const_index = false, .index_const = 0 });
 }
 
-static m32_borrow_check_PlaceKey m32_borrow_check_place_field(uint32_t local_id, uint32_t fidx) {
-    return ((m32_borrow_check_PlaceKey){ .base_local = local_id, .has_field = true, .field_idx = fidx, .has_index = false, .is_const_index = false, .index_const = 0 });
+static m34_borrow_check_PlaceKey m34_borrow_check_place_field(uint32_t local_id, uint32_t fidx) {
+    return ((m34_borrow_check_PlaceKey){ .base_local = local_id, .has_field = true, .field_idx = fidx, .has_index = false, .is_const_index = false, .index_const = 0 });
 }
 
-static bool m32_borrow_check_classify_place_overlap(m32_borrow_check_PlaceKey a, m32_borrow_check_PlaceKey b) {
+static bool m34_borrow_check_classify_place_overlap(m34_borrow_check_PlaceKey a, m34_borrow_check_PlaceKey b) {
     if (((a).base_local != (b).base_local)) {
     return false;
     }
@@ -5521,40 +5929,40 @@ static bool m32_borrow_check_classify_place_overlap(m32_borrow_check_PlaceKey a,
     return true;
 }
 
-static bool m32_borrow_check_overlap_is_reflexive(m32_borrow_check_PlaceKey a) {
-    return m32_borrow_check_classify_place_overlap(a, a);
+static bool m34_borrow_check_overlap_is_reflexive(m34_borrow_check_PlaceKey a) {
+    return m34_borrow_check_classify_place_overlap(a, a);
 }
 
-static bool m32_borrow_check_overlap_is_symmetric(m32_borrow_check_PlaceKey a, m32_borrow_check_PlaceKey b) {
-    bool ab = m32_borrow_check_classify_place_overlap(a, b);
-    bool ba = m32_borrow_check_classify_place_overlap(b, a);
+static bool m34_borrow_check_overlap_is_symmetric(m34_borrow_check_PlaceKey a, m34_borrow_check_PlaceKey b) {
+    bool ab = m34_borrow_check_classify_place_overlap(a, b);
+    bool ba = m34_borrow_check_classify_place_overlap(b, a);
     return (ab == ba);
 }
 
-static bool m32_borrow_check_disjoint_fields_never_overlap(uint32_t base, uint32_t f1, uint32_t f2) {
-    m32_borrow_check_PlaceKey p1 = m32_borrow_check_place_field(base, f1);
-    m32_borrow_check_PlaceKey p2 = m32_borrow_check_place_field(base, f2);
-    return m32_borrow_check_classify_place_overlap(p1, p2);
+static bool m34_borrow_check_disjoint_fields_never_overlap(uint32_t base, uint32_t f1, uint32_t f2) {
+    m34_borrow_check_PlaceKey p1 = m34_borrow_check_place_field(base, f1);
+    m34_borrow_check_PlaceKey p2 = m34_borrow_check_place_field(base, f2);
+    return m34_borrow_check_classify_place_overlap(p1, p2);
 }
 
-static bool m32_borrow_check_disjoint_locals_never_overlap(uint32_t b1, uint32_t b2) {
-    m32_borrow_check_PlaceKey p1 = m32_borrow_check_place_local(b1);
-    m32_borrow_check_PlaceKey p2 = m32_borrow_check_place_local(b2);
-    return m32_borrow_check_classify_place_overlap(p1, p2);
+static bool m34_borrow_check_disjoint_locals_never_overlap(uint32_t b1, uint32_t b2) {
+    m34_borrow_check_PlaceKey p1 = m34_borrow_check_place_local(b1);
+    m34_borrow_check_PlaceKey p2 = m34_borrow_check_place_local(b2);
+    return m34_borrow_check_classify_place_overlap(p1, p2);
 }
 
-static m32_borrow_check_LinearState m32_borrow_check_linear_init(bool is_lin) {
-    return ((m32_borrow_check_LinearState){ .is_linear = is_lin, .moved = false, .borrowed_shared = 0, .borrowed_mut = false });
+static m34_borrow_check_LinearState m34_borrow_check_linear_init(bool is_lin) {
+    return ((m34_borrow_check_LinearState){ .is_linear = is_lin, .moved = false, .borrowed_shared = 0, .borrowed_mut = false });
 }
 
-static uint16_t m32_borrow_check_check_sink_linearity(m32_borrow_check_LinearState st) {
+static uint16_t m34_borrow_check_check_sink_linearity(m34_borrow_check_LinearState st) {
     if (((st).is_linear && (!(st).moved))) {
     return 3;
     }
     return 0;
 }
 
-static uint16_t m32_borrow_check_try_move_value(m32_borrow_check_LinearState* restrict st) {
+static uint16_t m34_borrow_check_try_move_value(m34_borrow_check_LinearState* restrict st) {
     if (st->moved) {
     return 2;
     }
@@ -5565,7 +5973,7 @@ static uint16_t m32_borrow_check_try_move_value(m32_borrow_check_LinearState* re
     return 0;
 }
 
-static uint16_t m32_borrow_check_check_mut_borrow(m32_borrow_check_LinearState st) {
+static uint16_t m34_borrow_check_check_mut_borrow(m34_borrow_check_LinearState st) {
     if ((st).moved) {
     return 2;
     }
@@ -5575,18 +5983,18 @@ static uint16_t m32_borrow_check_check_mut_borrow(m32_borrow_check_LinearState s
     return 0;
 }
 
-static bool m32_borrow_check_is_param_provably_disjoint(bool is_inout, bool is_unsafe_fn, bool is_raw_ptr, bool alias_found) {
+static bool m34_borrow_check_is_param_provably_disjoint(bool is_inout, bool is_unsafe_fn, bool is_raw_ptr, bool alias_found) {
     if (((((!is_inout) || is_unsafe_fn) || is_raw_ptr) || alias_found)) {
     return false;
     }
     return true;
 }
 
-static m33_pkg_PkgPolicy m33_pkg_pkg_policy_default(void) {
-    return ((m33_pkg_PkgPolicy){ .forbid_unsafe = false, .require_spec_lock = false });
+static m35_pkg_PkgPolicy m35_pkg_pkg_policy_default(void) {
+    return ((m35_pkg_PkgPolicy){ .forbid_unsafe = false, .require_spec_lock = false });
 }
 
-static bool m33_pkg_is_safe_rel_path(jig_slice_u8_const path) {
+static bool m35_pkg_is_safe_rel_path(jig_slice_u8_const path) {
     if (((path).len == 0)) {
     return false;
     }
@@ -5603,21 +6011,21 @@ static bool m33_pkg_is_safe_rel_path(jig_slice_u8_const path) {
     return true;
 }
 
-static size_t m33_pkg_merkle_combine_hex(jig_slice_u8_const left, jig_slice_u8_const right, jig_slice_u8* restrict out_hex) {
-    m30_sha256_Sha256Ctx ctx = m30_sha256_sha256_init();
-    m30_sha256_sha256_update(&(ctx), left);
-    m30_sha256_sha256_update(&(ctx), ((jig_slice_u8_const){ (const uint8_t*)":", sizeof(":") - 1 }));
-    m30_sha256_sha256_update(&(ctx), right);
-    m30_sha256_Sha256Digest dig = m30_sha256_sha256_final(&(ctx));
-    return m30_sha256_sha256_to_hex(dig, out_hex);
+static size_t m35_pkg_merkle_combine_hex(jig_slice_u8_const left, jig_slice_u8_const right, jig_slice_u8* restrict out_hex) {
+    m32_sha256_Sha256Ctx ctx = m32_sha256_sha256_init();
+    m32_sha256_sha256_update(&(ctx), left);
+    m32_sha256_sha256_update(&(ctx), ((jig_slice_u8_const){ (const uint8_t*)":", sizeof(":") - 1 }));
+    m32_sha256_sha256_update(&(ctx), right);
+    m32_sha256_Sha256Digest dig = m32_sha256_sha256_final(&(ctx));
+    return m32_sha256_sha256_to_hex(dig, out_hex);
 }
 
 static m10_sema_SemaResult m10_sema_sema_err(uint16_t code, m1_diag_Span sp, size_t count) {
     return ((m10_sema_SemaResult){ .ok = false, .err_code = code, .err_span = sp, .decls_analyzed = count });
 }
 
-static m31_types_CapSet m10_sema_build_capset(jig_opt_handle chead, jig_slice_u8_const src, jig_arena_m3_ast_CapNode cap_arena) {
-    m31_types_CapSet cs = m31_types_cap_empty();
+static m33_types_CapSet m10_sema_build_capset(jig_opt_handle chead, jig_slice_u8_const src, jig_arena_m3_ast_CapNode cap_arena) {
+    m33_types_CapSet cs = m33_types_cap_empty();
     jig_opt_handle cur = chead;
     while (((cur).is_some)) {
     jig_handle_t ch = jig_opt_handle_unwrap(cur);
@@ -5969,9 +6377,9 @@ static uint16_t m10_sema_check_iface_satisfaction(jig_opt_handle decl_head, jig_
     }
     }
     }
-    m31_types_CapSet mcaps = m10_sema_build_capset((m).cap_list, src, cap_arena);
-    m31_types_CapSet icaps = m10_sema_build_capset((imp).cap_list, src, cap_arena);
-    if ((!m31_types_cap_is_subset(icaps, mcaps))) {
+    m33_types_CapSet mcaps = m10_sema_build_capset((m).cap_list, src, cap_arena);
+    m33_types_CapSet icaps = m10_sema_build_capset((imp).cap_list, src, cap_arena);
+    if ((!m33_types_cap_is_subset(icaps, mcaps))) {
     return m10_sema_DIAG_CAP_VIOLATION;
     }
     }
@@ -6003,7 +6411,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     if (forbid_unsafe) {
     return m10_sema_sema_err(m10_sema_DIAG_UNSAFE_FORBIDDEN, (d).span, decl_count);
     }
-    m31_types_CapSet ecaps = m10_sema_build_capset((d).cap_list, src, cap_arena);
+    m33_types_CapSet ecaps = m10_sema_build_capset((d).cap_list, src, cap_arena);
     if ((!(ecaps).unsafe_ffi)) {
     return m10_sema_sema_err(m10_sema_DIAG_CAP_VIOLATION, (d).span, decl_count);
     }
@@ -6022,7 +6430,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     m2_lexer_Token pt = m2_lexer_lexer_next(&(lx_c), src);
     if ((((pt).kind == m10_sema_TK_STRING_LIT) && (((pt).lexeme).len >= 2))) {
     jig_slice_u8_const raw_p = jig_subslice_u8_const(src, (size_t)((jig_add_u64((uint64_t)(((pt).lexeme).start), (uint64_t)(1)))), (size_t)((jig_sub_u64((uint64_t)(jig_add_u64((uint64_t)(((pt).lexeme).start), (uint64_t)(((pt).lexeme).len))), (uint64_t)(1)))));
-    if ((!m33_pkg_is_safe_rel_path(raw_p))) {
+    if ((!m35_pkg_is_safe_rel_path(raw_p))) {
     return m10_sema_sema_err(m10_sema_DIAG_EMBED_PATH_ESCAPE, (pt).span, decl_count);
     }
     }
@@ -6039,7 +6447,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     if (m10_sema_has_pure_mixed_caps((d).cap_list, src, cap_arena)) {
     return m10_sema_sema_err(m10_sema_DIAG_PURE_MIXED_CAPS, (d).span, decl_count);
     }
-    m31_types_CapSet dcaps = m10_sema_build_capset((d).cap_list, src, cap_arena);
+    m33_types_CapSet dcaps = m10_sema_build_capset((d).cap_list, src, cap_arena);
     if ((forbid_unsafe && (dcaps).unsafe_ffi)) {
     return m10_sema_sema_err(m10_sema_DIAG_UNSAFE_FORBIDDEN, (d).span, decl_count);
     }
@@ -6063,7 +6471,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     }
     m3_ast_DeclNode fsd = jig_opt_m3_ast_DeclNode_unwrap(fso);
     if (((((fsd).kind == m10_sema_DECL_SPEC_FN) || ((fsd).kind == m10_sema_DECL_IMPL_FN)) || ((fsd).kind == m10_sema_DECL_EXTERN_FN))) {
-    m31_types_CapSet cc = m10_sema_build_capset((fsd).cap_list, src, cap_arena);
+    m33_types_CapSet cc = m10_sema_build_capset((fsd).cap_list, src, cap_arena);
     bool is_impure = ((((((((((cc).io_stdout || (cc).io_fs) || (cc).io_net) || (cc).io_proc) || (cc).alloc) || (cc).env) || (cc).clock) || (cc).rand) || (cc).unsafe_ffi) || (cc).conc_spawn);
     if ((is_impure && (((fsd).name).len > 0))) {
     jig_slice_u8_const fsn = jig_subslice_u8_const(src, (size_t)(((fsd).name).start), (size_t)((jig_add_u64((uint64_t)(((fsd).name).start), (uint64_t)(((fsd).name).len)))));
@@ -6127,8 +6535,8 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     }
     m3_ast_DeclNode sd = jig_opt_m3_ast_DeclNode_unwrap(so_opt);
     if ((((sd).kind == m10_sema_DECL_SPEC_FN) && m1_diag_slices_equal(jig_subslice_u8_const(src, (size_t)(((sd).name).start), (size_t)((jig_add_u64((uint64_t)(((sd).name).start), (uint64_t)(((sd).name).len))))), dn))) {
-    m31_types_CapSet scaps = m10_sema_build_capset((sd).cap_list, src, cap_arena);
-    if (((!m31_types_cap_is_subset(dcaps, scaps)) || (!m31_types_cap_is_subset(scaps, dcaps)))) {
+    m33_types_CapSet scaps = m10_sema_build_capset((sd).cap_list, src, cap_arena);
+    if (((!m33_types_cap_is_subset(dcaps, scaps)) || (!m33_types_cap_is_subset(scaps, dcaps)))) {
     return m10_sema_sema_err(m10_sema_DIAG_SPEC_IMPL_MISMATCH, (d).span, decl_count);
     }
     if ((m10_sema_count_params((d).params, param_arena) != m10_sema_count_params((sd).params, param_arena))) {
@@ -6179,7 +6587,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     }
     m3_ast_DeclNode d = jig_opt_m3_ast_DeclNode_unwrap(do_opt);
     if (((d).kind == m10_sema_DECL_IMPL_FN)) {
-    m31_types_CapSet fcaps = m10_sema_build_capset((d).cap_list, src, cap_arena);
+    m33_types_CapSet fcaps = m10_sema_build_capset((d).cap_list, src, cap_arena);
     m1_diag_SliceSpan body_sp = m10_sema_find_fn_body_bounds(src, ((d).span).byte_start);
     size_t body_end = jig_add_u64((uint64_t)((body_sp).start), (uint64_t)((body_sp).len));
     bool fn_returns_err = false;
@@ -6202,8 +6610,8 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     bool loc_is_handle[32] = {0};
     bool loc_mut[32] = {0};
     bool loc_param_borrowed[32] = {0};
-    m32_borrow_check_LinearState loc_lin[32] = {0};
-    for (size_t _ai = 0; _ai < 32; _ai++) loc_lin[_ai] = m32_borrow_check_linear_init(false);
+    m34_borrow_check_LinearState loc_lin[32] = {0};
+    for (size_t _ai = 0; _ai < 32; _ai++) loc_lin[_ai] = m34_borrow_check_linear_init(false);
     uint8_t loc_inf_kind[32] = {0};
     size_t loc_cnt = 0;
     jig_opt_handle pc = (d).params;
@@ -6233,7 +6641,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     if ((((sh_opt).is_some) && ((pm).mode == m10_sema_PASS_SINK))) {
     jig_opt_m3_ast_DeclNode sdo = jig_arena_m3_ast_DeclNode_get(&decl_arena, jig_opt_handle_unwrap(sh_opt));
     if ((((sdo).is_some) && (jig_opt_m3_ast_DeclNode_unwrap(sdo)).is_linear)) {
-    loc_lin[(size_t)(loc_cnt)] = m32_borrow_check_linear_init(true);
+    loc_lin[(size_t)(loc_cnt)] = m34_borrow_check_linear_init(true);
     }
     }
     }
@@ -6349,7 +6757,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     m2_lexer_Token pt = m2_lexer_lexer_next(&(lx), src);
     if ((((pt).kind == m10_sema_TK_STRING_LIT) && (((pt).lexeme).len >= 2))) {
     jig_slice_u8_const raw_p = jig_subslice_u8_const(src, (size_t)((jig_add_u64((uint64_t)(((pt).lexeme).start), (uint64_t)(1)))), (size_t)((jig_sub_u64((uint64_t)(jig_add_u64((uint64_t)(((pt).lexeme).start), (uint64_t)(((pt).lexeme).len))), (uint64_t)(1)))));
-    if ((!m33_pkg_is_safe_rel_path(raw_p))) {
+    if ((!m35_pkg_is_safe_rel_path(raw_p))) {
     return m10_sema_sema_err(m10_sema_DIAG_EMBED_PATH_ESCAPE, (pt).span, decl_count);
     }
     }
@@ -6526,7 +6934,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     is_lin_var = true;
     }
     }
-    loc_lin[(size_t)(loc_cnt)] = m32_borrow_check_linear_init(is_lin_var);
+    loc_lin[(size_t)(loc_cnt)] = m34_borrow_check_linear_init(is_lin_var);
     loc_cnt = jig_add_u64((uint64_t)(loc_cnt), (uint64_t)(1));
     }
     }
@@ -6584,8 +6992,8 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     if ((((cd).kind == m10_sema_DECL_EXTERN_FN) && (in_unsafe_depth == 0))) {
     return m10_sema_sema_err(m10_sema_DIAG_UNSAFE_REQUIRED, (t).span, decl_count);
     }
-    m31_types_CapSet ccaps = m10_sema_build_capset((cd).cap_list, src, cap_arena);
-    if ((!m31_types_cap_is_subset(ccaps, fcaps))) {
+    m33_types_CapSet ccaps = m10_sema_build_capset((cd).cap_list, src, cap_arena);
+    if ((!m33_types_cap_is_subset(ccaps, fcaps))) {
     return m10_sema_sema_err(m10_sema_DIAG_CAP_VIOLATION, (t).span, decl_count);
     }
     if ((((cd).generic_params).is_some)) {
@@ -6706,9 +7114,9 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     li_o = jig_add_u64((uint64_t)(li_o), (uint64_t)(1));
     }
     if ((m1_diag_slices_equal(a_name, o_name) || m1_diag_slices_equal(a_root, o_root))) {
-    m32_borrow_check_PlaceKey pk1 = m32_borrow_check_place_local(((uint32_t)(oi)));
-    m32_borrow_check_PlaceKey pk2 = m32_borrow_check_place_local(((uint32_t)(oi)));
-    if (m32_borrow_check_classify_place_overlap(pk1, pk2)) {
+    m34_borrow_check_PlaceKey pk1 = m34_borrow_check_place_local(((uint32_t)(oi)));
+    m34_borrow_check_PlaceKey pk2 = m34_borrow_check_place_local(((uint32_t)(oi)));
+    if (m34_borrow_check_classify_place_overlap(pk1, pk2)) {
     return m10_sema_sema_err(m10_sema_DIAG_MUT_ALIAS, (t).span, decl_count);
     }
     }
@@ -6724,7 +7132,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     if (loc_param_borrowed[(size_t)(li)]) {
     return m10_sema_sema_err(m10_sema_DIAG_SINK_BORROWED_PARAM, (t).span, decl_count);
     }
-    uint16_t mv_rc = m32_borrow_check_try_move_value(&(loc_lin[(size_t)(li)]));
+    uint16_t mv_rc = m34_borrow_check_try_move_value(&(loc_lin[(size_t)(li)]));
     if ((mv_rc == 2)) {
     return m10_sema_sema_err(m10_sema_DIAG_USE_AFTER_SINK, (t).span, decl_count);
     }
@@ -6849,7 +7257,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     while ((mi < loc_cnt)) {
     jig_slice_u8_const mln = jig_subslice_u8_const(src, (size_t)((loc_names[(size_t)(mi)]).start), (size_t)((jig_add_u64((uint64_t)((loc_names[(size_t)(mi)]).start), (uint64_t)((loc_names[(size_t)(mi)]).len)))));
     if (m1_diag_slices_equal(mln, mnm)) {
-    uint16_t _mv_cs = m32_borrow_check_try_move_value(&(loc_lin[(size_t)(mi)]));
+    uint16_t _mv_cs = m34_borrow_check_try_move_value(&(loc_lin[(size_t)(mi)]));
     }
     mi = jig_add_u64((uint64_t)(mi), (uint64_t)(1));
     }
@@ -6866,7 +7274,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     if (loc_param_borrowed[(size_t)(li4)]) {
     return m10_sema_sema_err(m10_sema_DIAG_SINK_BORROWED_PARAM, (fld_t).span, decl_count);
     }
-    uint16_t mrc = m32_borrow_check_try_move_value(&(loc_lin[(size_t)(li4)]));
+    uint16_t mrc = m34_borrow_check_try_move_value(&(loc_lin[(size_t)(li4)]));
     if ((mrc == 2)) {
     return m10_sema_sema_err(m10_sema_DIAG_USE_AFTER_SINK, (fld_t).span, decl_count);
     }
@@ -6897,7 +7305,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     while ((si2 < loc_cnt)) {
     jig_slice_u8_const sln2 = jig_subslice_u8_const(src, (size_t)((loc_names[(size_t)(si2)]).start), (size_t)((jig_add_u64((uint64_t)((loc_names[(size_t)(si2)]).start), (uint64_t)((loc_names[(size_t)(si2)]).len)))));
     if (m1_diag_slices_equal(sln2, snm)) {
-    uint16_t _mv = m32_borrow_check_try_move_value(&(loc_lin[(size_t)(si2)]));
+    uint16_t _mv = m34_borrow_check_try_move_value(&(loc_lin[(size_t)(si2)]));
     }
     si2 = jig_add_u64((uint64_t)(si2), (uint64_t)(1));
     }
@@ -6994,6 +7402,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     if (((t).kind == m10_sema_TK_KW_MATCH)) {
     m2_lexer_Lexer mlx = lx;
     bool saw_wild = false;
+    bool wild_arm_done = false;
     size_t arm_count = 0;
     while (((mlx).idx < body_end)) {
     m2_lexer_Token mt = m2_lexer_lexer_next(&(mlx), src);
@@ -7014,8 +7423,11 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     md = jig_sub_u64((uint64_t)(md), (uint64_t)(1));
     }
     else     if (((md == 1) && ((mt2).kind == m10_sema_TK_FAT_ARROW))) {
-    if (saw_wild) {
+    if (wild_arm_done) {
     return m10_sema_sema_err(m10_sema_DIAG_UNREACHABLE_MATCH_ARM, (mt2).span, decl_count);
+    }
+    if (saw_wild) {
+    wild_arm_done = true;
     }
     arm_count = jig_add_u64((uint64_t)(arm_count), (uint64_t)(1));
     }
@@ -7054,7 +7466,7 @@ static m10_sema_SemaResult m10_sema_analyze_module(jig_opt_handle decl_head, jig
     }
     size_t li_end = 0;
     while ((li_end < loc_cnt)) {
-    if ((m32_borrow_check_check_sink_linearity(loc_lin[(size_t)(li_end)]) == 3)) {
+    if ((m34_borrow_check_check_sink_linearity(loc_lin[(size_t)(li_end)]) == 3)) {
     return m10_sema_sema_err(m10_sema_DIAG_UNCONSUMED_LINEAR, (d).span, decl_count);
     }
     li_end = jig_add_u64((uint64_t)(li_end), (uint64_t)(1));
@@ -7328,23 +7740,23 @@ static size_t m13_mono_emit_dump_mono(jig_slice_u8_const mod_id, jig_opt_handle 
     return pos;
 }
 
-static m34_vcgen_SymNode m34_vcgen_sym_int(int64_t v) {
-    return ((m34_vcgen_SymNode){ .kind = m34_vcgen_SYM_INT_CONST, .op = 0, .int_val = v, .bool_val = false, .name = m1_diag_slice_span_new(0, 0), .lhs = ((jig_opt_handle){ .is_some = false }), .rhs = ((jig_opt_handle){ .is_some = false }), .cond = ((jig_opt_handle){ .is_some = false }), .is_bv = false, .bit_width = 64 });
+static m36_vcgen_SymNode m36_vcgen_sym_int(int64_t v) {
+    return ((m36_vcgen_SymNode){ .kind = m36_vcgen_SYM_INT_CONST, .op = 0, .int_val = v, .bool_val = false, .name = m1_diag_slice_span_new(0, 0), .lhs = ((jig_opt_handle){ .is_some = false }), .rhs = ((jig_opt_handle){ .is_some = false }), .cond = ((jig_opt_handle){ .is_some = false }), .is_bv = false, .bit_width = 64 });
 }
 
-static m34_vcgen_SymNode m34_vcgen_sym_bool(bool b) {
-    return ((m34_vcgen_SymNode){ .kind = m34_vcgen_SYM_BOOL_CONST, .op = 0, .int_val = 0, .bool_val = b, .name = m1_diag_slice_span_new(0, 0), .lhs = ((jig_opt_handle){ .is_some = false }), .rhs = ((jig_opt_handle){ .is_some = false }), .cond = ((jig_opt_handle){ .is_some = false }), .is_bv = false, .bit_width = 1 });
+static m36_vcgen_SymNode m36_vcgen_sym_bool(bool b) {
+    return ((m36_vcgen_SymNode){ .kind = m36_vcgen_SYM_BOOL_CONST, .op = 0, .int_val = 0, .bool_val = b, .name = m1_diag_slice_span_new(0, 0), .lhs = ((jig_opt_handle){ .is_some = false }), .rhs = ((jig_opt_handle){ .is_some = false }), .cond = ((jig_opt_handle){ .is_some = false }), .is_bv = false, .bit_width = 1 });
 }
 
-static m34_vcgen_SymNode m34_vcgen_sym_var(m1_diag_SliceSpan name, bool is_bv, uint16_t width) {
-    return ((m34_vcgen_SymNode){ .kind = m34_vcgen_SYM_VAR, .op = 0, .int_val = 0, .bool_val = false, .name = name, .lhs = ((jig_opt_handle){ .is_some = false }), .rhs = ((jig_opt_handle){ .is_some = false }), .cond = ((jig_opt_handle){ .is_some = false }), .is_bv = is_bv, .bit_width = width });
+static m36_vcgen_SymNode m36_vcgen_sym_var(m1_diag_SliceSpan name, bool is_bv, uint16_t width) {
+    return ((m36_vcgen_SymNode){ .kind = m36_vcgen_SYM_VAR, .op = 0, .int_val = 0, .bool_val = false, .name = name, .lhs = ((jig_opt_handle){ .is_some = false }), .rhs = ((jig_opt_handle){ .is_some = false }), .cond = ((jig_opt_handle){ .is_some = false }), .is_bv = is_bv, .bit_width = width });
 }
 
-static m34_vcgen_SymNode m34_vcgen_sym_binop(uint8_t op, jig_handle_t l, jig_handle_t r, bool is_bv) {
-    return ((m34_vcgen_SymNode){ .kind = m34_vcgen_SYM_BINOP, .op = op, .int_val = 0, .bool_val = false, .name = m1_diag_slice_span_new(0, 0), .lhs = ((jig_opt_handle){ .is_some = true, .val = (l) }), .rhs = ((jig_opt_handle){ .is_some = true, .val = (r) }), .cond = ((jig_opt_handle){ .is_some = false }), .is_bv = is_bv, .bit_width = 64 });
+static m36_vcgen_SymNode m36_vcgen_sym_binop(uint8_t op, jig_handle_t l, jig_handle_t r, bool is_bv) {
+    return ((m36_vcgen_SymNode){ .kind = m36_vcgen_SYM_BINOP, .op = op, .int_val = 0, .bool_val = false, .name = m1_diag_slice_span_new(0, 0), .lhs = ((jig_opt_handle){ .is_some = true, .val = (l) }), .rhs = ((jig_opt_handle){ .is_some = true, .val = (r) }), .cond = ((jig_opt_handle){ .is_some = false }), .is_bv = is_bv, .bit_width = 64 });
 }
 
-static bool m34_vcgen_emit_smt_preamble(jig_slice_u8* restrict out, size_t* restrict pos, bool use_bv) {
+static bool m36_vcgen_emit_smt_preamble(jig_slice_u8* restrict out, size_t* restrict pos, bool use_bv) {
     bool _pm = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"(set-option :produce-models true)\n", sizeof("(set-option :produce-models true)\n") - 1 }));
     bool _c = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"(set-option :rlimit 1000000)\n", sizeof("(set-option :rlimit 1000000)\n") - 1 }));
     bool _d = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"(set-option :smt.random_seed 0)\n", sizeof("(set-option :smt.random_seed 0)\n") - 1 }));
@@ -7354,11 +7766,11 @@ static bool m34_vcgen_emit_smt_preamble(jig_slice_u8* restrict out, size_t* rest
     return m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"(set-logic QF_NIA)\n", sizeof("(set-logic QF_NIA)\n") - 1 }));
 }
 
-static m34_vcgen_WpEnv m34_vcgen_wp_env_init(void) {
-    return ((m34_vcgen_WpEnv){ .decl_names = {0}, .decl_names_len = 0, .dn_st = {0}, .dn_ln = {0}, .dn_is_bool = {0}, .dn_cnt = 0, .map_pool = {0}, .map_pool_len = 0, .mk_st = {0}, .mk_ln = {0}, .mv_st = {0}, .mv_ln = {0}, .m_cnt = 0, .decl_buf = {0}, .decl_len = 0, .fact_buf = {0}, .fact_len = 0, .call_seq = 0, .ssa_seq = 0 });
+static m36_vcgen_WpEnv m36_vcgen_wp_env_init(void) {
+    return ((m36_vcgen_WpEnv){ .decl_names = {0}, .decl_names_len = 0, .dn_st = {0}, .dn_ln = {0}, .dn_is_bool = {0}, .dn_cnt = 0, .map_pool = {0}, .map_pool_len = 0, .mk_st = {0}, .mk_ln = {0}, .mv_st = {0}, .mv_ln = {0}, .m_cnt = 0, .decl_buf = {0}, .decl_len = 0, .fact_buf = {0}, .fact_len = 0, .call_seq = 0, .ssa_seq = 0 });
 }
 
-static void m34_vcgen_env_ensure_decl(m34_vcgen_WpEnv* restrict env, jig_slice_u8_const name, bool is_bool) {
+static void m36_vcgen_env_ensure_decl(m36_vcgen_WpEnv* restrict env, jig_slice_u8_const name, bool is_bool) {
     size_t i = 0;
     while ((i < env->dn_cnt)) {
     if (m1_diag_slices_equal(((jig_slice_u8_const){ (jig_arr_subslice_u8((env->decl_names), (sizeof(env->decl_names) / sizeof((env->decl_names)[0])), (size_t)(env->dn_st[(size_t)(i)]), (size_t)(((env->dn_st[(size_t)(i)] + env->dn_ln[(size_t)(i)]))))).ptr, (jig_arr_subslice_u8((env->decl_names), (sizeof(env->decl_names) / sizeof((env->decl_names)[0])), (size_t)(env->dn_st[(size_t)(i)]), (size_t)(((env->dn_st[(size_t)(i)] + env->dn_ln[(size_t)(i)]))))).len }), name)) {
@@ -7386,7 +7798,7 @@ static void m34_vcgen_env_ensure_decl(m34_vcgen_WpEnv* restrict env, jig_slice_u
     }
 }
 
-static bool m34_vcgen_env_is_bool_sym(m34_vcgen_WpEnv env, jig_slice_u8_const name) {
+static bool m36_vcgen_env_is_bool_sym(m36_vcgen_WpEnv env, jig_slice_u8_const name) {
     size_t i = 0;
     while ((i < (env).dn_cnt)) {
     if (m1_diag_slices_equal(((jig_slice_u8_const){ (jig_arr_subslice_u8(((env).decl_names), (sizeof((env).decl_names) / sizeof(((env).decl_names)[0])), (size_t)((env).dn_st[(size_t)(i)]), (size_t)((((env).dn_st[(size_t)(i)] + (env).dn_ln[(size_t)(i)]))))).ptr, (jig_arr_subslice_u8(((env).decl_names), (sizeof((env).decl_names) / sizeof(((env).decl_names)[0])), (size_t)((env).dn_st[(size_t)(i)]), (size_t)((((env).dn_st[(size_t)(i)] + (env).dn_ln[(size_t)(i)]))))).len }), name)) {
@@ -7397,7 +7809,7 @@ static bool m34_vcgen_env_is_bool_sym(m34_vcgen_WpEnv env, jig_slice_u8_const na
     return false;
 }
 
-static void m34_vcgen_env_set_map(m34_vcgen_WpEnv* restrict env, jig_slice_u8_const key, jig_slice_u8_const val) {
+static void m36_vcgen_env_set_map(m36_vcgen_WpEnv* restrict env, jig_slice_u8_const key, jig_slice_u8_const val) {
     jig_slice_u8 ms = jig_arr_subslice_u8((env->map_pool), (sizeof(env->map_pool) / sizeof((env->map_pool)[0])), (size_t)(0), (size_t)(4096));
     size_t i = 0;
     while ((i < env->m_cnt)) {
@@ -7425,7 +7837,7 @@ static void m34_vcgen_env_set_map(m34_vcgen_WpEnv* restrict env, jig_slice_u8_co
     }
 }
 
-static bool m34_vcgen_env_resolve(m34_vcgen_WpEnv env, jig_slice_u8_const key, jig_slice_u8* restrict out, size_t* restrict pos) {
+static bool m36_vcgen_env_resolve(m36_vcgen_WpEnv env, jig_slice_u8_const key, jig_slice_u8* restrict out, size_t* restrict pos) {
     size_t i = 0;
     while ((i < (env).m_cnt)) {
     if (m1_diag_slices_equal(((jig_slice_u8_const){ (jig_arr_subslice_u8(((env).map_pool), (sizeof((env).map_pool) / sizeof(((env).map_pool)[0])), (size_t)((env).mk_st[(size_t)(i)]), (size_t)((((env).mk_st[(size_t)(i)] + (env).mk_ln[(size_t)(i)]))))).ptr, (jig_arr_subslice_u8(((env).map_pool), (sizeof((env).map_pool) / sizeof(((env).map_pool)[0])), (size_t)((env).mk_st[(size_t)(i)]), (size_t)((((env).mk_st[(size_t)(i)] + (env).mk_ln[(size_t)(i)]))))).len }), key)) {
@@ -7438,7 +7850,7 @@ static bool m34_vcgen_env_resolve(m34_vcgen_WpEnv env, jig_slice_u8_const key, j
     return false;
 }
 
-static void m34_vcgen_env_add_fact(m34_vcgen_WpEnv* restrict env, jig_slice_u8_const pc, jig_slice_u8_const formula) {
+static void m36_vcgen_env_add_fact(m36_vcgen_WpEnv* restrict env, jig_slice_u8_const pc, jig_slice_u8_const formula) {
     jig_slice_u8 fs = jig_arr_subslice_u8((env->fact_buf), (sizeof(env->fact_buf) / sizeof((env->fact_buf)[0])), (size_t)(0), (size_t)(32768));
     if (m1_diag_slices_equal(pc, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }))) {
     bool _a1 = m1_diag_append_slice(&(fs), &(env->fact_len), ((jig_slice_u8_const){ (const uint8_t*)"(assert ", sizeof("(assert ") - 1 }));
@@ -7454,11 +7866,11 @@ static void m34_vcgen_env_add_fact(m34_vcgen_WpEnv* restrict env, jig_slice_u8_c
     }
 }
 
-static bool m34_vcgen_is_bool_type_name(jig_slice_u8_const tn) {
+static bool m36_vcgen_is_bool_type_name(jig_slice_u8_const tn) {
     return m1_diag_slices_equal(tn, ((jig_slice_u8_const){ (const uint8_t*)"bool", sizeof("bool") - 1 }));
 }
 
-static bool m34_vcgen_is_unsigned_type_name(jig_slice_u8_const tn) {
+static bool m36_vcgen_is_unsigned_type_name(jig_slice_u8_const tn) {
     if (m1_diag_slices_equal(tn, ((jig_slice_u8_const){ (const uint8_t*)"u8", sizeof("u8") - 1 }))) {
     return true;
     }
@@ -7480,7 +7892,7 @@ static bool m34_vcgen_is_unsigned_type_name(jig_slice_u8_const tn) {
     return false;
 }
 
-static jig_opt_handle m34_vcgen_find_struct_decl(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_slice_u8_const sname) {
+static jig_opt_handle m36_vcgen_find_struct_decl(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_slice_u8_const sname) {
     jig_opt_handle cur = decl_head;
     while (((cur).is_some)) {
     jig_opt_m3_ast_DeclNode do_o = jig_arena_m3_ast_DeclNode_get(&decl_arena, jig_opt_handle_unwrap(cur));
@@ -7488,7 +7900,7 @@ static jig_opt_handle m34_vcgen_find_struct_decl(jig_opt_handle decl_head, jig_s
     break;
     }
     m3_ast_DeclNode d = jig_opt_m3_ast_DeclNode_unwrap(do_o);
-    if (((d).kind == m34_vcgen_DECL_STRUCT)) {
+    if (((d).kind == m36_vcgen_DECL_STRUCT)) {
     jig_slice_u8_const dn = jig_subslice_u8_const(src, (size_t)(((d).name).start), (size_t)((jig_add_u64((uint64_t)(((d).name).start), (uint64_t)(((d).name).len)))));
     if (m1_diag_slices_equal(dn, sname)) {
     return cur;
@@ -7499,7 +7911,7 @@ static jig_opt_handle m34_vcgen_find_struct_decl(jig_opt_handle decl_head, jig_s
     return ((jig_opt_handle){ .is_some = false });
 }
 
-static jig_opt_handle m34_vcgen_find_spec_fn_decl(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_slice_u8_const fname) {
+static jig_opt_handle m36_vcgen_find_spec_fn_decl(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_slice_u8_const fname) {
     jig_opt_handle cur = decl_head;
     while (((cur).is_some)) {
     jig_opt_m3_ast_DeclNode do_o = jig_arena_m3_ast_DeclNode_get(&decl_arena, jig_opt_handle_unwrap(cur));
@@ -7507,7 +7919,7 @@ static jig_opt_handle m34_vcgen_find_spec_fn_decl(jig_opt_handle decl_head, jig_
     break;
     }
     m3_ast_DeclNode d = jig_opt_m3_ast_DeclNode_unwrap(do_o);
-    if (((d).kind == m34_vcgen_DECL_SPEC_FN)) {
+    if (((d).kind == m36_vcgen_DECL_SPEC_FN)) {
     jig_slice_u8_const dn = jig_subslice_u8_const(src, (size_t)(((d).name).start), (size_t)((jig_add_u64((uint64_t)(((d).name).start), (uint64_t)(((d).name).len)))));
     if (m1_diag_slices_equal(dn, fname)) {
     return cur;
@@ -7518,12 +7930,12 @@ static jig_opt_handle m34_vcgen_find_spec_fn_decl(jig_opt_handle decl_head, jig_
     return ((jig_opt_handle){ .is_some = false });
 }
 
-static bool m34_vcgen_declare_typed_var(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8_const var_name, jig_slice_u8_const type_name, bool add_unsigned_bound, m34_vcgen_WpEnv* restrict env) {
-    if (m34_vcgen_is_bool_type_name(type_name)) {
-    m34_vcgen_env_ensure_decl(env, var_name, true);
+static bool m36_vcgen_declare_typed_var(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8_const var_name, jig_slice_u8_const type_name, bool add_unsigned_bound, m36_vcgen_WpEnv* restrict env) {
+    if (m36_vcgen_is_bool_type_name(type_name)) {
+    m36_vcgen_env_ensure_decl(env, var_name, true);
     return false;
     }
-    jig_opt_handle sd_opt = m34_vcgen_find_struct_decl(decl_head, src, decl_arena, type_name);
+    jig_opt_handle sd_opt = m36_vcgen_find_struct_decl(decl_head, src, decl_arena, type_name);
     if (((sd_opt).is_some)) {
     jig_opt_m3_ast_DeclNode sdo = jig_arena_m3_ast_DeclNode_get(&decl_arena, jig_opt_handle_unwrap(sd_opt));
     if (((sdo).is_some)) {
@@ -7546,79 +7958,79 @@ static bool m34_vcgen_declare_typed_var(jig_opt_handle decl_head, jig_slice_u8_c
     bool _f1 = m1_diag_append_slice(&(full_s), &(fp), var_name);
     bool _f2 = m1_diag_append_slice(&(full_s), &(fp), ((jig_slice_u8_const){ (const uint8_t*)"__", sizeof("__") - 1 }));
     bool _f3 = m1_diag_append_slice(&(full_s), &(fp), fnm);
-    bool is_fb = m34_vcgen_is_bool_type_name(ftn);
-    m34_vcgen_env_ensure_decl(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((full_b), (sizeof(full_b) / sizeof((full_b)[0])), (size_t)(0), (size_t)(fp))).ptr, (jig_arr_subslice_u8((full_b), (sizeof(full_b) / sizeof((full_b)[0])), (size_t)(0), (size_t)(fp))).len }), is_fb);
-    if (((add_unsigned_bound && (!is_fb)) && m34_vcgen_is_unsigned_type_name(ftn))) {
+    bool is_fb = m36_vcgen_is_bool_type_name(ftn);
+    m36_vcgen_env_ensure_decl(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((full_b), (sizeof(full_b) / sizeof((full_b)[0])), (size_t)(0), (size_t)(fp))).ptr, (jig_arr_subslice_u8((full_b), (sizeof(full_b) / sizeof((full_b)[0])), (size_t)(0), (size_t)(fp))).len }), is_fb);
+    if (((add_unsigned_bound && (!is_fb)) && m36_vcgen_is_unsigned_type_name(ftn))) {
     uint8_t bnd_b[192] = {0};
     jig_slice_u8 bnd_s = jig_arr_subslice_u8((bnd_b), (sizeof(bnd_b) / sizeof((bnd_b)[0])), (size_t)(0), (size_t)(192));
     size_t bp = 0;
     bool _b1 = m1_diag_append_slice(&(bnd_s), &(bp), ((jig_slice_u8_const){ (const uint8_t*)"(>= ", sizeof("(>= ") - 1 }));
     bool _b2 = m1_diag_append_slice(&(bnd_s), &(bp), ((jig_slice_u8_const){ (jig_arr_subslice_u8((full_b), (sizeof(full_b) / sizeof((full_b)[0])), (size_t)(0), (size_t)(fp))).ptr, (jig_arr_subslice_u8((full_b), (sizeof(full_b) / sizeof((full_b)[0])), (size_t)(0), (size_t)(fp))).len }));
     bool _b3 = m1_diag_append_slice(&(bnd_s), &(bp), ((jig_slice_u8_const){ (const uint8_t*)" 0)", sizeof(" 0)") - 1 }));
-    m34_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((bnd_b), (sizeof(bnd_b) / sizeof((bnd_b)[0])), (size_t)(0), (size_t)(bp))).ptr, (jig_arr_subslice_u8((bnd_b), (sizeof(bnd_b) / sizeof((bnd_b)[0])), (size_t)(0), (size_t)(bp))).len }));
+    m36_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((bnd_b), (sizeof(bnd_b) / sizeof((bnd_b)[0])), (size_t)(0), (size_t)(bp))).ptr, (jig_arr_subslice_u8((bnd_b), (sizeof(bnd_b) / sizeof((bnd_b)[0])), (size_t)(0), (size_t)(bp))).len }));
     }
     fc = (fld).next;
     }
     return true;
     }
     }
-    m34_vcgen_env_ensure_decl(env, var_name, false);
-    if ((add_unsigned_bound && m34_vcgen_is_unsigned_type_name(type_name))) {
+    m36_vcgen_env_ensure_decl(env, var_name, false);
+    if ((add_unsigned_bound && m36_vcgen_is_unsigned_type_name(type_name))) {
     uint8_t bnd_b2[192] = {0};
     jig_slice_u8 bnd_s2 = jig_arr_subslice_u8((bnd_b2), (sizeof(bnd_b2) / sizeof((bnd_b2)[0])), (size_t)(0), (size_t)(192));
     size_t bp2 = 0;
     bool _b1b = m1_diag_append_slice(&(bnd_s2), &(bp2), ((jig_slice_u8_const){ (const uint8_t*)"(>= ", sizeof("(>= ") - 1 }));
     bool _b2b = m1_diag_append_slice(&(bnd_s2), &(bp2), var_name);
     bool _b3b = m1_diag_append_slice(&(bnd_s2), &(bp2), ((jig_slice_u8_const){ (const uint8_t*)" 0)", sizeof(" 0)") - 1 }));
-    m34_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((bnd_b2), (sizeof(bnd_b2) / sizeof((bnd_b2)[0])), (size_t)(0), (size_t)(bp2))).ptr, (jig_arr_subslice_u8((bnd_b2), (sizeof(bnd_b2) / sizeof((bnd_b2)[0])), (size_t)(0), (size_t)(bp2))).len }));
+    m36_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((bnd_b2), (sizeof(bnd_b2) / sizeof((bnd_b2)[0])), (size_t)(0), (size_t)(bp2))).ptr, (jig_arr_subslice_u8((bnd_b2), (sizeof(bnd_b2) / sizeof((bnd_b2)[0])), (size_t)(0), (size_t)(bp2))).len }));
     }
     return false;
 }
 
-static uint8_t m34_vcgen_smt_op_prec(uint16_t kind) {
-    if ((kind == m34_vcgen_TK_PIPE_PIPE)) {
+static uint8_t m36_vcgen_smt_op_prec(uint16_t kind) {
+    if ((kind == m36_vcgen_TK_PIPE_PIPE)) {
     return 1;
     }
-    if ((kind == m34_vcgen_TK_AMP_AMP)) {
+    if ((kind == m36_vcgen_TK_AMP_AMP)) {
     return 2;
     }
-    if (((((((kind == m34_vcgen_TK_EQ_EQ) || (kind == m34_vcgen_TK_BANG_EQ)) || (kind == m34_vcgen_TK_LT)) || (kind == m34_vcgen_TK_LT_EQ)) || (kind == m34_vcgen_TK_GT)) || (kind == m34_vcgen_TK_GT_EQ))) {
+    if (((((((kind == m36_vcgen_TK_EQ_EQ) || (kind == m36_vcgen_TK_BANG_EQ)) || (kind == m36_vcgen_TK_LT)) || (kind == m36_vcgen_TK_LT_EQ)) || (kind == m36_vcgen_TK_GT)) || (kind == m36_vcgen_TK_GT_EQ))) {
     return 3;
     }
-    if (((kind == m34_vcgen_TK_PLUS) || (kind == m34_vcgen_TK_MINUS))) {
+    if (((kind == m36_vcgen_TK_PLUS) || (kind == m36_vcgen_TK_MINUS))) {
     return 4;
     }
-    if ((((kind == m34_vcgen_TK_STAR) || (kind == m34_vcgen_TK_SLASH)) || (kind == m34_vcgen_TK_PERCENT))) {
+    if ((((kind == m36_vcgen_TK_STAR) || (kind == m36_vcgen_TK_SLASH)) || (kind == m36_vcgen_TK_PERCENT))) {
     return 5;
     }
     return 0;
 }
 
-static bool m34_vcgen_emit_smt_subst_atom(jig_slice_u8_const src, m2_lexer_Lexer* restrict lx, size_t end_off, jig_slice_u8_const sk_pool, jig_slice_usize_const sk_st, jig_slice_usize_const sk_ln, jig_slice_u8_const sv_pool, jig_slice_usize_const sv_st, jig_slice_usize_const sv_ln, size_t s_cnt, jig_slice_u8* restrict out, size_t* restrict pos) {
+static bool m36_vcgen_emit_smt_subst_atom(jig_slice_u8_const src, m2_lexer_Lexer* restrict lx, size_t end_off, jig_slice_u8_const sk_pool, jig_slice_usize_const sk_st, jig_slice_usize_const sk_ln, jig_slice_u8_const sv_pool, jig_slice_usize_const sv_st, jig_slice_usize_const sv_ln, size_t s_cnt, jig_slice_u8* restrict out, size_t* restrict pos) {
     m2_lexer_Token t = m2_lexer_lexer_next(lx, src);
-    if ((((t).kind == m34_vcgen_TK_EOF) || (((t).span).byte_start >= end_off))) {
+    if ((((t).kind == m36_vcgen_TK_EOF) || (((t).span).byte_start >= end_off))) {
     return m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }));
     }
-    if (((t).kind == m34_vcgen_TK_KW_TRUE)) {
+    if (((t).kind == m36_vcgen_TK_KW_TRUE)) {
     return m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }));
     }
-    if (((t).kind == m34_vcgen_TK_KW_FALSE)) {
+    if (((t).kind == m36_vcgen_TK_KW_FALSE)) {
     return m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"false", sizeof("false") - 1 }));
     }
-    if (((t).kind == m34_vcgen_TK_INT_LIT)) {
+    if (((t).kind == m36_vcgen_TK_INT_LIT)) {
     return m1_diag_append_slice(out, pos, jig_subslice_u8_const(src, (size_t)(((t).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((t).lexeme).start), (uint64_t)(((t).lexeme).len))))));
     }
-    if (((t).kind == m34_vcgen_TK_MINUS)) {
+    if (((t).kind == m36_vcgen_TK_MINUS)) {
     bool _a = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"(- ", sizeof("(- ") - 1 }));
-    bool _b = m34_vcgen_emit_smt_subst_atom(src, lx, end_off, sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, out, pos);
+    bool _b = m36_vcgen_emit_smt_subst_atom(src, lx, end_off, sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, out, pos);
     return m1_diag_append_byte(out, pos, 41);
     }
-    if (((t).kind == m34_vcgen_TK_BANG)) {
+    if (((t).kind == m36_vcgen_TK_BANG)) {
     bool _a = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"(not ", sizeof("(not ") - 1 }));
-    bool _b = m34_vcgen_emit_smt_subst_atom(src, lx, end_off, sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, out, pos);
+    bool _b = m36_vcgen_emit_smt_subst_atom(src, lx, end_off, sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, out, pos);
     return m1_diag_append_byte(out, pos, 41);
     }
-    if ((((t).kind == m34_vcgen_TK_IDENT) || ((t).kind == m34_vcgen_TK_KW_RESULT))) {
+    if ((((t).kind == m36_vcgen_TK_IDENT) || ((t).kind == m36_vcgen_TK_KW_RESULT))) {
     jig_slice_u8_const nm = jig_subslice_u8_const(src, (size_t)(((t).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((t).lexeme).start), (uint64_t)(((t).lexeme).len)))));
     uint8_t base_b[256] = {0};
     jig_slice_u8 base_s = jig_arr_subslice_u8((base_b), (sizeof(base_b) / sizeof((base_b)[0])), (size_t)(0), (size_t)(256));
@@ -7639,7 +8051,7 @@ static bool m34_vcgen_emit_smt_subst_atom(jig_slice_u8_const src, m2_lexer_Lexer
     bool _w1 = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (jig_arr_subslice_u8((base_b), (sizeof(base_b) / sizeof((base_b)[0])), (size_t)(0), (size_t)(bp))).ptr, (jig_arr_subslice_u8((base_b), (sizeof(base_b) / sizeof((base_b)[0])), (size_t)(0), (size_t)(bp))).len }));
     m2_lexer_Lexer plx = (*lx);
     m2_lexer_Token dot = m2_lexer_lexer_next(&(plx), src);
-    if ((((dot).kind == m34_vcgen_TK_DOT) && (((dot).span).byte_start < end_off))) {
+    if ((((dot).kind == m36_vcgen_TK_DOT) && (((dot).span).byte_start < end_off))) {
     *lx = plx;
     m2_lexer_Token fld = m2_lexer_lexer_next(lx, src);
     bool _u = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"__", sizeof("__") - 1 }));
@@ -7647,11 +8059,11 @@ static bool m34_vcgen_emit_smt_subst_atom(jig_slice_u8_const src, m2_lexer_Lexer
     }
     return true;
     }
-    if (((t).kind == m34_vcgen_TK_LPAREN)) {
-    bool _ok = m34_vcgen_emit_smt_subst(src, lx, end_off, 1, sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, out, pos);
+    if (((t).kind == m36_vcgen_TK_LPAREN)) {
+    bool _ok = m36_vcgen_emit_smt_subst(src, lx, end_off, 1, sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, out, pos);
     m2_lexer_Lexer plx2 = (*lx);
     m2_lexer_Token rp = m2_lexer_lexer_next(&(plx2), src);
-    if ((((rp).kind == m34_vcgen_TK_RPAREN) && (((rp).span).byte_start < end_off))) {
+    if ((((rp).kind == m36_vcgen_TK_RPAREN) && (((rp).span).byte_start < end_off))) {
     *lx = plx2;
     }
     return true;
@@ -7659,18 +8071,18 @@ static bool m34_vcgen_emit_smt_subst_atom(jig_slice_u8_const src, m2_lexer_Lexer
     return m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }));
 }
 
-static bool m34_vcgen_emit_smt_subst(jig_slice_u8_const src, m2_lexer_Lexer* restrict lx, size_t end_off, uint8_t min_prec, jig_slice_u8_const sk_pool, jig_slice_usize_const sk_st, jig_slice_usize_const sk_ln, jig_slice_u8_const sv_pool, jig_slice_usize_const sv_st, jig_slice_usize_const sv_ln, size_t s_cnt, jig_slice_u8* restrict out, size_t* restrict pos) {
+static bool m36_vcgen_emit_smt_subst(jig_slice_u8_const src, m2_lexer_Lexer* restrict lx, size_t end_off, uint8_t min_prec, jig_slice_u8_const sk_pool, jig_slice_usize_const sk_st, jig_slice_usize_const sk_ln, jig_slice_u8_const sv_pool, jig_slice_usize_const sv_st, jig_slice_usize_const sv_ln, size_t s_cnt, jig_slice_u8* restrict out, size_t* restrict pos) {
     uint8_t lhs_buf[2048] = {0};
     jig_slice_u8 ls = jig_arr_subslice_u8((lhs_buf), (sizeof(lhs_buf) / sizeof((lhs_buf)[0])), (size_t)(0), (size_t)(2048));
     size_t lpos = 0;
-    bool _l = m34_vcgen_emit_smt_subst_atom(src, lx, end_off, sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, &(ls), &(lpos));
+    bool _l = m36_vcgen_emit_smt_subst_atom(src, lx, end_off, sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, &(ls), &(lpos));
     while ((lx->idx < end_off)) {
     m2_lexer_Lexer plx = (*lx);
     m2_lexer_Token op_t = m2_lexer_lexer_next(&(plx), src);
-    if ((((op_t).kind == m34_vcgen_TK_EOF) || (((op_t).span).byte_start >= end_off))) {
+    if ((((op_t).kind == m36_vcgen_TK_EOF) || (((op_t).span).byte_start >= end_off))) {
     break;
     }
-    uint8_t prec = m34_vcgen_smt_op_prec((op_t).kind);
+    uint8_t prec = m36_vcgen_smt_op_prec((op_t).kind);
     if (((prec == 0) || (prec < min_prec))) {
     break;
     }
@@ -7678,47 +8090,47 @@ static bool m34_vcgen_emit_smt_subst(jig_slice_u8_const src, m2_lexer_Lexer* res
     uint8_t rhs_buf[2048] = {0};
     jig_slice_u8 rs = jig_arr_subslice_u8((rhs_buf), (sizeof(rhs_buf) / sizeof((rhs_buf)[0])), (size_t)(0), (size_t)(2048));
     size_t rpos = 0;
-    bool _r = m34_vcgen_emit_smt_subst(src, lx, end_off, jig_add_u64((uint64_t)(prec), (uint64_t)(1)), sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, &(rs), &(rpos));
+    bool _r = m36_vcgen_emit_smt_subst(src, lx, end_off, jig_add_u64((uint64_t)(prec), (uint64_t)(1)), sk_pool, sk_st, sk_ln, sv_pool, sv_st, sv_ln, s_cnt, &(rs), &(rpos));
     jig_slice_u8_const smt_op = ((jig_slice_u8_const){ (const uint8_t*)"=", sizeof("=") - 1 });
     bool negate = false;
-    if (((op_t).kind == m34_vcgen_TK_EQ_EQ)) {
+    if (((op_t).kind == m36_vcgen_TK_EQ_EQ)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"=", sizeof("=") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_BANG_EQ)) {
+    else     if (((op_t).kind == m36_vcgen_TK_BANG_EQ)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"=", sizeof("=") - 1 });
     negate = true;
     }
-    else     if (((op_t).kind == m34_vcgen_TK_LT)) {
+    else     if (((op_t).kind == m36_vcgen_TK_LT)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"<", sizeof("<") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_LT_EQ)) {
+    else     if (((op_t).kind == m36_vcgen_TK_LT_EQ)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"<=", sizeof("<=") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_GT)) {
+    else     if (((op_t).kind == m36_vcgen_TK_GT)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)">", sizeof(">") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_GT_EQ)) {
+    else     if (((op_t).kind == m36_vcgen_TK_GT_EQ)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)">=", sizeof(">=") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_PLUS)) {
+    else     if (((op_t).kind == m36_vcgen_TK_PLUS)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"+", sizeof("+") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_MINUS)) {
+    else     if (((op_t).kind == m36_vcgen_TK_MINUS)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"-", sizeof("-") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_STAR)) {
+    else     if (((op_t).kind == m36_vcgen_TK_STAR)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"*", sizeof("*") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_SLASH)) {
+    else     if (((op_t).kind == m36_vcgen_TK_SLASH)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"div", sizeof("div") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_PERCENT)) {
+    else     if (((op_t).kind == m36_vcgen_TK_PERCENT)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"mod", sizeof("mod") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_AMP_AMP)) {
+    else     if (((op_t).kind == m36_vcgen_TK_AMP_AMP)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"and", sizeof("and") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_PIPE_PIPE)) {
+    else     if (((op_t).kind == m36_vcgen_TK_PIPE_PIPE)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"or", sizeof("or") - 1 });
     }
     uint8_t comb[2048] = {0};
@@ -7745,37 +8157,37 @@ static bool m34_vcgen_emit_smt_subst(jig_slice_u8_const src, m2_lexer_Lexer* res
     return m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (jig_arr_subslice_u8((lhs_buf), (sizeof(lhs_buf) / sizeof((lhs_buf)[0])), (size_t)(0), (size_t)(lpos))).ptr, (jig_arr_subslice_u8((lhs_buf), (sizeof(lhs_buf) / sizeof((lhs_buf)[0])), (size_t)(0), (size_t)(lpos))).len }));
 }
 
-static bool m34_vcgen_emit_smt_atom_wp(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, m2_lexer_Lexer* restrict lx, size_t end_off, m34_vcgen_WpEnv* restrict env, jig_slice_u8* restrict out, size_t* restrict pos) {
+static bool m36_vcgen_emit_smt_atom_wp(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, m2_lexer_Lexer* restrict lx, size_t end_off, m36_vcgen_WpEnv* restrict env, jig_slice_u8* restrict out, size_t* restrict pos) {
     m2_lexer_Token t = m2_lexer_lexer_next(lx, src);
-    if ((((t).kind == m34_vcgen_TK_EOF) || (((t).span).byte_start >= end_off))) {
+    if ((((t).kind == m36_vcgen_TK_EOF) || (((t).span).byte_start >= end_off))) {
     return m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }));
     }
-    if (((t).kind == m34_vcgen_TK_KW_TRUE)) {
+    if (((t).kind == m36_vcgen_TK_KW_TRUE)) {
     return m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }));
     }
-    if (((t).kind == m34_vcgen_TK_KW_FALSE)) {
+    if (((t).kind == m36_vcgen_TK_KW_FALSE)) {
     return m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"false", sizeof("false") - 1 }));
     }
-    if (((t).kind == m34_vcgen_TK_INT_LIT)) {
+    if (((t).kind == m36_vcgen_TK_INT_LIT)) {
     return m1_diag_append_slice(out, pos, jig_subslice_u8_const(src, (size_t)(((t).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((t).lexeme).start), (uint64_t)(((t).lexeme).len))))));
     }
-    if (((t).kind == m34_vcgen_TK_MINUS)) {
+    if (((t).kind == m36_vcgen_TK_MINUS)) {
     bool _a = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"(- ", sizeof("(- ") - 1 }));
-    bool _b = m34_vcgen_emit_smt_atom_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, env, out, pos);
+    bool _b = m36_vcgen_emit_smt_atom_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, env, out, pos);
     return m1_diag_append_byte(out, pos, 41);
     }
-    if (((t).kind == m34_vcgen_TK_BANG)) {
+    if (((t).kind == m36_vcgen_TK_BANG)) {
     bool _a = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"(not ", sizeof("(not ") - 1 }));
-    bool _b = m34_vcgen_emit_smt_atom_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, env, out, pos);
+    bool _b = m36_vcgen_emit_smt_atom_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, env, out, pos);
     return m1_diag_append_byte(out, pos, 41);
     }
-    if (((t).kind == m34_vcgen_TK_KW_OLD)) {
+    if (((t).kind == m36_vcgen_TK_KW_OLD)) {
     m2_lexer_Token _lp = m2_lexer_lexer_next(lx, src);
     m2_lexer_Token idt = m2_lexer_lexer_next(lx, src);
     bool _a = m1_diag_append_slice(out, pos, jig_subslice_u8_const(src, (size_t)(((idt).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((idt).lexeme).start), (uint64_t)(((idt).lexeme).len))))));
     m2_lexer_Lexer plx = (*lx);
     m2_lexer_Token nt = m2_lexer_lexer_next(&(plx), src);
-    if ((((nt).kind == m34_vcgen_TK_DOT) && (((nt).span).byte_start < end_off))) {
+    if ((((nt).kind == m36_vcgen_TK_DOT) && (((nt).span).byte_start < end_off))) {
     *lx = plx;
     m2_lexer_Token fld = m2_lexer_lexer_next(lx, src);
     bool _u = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"__", sizeof("__") - 1 }));
@@ -7783,16 +8195,16 @@ static bool m34_vcgen_emit_smt_atom_wp(jig_opt_handle decl_head, jig_slice_u8_co
     }
     m2_lexer_Lexer plx2 = (*lx);
     m2_lexer_Token rp = m2_lexer_lexer_next(&(plx2), src);
-    if ((((rp).kind == m34_vcgen_TK_RPAREN) && (((rp).span).byte_start < end_off))) {
+    if ((((rp).kind == m36_vcgen_TK_RPAREN) && (((rp).span).byte_start < end_off))) {
     *lx = plx2;
     }
     return true;
     }
-    if ((((t).kind == m34_vcgen_TK_IDENT) || ((t).kind == m34_vcgen_TK_KW_RESULT))) {
+    if ((((t).kind == m36_vcgen_TK_IDENT) || ((t).kind == m36_vcgen_TK_KW_RESULT))) {
     jig_slice_u8_const nm = jig_subslice_u8_const(src, (size_t)(((t).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((t).lexeme).start), (uint64_t)(((t).lexeme).len)))));
     m2_lexer_Lexer plx = (*lx);
     m2_lexer_Token nxt = m2_lexer_lexer_next(&(plx), src);
-    if (((((t).kind == m34_vcgen_TK_IDENT) && ((nxt).kind == m34_vcgen_TK_LPAREN)) && (((nxt).span).byte_start < end_off))) {
+    if (((((t).kind == m36_vcgen_TK_IDENT) && ((nxt).kind == m36_vcgen_TK_LPAREN)) && (((nxt).span).byte_start < end_off))) {
     *lx = plx;
     uint8_t arg_pool[2048] = {0};
     jig_slice_u8 arg_s = jig_arr_subslice_u8((arg_pool), (sizeof(arg_pool) / sizeof((arg_pool)[0])), (size_t)(0), (size_t)(2048));
@@ -7802,18 +8214,18 @@ static bool m34_vcgen_emit_smt_atom_wp(jig_opt_handle decl_head, jig_slice_u8_co
     size_t arg_cnt = 0;
     m2_lexer_Lexer pk_a = (*lx);
     m2_lexer_Token t_a0 = m2_lexer_lexer_next(&(pk_a), src);
-    if ((((t_a0).kind == m34_vcgen_TK_RPAREN) && (((t_a0).span).byte_start < end_off))) {
+    if ((((t_a0).kind == m36_vcgen_TK_RPAREN) && (((t_a0).span).byte_start < end_off))) {
     *lx = pk_a;
     }
     else {
     while (((lx->idx < end_off) && (arg_cnt < 8))) {
     size_t ast0 = arg_len;
-    bool _ae = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, 1, env, &(arg_s), &(arg_len));
+    bool _ae = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, 1, env, &(arg_s), &(arg_len));
     arg_st[(size_t)(arg_cnt)] = ast0;
     arg_ln[(size_t)(arg_cnt)] = jig_sub_u64((uint64_t)(arg_len), (uint64_t)(ast0));
     arg_cnt = jig_add_u64((uint64_t)(arg_cnt), (uint64_t)(1));
     m2_lexer_Token sep = m2_lexer_lexer_next(lx, src);
-    if (((sep).kind != m34_vcgen_TK_COMMA)) {
+    if (((sep).kind != m36_vcgen_TK_COMMA)) {
     break;
     }
     }
@@ -7825,7 +8237,7 @@ static bool m34_vcgen_emit_smt_atom_wp(jig_opt_handle decl_head, jig_slice_u8_co
     bool _cn1 = m1_diag_append_slice(&(cnm_s), &(cnm_p), ((jig_slice_u8_const){ (const uint8_t*)"__c", sizeof("__c") - 1 }));
     bool _cn2 = m1_diag_append_usize(&(cnm_s), &(cnm_p), env->call_seq);
     jig_slice_u8_const cname = ((jig_slice_u8_const){ (jig_arr_subslice_u8((cnm_b), (sizeof(cnm_b) / sizeof((cnm_b)[0])), (size_t)(0), (size_t)(cnm_p))).ptr, (jig_arr_subslice_u8((cnm_b), (sizeof(cnm_b) / sizeof((cnm_b)[0])), (size_t)(0), (size_t)(cnm_p))).len });
-    jig_opt_handle cal_opt = m34_vcgen_find_spec_fn_decl(decl_head, src, decl_arena, nm);
+    jig_opt_handle cal_opt = m36_vcgen_find_spec_fn_decl(decl_head, src, decl_arena, nm);
     if (((cal_opt).is_some)) {
     jig_opt_m3_ast_DeclNode cdo = jig_arena_m3_ast_DeclNode_get(&decl_arena, jig_opt_handle_unwrap(cal_opt));
     if (((cdo).is_some)) {
@@ -7837,7 +8249,7 @@ static bool m34_vcgen_emit_smt_atom_wp(jig_opt_handle decl_head, jig_slice_u8_co
     ret_tn = jig_subslice_u8_const(src, (size_t)(((jig_opt_m3_ast_TypeNode_unwrap(rto)).name).start), (size_t)((jig_add_u64((uint64_t)(((jig_opt_m3_ast_TypeNode_unwrap(rto)).name).start), (uint64_t)(((jig_opt_m3_ast_TypeNode_unwrap(rto)).name).len)))));
     }
     }
-    bool _is_st = m34_vcgen_declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, cname, ret_tn, true, env);
+    bool _is_st = m36_vcgen_declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, cname, ret_tn, true, env);
     uint8_t sk_p[512] = {0};
     jig_slice_u8 sk_s = jig_arr_subslice_u8((sk_p), (sizeof(sk_p) / sizeof((sk_p)[0])), (size_t)(0), (size_t)(512));
     size_t sk_l = 0;
@@ -7881,7 +8293,7 @@ static bool m34_vcgen_emit_smt_atom_wp(jig_opt_handle decl_head, jig_slice_u8_co
     break;
     }
     m3_ast_ContractNode cn = jig_opt_m3_ast_ContractNode_unwrap(cto);
-    if ((((cn).kind == m34_vcgen_CONTRACT_ENSURES) && (((cn).raw_text).len > 0))) {
+    if ((((cn).kind == m36_vcgen_CONTRACT_ENSURES) && (((cn).raw_text).len > 0))) {
     uint8_t ef_b[2048] = {0};
     jig_slice_u8 ef_s = jig_arr_subslice_u8((ef_b), (sizeof(ef_b) / sizeof((ef_b)[0])), (size_t)(0), (size_t)(2048));
     size_t ef_p = 0;
@@ -7893,39 +8305,39 @@ static bool m34_vcgen_emit_smt_atom_wp(jig_opt_handle decl_head, jig_slice_u8_co
     jig_slice_u8_const sv_c = ((jig_slice_u8_const){ (jig_arr_subslice_u8((sv_p), (sizeof(sv_p) / sizeof((sv_p)[0])), (size_t)(0), (size_t)(sv_l))).ptr, (jig_arr_subslice_u8((sv_p), (sizeof(sv_p) / sizeof((sv_p)[0])), (size_t)(0), (size_t)(sv_l))).len });
     jig_slice_usize_const sv_st_c = ((jig_slice_usize_const){ (jig_arr_subslice_usize((sv_st_a), (sizeof(sv_st_a) / sizeof((sv_st_a)[0])), (size_t)(0), (size_t)(10))).ptr, (jig_arr_subslice_usize((sv_st_a), (sizeof(sv_st_a) / sizeof((sv_st_a)[0])), (size_t)(0), (size_t)(10))).len });
     jig_slice_usize_const sv_ln_c = ((jig_slice_usize_const){ (jig_arr_subslice_usize((sv_ln_a), (sizeof(sv_ln_a) / sizeof((sv_ln_a)[0])), (size_t)(0), (size_t)(10))).ptr, (jig_arr_subslice_usize((sv_ln_a), (sizeof(sv_ln_a) / sizeof((sv_ln_a)[0])), (size_t)(0), (size_t)(10))).len });
-    bool _es = m34_vcgen_emit_smt_subst(src, &(elx), jig_add_u64((uint64_t)(((cn).raw_text).start), (uint64_t)(((cn).raw_text).len)), 1, sk_c, sk_st_c, sk_ln_c, sv_c, sv_st_c, sv_ln_c, scnt, &(ef_s), &(ef_p));
-    m34_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((ef_b), (sizeof(ef_b) / sizeof((ef_b)[0])), (size_t)(0), (size_t)(ef_p))).ptr, (jig_arr_subslice_u8((ef_b), (sizeof(ef_b) / sizeof((ef_b)[0])), (size_t)(0), (size_t)(ef_p))).len }));
+    bool _es = m36_vcgen_emit_smt_subst(src, &(elx), jig_add_u64((uint64_t)(((cn).raw_text).start), (uint64_t)(((cn).raw_text).len)), 1, sk_c, sk_st_c, sk_ln_c, sv_c, sv_st_c, sv_ln_c, scnt, &(ef_s), &(ef_p));
+    m36_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((ef_b), (sizeof(ef_b) / sizeof((ef_b)[0])), (size_t)(0), (size_t)(ef_p))).ptr, (jig_arr_subslice_u8((ef_b), (sizeof(ef_b) / sizeof((ef_b)[0])), (size_t)(0), (size_t)(ef_p))).len }));
     }
     ct_c = (cn).next;
     }
     }
     }
     else {
-    m34_vcgen_env_ensure_decl(env, cname, false);
+    m36_vcgen_env_ensure_decl(env, cname, false);
     }
     return m1_diag_append_slice(out, pos, cname);
     }
-    if ((((nxt).kind == m34_vcgen_TK_DOT) && (((nxt).span).byte_start < end_off))) {
+    if ((((nxt).kind == m36_vcgen_TK_DOT) && (((nxt).span).byte_start < end_off))) {
     *lx = plx;
     m2_lexer_Token fld = m2_lexer_lexer_next(lx, src);
     jig_slice_u8_const fnm = jig_subslice_u8_const(src, (size_t)(((fld).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((fld).lexeme).start), (uint64_t)(((fld).lexeme).len)))));
     uint8_t base_b[128] = {0};
     jig_slice_u8 base_s = jig_arr_subslice_u8((base_b), (sizeof(base_b) / sizeof((base_b)[0])), (size_t)(0), (size_t)(128));
     size_t bp = 0;
-    bool _rb = m34_vcgen_env_resolve((*env), nm, &(base_s), &(bp));
+    bool _rb = m36_vcgen_env_resolve((*env), nm, &(base_s), &(bp));
     bool _u = m1_diag_append_slice(&(base_s), &(bp), ((jig_slice_u8_const){ (const uint8_t*)"__", sizeof("__") - 1 }));
     bool _f = m1_diag_append_slice(&(base_s), &(bp), fnm);
-    bool _rf = m34_vcgen_env_resolve((*env), ((jig_slice_u8_const){ (jig_arr_subslice_u8((base_b), (sizeof(base_b) / sizeof((base_b)[0])), (size_t)(0), (size_t)(bp))).ptr, (jig_arr_subslice_u8((base_b), (sizeof(base_b) / sizeof((base_b)[0])), (size_t)(0), (size_t)(bp))).len }), out, pos);
+    bool _rf = m36_vcgen_env_resolve((*env), ((jig_slice_u8_const){ (jig_arr_subslice_u8((base_b), (sizeof(base_b) / sizeof((base_b)[0])), (size_t)(0), (size_t)(bp))).ptr, (jig_arr_subslice_u8((base_b), (sizeof(base_b) / sizeof((base_b)[0])), (size_t)(0), (size_t)(bp))).len }), out, pos);
     return true;
     }
-    bool _rv2 = m34_vcgen_env_resolve((*env), nm, out, pos);
+    bool _rv2 = m36_vcgen_env_resolve((*env), nm, out, pos);
     return true;
     }
-    if (((t).kind == m34_vcgen_TK_LPAREN)) {
-    bool _ok = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, 1, env, out, pos);
+    if (((t).kind == m36_vcgen_TK_LPAREN)) {
+    bool _ok = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, 1, env, out, pos);
     m2_lexer_Lexer plx2 = (*lx);
     m2_lexer_Token rp = m2_lexer_lexer_next(&(plx2), src);
-    if ((((rp).kind == m34_vcgen_TK_RPAREN) && (((rp).span).byte_start < end_off))) {
+    if ((((rp).kind == m36_vcgen_TK_RPAREN) && (((rp).span).byte_start < end_off))) {
     *lx = plx2;
     }
     return true;
@@ -7933,18 +8345,18 @@ static bool m34_vcgen_emit_smt_atom_wp(jig_opt_handle decl_head, jig_slice_u8_co
     return m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }));
 }
 
-static bool m34_vcgen_emit_smt_prec_wp(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, m2_lexer_Lexer* restrict lx, size_t end_off, uint8_t min_prec, m34_vcgen_WpEnv* restrict env, jig_slice_u8* restrict out, size_t* restrict pos) {
+static bool m36_vcgen_emit_smt_prec_wp(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, m2_lexer_Lexer* restrict lx, size_t end_off, uint8_t min_prec, m36_vcgen_WpEnv* restrict env, jig_slice_u8* restrict out, size_t* restrict pos) {
     uint8_t lhs_buf[2048] = {0};
     jig_slice_u8 ls = jig_arr_subslice_u8((lhs_buf), (sizeof(lhs_buf) / sizeof((lhs_buf)[0])), (size_t)(0), (size_t)(2048));
     size_t lpos = 0;
-    bool _l = m34_vcgen_emit_smt_atom_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, env, &(ls), &(lpos));
+    bool _l = m36_vcgen_emit_smt_atom_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, env, &(ls), &(lpos));
     while ((lx->idx < end_off)) {
     m2_lexer_Lexer plx = (*lx);
     m2_lexer_Token op_t = m2_lexer_lexer_next(&(plx), src);
-    if ((((op_t).kind == m34_vcgen_TK_EOF) || (((op_t).span).byte_start >= end_off))) {
+    if ((((op_t).kind == m36_vcgen_TK_EOF) || (((op_t).span).byte_start >= end_off))) {
     break;
     }
-    uint8_t prec = m34_vcgen_smt_op_prec((op_t).kind);
+    uint8_t prec = m36_vcgen_smt_op_prec((op_t).kind);
     if (((prec == 0) || (prec < min_prec))) {
     break;
     }
@@ -7952,47 +8364,47 @@ static bool m34_vcgen_emit_smt_prec_wp(jig_opt_handle decl_head, jig_slice_u8_co
     uint8_t rhs_buf[2048] = {0};
     jig_slice_u8 rs = jig_arr_subslice_u8((rhs_buf), (sizeof(rhs_buf) / sizeof((rhs_buf)[0])), (size_t)(0), (size_t)(2048));
     size_t rpos = 0;
-    bool _r = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, jig_add_u64((uint64_t)(prec), (uint64_t)(1)), env, &(rs), &(rpos));
+    bool _r = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, lx, end_off, jig_add_u64((uint64_t)(prec), (uint64_t)(1)), env, &(rs), &(rpos));
     jig_slice_u8_const smt_op = ((jig_slice_u8_const){ (const uint8_t*)"=", sizeof("=") - 1 });
     bool negate = false;
-    if (((op_t).kind == m34_vcgen_TK_EQ_EQ)) {
+    if (((op_t).kind == m36_vcgen_TK_EQ_EQ)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"=", sizeof("=") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_BANG_EQ)) {
+    else     if (((op_t).kind == m36_vcgen_TK_BANG_EQ)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"=", sizeof("=") - 1 });
     negate = true;
     }
-    else     if (((op_t).kind == m34_vcgen_TK_LT)) {
+    else     if (((op_t).kind == m36_vcgen_TK_LT)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"<", sizeof("<") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_LT_EQ)) {
+    else     if (((op_t).kind == m36_vcgen_TK_LT_EQ)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"<=", sizeof("<=") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_GT)) {
+    else     if (((op_t).kind == m36_vcgen_TK_GT)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)">", sizeof(">") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_GT_EQ)) {
+    else     if (((op_t).kind == m36_vcgen_TK_GT_EQ)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)">=", sizeof(">=") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_PLUS)) {
+    else     if (((op_t).kind == m36_vcgen_TK_PLUS)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"+", sizeof("+") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_MINUS)) {
+    else     if (((op_t).kind == m36_vcgen_TK_MINUS)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"-", sizeof("-") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_STAR)) {
+    else     if (((op_t).kind == m36_vcgen_TK_STAR)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"*", sizeof("*") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_SLASH)) {
+    else     if (((op_t).kind == m36_vcgen_TK_SLASH)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"div", sizeof("div") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_PERCENT)) {
+    else     if (((op_t).kind == m36_vcgen_TK_PERCENT)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"mod", sizeof("mod") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_AMP_AMP)) {
+    else     if (((op_t).kind == m36_vcgen_TK_AMP_AMP)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"and", sizeof("and") - 1 });
     }
-    else     if (((op_t).kind == m34_vcgen_TK_PIPE_PIPE)) {
+    else     if (((op_t).kind == m36_vcgen_TK_PIPE_PIPE)) {
     smt_op = ((jig_slice_u8_const){ (const uint8_t*)"or", sizeof("or") - 1 });
     }
     uint8_t comb[2048] = {0};
@@ -8019,13 +8431,13 @@ static bool m34_vcgen_emit_smt_prec_wp(jig_opt_handle decl_head, jig_slice_u8_co
     return m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (jig_arr_subslice_u8((lhs_buf), (sizeof(lhs_buf) / sizeof((lhs_buf)[0])), (size_t)(0), (size_t)(lpos))).ptr, (jig_arr_subslice_u8((lhs_buf), (sizeof(lhs_buf) / sizeof((lhs_buf)[0])), (size_t)(0), (size_t)(lpos))).len }));
 }
 
-static size_t m34_vcgen_find_matching_delim(jig_slice_u8_const src, size_t start_idx, uint16_t open_k, uint16_t close_k) {
+static size_t m36_vcgen_find_matching_delim(jig_slice_u8_const src, size_t start_idx, uint16_t open_k, uint16_t close_k) {
     m2_lexer_Lexer lx = m2_lexer_lexer_init();
     (lx).idx = start_idx;
     size_t depth = 1;
     while (((lx).idx < (src).len)) {
     m2_lexer_Token t = m2_lexer_lexer_next(&(lx), src);
-    if (((t).kind == m34_vcgen_TK_EOF)) {
+    if (((t).kind == m36_vcgen_TK_EOF)) {
     break;
     }
     if (((t).kind == open_k)) {
@@ -8041,31 +8453,31 @@ static size_t m34_vcgen_find_matching_delim(jig_slice_u8_const src, size_t start
     return (src).len;
 }
 
-static size_t m34_vcgen_find_stmt_semi(jig_slice_u8_const src, size_t start_idx, size_t end_off) {
+static size_t m36_vcgen_find_stmt_semi(jig_slice_u8_const src, size_t start_idx, size_t end_off) {
     m2_lexer_Lexer lx = m2_lexer_lexer_init();
     (lx).idx = start_idx;
     size_t depth = 0;
     while (((lx).idx < end_off)) {
     m2_lexer_Token t = m2_lexer_lexer_next(&(lx), src);
-    if ((((t).kind == m34_vcgen_TK_EOF) || (((t).span).byte_start >= end_off))) {
+    if ((((t).kind == m36_vcgen_TK_EOF) || (((t).span).byte_start >= end_off))) {
     break;
     }
-    if ((((t).kind == m34_vcgen_TK_LPAREN) || ((t).kind == m34_vcgen_TK_LBRACE))) {
+    if ((((t).kind == m36_vcgen_TK_LPAREN) || ((t).kind == m36_vcgen_TK_LBRACE))) {
     depth = jig_add_u64((uint64_t)(depth), (uint64_t)(1));
     }
-    else     if ((((t).kind == m34_vcgen_TK_RPAREN) || ((t).kind == m34_vcgen_TK_RBRACE))) {
+    else     if ((((t).kind == m36_vcgen_TK_RPAREN) || ((t).kind == m36_vcgen_TK_RBRACE))) {
     if ((depth > 0)) {
     depth = jig_sub_u64((uint64_t)(depth), (uint64_t)(1));
     }
     }
-    else     if ((((t).kind == m34_vcgen_TK_SEMICOLON) && (depth == 0))) {
+    else     if ((((t).kind == m36_vcgen_TK_SEMICOLON) && (depth == 0))) {
     return ((t).span).byte_start;
     }
     }
     return end_off;
 }
 
-static void m34_vcgen_emit_check_sat_obligation(m34_vcgen_WpEnv env, jig_slice_u8_const pc, jig_slice_u8_const goal_smt, jig_slice_u8* restrict smt_out, size_t* restrict smt_pos) {
+static void m36_vcgen_emit_check_sat_obligation(m36_vcgen_WpEnv env, jig_slice_u8_const pc, jig_slice_u8_const goal_smt, jig_slice_u8* restrict smt_out, size_t* restrict smt_pos) {
     bool _p1 = m1_diag_append_slice(smt_out, smt_pos, ((jig_slice_u8_const){ (const uint8_t*)"(push 1)\n", sizeof("(push 1)\n") - 1 }));
     bool _d1 = m1_diag_append_slice(smt_out, smt_pos, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((env).decl_buf), (sizeof((env).decl_buf) / sizeof(((env).decl_buf)[0])), (size_t)(0), (size_t)((env).decl_len))).ptr, (jig_arr_subslice_u8(((env).decl_buf), (sizeof((env).decl_buf) / sizeof(((env).decl_buf)[0])), (size_t)(0), (size_t)((env).decl_len))).len }));
     bool _f1 = m1_diag_append_slice(smt_out, smt_pos, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((env).fact_buf), (sizeof((env).fact_buf) / sizeof(((env).fact_buf)[0])), (size_t)(0), (size_t)((env).fact_len))).ptr, (jig_arr_subslice_u8(((env).fact_buf), (sizeof((env).fact_buf) / sizeof(((env).fact_buf)[0])), (size_t)(0), (size_t)((env).fact_len))).len }));
@@ -8083,18 +8495,18 @@ static void m34_vcgen_emit_check_sat_obligation(m34_vcgen_WpEnv env, jig_slice_u
     }
 }
 
-static void m34_vcgen_collect_mutated_vars(jig_slice_u8_const src, size_t body_start, size_t body_end, jig_slice_u8* restrict pool, size_t* restrict pool_len, jig_slice_usize* restrict v_st, jig_slice_usize* restrict v_ln, size_t* restrict v_cnt) {
+static void m36_vcgen_collect_mutated_vars(jig_slice_u8_const src, size_t body_start, size_t body_end, jig_slice_u8* restrict pool, size_t* restrict pool_len, jig_slice_usize* restrict v_st, jig_slice_usize* restrict v_ln, size_t* restrict v_cnt) {
     m2_lexer_Lexer lx = m2_lexer_lexer_init();
     (lx).idx = body_start;
     while (((lx).idx < body_end)) {
     m2_lexer_Token t = m2_lexer_lexer_next(&(lx), src);
-    if ((((t).kind == m34_vcgen_TK_EOF) || (((t).span).byte_start >= body_end))) {
+    if ((((t).kind == m36_vcgen_TK_EOF) || (((t).span).byte_start >= body_end))) {
     break;
     }
-    if (((t).kind == m34_vcgen_TK_IDENT)) {
+    if (((t).kind == m36_vcgen_TK_IDENT)) {
     m2_lexer_Lexer pk = lx;
     m2_lexer_Token nt = m2_lexer_lexer_next(&(pk), src);
-    if (((((nt).kind == m34_vcgen_TK_EQ) || ((nt).kind == m34_vcgen_TK_PLUS_EQ)) || ((nt).kind == m34_vcgen_TK_MINUS_EQ))) {
+    if (((((nt).kind == m36_vcgen_TK_EQ) || ((nt).kind == m36_vcgen_TK_PLUS_EQ)) || ((nt).kind == m36_vcgen_TK_MINUS_EQ))) {
     jig_slice_u8_const nm = jig_subslice_u8_const(src, (size_t)(((t).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((t).lexeme).start), (uint64_t)(((t).lexeme).len)))));
     bool dup = false;
     size_t i = 0;
@@ -8117,15 +8529,15 @@ static void m34_vcgen_collect_mutated_vars(jig_slice_u8_const src, size_t body_s
     }
 }
 
-static void m34_vcgen_encode_struct_lit_assign(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8_const target_name, size_t brace_inner_start, size_t brace_inner_end, jig_slice_u8_const pc, m34_vcgen_WpEnv* restrict env) {
+static void m36_vcgen_encode_struct_lit_assign(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8_const target_name, size_t brace_inner_start, size_t brace_inner_end, jig_slice_u8_const pc, m36_vcgen_WpEnv* restrict env) {
     m2_lexer_Lexer lx = m2_lexer_lexer_init();
     (lx).idx = brace_inner_start;
     while (((lx).idx < brace_inner_end)) {
     m2_lexer_Token t = m2_lexer_lexer_next(&(lx), src);
-    if ((((t).kind == m34_vcgen_TK_EOF) || (((t).span).byte_start >= brace_inner_end))) {
+    if ((((t).kind == m36_vcgen_TK_EOF) || (((t).span).byte_start >= brace_inner_end))) {
     break;
     }
-    if (((t).kind == m34_vcgen_TK_DOT)) {
+    if (((t).kind == m36_vcgen_TK_DOT)) {
     m2_lexer_Token fnm_t = m2_lexer_lexer_next(&(lx), src);
     m2_lexer_Token _eq = m2_lexer_lexer_next(&(lx), src);
     jig_slice_u8_const fnm = jig_subslice_u8_const(src, (size_t)(((fnm_t).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((fnm_t).lexeme).start), (uint64_t)(((fnm_t).lexeme).len)))));
@@ -8134,18 +8546,18 @@ static void m34_vcgen_encode_struct_lit_assign(jig_opt_handle decl_head, jig_sli
     size_t fend = brace_inner_end;
     while (((scan).idx < brace_inner_end)) {
     m2_lexer_Token st = m2_lexer_lexer_next(&(scan), src);
-    if ((((st).kind == m34_vcgen_TK_EOF) || (((st).span).byte_start >= brace_inner_end))) {
+    if ((((st).kind == m36_vcgen_TK_EOF) || (((st).span).byte_start >= brace_inner_end))) {
     break;
     }
-    if ((((st).kind == m34_vcgen_TK_LPAREN) || ((st).kind == m34_vcgen_TK_LBRACE))) {
+    if ((((st).kind == m36_vcgen_TK_LPAREN) || ((st).kind == m36_vcgen_TK_LBRACE))) {
     d = jig_add_u64((uint64_t)(d), (uint64_t)(1));
     }
-    else     if ((((st).kind == m34_vcgen_TK_RPAREN) || ((st).kind == m34_vcgen_TK_RBRACE))) {
+    else     if ((((st).kind == m36_vcgen_TK_RPAREN) || ((st).kind == m36_vcgen_TK_RBRACE))) {
     if ((d > 0)) {
     d = jig_sub_u64((uint64_t)(d), (uint64_t)(1));
     }
     }
-    else     if ((((st).kind == m34_vcgen_TK_COMMA) && (d == 0))) {
+    else     if ((((st).kind == m36_vcgen_TK_COMMA) && (d == 0))) {
     fend = ((st).span).byte_start;
     break;
     }
@@ -8153,7 +8565,7 @@ static void m34_vcgen_encode_struct_lit_assign(jig_opt_handle decl_head, jig_sli
     uint8_t ev_b[1024] = {0};
     jig_slice_u8 ev_s = jig_arr_subslice_u8((ev_b), (sizeof(ev_b) / sizeof((ev_b)[0])), (size_t)(0), (size_t)(1024));
     size_t ev_p = 0;
-    bool _e = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(lx), fend, 1, env, &(ev_s), &(ev_p));
+    bool _e = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(lx), fend, 1, env, &(ev_s), &(ev_p));
     uint8_t eq_b[1280] = {0};
     jig_slice_u8 eq_s = jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(1280));
     size_t eq_p = 0;
@@ -8164,7 +8576,7 @@ static void m34_vcgen_encode_struct_lit_assign(jig_opt_handle decl_head, jig_sli
     bool _q5 = m1_diag_append_byte(&(eq_s), &(eq_p), 32);
     bool _q6 = m1_diag_append_slice(&(eq_s), &(eq_p), ((jig_slice_u8_const){ (jig_arr_subslice_u8((ev_b), (sizeof(ev_b) / sizeof((ev_b)[0])), (size_t)(0), (size_t)(ev_p))).ptr, (jig_arr_subslice_u8((ev_b), (sizeof(ev_b) / sizeof((ev_b)[0])), (size_t)(0), (size_t)(ev_p))).len }));
     bool _q7 = m1_diag_append_byte(&(eq_s), &(eq_p), 41);
-    m34_vcgen_env_add_fact(env, pc, ((jig_slice_u8_const){ (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).ptr, (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).len }));
+    m36_vcgen_env_add_fact(env, pc, ((jig_slice_u8_const){ (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).ptr, (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).len }));
     if ((fend < brace_inner_end)) {
     (lx).idx = jig_add_u64((uint64_t)(fend), (uint64_t)(1));
     }
@@ -8175,7 +8587,7 @@ static void m34_vcgen_encode_struct_lit_assign(jig_opt_handle decl_head, jig_sli
     }
 }
 
-static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, size_t blk_start, size_t blk_end, jig_slice_u8_const init_pc, m34_vcgen_WpEnv* restrict env, jig_slice_u8* restrict smt_out, size_t* restrict smt_pos, size_t* restrict extra_obs) {
+static bool m36_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, size_t blk_start, size_t blk_end, jig_slice_u8_const init_pc, m36_vcgen_WpEnv* restrict env, jig_slice_u8* restrict smt_out, size_t* restrict smt_pos, size_t* restrict extra_obs) {
     uint8_t pc_buf[2048] = {0};
     jig_slice_u8 pc_s = jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(2048));
     size_t pc_len = 0;
@@ -8184,22 +8596,22 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     (lx).idx = blk_start;
     while (((lx).idx < blk_end)) {
     m2_lexer_Token t = m2_lexer_lexer_next(&(lx), src);
-    if ((((t).kind == m34_vcgen_TK_EOF) || (((t).span).byte_start >= blk_end))) {
+    if ((((t).kind == m36_vcgen_TK_EOF) || (((t).span).byte_start >= blk_end))) {
     break;
     }
-    if ((((t).kind == m34_vcgen_TK_KW_LET) || ((t).kind == m34_vcgen_TK_KW_VAR))) {
+    if ((((t).kind == m36_vcgen_TK_KW_LET) || ((t).kind == m36_vcgen_TK_KW_VAR))) {
     m2_lexer_Token vname_t = m2_lexer_lexer_next(&(lx), src);
     jig_slice_u8_const vname = jig_subslice_u8_const(src, (size_t)(((vname_t).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((vname_t).lexeme).start), (uint64_t)(((vname_t).lexeme).len)))));
     jig_slice_u8_const vtype = ((jig_slice_u8_const){ (const uint8_t*)"i64", sizeof("i64") - 1 });
     m2_lexer_Lexer pk = lx;
     m2_lexer_Token colon_t = m2_lexer_lexer_next(&(pk), src);
-    if (((colon_t).kind == m34_vcgen_TK_COLON)) {
+    if (((colon_t).kind == m36_vcgen_TK_COLON)) {
     lx = pk;
     m2_lexer_Token ty_t = m2_lexer_lexer_next(&(lx), src);
     vtype = jig_subslice_u8_const(src, (size_t)(((ty_t).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((ty_t).lexeme).start), (uint64_t)(((ty_t).lexeme).len)))));
     while (((lx).idx < blk_end)) {
     m2_lexer_Token eq_t = m2_lexer_lexer_next(&(lx), src);
-    if ((((eq_t).kind == m34_vcgen_TK_EQ) || ((eq_t).kind == m34_vcgen_TK_EOF))) {
+    if ((((eq_t).kind == m36_vcgen_TK_EQ) || ((eq_t).kind == m36_vcgen_TK_EOF))) {
     break;
     }
     }
@@ -8208,15 +8620,15 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     m2_lexer_Token _eq2 = m2_lexer_lexer_next(&(lx), src);
     }
     size_t rhs_start = (lx).idx;
-    size_t semi_off = m34_vcgen_find_stmt_semi(src, rhs_start, blk_end);
+    size_t semi_off = m36_vcgen_find_stmt_semi(src, rhs_start, blk_end);
     m2_lexer_Lexer rpk = m2_lexer_lexer_init();
     (rpk).idx = rhs_start;
     m2_lexer_Token rt0 = m2_lexer_lexer_next(&(rpk), src);
     m2_lexer_Token rt1 = m2_lexer_lexer_next(&(rpk), src);
-    if (((((rt0).kind == m34_vcgen_TK_IDENT) && ((rt1).kind == m34_vcgen_TK_LBRACE)) && (((rt1).span).byte_start < semi_off))) {
-    size_t b_end = m34_vcgen_find_matching_delim(src, (rpk).idx, m34_vcgen_TK_LBRACE, m34_vcgen_TK_RBRACE);
-    bool _is_st = m34_vcgen_declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, vname, vtype, false, env);
-    m34_vcgen_encode_struct_lit_assign(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, vname, (rpk).idx, b_end, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), env);
+    if (((((rt0).kind == m36_vcgen_TK_IDENT) && ((rt1).kind == m36_vcgen_TK_LBRACE)) && (((rt1).span).byte_start < semi_off))) {
+    size_t b_end = m36_vcgen_find_matching_delim(src, (rpk).idx, m36_vcgen_TK_LBRACE, m36_vcgen_TK_RBRACE);
+    bool _is_st = m36_vcgen_declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, vname, vtype, false, env);
+    m36_vcgen_encode_struct_lit_assign(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, vname, (rpk).idx, b_end, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), env);
     }
     else {
     uint8_t rhs_b[2048] = {0};
@@ -8224,13 +8636,13 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     size_t rhs_p = 0;
     m2_lexer_Lexer rlx = m2_lexer_lexer_init();
     (rlx).idx = rhs_start;
-    bool _re = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(rlx), semi_off, 1, env, &(rhs_s), &(rhs_p));
-    bool is_struct_var = (((m34_vcgen_find_struct_decl(decl_head, src, decl_arena, vtype)).is_some));
+    bool _re = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(rlx), semi_off, 1, env, &(rhs_s), &(rhs_p));
+    bool is_struct_var = (((m36_vcgen_find_struct_decl(decl_head, src, decl_arena, vtype)).is_some));
     if (is_struct_var) {
-    m34_vcgen_env_set_map(env, vname, ((jig_slice_u8_const){ (jig_arr_subslice_u8((rhs_b), (sizeof(rhs_b) / sizeof((rhs_b)[0])), (size_t)(0), (size_t)(rhs_p))).ptr, (jig_arr_subslice_u8((rhs_b), (sizeof(rhs_b) / sizeof((rhs_b)[0])), (size_t)(0), (size_t)(rhs_p))).len }));
+    m36_vcgen_env_set_map(env, vname, ((jig_slice_u8_const){ (jig_arr_subslice_u8((rhs_b), (sizeof(rhs_b) / sizeof((rhs_b)[0])), (size_t)(0), (size_t)(rhs_p))).ptr, (jig_arr_subslice_u8((rhs_b), (sizeof(rhs_b) / sizeof((rhs_b)[0])), (size_t)(0), (size_t)(rhs_p))).len }));
     }
     else {
-    bool _d = m34_vcgen_declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, vname, vtype, false, env);
+    bool _d = m36_vcgen_declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, vname, vtype, false, env);
     uint8_t eq_b[2200] = {0};
     jig_slice_u8 eq_s = jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(2200));
     size_t eq_p = 0;
@@ -8239,7 +8651,7 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     bool _q3 = m1_diag_append_byte(&(eq_s), &(eq_p), 32);
     bool _q4 = m1_diag_append_slice(&(eq_s), &(eq_p), ((jig_slice_u8_const){ (jig_arr_subslice_u8((rhs_b), (sizeof(rhs_b) / sizeof((rhs_b)[0])), (size_t)(0), (size_t)(rhs_p))).ptr, (jig_arr_subslice_u8((rhs_b), (sizeof(rhs_b) / sizeof((rhs_b)[0])), (size_t)(0), (size_t)(rhs_p))).len }));
     bool _q5 = m1_diag_append_byte(&(eq_s), &(eq_p), 41);
-    m34_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).ptr, (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).len }));
+    m36_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).ptr, (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).len }));
     }
     }
     if ((semi_off < blk_end)) {
@@ -8249,16 +8661,16 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     (lx).idx = blk_end;
     }
     }
-    else     if (((t).kind == m34_vcgen_TK_KW_RETURN)) {
+    else     if (((t).kind == m36_vcgen_TK_KW_RETURN)) {
     size_t rhs_start = (lx).idx;
-    size_t semi_off = m34_vcgen_find_stmt_semi(src, rhs_start, blk_end);
+    size_t semi_off = m36_vcgen_find_stmt_semi(src, rhs_start, blk_end);
     m2_lexer_Lexer rpk = m2_lexer_lexer_init();
     (rpk).idx = rhs_start;
     m2_lexer_Token rt0 = m2_lexer_lexer_next(&(rpk), src);
     m2_lexer_Token rt1 = m2_lexer_lexer_next(&(rpk), src);
-    if (((((rt0).kind == m34_vcgen_TK_IDENT) && ((rt1).kind == m34_vcgen_TK_LBRACE)) && (((rt1).span).byte_start < semi_off))) {
-    size_t b_end = m34_vcgen_find_matching_delim(src, (rpk).idx, m34_vcgen_TK_LBRACE, m34_vcgen_TK_RBRACE);
-    m34_vcgen_encode_struct_lit_assign(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, ((jig_slice_u8_const){ (const uint8_t*)"result", sizeof("result") - 1 }), (rpk).idx, b_end, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), env);
+    if (((((rt0).kind == m36_vcgen_TK_IDENT) && ((rt1).kind == m36_vcgen_TK_LBRACE)) && (((rt1).span).byte_start < semi_off))) {
+    size_t b_end = m36_vcgen_find_matching_delim(src, (rpk).idx, m36_vcgen_TK_LBRACE, m36_vcgen_TK_RBRACE);
+    m36_vcgen_encode_struct_lit_assign(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, ((jig_slice_u8_const){ (const uint8_t*)"result", sizeof("result") - 1 }), (rpk).idx, b_end, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), env);
     }
     else     if ((semi_off > rhs_start)) {
     uint8_t rhs_b[2048] = {0};
@@ -8266,31 +8678,31 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     size_t rhs_p = 0;
     m2_lexer_Lexer rlx = m2_lexer_lexer_init();
     (rlx).idx = rhs_start;
-    bool _re = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(rlx), semi_off, 1, env, &(rhs_s), &(rhs_p));
+    bool _re = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(rlx), semi_off, 1, env, &(rhs_s), &(rhs_p));
     uint8_t eq_b[2200] = {0};
     jig_slice_u8 eq_s = jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(2200));
     size_t eq_p = 0;
     bool _q1 = m1_diag_append_slice(&(eq_s), &(eq_p), ((jig_slice_u8_const){ (const uint8_t*)"(= result ", sizeof("(= result ") - 1 }));
     bool _q2 = m1_diag_append_slice(&(eq_s), &(eq_p), ((jig_slice_u8_const){ (jig_arr_subslice_u8((rhs_b), (sizeof(rhs_b) / sizeof((rhs_b)[0])), (size_t)(0), (size_t)(rhs_p))).ptr, (jig_arr_subslice_u8((rhs_b), (sizeof(rhs_b) / sizeof((rhs_b)[0])), (size_t)(0), (size_t)(rhs_p))).len }));
     bool _q3 = m1_diag_append_byte(&(eq_s), &(eq_p), 41);
-    m34_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).ptr, (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).len }));
+    m36_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).ptr, (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).len }));
     }
     return true;
     }
-    else     if (((t).kind == m34_vcgen_TK_KW_IF)) {
+    else     if (((t).kind == m36_vcgen_TK_KW_IF)) {
     m2_lexer_Token _lp = m2_lexer_lexer_next(&(lx), src);
     size_t cond_start = (lx).idx;
-    size_t cond_end = m34_vcgen_find_matching_delim(src, cond_start, m34_vcgen_TK_LPAREN, m34_vcgen_TK_RPAREN);
+    size_t cond_end = m36_vcgen_find_matching_delim(src, cond_start, m36_vcgen_TK_LPAREN, m36_vcgen_TK_RPAREN);
     uint8_t cond_b[1024] = {0};
     jig_slice_u8 cond_s = jig_arr_subslice_u8((cond_b), (sizeof(cond_b) / sizeof((cond_b)[0])), (size_t)(0), (size_t)(1024));
     size_t cond_p = 0;
     m2_lexer_Lexer clx = m2_lexer_lexer_init();
     (clx).idx = cond_start;
-    bool _ce = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(clx), cond_end, 1, env, &(cond_s), &(cond_p));
+    bool _ce = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(clx), cond_end, 1, env, &(cond_s), &(cond_p));
     (lx).idx = jig_add_u64((uint64_t)(cond_end), (uint64_t)(1));
     m2_lexer_Token _tlb = m2_lexer_lexer_next(&(lx), src);
     size_t then_start = (lx).idx;
-    size_t then_end = m34_vcgen_find_matching_delim(src, then_start, m34_vcgen_TK_LBRACE, m34_vcgen_TK_RBRACE);
+    size_t then_end = m36_vcgen_find_matching_delim(src, then_start, m36_vcgen_TK_LBRACE, m36_vcgen_TK_RBRACE);
     (lx).idx = jig_add_u64((uint64_t)(then_end), (uint64_t)(1));
     uint8_t pct_b[2048] = {0};
     jig_slice_u8 pct_s = jig_arr_subslice_u8((pct_b), (sizeof(pct_b) / sizeof((pct_b)[0])), (size_t)(0), (size_t)(2048));
@@ -8320,16 +8732,16 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     bool _e4b = m1_diag_append_slice(&(pce_s), &(pce_p), ((jig_slice_u8_const){ (jig_arr_subslice_u8((cond_b), (sizeof(cond_b) / sizeof((cond_b)[0])), (size_t)(0), (size_t)(cond_p))).ptr, (jig_arr_subslice_u8((cond_b), (sizeof(cond_b) / sizeof((cond_b)[0])), (size_t)(0), (size_t)(cond_p))).len }));
     bool _e5b = m1_diag_append_slice(&(pce_s), &(pce_p), ((jig_slice_u8_const){ (const uint8_t*)"))", sizeof("))") - 1 }));
     }
-    bool then_ret = m34_vcgen_encode_block_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, then_start, then_end, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pct_b), (sizeof(pct_b) / sizeof((pct_b)[0])), (size_t)(0), (size_t)(pct_p))).ptr, (jig_arr_subslice_u8((pct_b), (sizeof(pct_b) / sizeof((pct_b)[0])), (size_t)(0), (size_t)(pct_p))).len }), env, smt_out, smt_pos, extra_obs);
+    bool then_ret = m36_vcgen_encode_block_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, then_start, then_end, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pct_b), (sizeof(pct_b) / sizeof((pct_b)[0])), (size_t)(0), (size_t)(pct_p))).ptr, (jig_arr_subslice_u8((pct_b), (sizeof(pct_b) / sizeof((pct_b)[0])), (size_t)(0), (size_t)(pct_p))).len }), env, smt_out, smt_pos, extra_obs);
     m2_lexer_Lexer pk_el = lx;
     m2_lexer_Token el_t = m2_lexer_lexer_next(&(pk_el), src);
-    if ((((el_t).kind == m34_vcgen_TK_KW_ELSE) && (((el_t).span).byte_start < blk_end))) {
+    if ((((el_t).kind == m36_vcgen_TK_KW_ELSE) && (((el_t).span).byte_start < blk_end))) {
     lx = pk_el;
     m2_lexer_Token _elb = m2_lexer_lexer_next(&(lx), src);
     size_t else_start = (lx).idx;
-    size_t else_end = m34_vcgen_find_matching_delim(src, else_start, m34_vcgen_TK_LBRACE, m34_vcgen_TK_RBRACE);
+    size_t else_end = m36_vcgen_find_matching_delim(src, else_start, m36_vcgen_TK_LBRACE, m36_vcgen_TK_RBRACE);
     (lx).idx = jig_add_u64((uint64_t)(else_end), (uint64_t)(1));
-    bool else_ret = m34_vcgen_encode_block_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, else_start, else_end, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pce_b), (sizeof(pce_b) / sizeof((pce_b)[0])), (size_t)(0), (size_t)(pce_p))).ptr, (jig_arr_subslice_u8((pce_b), (sizeof(pce_b) / sizeof((pce_b)[0])), (size_t)(0), (size_t)(pce_p))).len }), env, smt_out, smt_pos, extra_obs);
+    bool else_ret = m36_vcgen_encode_block_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, else_start, else_end, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pce_b), (sizeof(pce_b) / sizeof((pce_b)[0])), (size_t)(0), (size_t)(pce_p))).ptr, (jig_arr_subslice_u8((pce_b), (sizeof(pce_b) / sizeof((pce_b)[0])), (size_t)(0), (size_t)(pce_p))).len }), env, smt_out, smt_pos, extra_obs);
     if ((then_ret && else_ret)) {
     return true;
     }
@@ -8339,10 +8751,10 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     bool _npc = m1_diag_append_slice(&(pc_s), &(pc_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8((pce_b), (sizeof(pce_b) / sizeof((pce_b)[0])), (size_t)(0), (size_t)(pce_p))).ptr, (jig_arr_subslice_u8((pce_b), (sizeof(pce_b) / sizeof((pce_b)[0])), (size_t)(0), (size_t)(pce_p))).len }));
     }
     }
-    else     if (((t).kind == m34_vcgen_TK_KW_WHILE)) {
+    else     if (((t).kind == m36_vcgen_TK_KW_WHILE)) {
     m2_lexer_Token _lp = m2_lexer_lexer_next(&(lx), src);
     size_t cond_start = (lx).idx;
-    size_t cond_end = m34_vcgen_find_matching_delim(src, cond_start, m34_vcgen_TK_LPAREN, m34_vcgen_TK_RPAREN);
+    size_t cond_end = m36_vcgen_find_matching_delim(src, cond_start, m36_vcgen_TK_LPAREN, m36_vcgen_TK_RPAREN);
     (lx).idx = jig_add_u64((uint64_t)(cond_end), (uint64_t)(1));
     size_t inv_st[8] = {0};
     size_t inv_en[8] = {0};
@@ -8350,10 +8762,10 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     while (((lx).idx < blk_end)) {
     m2_lexer_Lexer pk_w = lx;
     m2_lexer_Token wt = m2_lexer_lexer_next(&(pk_w), src);
-    if ((((wt).kind == m34_vcgen_TK_KW_INVARIANT) && (inv_cnt < 8))) {
+    if ((((wt).kind == m36_vcgen_TK_KW_INVARIANT) && (inv_cnt < 8))) {
     lx = pk_w;
     size_t ist = (lx).idx;
-    size_t ien = m34_vcgen_find_stmt_semi(src, ist, blk_end);
+    size_t ien = m36_vcgen_find_stmt_semi(src, ist, blk_end);
     inv_st[(size_t)(inv_cnt)] = ist;
     inv_en[(size_t)(inv_cnt)] = ien;
     inv_cnt = jig_add_u64((uint64_t)(inv_cnt), (uint64_t)(1));
@@ -8370,7 +8782,7 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     }
     m2_lexer_Token _wlb = m2_lexer_lexer_next(&(lx), src);
     size_t wbody_start = (lx).idx;
-    size_t wbody_end = m34_vcgen_find_matching_delim(src, wbody_start, m34_vcgen_TK_LBRACE, m34_vcgen_TK_RBRACE);
+    size_t wbody_end = m36_vcgen_find_matching_delim(src, wbody_start, m36_vcgen_TK_LBRACE, m36_vcgen_TK_RBRACE);
     (lx).idx = jig_add_u64((uint64_t)(wbody_end), (uint64_t)(1));
     uint8_t mv_pool[512] = {0};
     jig_slice_u8 mv_ps = jig_arr_subslice_u8((mv_pool), (sizeof(mv_pool) / sizeof((mv_pool)[0])), (size_t)(0), (size_t)(512));
@@ -8380,7 +8792,7 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     size_t mv_cnt = 0;
     jig_slice_usize mv_st_s = jig_arr_subslice_usize((mv_st_a), (sizeof(mv_st_a) / sizeof((mv_st_a)[0])), (size_t)(0), (size_t)(16));
     jig_slice_usize mv_ln_s = jig_arr_subslice_usize((mv_ln_a), (sizeof(mv_ln_a) / sizeof((mv_ln_a)[0])), (size_t)(0), (size_t)(16));
-    m34_vcgen_collect_mutated_vars(src, wbody_start, wbody_end, &(mv_ps), &(mv_plen), &(mv_st_s), &(mv_ln_s), &(mv_cnt));
+    m36_vcgen_collect_mutated_vars(src, wbody_start, wbody_end, &(mv_ps), &(mv_plen), &(mv_st_s), &(mv_ln_s), &(mv_cnt));
     if ((inv_cnt > 0)) {
     size_t ii = 0;
     while ((ii < inv_cnt)) {
@@ -8389,12 +8801,12 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     size_t ip = 0;
     m2_lexer_Lexer ilx = m2_lexer_lexer_init();
     (ilx).idx = inv_st[(size_t)(ii)];
-    bool _ie = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(ilx), inv_en[(size_t)(ii)], 1, env, &(is_b), &(ip));
-    m34_vcgen_emit_check_sat_obligation((*env), ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((ib), (sizeof(ib) / sizeof((ib)[0])), (size_t)(0), (size_t)(ip))).ptr, (jig_arr_subslice_u8((ib), (sizeof(ib) / sizeof((ib)[0])), (size_t)(0), (size_t)(ip))).len }), smt_out, smt_pos);
+    bool _ie = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(ilx), inv_en[(size_t)(ii)], 1, env, &(is_b), &(ip));
+    m36_vcgen_emit_check_sat_obligation((*env), ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((ib), (sizeof(ib) / sizeof((ib)[0])), (size_t)(0), (size_t)(ip))).ptr, (jig_arr_subslice_u8((ib), (sizeof(ib) / sizeof((ib)[0])), (size_t)(0), (size_t)(ip))).len }), smt_out, smt_pos);
     *extra_obs = jig_add_u64((uint64_t)(*extra_obs), (uint64_t)(1));
     ii = jig_add_u64((uint64_t)(ii), (uint64_t)(1));
     }
-    m34_vcgen_WpEnv h_env = (*env);
+    m36_vcgen_WpEnv h_env = (*env);
     (h_env).fact_len = 0;
     (h_env).ssa_seq = jig_add_u64((uint64_t)((h_env).ssa_seq), (uint64_t)(1));
     size_t h_id = (h_env).ssa_seq;
@@ -8407,8 +8819,8 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     bool _h1 = m1_diag_append_slice(&(hnm_s), &(hp), vnm);
     bool _h2 = m1_diag_append_slice(&(hnm_s), &(hp), ((jig_slice_u8_const){ (const uint8_t*)"__havoc_", sizeof("__havoc_") - 1 }));
     bool _h3 = m1_diag_append_usize(&(hnm_s), &(hp), h_id);
-    m34_vcgen_env_ensure_decl(&(h_env), ((jig_slice_u8_const){ (jig_arr_subslice_u8((hnm_b), (sizeof(hnm_b) / sizeof((hnm_b)[0])), (size_t)(0), (size_t)(hp))).ptr, (jig_arr_subslice_u8((hnm_b), (sizeof(hnm_b) / sizeof((hnm_b)[0])), (size_t)(0), (size_t)(hp))).len }), m34_vcgen_env_is_bool_sym((*env), vnm));
-    m34_vcgen_env_set_map(&(h_env), vnm, ((jig_slice_u8_const){ (jig_arr_subslice_u8((hnm_b), (sizeof(hnm_b) / sizeof((hnm_b)[0])), (size_t)(0), (size_t)(hp))).ptr, (jig_arr_subslice_u8((hnm_b), (sizeof(hnm_b) / sizeof((hnm_b)[0])), (size_t)(0), (size_t)(hp))).len }));
+    m36_vcgen_env_ensure_decl(&(h_env), ((jig_slice_u8_const){ (jig_arr_subslice_u8((hnm_b), (sizeof(hnm_b) / sizeof((hnm_b)[0])), (size_t)(0), (size_t)(hp))).ptr, (jig_arr_subslice_u8((hnm_b), (sizeof(hnm_b) / sizeof((hnm_b)[0])), (size_t)(0), (size_t)(hp))).len }), m36_vcgen_env_is_bool_sym((*env), vnm));
+    m36_vcgen_env_set_map(&(h_env), vnm, ((jig_slice_u8_const){ (jig_arr_subslice_u8((hnm_b), (sizeof(hnm_b) / sizeof((hnm_b)[0])), (size_t)(0), (size_t)(hp))).ptr, (jig_arr_subslice_u8((hnm_b), (sizeof(hnm_b) / sizeof((hnm_b)[0])), (size_t)(0), (size_t)(hp))).len }));
     mi = jig_add_u64((uint64_t)(mi), (uint64_t)(1));
     }
     size_t ji = 0;
@@ -8418,8 +8830,8 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     size_t ip2 = 0;
     m2_lexer_Lexer ilx2 = m2_lexer_lexer_init();
     (ilx2).idx = inv_st[(size_t)(ji)];
-    bool _ie2 = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(ilx2), inv_en[(size_t)(ji)], 1, &(h_env), &(is_b2), &(ip2));
-    m34_vcgen_env_add_fact(&(h_env), ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((ib2), (sizeof(ib2) / sizeof((ib2)[0])), (size_t)(0), (size_t)(ip2))).ptr, (jig_arr_subslice_u8((ib2), (sizeof(ib2) / sizeof((ib2)[0])), (size_t)(0), (size_t)(ip2))).len }));
+    bool _ie2 = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(ilx2), inv_en[(size_t)(ji)], 1, &(h_env), &(is_b2), &(ip2));
+    m36_vcgen_env_add_fact(&(h_env), ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((ib2), (sizeof(ib2) / sizeof((ib2)[0])), (size_t)(0), (size_t)(ip2))).ptr, (jig_arr_subslice_u8((ib2), (sizeof(ib2) / sizeof((ib2)[0])), (size_t)(0), (size_t)(ip2))).len }));
     ji = jig_add_u64((uint64_t)(ji), (uint64_t)(1));
     }
     uint8_t wc_b[1024] = {0};
@@ -8427,10 +8839,10 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     size_t wc_p = 0;
     m2_lexer_Lexer wclx = m2_lexer_lexer_init();
     (wclx).idx = cond_start;
-    bool _wce = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(wclx), cond_end, 1, &(h_env), &(wc_s), &(wc_p));
-    m34_vcgen_env_add_fact(&(h_env), ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((wc_b), (sizeof(wc_b) / sizeof((wc_b)[0])), (size_t)(0), (size_t)(wc_p))).ptr, (jig_arr_subslice_u8((wc_b), (sizeof(wc_b) / sizeof((wc_b)[0])), (size_t)(0), (size_t)(wc_p))).len }));
+    bool _wce = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(wclx), cond_end, 1, &(h_env), &(wc_s), &(wc_p));
+    m36_vcgen_env_add_fact(&(h_env), ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((wc_b), (sizeof(wc_b) / sizeof((wc_b)[0])), (size_t)(0), (size_t)(wc_p))).ptr, (jig_arr_subslice_u8((wc_b), (sizeof(wc_b) / sizeof((wc_b)[0])), (size_t)(0), (size_t)(wc_p))).len }));
     size_t dummy_obs = 0;
-    bool _bret = m34_vcgen_encode_block_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, wbody_start, wbody_end, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), &(h_env), smt_out, smt_pos, &(dummy_obs));
+    bool _bret = m36_vcgen_encode_block_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, wbody_start, wbody_end, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), &(h_env), smt_out, smt_pos, &(dummy_obs));
     size_t ki = 0;
     while ((ki < inv_cnt)) {
     uint8_t ib3[1024] = {0};
@@ -8438,8 +8850,8 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     size_t ip3 = 0;
     m2_lexer_Lexer ilx3 = m2_lexer_lexer_init();
     (ilx3).idx = inv_st[(size_t)(ki)];
-    bool _ie3 = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(ilx3), inv_en[(size_t)(ki)], 1, &(h_env), &(is_b3), &(ip3));
-    m34_vcgen_emit_check_sat_obligation(h_env, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((ib3), (sizeof(ib3) / sizeof((ib3)[0])), (size_t)(0), (size_t)(ip3))).ptr, (jig_arr_subslice_u8((ib3), (sizeof(ib3) / sizeof((ib3)[0])), (size_t)(0), (size_t)(ip3))).len }), smt_out, smt_pos);
+    bool _ie3 = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(ilx3), inv_en[(size_t)(ki)], 1, &(h_env), &(is_b3), &(ip3));
+    m36_vcgen_emit_check_sat_obligation(h_env, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((ib3), (sizeof(ib3) / sizeof((ib3)[0])), (size_t)(0), (size_t)(ip3))).ptr, (jig_arr_subslice_u8((ib3), (sizeof(ib3) / sizeof((ib3)[0])), (size_t)(0), (size_t)(ip3))).len }), smt_out, smt_pos);
     *extra_obs = jig_add_u64((uint64_t)(*extra_obs), (uint64_t)(1));
     ki = jig_add_u64((uint64_t)(ki), (uint64_t)(1));
     }
@@ -8454,8 +8866,8 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     bool _e1 = m1_diag_append_slice(&(enm_s), &(ep), vnm2);
     bool _e2 = m1_diag_append_slice(&(enm_s), &(ep), ((jig_slice_u8_const){ (const uint8_t*)"__exit_", sizeof("__exit_") - 1 }));
     bool _e3 = m1_diag_append_usize(&(enm_s), &(ep), e_id);
-    m34_vcgen_env_ensure_decl(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((enm_b), (sizeof(enm_b) / sizeof((enm_b)[0])), (size_t)(0), (size_t)(ep))).ptr, (jig_arr_subslice_u8((enm_b), (sizeof(enm_b) / sizeof((enm_b)[0])), (size_t)(0), (size_t)(ep))).len }), m34_vcgen_env_is_bool_sym((*env), vnm2));
-    m34_vcgen_env_set_map(env, vnm2, ((jig_slice_u8_const){ (jig_arr_subslice_u8((enm_b), (sizeof(enm_b) / sizeof((enm_b)[0])), (size_t)(0), (size_t)(ep))).ptr, (jig_arr_subslice_u8((enm_b), (sizeof(enm_b) / sizeof((enm_b)[0])), (size_t)(0), (size_t)(ep))).len }));
+    m36_vcgen_env_ensure_decl(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((enm_b), (sizeof(enm_b) / sizeof((enm_b)[0])), (size_t)(0), (size_t)(ep))).ptr, (jig_arr_subslice_u8((enm_b), (sizeof(enm_b) / sizeof((enm_b)[0])), (size_t)(0), (size_t)(ep))).len }), m36_vcgen_env_is_bool_sym((*env), vnm2));
+    m36_vcgen_env_set_map(env, vnm2, ((jig_slice_u8_const){ (jig_arr_subslice_u8((enm_b), (sizeof(enm_b) / sizeof((enm_b)[0])), (size_t)(0), (size_t)(ep))).ptr, (jig_arr_subslice_u8((enm_b), (sizeof(enm_b) / sizeof((enm_b)[0])), (size_t)(0), (size_t)(ep))).len }));
     emi = jig_add_u64((uint64_t)(emi), (uint64_t)(1));
     }
     size_t ei = 0;
@@ -8465,8 +8877,8 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     size_t ip4 = 0;
     m2_lexer_Lexer ilx4 = m2_lexer_lexer_init();
     (ilx4).idx = inv_st[(size_t)(ei)];
-    bool _ie4 = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(ilx4), inv_en[(size_t)(ei)], 1, env, &(is_b4), &(ip4));
-    m34_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((ib4), (sizeof(ib4) / sizeof((ib4)[0])), (size_t)(0), (size_t)(ip4))).ptr, (jig_arr_subslice_u8((ib4), (sizeof(ib4) / sizeof((ib4)[0])), (size_t)(0), (size_t)(ip4))).len }));
+    bool _ie4 = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(ilx4), inv_en[(size_t)(ei)], 1, env, &(is_b4), &(ip4));
+    m36_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((ib4), (sizeof(ib4) / sizeof((ib4)[0])), (size_t)(0), (size_t)(ip4))).ptr, (jig_arr_subslice_u8((ib4), (sizeof(ib4) / sizeof((ib4)[0])), (size_t)(0), (size_t)(ip4))).len }));
     ei = jig_add_u64((uint64_t)(ei), (uint64_t)(1));
     }
     uint8_t wce_b[1024] = {0};
@@ -8475,12 +8887,12 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     bool _nc1 = m1_diag_append_slice(&(wce_s), &(wce_p), ((jig_slice_u8_const){ (const uint8_t*)"(not ", sizeof("(not ") - 1 }));
     m2_lexer_Lexer wclx2 = m2_lexer_lexer_init();
     (wclx2).idx = cond_start;
-    bool _wce2 = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(wclx2), cond_end, 1, env, &(wce_s), &(wce_p));
+    bool _wce2 = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(wclx2), cond_end, 1, env, &(wce_s), &(wce_p));
     bool _nc2 = m1_diag_append_byte(&(wce_s), &(wce_p), 41);
-    m34_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((wce_b), (sizeof(wce_b) / sizeof((wce_b)[0])), (size_t)(0), (size_t)(wce_p))).ptr, (jig_arr_subslice_u8((wce_b), (sizeof(wce_b) / sizeof((wce_b)[0])), (size_t)(0), (size_t)(wce_p))).len }));
+    m36_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((wce_b), (sizeof(wce_b) / sizeof((wce_b)[0])), (size_t)(0), (size_t)(wce_p))).ptr, (jig_arr_subslice_u8((wce_b), (sizeof(wce_b) / sizeof((wce_b)[0])), (size_t)(0), (size_t)(wce_p))).len }));
     }
     }
-    else     if (((t).kind == m34_vcgen_TK_IDENT)) {
+    else     if (((t).kind == m36_vcgen_TK_IDENT)) {
     jig_slice_u8_const base_nm = jig_subslice_u8_const(src, (size_t)(((t).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((t).lexeme).start), (uint64_t)(((t).lexeme).len)))));
     uint8_t target_b[128] = {0};
     jig_slice_u8 target_s = jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(128));
@@ -8488,7 +8900,7 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     bool _tb1 = m1_diag_append_slice(&(target_s), &(target_p), base_nm);
     m2_lexer_Lexer pk_a = lx;
     m2_lexer_Token nt = m2_lexer_lexer_next(&(pk_a), src);
-    if (((nt).kind == m34_vcgen_TK_DOT)) {
+    if (((nt).kind == m36_vcgen_TK_DOT)) {
     lx = pk_a;
     m2_lexer_Token fld_t = m2_lexer_lexer_next(&(lx), src);
     bool _tb2 = m1_diag_append_slice(&(target_s), &(target_p), ((jig_slice_u8_const){ (const uint8_t*)"__", sizeof("__") - 1 }));
@@ -8496,31 +8908,31 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     pk_a = lx;
     nt = m2_lexer_lexer_next(&(pk_a), src);
     }
-    if (((((nt).kind == m34_vcgen_TK_EQ) || ((nt).kind == m34_vcgen_TK_PLUS_EQ)) || ((nt).kind == m34_vcgen_TK_MINUS_EQ))) {
+    if (((((nt).kind == m36_vcgen_TK_EQ) || ((nt).kind == m36_vcgen_TK_PLUS_EQ)) || ((nt).kind == m36_vcgen_TK_MINUS_EQ))) {
     lx = pk_a;
     size_t rhs_start = (lx).idx;
-    size_t semi_off = m34_vcgen_find_stmt_semi(src, rhs_start, blk_end);
+    size_t semi_off = m36_vcgen_find_stmt_semi(src, rhs_start, blk_end);
     uint8_t rhs_b[2048] = {0};
     jig_slice_u8 rhs_s = jig_arr_subslice_u8((rhs_b), (sizeof(rhs_b) / sizeof((rhs_b)[0])), (size_t)(0), (size_t)(2048));
     size_t rhs_p = 0;
     m2_lexer_Lexer rlx = m2_lexer_lexer_init();
     (rlx).idx = rhs_start;
-    bool _re = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(rlx), semi_off, 1, env, &(rhs_s), &(rhs_p));
+    bool _re = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(rlx), semi_off, 1, env, &(rhs_s), &(rhs_p));
     uint8_t old_b[128] = {0};
     jig_slice_u8 old_s = jig_arr_subslice_u8((old_b), (sizeof(old_b) / sizeof((old_b)[0])), (size_t)(0), (size_t)(128));
     size_t old_p = 0;
-    bool _ro = m34_vcgen_env_resolve((*env), ((jig_slice_u8_const){ (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).ptr, (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).len }), &(old_s), &(old_p));
+    bool _ro = m36_vcgen_env_resolve((*env), ((jig_slice_u8_const){ (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).ptr, (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).len }), &(old_s), &(old_p));
     uint8_t val_b[2200] = {0};
     jig_slice_u8 val_s = jig_arr_subslice_u8((val_b), (sizeof(val_b) / sizeof((val_b)[0])), (size_t)(0), (size_t)(2200));
     size_t val_p = 0;
-    if (((nt).kind == m34_vcgen_TK_PLUS_EQ)) {
+    if (((nt).kind == m36_vcgen_TK_PLUS_EQ)) {
     bool _v1 = m1_diag_append_slice(&(val_s), &(val_p), ((jig_slice_u8_const){ (const uint8_t*)"(+ ", sizeof("(+ ") - 1 }));
     bool _v2 = m1_diag_append_slice(&(val_s), &(val_p), ((jig_slice_u8_const){ (jig_arr_subslice_u8((old_b), (sizeof(old_b) / sizeof((old_b)[0])), (size_t)(0), (size_t)(old_p))).ptr, (jig_arr_subslice_u8((old_b), (sizeof(old_b) / sizeof((old_b)[0])), (size_t)(0), (size_t)(old_p))).len }));
     bool _v3 = m1_diag_append_byte(&(val_s), &(val_p), 32);
     bool _v4 = m1_diag_append_slice(&(val_s), &(val_p), ((jig_slice_u8_const){ (jig_arr_subslice_u8((rhs_b), (sizeof(rhs_b) / sizeof((rhs_b)[0])), (size_t)(0), (size_t)(rhs_p))).ptr, (jig_arr_subslice_u8((rhs_b), (sizeof(rhs_b) / sizeof((rhs_b)[0])), (size_t)(0), (size_t)(rhs_p))).len }));
     bool _v5 = m1_diag_append_byte(&(val_s), &(val_p), 41);
     }
-    else     if (((nt).kind == m34_vcgen_TK_MINUS_EQ)) {
+    else     if (((nt).kind == m36_vcgen_TK_MINUS_EQ)) {
     bool _v1b = m1_diag_append_slice(&(val_s), &(val_p), ((jig_slice_u8_const){ (const uint8_t*)"(- ", sizeof("(- ") - 1 }));
     bool _v2b = m1_diag_append_slice(&(val_s), &(val_p), ((jig_slice_u8_const){ (jig_arr_subslice_u8((old_b), (sizeof(old_b) / sizeof((old_b)[0])), (size_t)(0), (size_t)(old_p))).ptr, (jig_arr_subslice_u8((old_b), (sizeof(old_b) / sizeof((old_b)[0])), (size_t)(0), (size_t)(old_p))).len }));
     bool _v3b = m1_diag_append_byte(&(val_s), &(val_p), 32);
@@ -8537,7 +8949,7 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     bool _n1 = m1_diag_append_slice(&(new_s), &(new_p), ((jig_slice_u8_const){ (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).ptr, (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).len }));
     bool _n2 = m1_diag_append_slice(&(new_s), &(new_p), ((jig_slice_u8_const){ (const uint8_t*)"__v", sizeof("__v") - 1 }));
     bool _n3 = m1_diag_append_usize(&(new_s), &(new_p), env->ssa_seq);
-    m34_vcgen_env_ensure_decl(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((new_b), (sizeof(new_b) / sizeof((new_b)[0])), (size_t)(0), (size_t)(new_p))).ptr, (jig_arr_subslice_u8((new_b), (sizeof(new_b) / sizeof((new_b)[0])), (size_t)(0), (size_t)(new_p))).len }), m34_vcgen_env_is_bool_sym((*env), ((jig_slice_u8_const){ (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).ptr, (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).len })));
+    m36_vcgen_env_ensure_decl(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((new_b), (sizeof(new_b) / sizeof((new_b)[0])), (size_t)(0), (size_t)(new_p))).ptr, (jig_arr_subslice_u8((new_b), (sizeof(new_b) / sizeof((new_b)[0])), (size_t)(0), (size_t)(new_p))).len }), m36_vcgen_env_is_bool_sym((*env), ((jig_slice_u8_const){ (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).ptr, (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).len })));
     uint8_t eq_b[2400] = {0};
     jig_slice_u8 eq_s = jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(2400));
     size_t eq_p = 0;
@@ -8546,7 +8958,7 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     bool _q3 = m1_diag_append_byte(&(eq_s), &(eq_p), 32);
     bool _q4 = m1_diag_append_slice(&(eq_s), &(eq_p), ((jig_slice_u8_const){ (jig_arr_subslice_u8((val_b), (sizeof(val_b) / sizeof((val_b)[0])), (size_t)(0), (size_t)(val_p))).ptr, (jig_arr_subslice_u8((val_b), (sizeof(val_b) / sizeof((val_b)[0])), (size_t)(0), (size_t)(val_p))).len }));
     bool _q5 = m1_diag_append_byte(&(eq_s), &(eq_p), 41);
-    m34_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).ptr, (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).len }));
+    m36_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).ptr, (jig_arr_subslice_u8((eq_b), (sizeof(eq_b) / sizeof((eq_b)[0])), (size_t)(0), (size_t)(eq_p))).len }));
     if ((!m1_diag_slices_equal(((jig_slice_u8_const){ (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).ptr, (jig_arr_subslice_u8((pc_buf), (sizeof(pc_buf) / sizeof((pc_buf)[0])), (size_t)(0), (size_t)(pc_len))).len }), ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 })))) {
     uint8_t npc_b[2100] = {0};
     jig_slice_u8 npc_s = jig_arr_subslice_u8((npc_b), (sizeof(npc_b) / sizeof((npc_b)[0])), (size_t)(0), (size_t)(2100));
@@ -8562,9 +8974,9 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     bool _nq3 = m1_diag_append_byte(&(neq_s), &(neq_p), 32);
     bool _nq4 = m1_diag_append_slice(&(neq_s), &(neq_p), ((jig_slice_u8_const){ (jig_arr_subslice_u8((old_b), (sizeof(old_b) / sizeof((old_b)[0])), (size_t)(0), (size_t)(old_p))).ptr, (jig_arr_subslice_u8((old_b), (sizeof(old_b) / sizeof((old_b)[0])), (size_t)(0), (size_t)(old_p))).len }));
     bool _nq5 = m1_diag_append_byte(&(neq_s), &(neq_p), 41);
-    m34_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((npc_b), (sizeof(npc_b) / sizeof((npc_b)[0])), (size_t)(0), (size_t)(npc_p))).ptr, (jig_arr_subslice_u8((npc_b), (sizeof(npc_b) / sizeof((npc_b)[0])), (size_t)(0), (size_t)(npc_p))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((neq_b), (sizeof(neq_b) / sizeof((neq_b)[0])), (size_t)(0), (size_t)(neq_p))).ptr, (jig_arr_subslice_u8((neq_b), (sizeof(neq_b) / sizeof((neq_b)[0])), (size_t)(0), (size_t)(neq_p))).len }));
+    m36_vcgen_env_add_fact(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((npc_b), (sizeof(npc_b) / sizeof((npc_b)[0])), (size_t)(0), (size_t)(npc_p))).ptr, (jig_arr_subslice_u8((npc_b), (sizeof(npc_b) / sizeof((npc_b)[0])), (size_t)(0), (size_t)(npc_p))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((neq_b), (sizeof(neq_b) / sizeof((neq_b)[0])), (size_t)(0), (size_t)(neq_p))).ptr, (jig_arr_subslice_u8((neq_b), (sizeof(neq_b) / sizeof((neq_b)[0])), (size_t)(0), (size_t)(neq_p))).len }));
     }
-    m34_vcgen_env_set_map(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).ptr, (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((new_b), (sizeof(new_b) / sizeof((new_b)[0])), (size_t)(0), (size_t)(new_p))).ptr, (jig_arr_subslice_u8((new_b), (sizeof(new_b) / sizeof((new_b)[0])), (size_t)(0), (size_t)(new_p))).len }));
+    m36_vcgen_env_set_map(env, ((jig_slice_u8_const){ (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).ptr, (jig_arr_subslice_u8((target_b), (sizeof(target_b) / sizeof((target_b)[0])), (size_t)(0), (size_t)(target_p))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((new_b), (sizeof(new_b) / sizeof((new_b)[0])), (size_t)(0), (size_t)(new_p))).ptr, (jig_arr_subslice_u8((new_b), (sizeof(new_b) / sizeof((new_b)[0])), (size_t)(0), (size_t)(new_p))).len }));
     if ((semi_off < blk_end)) {
     (lx).idx = jig_add_u64((uint64_t)(semi_off), (uint64_t)(1));
     }
@@ -8573,7 +8985,7 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     }
     }
     else {
-    size_t semi_off2 = m34_vcgen_find_stmt_semi(src, (lx).idx, blk_end);
+    size_t semi_off2 = m36_vcgen_find_stmt_semi(src, (lx).idx, blk_end);
     if ((semi_off2 < blk_end)) {
     (lx).idx = jig_add_u64((uint64_t)(semi_off2), (uint64_t)(1));
     }
@@ -8586,8 +8998,8 @@ static bool m34_vcgen_encode_block_wp(jig_opt_handle decl_head, jig_slice_u8_con
     return false;
 }
 
-static size_t m34_vcgen_verify_fn_wp(jig_opt_handle decl_head, m3_ast_DeclNode spec_decl, size_t impl_body_start, size_t impl_body_end, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8* restrict smt_out, size_t* restrict smt_pos) {
-    m34_vcgen_WpEnv env = m34_vcgen_wp_env_init();
+static size_t m36_vcgen_verify_fn_wp(jig_opt_handle decl_head, m3_ast_DeclNode spec_decl, size_t impl_body_start, size_t impl_body_end, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8* restrict smt_out, size_t* restrict smt_pos) {
+    m36_vcgen_WpEnv env = m36_vcgen_wp_env_init();
     jig_opt_handle pc = (spec_decl).params;
     while (((pc).is_some)) {
     jig_opt_m3_ast_ParamNode po = jig_arena_m3_ast_ParamNode_get(&param_arena, jig_opt_handle_unwrap(pc));
@@ -8601,7 +9013,7 @@ static size_t m34_vcgen_verify_fn_wp(jig_opt_handle decl_head, m3_ast_DeclNode s
     if (((pto).is_some)) {
     ptn = jig_subslice_u8_const(src, (size_t)(((jig_opt_m3_ast_TypeNode_unwrap(pto)).name).start), (size_t)((jig_add_u64((uint64_t)(((jig_opt_m3_ast_TypeNode_unwrap(pto)).name).start), (uint64_t)(((jig_opt_m3_ast_TypeNode_unwrap(pto)).name).len)))));
     }
-    bool _is_st = m34_vcgen_declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, pnm, ptn, true, &(env));
+    bool _is_st = m36_vcgen_declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, pnm, ptn, true, &(env));
     pc = (pm).next;
     }
     jig_slice_u8_const ret_tn = ((jig_slice_u8_const){ (const uint8_t*)"i64", sizeof("i64") - 1 });
@@ -8612,7 +9024,7 @@ static size_t m34_vcgen_verify_fn_wp(jig_opt_handle decl_head, m3_ast_DeclNode s
     }
     }
     if ((!m1_diag_slices_equal(ret_tn, ((jig_slice_u8_const){ (const uint8_t*)"void", sizeof("void") - 1 })))) {
-    bool _is_rst = m34_vcgen_declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, ((jig_slice_u8_const){ (const uint8_t*)"result", sizeof("result") - 1 }), ret_tn, false, &(env));
+    bool _is_rst = m36_vcgen_declare_typed_var(decl_head, src, decl_arena, types_arena, field_arena, ((jig_slice_u8_const){ (const uint8_t*)"result", sizeof("result") - 1 }), ret_tn, false, &(env));
     }
     jig_opt_handle ct_r = (spec_decl).contracts;
     while (((ct_r).is_some)) {
@@ -8621,20 +9033,20 @@ static size_t m34_vcgen_verify_fn_wp(jig_opt_handle decl_head, m3_ast_DeclNode s
     break;
     }
     m3_ast_ContractNode cn = jig_opt_m3_ast_ContractNode_unwrap(cto);
-    if ((((cn).kind == m34_vcgen_CONTRACT_REQUIRES) && (((cn).raw_text).len > 0))) {
+    if ((((cn).kind == m36_vcgen_CONTRACT_REQUIRES) && (((cn).raw_text).len > 0))) {
     uint8_t rb[2048] = {0};
     jig_slice_u8 rs = jig_arr_subslice_u8((rb), (sizeof(rb) / sizeof((rb)[0])), (size_t)(0), (size_t)(2048));
     size_t rp = 0;
     m2_lexer_Lexer rlx = m2_lexer_lexer_init();
     (rlx).idx = ((cn).raw_text).start;
-    bool _re = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(rlx), jig_add_u64((uint64_t)(((cn).raw_text).start), (uint64_t)(((cn).raw_text).len)), 1, &(env), &(rs), &(rp));
-    m34_vcgen_env_add_fact(&(env), ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((rb), (sizeof(rb) / sizeof((rb)[0])), (size_t)(0), (size_t)(rp))).ptr, (jig_arr_subslice_u8((rb), (sizeof(rb) / sizeof((rb)[0])), (size_t)(0), (size_t)(rp))).len }));
+    bool _re = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(rlx), jig_add_u64((uint64_t)(((cn).raw_text).start), (uint64_t)(((cn).raw_text).len)), 1, &(env), &(rs), &(rp));
+    m36_vcgen_env_add_fact(&(env), ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((rb), (sizeof(rb) / sizeof((rb)[0])), (size_t)(0), (size_t)(rp))).ptr, (jig_arr_subslice_u8((rb), (sizeof(rb) / sizeof((rb)[0])), (size_t)(0), (size_t)(rp))).len }));
     }
     ct_r = (cn).next;
     }
     size_t obs_emitted = 0;
     if ((impl_body_end > impl_body_start)) {
-    bool _ret = m34_vcgen_encode_block_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, impl_body_start, impl_body_end, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), &(env), smt_out, smt_pos, &(obs_emitted));
+    bool _ret = m36_vcgen_encode_block_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, impl_body_start, impl_body_end, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), &(env), smt_out, smt_pos, &(obs_emitted));
     }
     jig_opt_handle ct_e = (spec_decl).contracts;
     while (((ct_e).is_some)) {
@@ -8643,14 +9055,14 @@ static size_t m34_vcgen_verify_fn_wp(jig_opt_handle decl_head, m3_ast_DeclNode s
     break;
     }
     m3_ast_ContractNode cn2 = jig_opt_m3_ast_ContractNode_unwrap(cto2);
-    if ((((cn2).kind == m34_vcgen_CONTRACT_ENSURES) && (((cn2).raw_text).len > 0))) {
+    if ((((cn2).kind == m36_vcgen_CONTRACT_ENSURES) && (((cn2).raw_text).len > 0))) {
     uint8_t eb[2048] = {0};
     jig_slice_u8 es = jig_arr_subslice_u8((eb), (sizeof(eb) / sizeof((eb)[0])), (size_t)(0), (size_t)(2048));
     size_t ep = 0;
     m2_lexer_Lexer elx = m2_lexer_lexer_init();
     (elx).idx = ((cn2).raw_text).start;
-    bool _ee = m34_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(elx), jig_add_u64((uint64_t)(((cn2).raw_text).start), (uint64_t)(((cn2).raw_text).len)), 1, &(env), &(es), &(ep));
-    m34_vcgen_emit_check_sat_obligation(env, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((eb), (sizeof(eb) / sizeof((eb)[0])), (size_t)(0), (size_t)(ep))).ptr, (jig_arr_subslice_u8((eb), (sizeof(eb) / sizeof((eb)[0])), (size_t)(0), (size_t)(ep))).len }), smt_out, smt_pos);
+    bool _ee = m36_vcgen_emit_smt_prec_wp(decl_head, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, &(elx), jig_add_u64((uint64_t)(((cn2).raw_text).start), (uint64_t)(((cn2).raw_text).len)), 1, &(env), &(es), &(ep));
+    m36_vcgen_emit_check_sat_obligation(env, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((eb), (sizeof(eb) / sizeof((eb)[0])), (size_t)(0), (size_t)(ep))).ptr, (jig_arr_subslice_u8((eb), (sizeof(eb) / sizeof((eb)[0])), (size_t)(0), (size_t)(ep))).len }), smt_out, smt_pos);
     obs_emitted = jig_add_u64((uint64_t)(obs_emitted), (uint64_t)(1));
     }
     ct_e = (cn2).next;
@@ -8658,7 +9070,7 @@ static size_t m34_vcgen_verify_fn_wp(jig_opt_handle decl_head, m3_ast_DeclNode s
     return obs_emitted;
 }
 
-static bool m34_vcgen_emit_obligation_query(jig_slice_u8_const src, m1_diag_SliceSpan req_raw, m1_diag_SliceSpan ens_raw, jig_slice_u8_const param_names, jig_slice_u8* restrict out, size_t* restrict pos) {
+static bool m36_vcgen_emit_obligation_query(jig_slice_u8_const src, m1_diag_SliceSpan req_raw, m1_diag_SliceSpan ens_raw, jig_slice_u8_const param_names, jig_slice_u8* restrict out, size_t* restrict pos) {
     bool _p1 = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"(push 1)\n", sizeof("(push 1)\n") - 1 }));
     size_t pi = 0;
     while ((pi < (param_names).len)) {
@@ -8683,13 +9095,13 @@ static bool m34_vcgen_emit_obligation_query(jig_slice_u8_const src, m1_diag_Slic
     bool _a1 = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"(assert ", sizeof("(assert ") - 1 }));
     m2_lexer_Lexer rlx = m2_lexer_lexer_init();
     (rlx).idx = (req_raw).start;
-    bool _re = m34_vcgen_emit_smt_subst(src, &(rlx), jig_add_u64((uint64_t)((req_raw).start), (uint64_t)((req_raw).len)), 1, e_u8, e_us, e_us, e_u8, e_us, e_us, 0, out, pos);
+    bool _re = m36_vcgen_emit_smt_subst(src, &(rlx), jig_add_u64((uint64_t)((req_raw).start), (uint64_t)((req_raw).len)), 1, e_u8, e_us, e_us, e_u8, e_us, e_us, 0, out, pos);
     bool _a2 = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)")\n", sizeof(")\n") - 1 }));
     }
     bool _n1 = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"(assert (not ", sizeof("(assert (not ") - 1 }));
     m2_lexer_Lexer elx = m2_lexer_lexer_init();
     (elx).idx = (ens_raw).start;
-    bool _ee = m34_vcgen_emit_smt_subst(src, &(elx), jig_add_u64((uint64_t)((ens_raw).start), (uint64_t)((ens_raw).len)), 1, e_u8, e_us, e_us, e_u8, e_us, e_us, 0, out, pos);
+    bool _ee = m36_vcgen_emit_smt_subst(src, &(elx), jig_add_u64((uint64_t)((ens_raw).start), (uint64_t)((ens_raw).len)), 1, e_u8, e_us, e_us, e_u8, e_us, e_us, 0, out, pos);
     bool _n2 = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"))\n(check-sat)\n(pop 1)\n", sizeof("))\n(check-sat)\n(pop 1)\n") - 1 }));
     return true;
 }
@@ -8742,7 +9154,7 @@ static size_t m14_tir_bridge_find_matching_impl_start(jig_opt_handle decl_head, 
 }
 
 static m14_tir_bridge_BridgeStats m14_tir_bridge_bridge_module_to_smt(jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_arena_m3_ast_ContractNode contract_arena, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_FieldNode field_arena, jig_slice_u8* restrict smt_out, size_t* restrict smt_pos) {
-    bool _pre = m34_vcgen_emit_smt_preamble(smt_out, smt_pos, false);
+    bool _pre = m36_vcgen_emit_smt_preamble(smt_out, smt_pos, false);
     size_t obs = 0;
     size_t specs = 0;
     size_t bvs = 0;
@@ -8761,7 +9173,7 @@ static m14_tir_bridge_BridgeStats m14_tir_bridge_bridge_module_to_smt(jig_opt_ha
     bool has_body = (((istart < (src).len)) && m14_tir_bridge_find_impl_body_bounds(src, istart, &(bs), &(be)));
     if (((((d).contracts).is_some) || has_body)) {
     specs = jig_add_u64((uint64_t)(specs), (uint64_t)(1));
-    size_t fn_obs = m34_vcgen_verify_fn_wp(decl_head, d, bs, be, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, smt_out, smt_pos);
+    size_t fn_obs = m36_vcgen_verify_fn_wp(decl_head, d, bs, be, src, decl_arena, param_arena, contract_arena, types_arena, field_arena, smt_out, smt_pos);
     obs = jig_add_u64((uint64_t)(obs), (uint64_t)(fn_obs));
     }
     }
@@ -8770,43 +9182,43 @@ static m14_tir_bridge_BridgeStats m14_tir_bridge_bridge_module_to_smt(jig_opt_ha
     return ((m14_tir_bridge_BridgeStats){ .obligations_emitted = obs, .specs_bridged = specs, .bv_obligations = bvs });
 }
 
-static jig_res_m28_process_ChildProcess m28_process_proc_spawn(jig_slice_slice_u8_const argv) {
+static jig_res_m30_process_ChildProcess m30_process_proc_spawn(jig_slice_slice_u8_const argv) {
     int32_t fds[4] = { 0, (-1), (-1), (-1) };
     int32_t rc = jig_os_proc_spawn(&(jig_slice_slice_u8_const){ (argv).ptr, (argv).len }, &(jig_slice_i32){ (jig_arr_subslice_i32((fds), (sizeof(fds) / sizeof((fds)[0])), (size_t)(0), (size_t)(4))).ptr, (jig_arr_subslice_i32((fds), (sizeof(fds) / sizeof((fds)[0])), (size_t)(0), (size_t)(4))).len });
     if ((rc == (-2))) {
-    return ((jig_res_m28_process_ChildProcess){ .err = JIG_ERR_PipeFailed });
+    return ((jig_res_m30_process_ChildProcess){ .err = JIG_ERR_PipeFailed });
     }
     if ((rc < 0)) {
-    return ((jig_res_m28_process_ChildProcess){ .err = JIG_ERR_SpawnFailed });
+    return ((jig_res_m30_process_ChildProcess){ .err = JIG_ERR_SpawnFailed });
     }
-    return ((jig_res_m28_process_ChildProcess){ .err = 0, .val = (((m28_process_ChildProcess){ .pid = fds[(size_t)(0)], .stdin_fd = fds[(size_t)(1)], .stdout_fd = fds[(size_t)(2)], .stderr_fd = fds[(size_t)(3)] })) });
+    return ((jig_res_m30_process_ChildProcess){ .err = 0, .val = (((m30_process_ChildProcess){ .pid = fds[(size_t)(0)], .stdin_fd = fds[(size_t)(1)], .stdout_fd = fds[(size_t)(2)], .stderr_fd = fds[(size_t)(3)] })) });
 }
 
-static jig_res_m28_process_ChildProcess m28_process_proc_spawn1(jig_slice_u8_const prog) {
+static jig_res_m30_process_ChildProcess m30_process_proc_spawn1(jig_slice_u8_const prog) {
     int32_t fds[4] = { 0, (-1), (-1), (-1) };
     int32_t rc = jig_os_proc_spawn1(&(jig_slice_u8_const){ (prog).ptr, (prog).len }, &(jig_slice_i32){ (jig_arr_subslice_i32((fds), (sizeof(fds) / sizeof((fds)[0])), (size_t)(0), (size_t)(4))).ptr, (jig_arr_subslice_i32((fds), (sizeof(fds) / sizeof((fds)[0])), (size_t)(0), (size_t)(4))).len });
     if ((rc == (-2))) {
-    return ((jig_res_m28_process_ChildProcess){ .err = JIG_ERR_PipeFailed });
+    return ((jig_res_m30_process_ChildProcess){ .err = JIG_ERR_PipeFailed });
     }
     if ((rc < 0)) {
-    return ((jig_res_m28_process_ChildProcess){ .err = JIG_ERR_SpawnFailed });
+    return ((jig_res_m30_process_ChildProcess){ .err = JIG_ERR_SpawnFailed });
     }
-    return ((jig_res_m28_process_ChildProcess){ .err = 0, .val = (((m28_process_ChildProcess){ .pid = fds[(size_t)(0)], .stdin_fd = fds[(size_t)(1)], .stdout_fd = fds[(size_t)(2)], .stderr_fd = fds[(size_t)(3)] })) });
+    return ((jig_res_m30_process_ChildProcess){ .err = 0, .val = (((m30_process_ChildProcess){ .pid = fds[(size_t)(0)], .stdin_fd = fds[(size_t)(1)], .stdout_fd = fds[(size_t)(2)], .stderr_fd = fds[(size_t)(3)] })) });
 }
 
-static jig_res_m28_process_ChildProcess m28_process_proc_spawn2(jig_slice_u8_const prog, jig_slice_u8_const arg1) {
+static jig_res_m30_process_ChildProcess m30_process_proc_spawn2(jig_slice_u8_const prog, jig_slice_u8_const arg1) {
     int32_t fds[4] = { 0, (-1), (-1), (-1) };
     int32_t rc = jig_os_proc_spawn2(&(jig_slice_u8_const){ (prog).ptr, (prog).len }, &(jig_slice_u8_const){ (arg1).ptr, (arg1).len }, &(jig_slice_i32){ (jig_arr_subslice_i32((fds), (sizeof(fds) / sizeof((fds)[0])), (size_t)(0), (size_t)(4))).ptr, (jig_arr_subslice_i32((fds), (sizeof(fds) / sizeof((fds)[0])), (size_t)(0), (size_t)(4))).len });
     if ((rc == (-2))) {
-    return ((jig_res_m28_process_ChildProcess){ .err = JIG_ERR_PipeFailed });
+    return ((jig_res_m30_process_ChildProcess){ .err = JIG_ERR_PipeFailed });
     }
     if ((rc < 0)) {
-    return ((jig_res_m28_process_ChildProcess){ .err = JIG_ERR_SpawnFailed });
+    return ((jig_res_m30_process_ChildProcess){ .err = JIG_ERR_SpawnFailed });
     }
-    return ((jig_res_m28_process_ChildProcess){ .err = 0, .val = (((m28_process_ChildProcess){ .pid = fds[(size_t)(0)], .stdin_fd = fds[(size_t)(1)], .stdout_fd = fds[(size_t)(2)], .stderr_fd = fds[(size_t)(3)] })) });
+    return ((jig_res_m30_process_ChildProcess){ .err = 0, .val = (((m30_process_ChildProcess){ .pid = fds[(size_t)(0)], .stdin_fd = fds[(size_t)(1)], .stdout_fd = fds[(size_t)(2)], .stderr_fd = fds[(size_t)(3)] })) });
 }
 
-static jig_res_usize m28_process_proc_write_stdin(m28_process_ChildProcess* restrict p, jig_slice_u8_const data) {
+static jig_res_usize m30_process_proc_write_stdin(m30_process_ChildProcess* restrict p, jig_slice_u8_const data) {
     if ((p->stdin_fd < 0)) {
     return ((jig_res_usize){ .err = JIG_ERR_WriteFailed });
     }
@@ -8817,14 +9229,14 @@ static jig_res_usize m28_process_proc_write_stdin(m28_process_ChildProcess* rest
     return ((jig_res_usize){ .err = 0, .val = (((size_t)(n))) });
 }
 
-static void m28_process_proc_close_stdin(m28_process_ChildProcess* restrict p) {
+static void m30_process_proc_close_stdin(m30_process_ChildProcess* restrict p) {
     if ((p->stdin_fd >= 0)) {
     jig_os_proc_close_fd(p->stdin_fd);
     p->stdin_fd = (-1);
     }
 }
 
-static jig_res_usize m28_process_proc_read_stdout(m28_process_ChildProcess* restrict p, jig_slice_u8 buf) {
+static jig_res_usize m30_process_proc_read_stdout(m30_process_ChildProcess* restrict p, jig_slice_u8 buf) {
     if ((p->stdout_fd < 0)) {
     return ((jig_res_usize){ .err = JIG_ERR_ReadFailed });
     }
@@ -8835,7 +9247,7 @@ static jig_res_usize m28_process_proc_read_stdout(m28_process_ChildProcess* rest
     return ((jig_res_usize){ .err = 0, .val = (((size_t)(n))) });
 }
 
-static jig_res_usize m28_process_proc_read_stderr(m28_process_ChildProcess* restrict p, jig_slice_u8 buf) {
+static jig_res_usize m30_process_proc_read_stderr(m30_process_ChildProcess* restrict p, jig_slice_u8 buf) {
     if ((p->stderr_fd < 0)) {
     return ((jig_res_usize){ .err = JIG_ERR_ReadFailed });
     }
@@ -8846,7 +9258,7 @@ static jig_res_usize m28_process_proc_read_stderr(m28_process_ChildProcess* rest
     return ((jig_res_usize){ .err = 0, .val = (((size_t)(n))) });
 }
 
-static jig_res_i32 m28_process_proc_wait(m28_process_ChildProcess p) {
+static jig_res_i32 m30_process_proc_wait(m30_process_ChildProcess p) {
     int32_t pid = (p).pid;
     int32_t in_fd = (p).stdin_fd;
     int32_t out_fd = (p).stdout_fd;
@@ -8858,7 +9270,7 @@ static jig_res_i32 m28_process_proc_wait(m28_process_ChildProcess p) {
     return ((jig_res_i32){ .err = 0, .val = (code) });
 }
 
-static void m28_process_proc_kill_and_wait(m28_process_ChildProcess p) {
+static void m30_process_proc_kill_and_wait(m30_process_ChildProcess p) {
     int32_t pid = (p).pid;
     int32_t in_fd = (p).stdin_fd;
     int32_t out_fd = (p).stdout_fd;
@@ -8867,7 +9279,7 @@ static void m28_process_proc_kill_and_wait(m28_process_ChildProcess p) {
 }
 
 static size_t m15_z3_pipe_vc_cache_key(jig_slice_u8_const query, jig_slice_u8* restrict hex_out) {
-    m30_sha256_Sha256Digest dig = m30_sha256_sha256_oneshot(query);
+    m32_sha256_Sha256Digest dig = m32_sha256_sha256_oneshot(query);
     jig_slice_u8_const hex_chars = ((jig_slice_u8_const){ (const uint8_t*)"0123456789abcdef", sizeof("0123456789abcdef") - 1 });
     size_t pos = 0;
     size_t i = 0;
@@ -8882,28 +9294,28 @@ static size_t m15_z3_pipe_vc_cache_key(jig_slice_u8_const query, jig_slice_u8* r
 }
 
 static jig_res_m15_z3_pipe_Z3BatchResult m15_z3_pipe_run_z3_batch(jig_slice_u8_const smt_script) {
-    jig_res_m28_process_ChildProcess _try_0 = m28_process_proc_spawn2(((jig_slice_u8_const){ (const uint8_t*)"z3", sizeof("z3") - 1 }), ((jig_slice_u8_const){ (const uint8_t*)"-in", sizeof("-in") - 1 }));
+    jig_res_m30_process_ChildProcess _try_0 = m30_process_proc_spawn2(((jig_slice_u8_const){ (const uint8_t*)"z3", sizeof("z3") - 1 }), ((jig_slice_u8_const){ (const uint8_t*)"-in", sizeof("-in") - 1 }));
     if (_try_0.err != 0) return ((jig_res_m15_z3_pipe_Z3BatchResult){ .err = _try_0.err });
-    m28_process_ChildProcess child = _try_0.val;
-    jig_res_usize _try_1 = m28_process_proc_write_stdin(&(child), smt_script);
+    m30_process_ChildProcess child = _try_0.val;
+    jig_res_usize _try_1 = m30_process_proc_write_stdin(&(child), smt_script);
     if (_try_1.err != 0) return ((jig_res_m15_z3_pipe_Z3BatchResult){ .err = _try_1.err });
     size_t _w = _try_1.val;
-    jig_res_usize _try_2 = m28_process_proc_write_stdin(&(child), ((jig_slice_u8_const){ (const uint8_t*)"\n(exit)\n", sizeof("\n(exit)\n") - 1 }));
+    jig_res_usize _try_2 = m30_process_proc_write_stdin(&(child), ((jig_slice_u8_const){ (const uint8_t*)"\n(exit)\n", sizeof("\n(exit)\n") - 1 }));
     if (_try_2.err != 0) return ((jig_res_m15_z3_pipe_Z3BatchResult){ .err = _try_2.err });
     size_t _w2 = _try_2.val;
-    m28_process_proc_close_stdin(&(child));
+    m30_process_proc_close_stdin(&(child));
     uint8_t rbuf[65536] = {0};
     size_t nread = 0;
     while ((nread < 65536)) {
     jig_slice_u8 rs = jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(nread), (size_t)(65536));
-    jig_res_usize _try_3 = m28_process_proc_read_stdout(&(child), rs);
+    jig_res_usize _try_3 = m30_process_proc_read_stdout(&(child), rs);
     size_t nr = (_try_3.err == 0) ? _try_3.val : (0);
     if ((nr == 0)) {
     break;
     }
     nread = jig_add_u64((uint64_t)(nread), (uint64_t)(nr));
     }
-    jig_res_i32 _try_4 = m28_process_proc_wait(child);
+    jig_res_i32 _try_4 = m30_process_proc_wait(child);
     if (_try_4.err != 0) return ((jig_res_m15_z3_pipe_Z3BatchResult){ .err = _try_4.err });
     int32_t rc = _try_4.val;
     size_t unsat_c = 0;
@@ -8939,22 +9351,22 @@ static jig_res_m15_z3_pipe_Z3BatchResult m15_z3_pipe_run_z3_batch(jig_slice_u8_c
     return ((jig_res_m15_z3_pipe_Z3BatchResult){ .err = 0, .val = (((m15_z3_pipe_Z3BatchResult){ .unsat_count = unsat_c, .sat_count = sat_c, .unknown_count = unk_c, .error_count = err_c, .cache_hit = false })) });
 }
 
-static m35_c11_types_C11Out m35_c11_types_out_init(jig_slice_u8_const path) {
-    m35_c11_types_C11Out o = ((m35_c11_types_C11Out){ .path_buf = {0}, .path_len = 0, .to_file = (((path).len > 0)), .buf = {0}, .pos = 0, .total_bytes = 0 });
+static m37_c11_types_C11Out m37_c11_types_out_init(jig_slice_u8_const path) {
+    m37_c11_types_C11Out o = ((m37_c11_types_C11Out){ .path_buf = {0}, .path_len = 0, .to_file = (((path).len > 0)), .buf = {0}, .pos = 0, .total_bytes = 0 });
     if (((path).len > 0)) {
     jig_slice_u8 ps = jig_arr_subslice_u8(((o).path_buf), (sizeof((o).path_buf) / sizeof(((o).path_buf)[0])), (size_t)(0), (size_t)(512));
     bool _cp = m1_diag_append_slice(&(ps), &((o).path_len), path);
-    bool _tr = m26_fs_fs_write_file_str(((jig_slice_u8_const){ (jig_arr_subslice_u8(((o).path_buf), (sizeof((o).path_buf) / sizeof(((o).path_buf)[0])), (size_t)(0), (size_t)((o).path_len))).ptr, (jig_arr_subslice_u8(((o).path_buf), (sizeof((o).path_buf) / sizeof(((o).path_buf)[0])), (size_t)(0), (size_t)((o).path_len))).len }), ((jig_slice_u8_const){ (const uint8_t*)"", sizeof("") - 1 }));
+    bool _tr = m28_fs_fs_write_file_str(((jig_slice_u8_const){ (jig_arr_subslice_u8(((o).path_buf), (sizeof((o).path_buf) / sizeof(((o).path_buf)[0])), (size_t)(0), (size_t)((o).path_len))).ptr, (jig_arr_subslice_u8(((o).path_buf), (sizeof((o).path_buf) / sizeof(((o).path_buf)[0])), (size_t)(0), (size_t)((o).path_len))).len }), ((jig_slice_u8_const){ (const uint8_t*)"", sizeof("") - 1 }));
     }
     return o;
 }
 
-static void m35_c11_types_out_flush(m35_c11_types_C11Out* restrict o) {
+static void m37_c11_types_out_flush(m37_c11_types_C11Out* restrict o) {
     if ((o->pos == 0)) {
     return;
     }
     if (o->to_file) {
-    bool _ap = m26_fs_fs_append_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((o->path_buf), (sizeof(o->path_buf) / sizeof((o->path_buf)[0])), (size_t)(0), (size_t)(o->path_len))).ptr, (jig_arr_subslice_u8((o->path_buf), (sizeof(o->path_buf) / sizeof((o->path_buf)[0])), (size_t)(0), (size_t)(o->path_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((o->buf), (sizeof(o->buf) / sizeof((o->buf)[0])), (size_t)(0), (size_t)(o->pos))).ptr, (jig_arr_subslice_u8((o->buf), (sizeof(o->buf) / sizeof((o->buf)[0])), (size_t)(0), (size_t)(o->pos))).len }));
+    bool _ap = m28_fs_fs_append_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((o->path_buf), (sizeof(o->path_buf) / sizeof((o->path_buf)[0])), (size_t)(0), (size_t)(o->path_len))).ptr, (jig_arr_subslice_u8((o->path_buf), (sizeof(o->path_buf) / sizeof((o->path_buf)[0])), (size_t)(0), (size_t)(o->path_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((o->buf), (sizeof(o->buf) / sizeof((o->buf)[0])), (size_t)(0), (size_t)(o->pos))).ptr, (jig_arr_subslice_u8((o->buf), (sizeof(o->buf) / sizeof((o->buf)[0])), (size_t)(0), (size_t)(o->pos))).len }));
     }
     else {
     jig_print_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((o->buf), (sizeof(o->buf) / sizeof((o->buf)[0])), (size_t)(0), (size_t)(o->pos))).ptr, (jig_arr_subslice_u8((o->buf), (sizeof(o->buf) / sizeof((o->buf)[0])), (size_t)(0), (size_t)(o->pos))).len }));
@@ -8962,17 +9374,17 @@ static void m35_c11_types_out_flush(m35_c11_types_C11Out* restrict o) {
     o->pos = 0;
 }
 
-static void m35_c11_types_w_str(m35_c11_types_C11Out* restrict o, jig_slice_u8_const s) {
+static void m37_c11_types_w_str(m37_c11_types_C11Out* restrict o, jig_slice_u8_const s) {
     if (((s).len == 0)) {
     return;
     }
     o->total_bytes = jig_add_u64((uint64_t)(o->total_bytes), (uint64_t)((s).len));
     if ((jig_add_u64((uint64_t)(o->pos), (uint64_t)((s).len)) > 16384)) {
-    m35_c11_types_out_flush(o);
+    m37_c11_types_out_flush(o);
     }
     if (((s).len > 16384)) {
     if (o->to_file) {
-    bool _ap = m26_fs_fs_append_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((o->path_buf), (sizeof(o->path_buf) / sizeof((o->path_buf)[0])), (size_t)(0), (size_t)(o->path_len))).ptr, (jig_arr_subslice_u8((o->path_buf), (sizeof(o->path_buf) / sizeof((o->path_buf)[0])), (size_t)(0), (size_t)(o->path_len))).len }), s);
+    bool _ap = m28_fs_fs_append_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((o->path_buf), (sizeof(o->path_buf) / sizeof((o->path_buf)[0])), (size_t)(0), (size_t)(o->path_len))).ptr, (jig_arr_subslice_u8((o->path_buf), (sizeof(o->path_buf) / sizeof((o->path_buf)[0])), (size_t)(0), (size_t)(o->path_len))).len }), s);
     }
     else {
     jig_print_str(s);
@@ -8983,40 +9395,40 @@ static void m35_c11_types_w_str(m35_c11_types_C11Out* restrict o, jig_slice_u8_c
     bool _cp = m1_diag_append_slice(&(bs), &(o->pos), s);
 }
 
-static void m35_c11_types_w_byte(m35_c11_types_C11Out* restrict o, uint8_t b) {
+static void m37_c11_types_w_byte(m37_c11_types_C11Out* restrict o, uint8_t b) {
     o->total_bytes = jig_add_u64((uint64_t)(o->total_bytes), (uint64_t)(1));
     if ((jig_add_u64((uint64_t)(o->pos), (uint64_t)(1)) > 16384)) {
-    m35_c11_types_out_flush(o);
+    m37_c11_types_out_flush(o);
     }
     o->buf[(size_t)(o->pos)] = b;
     o->pos = jig_add_u64((uint64_t)(o->pos), (uint64_t)(1));
 }
 
-static void m35_c11_types_w_usize(m35_c11_types_C11Out* restrict o, size_t v) {
+static void m37_c11_types_w_usize(m37_c11_types_C11Out* restrict o, size_t v) {
     uint8_t tmp[32] = {0};
     jig_slice_u8 ts = jig_arr_subslice_u8((tmp), (sizeof(tmp) / sizeof((tmp)[0])), (size_t)(0), (size_t)(32));
     size_t tpos = 0;
     bool _ok = m1_diag_append_usize(&(ts), &(tpos), v);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((tmp), (sizeof(tmp) / sizeof((tmp)[0])), (size_t)(0), (size_t)(tpos))).ptr, (jig_arr_subslice_u8((tmp), (sizeof(tmp) / sizeof((tmp)[0])), (size_t)(0), (size_t)(tpos))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((tmp), (sizeof(tmp) / sizeof((tmp)[0])), (size_t)(0), (size_t)(tpos))).ptr, (jig_arr_subslice_u8((tmp), (sizeof(tmp) / sizeof((tmp)[0])), (size_t)(0), (size_t)(tpos))).len }));
 }
 
-static m35_c11_types_CTypeDesc m35_c11_types_ctype_void(void) {
-    m35_c11_types_CTypeDesc d = ((m35_c11_types_CTypeDesc){ .kind = m35_c11_types_CT_VOID, .is_const = false, .arr_len = 0, .mod_idx = 0, .c_name = {0}, .c_name_len = 0, .inner_kind = m35_c11_types_CT_VOID, .inner_c_name = {0}, .inner_c_name_len = 0 });
+static m37_c11_types_CTypeDesc m37_c11_types_ctype_void(void) {
+    m37_c11_types_CTypeDesc d = ((m37_c11_types_CTypeDesc){ .kind = m37_c11_types_CT_VOID, .is_const = false, .arr_len = 0, .mod_idx = 0, .c_name = {0}, .c_name_len = 0, .inner_kind = m37_c11_types_CT_VOID, .inner_c_name = {0}, .inner_c_name_len = 0 });
     jig_slice_u8 cs = jig_arr_subslice_u8(((d).c_name), (sizeof((d).c_name) / sizeof(((d).c_name)[0])), (size_t)(0), (size_t)(96));
     bool _ok = m1_diag_append_slice(&(cs), &((d).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"void", sizeof("void") - 1 }));
     return d;
 }
 
-static m35_c11_types_CTypeDesc m35_c11_types_ctype_prim(jig_slice_u8_const cname) {
-    m35_c11_types_CTypeDesc d = m35_c11_types_ctype_void();
-    (d).kind = m35_c11_types_CT_PRIM;
+static m37_c11_types_CTypeDesc m37_c11_types_ctype_prim(jig_slice_u8_const cname) {
+    m37_c11_types_CTypeDesc d = m37_c11_types_ctype_void();
+    (d).kind = m37_c11_types_CT_PRIM;
     (d).c_name_len = 0;
     jig_slice_u8 cs = jig_arr_subslice_u8(((d).c_name), (sizeof((d).c_name) / sizeof(((d).c_name)[0])), (size_t)(0), (size_t)(96));
     bool _ok = m1_diag_append_slice(&(cs), &((d).c_name_len), cname);
     return d;
 }
 
-static bool m35_c11_types_prim_to_c(jig_slice_u8_const jname, jig_slice_u8* restrict out, size_t* restrict pos) {
+static bool m37_c11_types_prim_to_c(jig_slice_u8_const jname, jig_slice_u8* restrict out, size_t* restrict pos) {
     if (m1_diag_slices_equal(jname, ((jig_slice_u8_const){ (const uint8_t*)"u8", sizeof("u8") - 1 }))) {
     return m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"uint8_t", sizeof("uint8_t") - 1 }));
     }
@@ -9062,7 +9474,7 @@ static bool m35_c11_types_prim_to_c(jig_slice_u8_const jname, jig_slice_u8* rest
     return false;
 }
 
-static bool m35_c11_types_prim_slice_suffix(jig_slice_u8_const jname, jig_slice_u8* restrict out, size_t* restrict pos) {
+static bool m37_c11_types_prim_slice_suffix(jig_slice_u8_const jname, jig_slice_u8* restrict out, size_t* restrict pos) {
     if (m1_diag_slices_equal(jname, ((jig_slice_u8_const){ (const uint8_t*)"uint8_t", sizeof("uint8_t") - 1 }))) {
     return m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"u8", sizeof("u8") - 1 }));
     }
@@ -9099,14 +9511,14 @@ static bool m35_c11_types_prim_slice_suffix(jig_slice_u8_const jname, jig_slice_
     return m1_diag_append_slice(out, pos, jname);
 }
 
-static bool m35_c11_types_is_prim_name(jig_slice_u8_const jname) {
+static bool m37_c11_types_is_prim_name(jig_slice_u8_const jname) {
     uint8_t tmp[32] = {0};
     jig_slice_u8 ts = jig_arr_subslice_u8((tmp), (sizeof(tmp) / sizeof((tmp)[0])), (size_t)(0), (size_t)(32));
     size_t pos = 0;
-    return m35_c11_types_prim_to_c(jname, &(ts), &(pos));
+    return m37_c11_types_prim_to_c(jname, &(ts), &(pos));
 }
 
-static size_t m35_c11_types_resolve_named_c_type(m6_mod_graph_ModuleGraph* restrict g, size_t cur_mod, jig_slice_u8_const raw_name, jig_slice_u8* restrict out, size_t* restrict pos) {
+static size_t m37_c11_types_resolve_named_c_type(m6_mod_graph_ModuleGraph* restrict g, size_t cur_mod, jig_slice_u8_const raw_name, jig_slice_u8* restrict out, size_t* restrict pos) {
     size_t dot_pos = (raw_name).len;
     size_t i = 0;
     while ((i < (raw_name).len)) {
@@ -9135,46 +9547,46 @@ static size_t m35_c11_types_resolve_named_c_type(m6_mod_graph_ModuleGraph* restr
     return cur_mod;
 }
 
-static m35_c11_types_CTypeDesc m35_c11_types_resolve_ast_type(m6_mod_graph_ModuleGraph* restrict g, size_t cur_mod, jig_arena_m3_ast_TypeNode types_arena, jig_handle_t th, jig_slice_u8_const src) {
+static m37_c11_types_CTypeDesc m37_c11_types_resolve_ast_type(m6_mod_graph_ModuleGraph* restrict g, size_t cur_mod, jig_arena_m3_ast_TypeNode types_arena, jig_handle_t th, jig_slice_u8_const src) {
     jig_opt_m3_ast_TypeNode tn_o = jig_arena_m3_ast_TypeNode_get(&types_arena, th);
     if ((!(tn_o).is_some)) {
-    return m35_c11_types_ctype_void();
+    return m37_c11_types_ctype_void();
     }
     m3_ast_TypeNode tn = jig_opt_m3_ast_TypeNode_unwrap(tn_o);
-    m35_c11_types_CTypeDesc res = m35_c11_types_ctype_void();
+    m37_c11_types_CTypeDesc res = m37_c11_types_ctype_void();
     jig_slice_u8 cs = jig_arr_subslice_u8(((res).c_name), (sizeof((res).c_name) / sizeof(((res).c_name)[0])), (size_t)(0), (size_t)(96));
     jig_slice_u8 is_buf = jig_arr_subslice_u8(((res).inner_c_name), (sizeof((res).inner_c_name) / sizeof(((res).inner_c_name)[0])), (size_t)(0), (size_t)(96));
-    if ((((tn).kind == m35_c11_types_TY_PRIMITIVE) || ((tn).kind == m35_c11_types_TY_NAMED))) {
+    if ((((tn).kind == m37_c11_types_TY_PRIMITIVE) || ((tn).kind == m37_c11_types_TY_NAMED))) {
     jig_slice_u8_const nm = jig_subslice_u8_const(src, (size_t)(((tn).name).start), (size_t)((jig_add_u64((uint64_t)(((tn).name).start), (uint64_t)(((tn).name).len)))));
     if (m1_diag_slices_equal(nm, ((jig_slice_u8_const){ (const uint8_t*)"void", sizeof("void") - 1 }))) {
-    return m35_c11_types_ctype_void();
+    return m37_c11_types_ctype_void();
     }
     (res).c_name_len = 0;
-    if (m35_c11_types_prim_to_c(nm, &(cs), &((res).c_name_len))) {
-    (res).kind = m35_c11_types_CT_PRIM;
+    if (m37_c11_types_prim_to_c(nm, &(cs), &((res).c_name_len))) {
+    (res).kind = m37_c11_types_CT_PRIM;
     return res;
     }
-    (res).kind = m35_c11_types_CT_STRUCT;
-    (res).mod_idx = m35_c11_types_resolve_named_c_type(g, cur_mod, nm, &(cs), &((res).c_name_len));
+    (res).kind = m37_c11_types_CT_STRUCT;
+    (res).mod_idx = m37_c11_types_resolve_named_c_type(g, cur_mod, nm, &(cs), &((res).c_name_len));
     return res;
     }
-    if (((tn).kind == m35_c11_types_TY_HANDLE)) {
-    (res).kind = m35_c11_types_CT_HANDLE;
+    if (((tn).kind == m37_c11_types_TY_HANDLE)) {
+    (res).kind = m37_c11_types_CT_HANDLE;
     (res).c_name_len = 0;
     bool _ok = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_handle_t", sizeof("jig_handle_t") - 1 }));
     if ((((tn).inner).is_some)) {
-    m35_c11_types_CTypeDesc inn = m35_c11_types_resolve_ast_type(g, cur_mod, types_arena, jig_opt_handle_unwrap((tn).inner), src);
+    m37_c11_types_CTypeDesc inn = m37_c11_types_resolve_ast_type(g, cur_mod, types_arena, jig_opt_handle_unwrap((tn).inner), src);
     (res).inner_kind = (inn).kind;
     bool _ok2 = m1_diag_append_slice(&(is_buf), &((res).inner_c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn).c_name), (sizeof((inn).c_name) / sizeof(((inn).c_name)[0])), (size_t)(0), (size_t)((inn).c_name_len))).ptr, (jig_arr_subslice_u8(((inn).c_name), (sizeof((inn).c_name) / sizeof(((inn).c_name)[0])), (size_t)(0), (size_t)((inn).c_name_len))).len }));
     }
     return res;
     }
-    if (((tn).kind == m35_c11_types_TY_ARENA)) {
-    (res).kind = m35_c11_types_CT_ARENA;
+    if (((tn).kind == m37_c11_types_TY_ARENA)) {
+    (res).kind = m37_c11_types_CT_ARENA;
     (res).c_name_len = 0;
     bool _a1 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_arena_", sizeof("jig_arena_") - 1 }));
     if ((((tn).inner).is_some)) {
-    m35_c11_types_CTypeDesc inn2 = m35_c11_types_resolve_ast_type(g, cur_mod, types_arena, jig_opt_handle_unwrap((tn).inner), src);
+    m37_c11_types_CTypeDesc inn2 = m37_c11_types_resolve_ast_type(g, cur_mod, types_arena, jig_opt_handle_unwrap((tn).inner), src);
     (res).inner_kind = (inn2).kind;
     (res).mod_idx = (inn2).mod_idx;
     bool _a2 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn2).c_name), (sizeof((inn2).c_name) / sizeof(((inn2).c_name)[0])), (size_t)(0), (size_t)((inn2).c_name_len))).ptr, (jig_arr_subslice_u8(((inn2).c_name), (sizeof((inn2).c_name) / sizeof(((inn2).c_name)[0])), (size_t)(0), (size_t)((inn2).c_name_len))).len }));
@@ -9182,15 +9594,15 @@ static m35_c11_types_CTypeDesc m35_c11_types_resolve_ast_type(m6_mod_graph_Modul
     }
     return res;
     }
-    if (((tn).kind == m35_c11_types_TY_SLICE)) {
-    (res).kind = m35_c11_types_CT_SLICE;
+    if (((tn).kind == m37_c11_types_TY_SLICE)) {
+    (res).kind = m37_c11_types_CT_SLICE;
     (res).is_const = (tn).is_const;
     (res).c_name_len = 0;
     bool _s1 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_slice_", sizeof("jig_slice_") - 1 }));
     if ((((tn).inner).is_some)) {
-    m35_c11_types_CTypeDesc inn3 = m35_c11_types_resolve_ast_type(g, cur_mod, types_arena, jig_opt_handle_unwrap((tn).inner), src);
+    m37_c11_types_CTypeDesc inn3 = m37_c11_types_resolve_ast_type(g, cur_mod, types_arena, jig_opt_handle_unwrap((tn).inner), src);
     (res).inner_kind = (inn3).kind;
-    bool _s2 = m35_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn3).c_name), (sizeof((inn3).c_name) / sizeof(((inn3).c_name)[0])), (size_t)(0), (size_t)((inn3).c_name_len))).ptr, (jig_arr_subslice_u8(((inn3).c_name), (sizeof((inn3).c_name) / sizeof(((inn3).c_name)[0])), (size_t)(0), (size_t)((inn3).c_name_len))).len }), &(cs), &((res).c_name_len));
+    bool _s2 = m37_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn3).c_name), (sizeof((inn3).c_name) / sizeof(((inn3).c_name)[0])), (size_t)(0), (size_t)((inn3).c_name_len))).ptr, (jig_arr_subslice_u8(((inn3).c_name), (sizeof((inn3).c_name) / sizeof(((inn3).c_name)[0])), (size_t)(0), (size_t)((inn3).c_name_len))).len }), &(cs), &((res).c_name_len));
     bool _s3 = m1_diag_append_slice(&(is_buf), &((res).inner_c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn3).c_name), (sizeof((inn3).c_name) / sizeof(((inn3).c_name)[0])), (size_t)(0), (size_t)((inn3).c_name_len))).ptr, (jig_arr_subslice_u8(((inn3).c_name), (sizeof((inn3).c_name) / sizeof(((inn3).c_name)[0])), (size_t)(0), (size_t)((inn3).c_name_len))).len }));
     }
     if ((tn).is_const) {
@@ -9198,36 +9610,36 @@ static m35_c11_types_CTypeDesc m35_c11_types_resolve_ast_type(m6_mod_graph_Modul
     }
     return res;
     }
-    if (((tn).kind == m35_c11_types_TY_OPTIONAL)) {
-    (res).kind = m35_c11_types_CT_OPT;
+    if (((tn).kind == m37_c11_types_TY_OPTIONAL)) {
+    (res).kind = m37_c11_types_CT_OPT;
     (res).c_name_len = 0;
     bool _o1 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_opt_", sizeof("jig_opt_") - 1 }));
     if ((((tn).inner).is_some)) {
-    m35_c11_types_CTypeDesc inn4 = m35_c11_types_resolve_ast_type(g, cur_mod, types_arena, jig_opt_handle_unwrap((tn).inner), src);
+    m37_c11_types_CTypeDesc inn4 = m37_c11_types_resolve_ast_type(g, cur_mod, types_arena, jig_opt_handle_unwrap((tn).inner), src);
     (res).inner_kind = (inn4).kind;
-    bool _o2 = m35_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn4).c_name), (sizeof((inn4).c_name) / sizeof(((inn4).c_name)[0])), (size_t)(0), (size_t)((inn4).c_name_len))).ptr, (jig_arr_subslice_u8(((inn4).c_name), (sizeof((inn4).c_name) / sizeof(((inn4).c_name)[0])), (size_t)(0), (size_t)((inn4).c_name_len))).len }), &(cs), &((res).c_name_len));
+    bool _o2 = m37_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn4).c_name), (sizeof((inn4).c_name) / sizeof(((inn4).c_name)[0])), (size_t)(0), (size_t)((inn4).c_name_len))).ptr, (jig_arr_subslice_u8(((inn4).c_name), (sizeof((inn4).c_name) / sizeof(((inn4).c_name)[0])), (size_t)(0), (size_t)((inn4).c_name_len))).len }), &(cs), &((res).c_name_len));
     bool _o3 = m1_diag_append_slice(&(is_buf), &((res).inner_c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn4).c_name), (sizeof((inn4).c_name) / sizeof(((inn4).c_name)[0])), (size_t)(0), (size_t)((inn4).c_name_len))).ptr, (jig_arr_subslice_u8(((inn4).c_name), (sizeof((inn4).c_name) / sizeof(((inn4).c_name)[0])), (size_t)(0), (size_t)((inn4).c_name_len))).len }));
     }
     return res;
     }
-    if (((tn).kind == m35_c11_types_TY_ERROR_UNION)) {
-    (res).kind = m35_c11_types_CT_RES;
+    if (((tn).kind == m37_c11_types_TY_ERROR_UNION)) {
+    (res).kind = m37_c11_types_CT_RES;
     (res).c_name_len = 0;
     bool _r1 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_res_", sizeof("jig_res_") - 1 }));
     if ((((tn).inner).is_some)) {
-    m35_c11_types_CTypeDesc inn5 = m35_c11_types_resolve_ast_type(g, cur_mod, types_arena, jig_opt_handle_unwrap((tn).inner), src);
+    m37_c11_types_CTypeDesc inn5 = m37_c11_types_resolve_ast_type(g, cur_mod, types_arena, jig_opt_handle_unwrap((tn).inner), src);
     (res).inner_kind = (inn5).kind;
-    bool _r2 = m35_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn5).c_name), (sizeof((inn5).c_name) / sizeof(((inn5).c_name)[0])), (size_t)(0), (size_t)((inn5).c_name_len))).ptr, (jig_arr_subslice_u8(((inn5).c_name), (sizeof((inn5).c_name) / sizeof(((inn5).c_name)[0])), (size_t)(0), (size_t)((inn5).c_name_len))).len }), &(cs), &((res).c_name_len));
+    bool _r2 = m37_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn5).c_name), (sizeof((inn5).c_name) / sizeof(((inn5).c_name)[0])), (size_t)(0), (size_t)((inn5).c_name_len))).ptr, (jig_arr_subslice_u8(((inn5).c_name), (sizeof((inn5).c_name) / sizeof(((inn5).c_name)[0])), (size_t)(0), (size_t)((inn5).c_name_len))).len }), &(cs), &((res).c_name_len));
     bool _r3 = m1_diag_append_slice(&(is_buf), &((res).inner_c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn5).c_name), (sizeof((inn5).c_name) / sizeof(((inn5).c_name)[0])), (size_t)(0), (size_t)((inn5).c_name_len))).ptr, (jig_arr_subslice_u8(((inn5).c_name), (sizeof((inn5).c_name) / sizeof(((inn5).c_name)[0])), (size_t)(0), (size_t)((inn5).c_name_len))).len }));
     }
     return res;
     }
-    if (((tn).kind == m35_c11_types_TY_ARRAY)) {
-    (res).kind = m35_c11_types_CT_ARRAY;
+    if (((tn).kind == m37_c11_types_TY_ARRAY)) {
+    (res).kind = m37_c11_types_CT_ARRAY;
     (res).arr_len = (tn).array_len;
     (res).c_name_len = 0;
     if ((((tn).inner).is_some)) {
-    m35_c11_types_CTypeDesc inn6 = m35_c11_types_resolve_ast_type(g, cur_mod, types_arena, jig_opt_handle_unwrap((tn).inner), src);
+    m37_c11_types_CTypeDesc inn6 = m37_c11_types_resolve_ast_type(g, cur_mod, types_arena, jig_opt_handle_unwrap((tn).inner), src);
     (res).inner_kind = (inn6).kind;
     bool _ar1 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn6).c_name), (sizeof((inn6).c_name) / sizeof(((inn6).c_name)[0])), (size_t)(0), (size_t)((inn6).c_name_len))).ptr, (jig_arr_subslice_u8(((inn6).c_name), (sizeof((inn6).c_name) / sizeof(((inn6).c_name)[0])), (size_t)(0), (size_t)((inn6).c_name_len))).len }));
     bool _ar2 = m1_diag_append_slice(&(is_buf), &((res).inner_c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn6).c_name), (sizeof((inn6).c_name) / sizeof(((inn6).c_name)[0])), (size_t)(0), (size_t)((inn6).c_name_len))).ptr, (jig_arr_subslice_u8(((inn6).c_name), (sizeof((inn6).c_name) / sizeof(((inn6).c_name)[0])), (size_t)(0), (size_t)((inn6).c_name_len))).len }));
@@ -9237,7 +9649,7 @@ static m35_c11_types_CTypeDesc m35_c11_types_resolve_ast_type(m6_mod_graph_Modul
     return res;
 }
 
-static size_t m35_c11_types_parse_usize_lit(jig_slice_u8_const s) {
+static size_t m37_c11_types_parse_usize_lit(jig_slice_u8_const s) {
     size_t acc = 0;
     size_t i = 0;
     while ((i < (s).len)) {
@@ -9250,50 +9662,50 @@ static size_t m35_c11_types_parse_usize_lit(jig_slice_u8_const s) {
     return acc;
 }
 
-static m35_c11_types_CTypeDesc m35_c11_types_resolve_type_from_lexer(m6_mod_graph_ModuleGraph* restrict g, size_t cur_mod, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src) {
+static m37_c11_types_CTypeDesc m37_c11_types_resolve_type_from_lexer(m6_mod_graph_ModuleGraph* restrict g, size_t cur_mod, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src) {
     m2_lexer_Token t = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_CTypeDesc res = m35_c11_types_ctype_void();
+    m37_c11_types_CTypeDesc res = m37_c11_types_ctype_void();
     jig_slice_u8 cs = jig_arr_subslice_u8(((res).c_name), (sizeof((res).c_name) / sizeof(((res).c_name)[0])), (size_t)(0), (size_t)(96));
     jig_slice_u8 is_buf = jig_arr_subslice_u8(((res).inner_c_name), (sizeof((res).inner_c_name) / sizeof(((res).inner_c_name)[0])), (size_t)(0), (size_t)(96));
-    if (((t).kind == m35_c11_types_TK_QUESTION)) {
-    m35_c11_types_CTypeDesc inn = m35_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
-    (res).kind = m35_c11_types_CT_OPT;
+    if (((t).kind == m37_c11_types_TK_QUESTION)) {
+    m37_c11_types_CTypeDesc inn = m37_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
+    (res).kind = m37_c11_types_CT_OPT;
     (res).inner_kind = (inn).kind;
     (res).c_name_len = 0;
     bool _o1 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_opt_", sizeof("jig_opt_") - 1 }));
-    bool _o2 = m35_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn).c_name), (sizeof((inn).c_name) / sizeof(((inn).c_name)[0])), (size_t)(0), (size_t)((inn).c_name_len))).ptr, (jig_arr_subslice_u8(((inn).c_name), (sizeof((inn).c_name) / sizeof(((inn).c_name)[0])), (size_t)(0), (size_t)((inn).c_name_len))).len }), &(cs), &((res).c_name_len));
+    bool _o2 = m37_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn).c_name), (sizeof((inn).c_name) / sizeof(((inn).c_name)[0])), (size_t)(0), (size_t)((inn).c_name_len))).ptr, (jig_arr_subslice_u8(((inn).c_name), (sizeof((inn).c_name) / sizeof(((inn).c_name)[0])), (size_t)(0), (size_t)((inn).c_name_len))).len }), &(cs), &((res).c_name_len));
     bool _o3 = m1_diag_append_slice(&(is_buf), &((res).inner_c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn).c_name), (sizeof((inn).c_name) / sizeof(((inn).c_name)[0])), (size_t)(0), (size_t)((inn).c_name_len))).ptr, (jig_arr_subslice_u8(((inn).c_name), (sizeof((inn).c_name) / sizeof(((inn).c_name)[0])), (size_t)(0), (size_t)((inn).c_name_len))).len }));
     return res;
     }
-    if (((t).kind == m35_c11_types_TK_BANG)) {
-    m35_c11_types_CTypeDesc inn_e = m35_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
-    (res).kind = m35_c11_types_CT_RES;
+    if (((t).kind == m37_c11_types_TK_BANG)) {
+    m37_c11_types_CTypeDesc inn_e = m37_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
+    (res).kind = m37_c11_types_CT_RES;
     (res).inner_kind = (inn_e).kind;
     (res).c_name_len = 0;
     bool _r1 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_res_", sizeof("jig_res_") - 1 }));
-    bool _r2 = m35_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn_e).c_name), (sizeof((inn_e).c_name) / sizeof(((inn_e).c_name)[0])), (size_t)(0), (size_t)((inn_e).c_name_len))).ptr, (jig_arr_subslice_u8(((inn_e).c_name), (sizeof((inn_e).c_name) / sizeof(((inn_e).c_name)[0])), (size_t)(0), (size_t)((inn_e).c_name_len))).len }), &(cs), &((res).c_name_len));
+    bool _r2 = m37_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn_e).c_name), (sizeof((inn_e).c_name) / sizeof(((inn_e).c_name)[0])), (size_t)(0), (size_t)((inn_e).c_name_len))).ptr, (jig_arr_subslice_u8(((inn_e).c_name), (sizeof((inn_e).c_name) / sizeof(((inn_e).c_name)[0])), (size_t)(0), (size_t)((inn_e).c_name_len))).len }), &(cs), &((res).c_name_len));
     bool _r3 = m1_diag_append_slice(&(is_buf), &((res).inner_c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn_e).c_name), (sizeof((inn_e).c_name) / sizeof(((inn_e).c_name)[0])), (size_t)(0), (size_t)((inn_e).c_name_len))).ptr, (jig_arr_subslice_u8(((inn_e).c_name), (sizeof((inn_e).c_name) / sizeof(((inn_e).c_name)[0])), (size_t)(0), (size_t)((inn_e).c_name_len))).len }));
     return res;
     }
-    if (((t).kind == m35_c11_types_TK_LBRACKET)) {
+    if (((t).kind == m37_c11_types_TK_LBRACKET)) {
     m2_lexer_Lexer peek_lx = (*lx);
     m2_lexer_Token nxt = m2_lexer_lexer_next(&(peek_lx), src);
-    if (((nxt).kind == m35_c11_types_TK_RBRACKET)) {
+    if (((nxt).kind == m37_c11_types_TK_RBRACKET)) {
     *lx = peek_lx;
     bool is_c = false;
     m2_lexer_Lexer peek2 = (*lx);
     m2_lexer_Token nxt2 = m2_lexer_lexer_next(&(peek2), src);
-    if (((nxt2).kind == m35_c11_types_TK_KW_CONST)) {
+    if (((nxt2).kind == m37_c11_types_TK_KW_CONST)) {
     *lx = peek2;
     is_c = true;
     }
-    m35_c11_types_CTypeDesc inn_s = m35_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
-    (res).kind = m35_c11_types_CT_SLICE;
+    m37_c11_types_CTypeDesc inn_s = m37_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
+    (res).kind = m37_c11_types_CT_SLICE;
     (res).is_const = is_c;
     (res).inner_kind = (inn_s).kind;
     (res).c_name_len = 0;
     bool _s1 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_slice_", sizeof("jig_slice_") - 1 }));
-    bool _s2 = m35_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn_s).c_name), (sizeof((inn_s).c_name) / sizeof(((inn_s).c_name)[0])), (size_t)(0), (size_t)((inn_s).c_name_len))).ptr, (jig_arr_subslice_u8(((inn_s).c_name), (sizeof((inn_s).c_name) / sizeof(((inn_s).c_name)[0])), (size_t)(0), (size_t)((inn_s).c_name_len))).len }), &(cs), &((res).c_name_len));
+    bool _s2 = m37_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn_s).c_name), (sizeof((inn_s).c_name) / sizeof(((inn_s).c_name)[0])), (size_t)(0), (size_t)((inn_s).c_name_len))).ptr, (jig_arr_subslice_u8(((inn_s).c_name), (sizeof((inn_s).c_name) / sizeof(((inn_s).c_name)[0])), (size_t)(0), (size_t)((inn_s).c_name_len))).len }), &(cs), &((res).c_name_len));
     bool _s3 = m1_diag_append_slice(&(is_buf), &((res).inner_c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn_s).c_name), (sizeof((inn_s).c_name) / sizeof(((inn_s).c_name)[0])), (size_t)(0), (size_t)((inn_s).c_name_len))).ptr, (jig_arr_subslice_u8(((inn_s).c_name), (sizeof((inn_s).c_name) / sizeof(((inn_s).c_name)[0])), (size_t)(0), (size_t)((inn_s).c_name_len))).len }));
     if (is_c) {
     bool _s4 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"_const", sizeof("_const") - 1 }));
@@ -9303,9 +9715,9 @@ static m35_c11_types_CTypeDesc m35_c11_types_resolve_type_from_lexer(m6_mod_grap
     m2_lexer_Token n_tok = m2_lexer_lexer_next(lx, src);
     jig_slice_u8_const n_lex = jig_subslice_u8_const(src, (size_t)(((n_tok).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((n_tok).lexeme).start), (uint64_t)(((n_tok).lexeme).len)))));
     m2_lexer_Token _rb = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_CTypeDesc inn_a = m35_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
-    (res).kind = m35_c11_types_CT_ARRAY;
-    (res).arr_len = m35_c11_types_parse_usize_lit(n_lex);
+    m37_c11_types_CTypeDesc inn_a = m37_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
+    (res).kind = m37_c11_types_CT_ARRAY;
+    (res).arr_len = m37_c11_types_parse_usize_lit(n_lex);
     (res).inner_kind = (inn_a).kind;
     (res).c_name_len = 0;
     bool _a1 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn_a).c_name), (sizeof((inn_a).c_name) / sizeof(((inn_a).c_name)[0])), (size_t)(0), (size_t)((inn_a).c_name_len))).ptr, (jig_arr_subslice_u8(((inn_a).c_name), (sizeof((inn_a).c_name) / sizeof(((inn_a).c_name)[0])), (size_t)(0), (size_t)((inn_a).c_name_len))).len }));
@@ -9315,9 +9727,9 @@ static m35_c11_types_CTypeDesc m35_c11_types_resolve_type_from_lexer(m6_mod_grap
     jig_slice_u8_const nm = jig_subslice_u8_const(src, (size_t)(((t).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((t).lexeme).start), (uint64_t)(((t).lexeme).len)))));
     if (m1_diag_slices_equal(nm, ((jig_slice_u8_const){ (const uint8_t*)"Arena", sizeof("Arena") - 1 }))) {
     m2_lexer_Token _lp = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_CTypeDesc inn_ar = m35_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
+    m37_c11_types_CTypeDesc inn_ar = m37_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
     m2_lexer_Token _rp = m2_lexer_lexer_next(lx, src);
-    (res).kind = m35_c11_types_CT_ARENA;
+    (res).kind = m37_c11_types_CT_ARENA;
     (res).inner_kind = (inn_ar).kind;
     (res).c_name_len = 0;
     bool _ar1 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_arena_", sizeof("jig_arena_") - 1 }));
@@ -9327,9 +9739,9 @@ static m35_c11_types_CTypeDesc m35_c11_types_resolve_type_from_lexer(m6_mod_grap
     }
     if (m1_diag_slices_equal(nm, ((jig_slice_u8_const){ (const uint8_t*)"Handle", sizeof("Handle") - 1 }))) {
     m2_lexer_Token _lp2 = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_CTypeDesc inn_h = m35_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
+    m37_c11_types_CTypeDesc inn_h = m37_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
     m2_lexer_Token _rp2 = m2_lexer_lexer_next(lx, src);
-    (res).kind = m35_c11_types_CT_HANDLE;
+    (res).kind = m37_c11_types_CT_HANDLE;
     (res).inner_kind = (inn_h).kind;
     (res).c_name_len = 0;
     bool _h1 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_handle_t", sizeof("jig_handle_t") - 1 }));
@@ -9342,62 +9754,62 @@ static m35_c11_types_CTypeDesc m35_c11_types_resolve_type_from_lexer(m6_mod_grap
     bool _f1 = m1_diag_append_slice(&(full_s), &(full_len), nm);
     m2_lexer_Lexer peek_d = (*lx);
     m2_lexer_Token tok_d = m2_lexer_lexer_next(&(peek_d), src);
-    if (((tok_d).kind == m35_c11_types_TK_DOT)) {
+    if (((tok_d).kind == m37_c11_types_TK_DOT)) {
     *lx = peek_d;
     m2_lexer_Token tok_n2 = m2_lexer_lexer_next(lx, src);
     bool _fd = m1_diag_append_byte(&(full_s), &(full_len), 46);
     bool _fn2 = m1_diag_append_slice(&(full_s), &(full_len), jig_subslice_u8_const(src, (size_t)(((tok_n2).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((tok_n2).lexeme).start), (uint64_t)(((tok_n2).lexeme).len))))));
     peek_d = (*lx);
     m2_lexer_Token tok_bang = m2_lexer_lexer_next(&(peek_d), src);
-    if (((tok_bang).kind == m35_c11_types_TK_BANG)) {
+    if (((tok_bang).kind == m37_c11_types_TK_BANG)) {
     *lx = peek_d;
-    m35_c11_types_CTypeDesc inn_eu = m35_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
-    (res).kind = m35_c11_types_CT_RES;
+    m37_c11_types_CTypeDesc inn_eu = m37_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
+    (res).kind = m37_c11_types_CT_RES;
     (res).inner_kind = (inn_eu).kind;
     (res).c_name_len = 0;
     bool _eu1 = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_res_", sizeof("jig_res_") - 1 }));
-    bool _eu2 = m35_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn_eu).c_name), (sizeof((inn_eu).c_name) / sizeof(((inn_eu).c_name)[0])), (size_t)(0), (size_t)((inn_eu).c_name_len))).ptr, (jig_arr_subslice_u8(((inn_eu).c_name), (sizeof((inn_eu).c_name) / sizeof(((inn_eu).c_name)[0])), (size_t)(0), (size_t)((inn_eu).c_name_len))).len }), &(cs), &((res).c_name_len));
+    bool _eu2 = m37_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn_eu).c_name), (sizeof((inn_eu).c_name) / sizeof(((inn_eu).c_name)[0])), (size_t)(0), (size_t)((inn_eu).c_name_len))).ptr, (jig_arr_subslice_u8(((inn_eu).c_name), (sizeof((inn_eu).c_name) / sizeof(((inn_eu).c_name)[0])), (size_t)(0), (size_t)((inn_eu).c_name_len))).len }), &(cs), &((res).c_name_len));
     bool _eu3 = m1_diag_append_slice(&(is_buf), &((res).inner_c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn_eu).c_name), (sizeof((inn_eu).c_name) / sizeof(((inn_eu).c_name)[0])), (size_t)(0), (size_t)((inn_eu).c_name_len))).ptr, (jig_arr_subslice_u8(((inn_eu).c_name), (sizeof((inn_eu).c_name) / sizeof(((inn_eu).c_name)[0])), (size_t)(0), (size_t)((inn_eu).c_name_len))).len }));
     return res;
     }
     }
-    else     if (((tok_d).kind == m35_c11_types_TK_BANG)) {
+    else     if (((tok_d).kind == m37_c11_types_TK_BANG)) {
     *lx = peek_d;
-    m35_c11_types_CTypeDesc inn_eu2 = m35_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
-    (res).kind = m35_c11_types_CT_RES;
+    m37_c11_types_CTypeDesc inn_eu2 = m37_c11_types_resolve_type_from_lexer(g, cur_mod, lx, src);
+    (res).kind = m37_c11_types_CT_RES;
     (res).inner_kind = (inn_eu2).kind;
     (res).c_name_len = 0;
     bool _eu1b = m1_diag_append_slice(&(cs), &((res).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_res_", sizeof("jig_res_") - 1 }));
-    bool _eu2b = m35_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn_eu2).c_name), (sizeof((inn_eu2).c_name) / sizeof(((inn_eu2).c_name)[0])), (size_t)(0), (size_t)((inn_eu2).c_name_len))).ptr, (jig_arr_subslice_u8(((inn_eu2).c_name), (sizeof((inn_eu2).c_name) / sizeof(((inn_eu2).c_name)[0])), (size_t)(0), (size_t)((inn_eu2).c_name_len))).len }), &(cs), &((res).c_name_len));
+    bool _eu2b = m37_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn_eu2).c_name), (sizeof((inn_eu2).c_name) / sizeof(((inn_eu2).c_name)[0])), (size_t)(0), (size_t)((inn_eu2).c_name_len))).ptr, (jig_arr_subslice_u8(((inn_eu2).c_name), (sizeof((inn_eu2).c_name) / sizeof(((inn_eu2).c_name)[0])), (size_t)(0), (size_t)((inn_eu2).c_name_len))).len }), &(cs), &((res).c_name_len));
     bool _eu3b = m1_diag_append_slice(&(is_buf), &((res).inner_c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inn_eu2).c_name), (sizeof((inn_eu2).c_name) / sizeof(((inn_eu2).c_name)[0])), (size_t)(0), (size_t)((inn_eu2).c_name_len))).ptr, (jig_arr_subslice_u8(((inn_eu2).c_name), (sizeof((inn_eu2).c_name) / sizeof(((inn_eu2).c_name)[0])), (size_t)(0), (size_t)((inn_eu2).c_name_len))).len }));
     return res;
     }
     jig_slice_u8_const full_nm = ((jig_slice_u8_const){ (jig_arr_subslice_u8((full_b), (sizeof(full_b) / sizeof((full_b)[0])), (size_t)(0), (size_t)(full_len))).ptr, (jig_arr_subslice_u8((full_b), (sizeof(full_b) / sizeof((full_b)[0])), (size_t)(0), (size_t)(full_len))).len });
     if (m1_diag_slices_equal(full_nm, ((jig_slice_u8_const){ (const uint8_t*)"void", sizeof("void") - 1 }))) {
-    return m35_c11_types_ctype_void();
+    return m37_c11_types_ctype_void();
     }
     (res).c_name_len = 0;
-    if (m35_c11_types_prim_to_c(full_nm, &(cs), &((res).c_name_len))) {
-    (res).kind = m35_c11_types_CT_PRIM;
+    if (m37_c11_types_prim_to_c(full_nm, &(cs), &((res).c_name_len))) {
+    (res).kind = m37_c11_types_CT_PRIM;
     return res;
     }
-    (res).kind = m35_c11_types_CT_STRUCT;
-    (res).mod_idx = m35_c11_types_resolve_named_c_type(g, cur_mod, full_nm, &(cs), &((res).c_name_len));
+    (res).kind = m37_c11_types_CT_STRUCT;
+    (res).mod_idx = m37_c11_types_resolve_named_c_type(g, cur_mod, full_nm, &(cs), &((res).c_name_len));
     return res;
 }
 
-static m35_c11_types_GlobalSymTable m35_c11_types_sym_table_init(void) {
-    return ((m35_c11_types_GlobalSymTable){ .str_pool = {0}, .str_len = 0, .fn_mod = {0}, .fn_name_st = {0}, .fn_name_ln = {0}, .fn_is_extern = {0}, .fn_ret_kind = {0}, .fn_ret_c_st = {0}, .fn_ret_c_ln = {0}, .fn_ret_inn_kind = {0}, .fn_ret_inn_st = {0}, .fn_ret_inn_ln = {0}, .fn_param_st = {0}, .fn_param_cnt = {0}, .fn_inout_mask = {0}, .fn_slice_mask = {0}, .fn_const_slice_mask = {0}, .fn_opt_mask = {0}, .fn_count = 0, .param_c_st = {0}, .param_c_ln = {0}, .param_kind = {0}, .param_total = 0, .fld_struct_st = {0}, .fld_struct_ln = {0}, .fld_name_st = {0}, .fld_name_ln = {0}, .fld_kind = {0}, .fld_is_const = {0}, .fld_c_st = {0}, .fld_c_ln = {0}, .fld_inn_c_st = {0}, .fld_inn_c_ln = {0}, .fld_count = 0, .const_mod = {0}, .const_name_st = {0}, .const_name_ln = {0}, .const_kind = {0}, .const_count = 0, .err_name_st = {0}, .err_name_ln = {0}, .err_count = 0 });
+static m37_c11_types_GlobalSymTable m37_c11_types_sym_table_init(void) {
+    return ((m37_c11_types_GlobalSymTable){ .str_pool = {0}, .str_len = 0, .fn_mod = {0}, .fn_name_st = {0}, .fn_name_ln = {0}, .fn_is_extern = {0}, .fn_ret_kind = {0}, .fn_ret_c_st = {0}, .fn_ret_c_ln = {0}, .fn_ret_inn_kind = {0}, .fn_ret_inn_st = {0}, .fn_ret_inn_ln = {0}, .fn_param_st = {0}, .fn_param_cnt = {0}, .fn_inout_mask = {0}, .fn_slice_mask = {0}, .fn_const_slice_mask = {0}, .fn_opt_mask = {0}, .fn_count = 0, .param_c_st = {0}, .param_c_ln = {0}, .param_kind = {0}, .param_total = 0, .fld_struct_st = {0}, .fld_struct_ln = {0}, .fld_name_st = {0}, .fld_name_ln = {0}, .fld_kind = {0}, .fld_is_const = {0}, .fld_c_st = {0}, .fld_c_ln = {0}, .fld_inn_c_st = {0}, .fld_inn_c_ln = {0}, .fld_count = 0, .const_mod = {0}, .const_name_st = {0}, .const_name_ln = {0}, .const_kind = {0}, .const_count = 0, .err_name_st = {0}, .err_name_ln = {0}, .err_count = 0 });
 }
 
-static m1_diag_SliceSpan m35_c11_types_sym_intern(m35_c11_types_GlobalSymTable* restrict st, jig_slice_u8_const s) {
+static m1_diag_SliceSpan m37_c11_types_sym_intern(m37_c11_types_GlobalSymTable* restrict st, jig_slice_u8_const s) {
     size_t start = st->str_len;
     jig_slice_u8 ps = jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(0), (size_t)(65536));
     bool _ok = m1_diag_append_slice(&(ps), &(st->str_len), s);
     return m1_diag_slice_span_new(start, jig_sub_u64((uint64_t)(st->str_len), (uint64_t)(start)));
 }
 
-static int64_t m35_c11_types_sym_find_fn(m35_c11_types_GlobalSymTable* restrict st, size_t mod_idx, jig_slice_u8_const name) {
+static int64_t m37_c11_types_sym_find_fn(m37_c11_types_GlobalSymTable* restrict st, size_t mod_idx, jig_slice_u8_const name) {
     size_t i = 0;
     while ((i < st->fn_count)) {
     if ((st->fn_mod[(size_t)(i)] == mod_idx)) {
@@ -9412,7 +9824,7 @@ static int64_t m35_c11_types_sym_find_fn(m35_c11_types_GlobalSymTable* restrict 
     return (-1);
 }
 
-static int64_t m35_c11_types_sym_find_const(m35_c11_types_GlobalSymTable* restrict st, size_t mod_idx, jig_slice_u8_const name) {
+static int64_t m37_c11_types_sym_find_const(m37_c11_types_GlobalSymTable* restrict st, size_t mod_idx, jig_slice_u8_const name) {
     size_t i = 0;
     while ((i < st->const_count)) {
     if ((st->const_mod[(size_t)(i)] == mod_idx)) {
@@ -9427,7 +9839,7 @@ static int64_t m35_c11_types_sym_find_const(m35_c11_types_GlobalSymTable* restri
     return (-1);
 }
 
-static int64_t m35_c11_types_sym_find_field(m35_c11_types_GlobalSymTable* restrict st, jig_slice_u8_const struct_c, jig_slice_u8_const fname) {
+static int64_t m37_c11_types_sym_find_field(m37_c11_types_GlobalSymTable* restrict st, jig_slice_u8_const struct_c, jig_slice_u8_const fname) {
     size_t i = 0;
     while ((i < st->fld_count)) {
     size_t ss = st->fld_struct_st[(size_t)(i)];
@@ -9444,7 +9856,7 @@ static int64_t m35_c11_types_sym_find_field(m35_c11_types_GlobalSymTable* restri
     return (-1);
 }
 
-static size_t m35_c11_types_sym_add_error(m35_c11_types_GlobalSymTable* restrict st, jig_slice_u8_const ename) {
+static size_t m37_c11_types_sym_add_error(m37_c11_types_GlobalSymTable* restrict st, jig_slice_u8_const ename) {
     size_t i = 0;
     while ((i < st->err_count)) {
     size_t s0 = st->err_name_st[(size_t)(i)];
@@ -9454,10 +9866,10 @@ static size_t m35_c11_types_sym_add_error(m35_c11_types_GlobalSymTable* restrict
     }
     i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
     }
-    if ((st->err_count >= m35_c11_types_MAX_ERRORS)) {
+    if ((st->err_count >= m37_c11_types_MAX_ERRORS)) {
     return 1;
     }
-    m1_diag_SliceSpan sp = m35_c11_types_sym_intern(st, ename);
+    m1_diag_SliceSpan sp = m37_c11_types_sym_intern(st, ename);
     size_t idx = st->err_count;
     st->err_name_st[(size_t)(idx)] = (sp).start;
     st->err_name_ln[(size_t)(idx)] = (sp).len;
@@ -9465,12 +9877,12 @@ static size_t m35_c11_types_sym_add_error(m35_c11_types_GlobalSymTable* restrict
     return jig_add_u64((uint64_t)(idx), (uint64_t)(1));
 }
 
-static m35_c11_types_LocalSymTable m35_c11_types_locals_init(void) {
-    return ((m35_c11_types_LocalSymTable){ .pool = {0}, .pool_len = 0, .name_st = {0}, .name_ln = {0}, .is_ptr = {0}, .kind = {0}, .is_const = {0}, .c_st = {0}, .c_ln = {0}, .inn_kind = {0}, .inn_c_st = {0}, .inn_c_ln = {0}, .count = 0 });
+static m37_c11_types_LocalSymTable m37_c11_types_locals_init(void) {
+    return ((m37_c11_types_LocalSymTable){ .pool = {0}, .pool_len = 0, .name_st = {0}, .name_ln = {0}, .is_ptr = {0}, .kind = {0}, .is_const = {0}, .c_st = {0}, .c_ln = {0}, .inn_kind = {0}, .inn_c_st = {0}, .inn_c_ln = {0}, .count = 0 });
 }
 
-static void m35_c11_types_locals_add(m35_c11_types_LocalSymTable* restrict lt, jig_slice_u8_const name, bool is_ptr, m35_c11_types_CTypeDesc td) {
-    if ((lt->count >= m35_c11_types_MAX_LOCALS)) {
+static void m37_c11_types_locals_add(m37_c11_types_LocalSymTable* restrict lt, jig_slice_u8_const name, bool is_ptr, m37_c11_types_CTypeDesc td) {
+    if ((lt->count >= m37_c11_types_MAX_LOCALS)) {
     return;
     }
     size_t idx = lt->count;
@@ -9494,7 +9906,7 @@ static void m35_c11_types_locals_add(m35_c11_types_LocalSymTable* restrict lt, j
     lt->count = jig_add_u64((uint64_t)(lt->count), (uint64_t)(1));
 }
 
-static int64_t m35_c11_types_locals_find(m35_c11_types_LocalSymTable* restrict lt, jig_slice_u8_const name) {
+static int64_t m37_c11_types_locals_find(m37_c11_types_LocalSymTable* restrict lt, jig_slice_u8_const name) {
     size_t i = lt->count;
     while ((i > 0)) {
     i = jig_sub_u64((uint64_t)(i), (uint64_t)(1));
@@ -9507,26 +9919,26 @@ static int64_t m35_c11_types_locals_find(m35_c11_types_LocalSymTable* restrict l
     return (-1);
 }
 
-static m36_c11_expr_ExprVal m36_c11_expr_expr_empty(void) {
-    return ((m36_c11_expr_ExprVal){ .buf = {0}, .len = 0, .td = m35_c11_types_ctype_void(), .is_ptr = false });
+static m38_c11_expr_ExprVal m38_c11_expr_expr_empty(void) {
+    return ((m38_c11_expr_ExprVal){ .buf = {0}, .len = 0, .td = m37_c11_types_ctype_void(), .is_ptr = false });
 }
 
-static void m36_c11_expr_ev_str(m36_c11_expr_ExprVal* restrict ev, jig_slice_u8_const s) {
+static void m38_c11_expr_ev_str(m38_c11_expr_ExprVal* restrict ev, jig_slice_u8_const s) {
     jig_slice_u8 bs = jig_arr_subslice_u8((ev->buf), (sizeof(ev->buf) / sizeof((ev->buf)[0])), (size_t)(0), (size_t)(1536));
     bool _ok = m1_diag_append_slice(&(bs), &(ev->len), s);
 }
 
-static void m36_c11_expr_ev_byte(m36_c11_expr_ExprVal* restrict ev, uint8_t b) {
+static void m38_c11_expr_ev_byte(m38_c11_expr_ExprVal* restrict ev, uint8_t b) {
     jig_slice_u8 bs = jig_arr_subslice_u8((ev->buf), (sizeof(ev->buf) / sizeof((ev->buf)[0])), (size_t)(0), (size_t)(1536));
     bool _ok = m1_diag_append_byte(&(bs), &(ev->len), b);
 }
 
-static void m36_c11_expr_ev_set(m36_c11_expr_ExprVal* restrict ev, jig_slice_u8_const s) {
+static void m38_c11_expr_ev_set(m38_c11_expr_ExprVal* restrict ev, jig_slice_u8_const s) {
     ev->len = 0;
-    m36_c11_expr_ev_str(ev, s);
+    m38_c11_expr_ev_str(ev, s);
 }
 
-static void m36_c11_expr_coerce_expr(m36_c11_expr_ExprVal ev, uint8_t exp_kind, jig_slice_u8_const exp_c, bool exp_is_const_slice, jig_slice_u8* restrict out, size_t* restrict pos) {
+static void m38_c11_expr_coerce_expr(m38_c11_expr_ExprVal ev, uint8_t exp_kind, jig_slice_u8_const exp_c, bool exp_is_const_slice, jig_slice_u8* restrict out, size_t* restrict pos) {
     uint8_t deref_b[1536] = {0};
     jig_slice_u8 deref_s = jig_arr_subslice_u8((deref_b), (sizeof(deref_b) / sizeof((deref_b)[0])), (size_t)(0), (size_t)(1536));
     size_t deref_p = 0;
@@ -9539,14 +9951,14 @@ static void m36_c11_expr_coerce_expr(m36_c11_expr_ExprVal ev, uint8_t exp_kind, 
     bool _dp4 = m1_diag_append_slice(&(deref_s), &(deref_p), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ev).buf), (sizeof((ev).buf) / sizeof(((ev).buf)[0])), (size_t)(0), (size_t)((ev).len))).ptr, (jig_arr_subslice_u8(((ev).buf), (sizeof((ev).buf) / sizeof(((ev).buf)[0])), (size_t)(0), (size_t)((ev).len))).len }));
     }
     jig_slice_u8_const raw = ((jig_slice_u8_const){ (jig_arr_subslice_u8((deref_b), (sizeof(deref_b) / sizeof((deref_b)[0])), (size_t)(0), (size_t)(deref_p))).ptr, (jig_arr_subslice_u8((deref_b), (sizeof(deref_b) / sizeof((deref_b)[0])), (size_t)(0), (size_t)(deref_p))).len });
-    if ((exp_kind == m36_c11_expr_CT_OPT)) {
-    if ((((ev).td).kind == m36_c11_expr_CT_NULL)) {
+    if ((exp_kind == m38_c11_expr_CT_OPT)) {
+    if ((((ev).td).kind == m38_c11_expr_CT_NULL)) {
     bool _a = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"((", sizeof("((") - 1 }));
     bool _b = m1_diag_append_slice(out, pos, exp_c);
     bool _c = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"){ .is_some = false })", sizeof("){ .is_some = false })") - 1 }));
     return;
     }
-    if ((((ev).td).kind != m36_c11_expr_CT_OPT)) {
+    if ((((ev).td).kind != m38_c11_expr_CT_OPT)) {
     bool _a2 = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"((", sizeof("((") - 1 }));
     bool _b2 = m1_diag_append_slice(out, pos, exp_c);
     bool _c2 = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"){ .is_some = true, .val = (", sizeof("){ .is_some = true, .val = (") - 1 }));
@@ -9555,7 +9967,7 @@ static void m36_c11_expr_coerce_expr(m36_c11_expr_ExprVal ev, uint8_t exp_kind, 
     return;
     }
     }
-    if (((((exp_kind == m36_c11_expr_CT_SLICE) && exp_is_const_slice) && (((ev).td).kind == m36_c11_expr_CT_SLICE)) && (!((ev).td).is_const))) {
+    if (((((exp_kind == m38_c11_expr_CT_SLICE) && exp_is_const_slice) && (((ev).td).kind == m38_c11_expr_CT_SLICE)) && (!((ev).td).is_const))) {
     bool _s1 = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"((", sizeof("((") - 1 }));
     bool _s2 = m1_diag_append_slice(out, pos, exp_c);
     bool _s3 = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)"){ (", sizeof("){ (") - 1 }));
@@ -9568,116 +9980,116 @@ static void m36_c11_expr_coerce_expr(m36_c11_expr_ExprVal ev, uint8_t exp_kind, 
     bool _cp = m1_diag_append_slice(out, pos, raw);
 }
 
-static uint8_t m36_c11_expr_binop_prec(uint16_t kind) {
-    if ((kind == m36_c11_expr_TK_PIPE_PIPE)) {
+static uint8_t m38_c11_expr_binop_prec(uint16_t kind) {
+    if ((kind == m38_c11_expr_TK_PIPE_PIPE)) {
     return 1;
     }
-    if ((kind == m36_c11_expr_TK_AMP_AMP)) {
+    if ((kind == m38_c11_expr_TK_AMP_AMP)) {
     return 2;
     }
-    if ((kind == m36_c11_expr_TK_PIPE)) {
+    if ((kind == m38_c11_expr_TK_PIPE)) {
     return 3;
     }
-    if ((kind == m36_c11_expr_TK_CARET)) {
+    if ((kind == m38_c11_expr_TK_CARET)) {
     return 4;
     }
-    if ((kind == m36_c11_expr_TK_AMP)) {
+    if ((kind == m38_c11_expr_TK_AMP)) {
     return 5;
     }
-    if (((kind == m36_c11_expr_TK_EQ_EQ) || (kind == m36_c11_expr_TK_BANG_EQ))) {
+    if (((kind == m38_c11_expr_TK_EQ_EQ) || (kind == m38_c11_expr_TK_BANG_EQ))) {
     return 6;
     }
-    if (((((kind == m36_c11_expr_TK_LT) || (kind == m36_c11_expr_TK_LT_EQ)) || (kind == m36_c11_expr_TK_GT)) || (kind == m36_c11_expr_TK_GT_EQ))) {
+    if (((((kind == m38_c11_expr_TK_LT) || (kind == m38_c11_expr_TK_LT_EQ)) || (kind == m38_c11_expr_TK_GT)) || (kind == m38_c11_expr_TK_GT_EQ))) {
     return 7;
     }
-    if (((kind == m36_c11_expr_TK_LT_LT) || (kind == m36_c11_expr_TK_GT_GT))) {
+    if (((kind == m38_c11_expr_TK_LT_LT) || (kind == m38_c11_expr_TK_GT_GT))) {
     return 8;
     }
-    if (((((kind == m36_c11_expr_TK_PLUS) || (kind == m36_c11_expr_TK_MINUS)) || (kind == m36_c11_expr_TK_PLUS_PCT)) || (kind == m36_c11_expr_TK_MINUS_PCT))) {
+    if (((((kind == m38_c11_expr_TK_PLUS) || (kind == m38_c11_expr_TK_MINUS)) || (kind == m38_c11_expr_TK_PLUS_PCT)) || (kind == m38_c11_expr_TK_MINUS_PCT))) {
     return 9;
     }
-    if (((((kind == m36_c11_expr_TK_STAR) || (kind == m36_c11_expr_TK_SLASH)) || (kind == m36_c11_expr_TK_PERCENT)) || (kind == m36_c11_expr_TK_STAR_PCT))) {
+    if (((((kind == m38_c11_expr_TK_STAR) || (kind == m38_c11_expr_TK_SLASH)) || (kind == m38_c11_expr_TK_PERCENT)) || (kind == m38_c11_expr_TK_STAR_PCT))) {
     return 10;
     }
     return 0;
 }
 
-static void m36_c11_expr_append_binop_c(uint16_t kind, jig_slice_u8* restrict out, size_t* restrict pos) {
-    if ((kind == m36_c11_expr_TK_PIPE_PIPE)) {
+static void m38_c11_expr_append_binop_c(uint16_t kind, jig_slice_u8* restrict out, size_t* restrict pos) {
+    if ((kind == m38_c11_expr_TK_PIPE_PIPE)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" || ", sizeof(" || ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_AMP_AMP)) {
+    if ((kind == m38_c11_expr_TK_AMP_AMP)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" && ", sizeof(" && ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_PIPE)) {
+    if ((kind == m38_c11_expr_TK_PIPE)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" | ", sizeof(" | ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_CARET)) {
+    if ((kind == m38_c11_expr_TK_CARET)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" ^ ", sizeof(" ^ ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_AMP)) {
+    if ((kind == m38_c11_expr_TK_AMP)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" & ", sizeof(" & ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_EQ_EQ)) {
+    if ((kind == m38_c11_expr_TK_EQ_EQ)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" == ", sizeof(" == ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_BANG_EQ)) {
+    if ((kind == m38_c11_expr_TK_BANG_EQ)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" != ", sizeof(" != ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_LT)) {
+    if ((kind == m38_c11_expr_TK_LT)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" < ", sizeof(" < ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_LT_EQ)) {
+    if ((kind == m38_c11_expr_TK_LT_EQ)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" <= ", sizeof(" <= ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_GT)) {
+    if ((kind == m38_c11_expr_TK_GT)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" > ", sizeof(" > ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_GT_EQ)) {
+    if ((kind == m38_c11_expr_TK_GT_EQ)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" >= ", sizeof(" >= ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_LT_LT)) {
+    if ((kind == m38_c11_expr_TK_LT_LT)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" << ", sizeof(" << ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_GT_GT)) {
+    if ((kind == m38_c11_expr_TK_GT_GT)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" >> ", sizeof(" >> ") - 1 }));
     return;
     }
-    if (((kind == m36_c11_expr_TK_PLUS) || (kind == m36_c11_expr_TK_PLUS_PCT))) {
+    if (((kind == m38_c11_expr_TK_PLUS) || (kind == m38_c11_expr_TK_PLUS_PCT))) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" + ", sizeof(" + ") - 1 }));
     return;
     }
-    if (((kind == m36_c11_expr_TK_MINUS) || (kind == m36_c11_expr_TK_MINUS_PCT))) {
+    if (((kind == m38_c11_expr_TK_MINUS) || (kind == m38_c11_expr_TK_MINUS_PCT))) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" - ", sizeof(" - ") - 1 }));
     return;
     }
-    if (((kind == m36_c11_expr_TK_STAR) || (kind == m36_c11_expr_TK_STAR_PCT))) {
+    if (((kind == m38_c11_expr_TK_STAR) || (kind == m38_c11_expr_TK_STAR_PCT))) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" * ", sizeof(" * ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_SLASH)) {
+    if ((kind == m38_c11_expr_TK_SLASH)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" / ", sizeof(" / ") - 1 }));
     return;
     }
-    if ((kind == m36_c11_expr_TK_PERCENT)) {
+    if ((kind == m38_c11_expr_TK_PERCENT)) {
     bool _x = m1_diag_append_slice(out, pos, ((jig_slice_u8_const){ (const uint8_t*)" % ", sizeof(" % ") - 1 }));
     return;
     }
 }
 
-static void m36_c11_expr_parse_call_args_and_emit(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, m35_c11_types_LocalSymTable* restrict lt, size_t cur_mod, int64_t fn_idx, jig_slice_u8_const callee_name, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, m36_c11_expr_ExprVal* restrict out) {
+static void m38_c11_expr_parse_call_args_and_emit(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, m37_c11_types_LocalSymTable* restrict lt, size_t cur_mod, int64_t fn_idx, jig_slice_u8_const callee_name, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, m38_c11_expr_ExprVal* restrict out) {
     uint8_t call_buf[1536] = {0};
     jig_slice_u8 cs = jig_arr_subslice_u8((call_buf), (sizeof(call_buf) / sizeof((call_buf)[0])), (size_t)(0), (size_t)(1536));
     size_t cpos = 0;
@@ -9737,22 +10149,22 @@ static void m36_c11_expr_parse_call_args_and_emit(m6_mod_graph_ModuleGraph* rest
     while ((lx->idx < (src).len)) {
     m2_lexer_Lexer pk = (*lx);
     m2_lexer_Token pt = m2_lexer_lexer_next(&(pk), src);
-    if ((((pt).kind == m36_c11_expr_TK_EOF) || ((pt).kind == m36_c11_expr_TK_RPAREN))) {
+    if ((((pt).kind == m38_c11_expr_TK_EOF) || ((pt).kind == m38_c11_expr_TK_RPAREN))) {
     *lx = pk;
     break;
     }
     if ((arg_i > 0)) {
     bool _cm = m1_diag_append_slice(&(cs), &(cpos), ((jig_slice_u8_const){ (const uint8_t*)", ", sizeof(", ") - 1 }));
     }
-    m36_c11_expr_ExprVal arg_ev = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(arg_ev));
+    m38_c11_expr_ExprVal arg_ev = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(arg_ev));
     uint64_t bit = ((((uint64_t)(1)) << ((uint64_t)(arg_i))));
     bool is_io = ((((inout_mask & bit)) != 0));
     bool is_sl = ((((slice_mask & bit)) != 0));
     bool is_csl = ((((const_slice_mask & bit)) != 0));
     bool is_op = ((((opt_mask & bit)) != 0));
     if ((is_println_str || is_print_str)) {
-    m36_c11_expr_coerce_expr(arg_ev, m36_c11_expr_CT_SLICE, ((jig_slice_u8_const){ (const uint8_t*)"jig_slice_u8_const", sizeof("jig_slice_u8_const") - 1 }), true, &(cs), &(cpos));
+    m38_c11_expr_coerce_expr(arg_ev, m38_c11_expr_CT_SLICE, ((jig_slice_u8_const){ (const uint8_t*)"jig_slice_u8_const", sizeof("jig_slice_u8_const") - 1 }), true, &(cs), &(cpos));
     }
     else     if ((is_extern && is_sl)) {
     bool _e1 = m1_diag_append_slice(&(cs), &(cpos), ((jig_slice_u8_const){ (const uint8_t*)"&(", sizeof("&(") - 1 }));
@@ -9789,12 +10201,12 @@ static void m36_c11_expr_parse_call_args_and_emit(m6_mod_graph_ModuleGraph* rest
     else     if ((is_op && (arg_i < param_cnt))) {
     size_t pcs2 = st->param_c_st[(size_t)(jig_add_u64((uint64_t)(param_st), (uint64_t)(arg_i)))];
     size_t pcl2 = st->param_c_ln[(size_t)(jig_add_u64((uint64_t)(param_st), (uint64_t)(arg_i)))];
-    m36_c11_expr_coerce_expr(arg_ev, m36_c11_expr_CT_OPT, ((jig_slice_u8_const){ (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(pcs2), (size_t)((jig_add_u64((uint64_t)(pcs2), (uint64_t)(pcl2)))))).ptr, (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(pcs2), (size_t)((jig_add_u64((uint64_t)(pcs2), (uint64_t)(pcl2)))))).len }), false, &(cs), &(cpos));
+    m38_c11_expr_coerce_expr(arg_ev, m38_c11_expr_CT_OPT, ((jig_slice_u8_const){ (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(pcs2), (size_t)((jig_add_u64((uint64_t)(pcs2), (uint64_t)(pcl2)))))).ptr, (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(pcs2), (size_t)((jig_add_u64((uint64_t)(pcs2), (uint64_t)(pcl2)))))).len }), false, &(cs), &(cpos));
     }
     else     if ((is_csl && (arg_i < param_cnt))) {
     size_t pcs3 = st->param_c_st[(size_t)(jig_add_u64((uint64_t)(param_st), (uint64_t)(arg_i)))];
     size_t pcl3 = st->param_c_ln[(size_t)(jig_add_u64((uint64_t)(param_st), (uint64_t)(arg_i)))];
-    m36_c11_expr_coerce_expr(arg_ev, m36_c11_expr_CT_SLICE, ((jig_slice_u8_const){ (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(pcs3), (size_t)((jig_add_u64((uint64_t)(pcs3), (uint64_t)(pcl3)))))).ptr, (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(pcs3), (size_t)((jig_add_u64((uint64_t)(pcs3), (uint64_t)(pcl3)))))).len }), true, &(cs), &(cpos));
+    m38_c11_expr_coerce_expr(arg_ev, m38_c11_expr_CT_SLICE, ((jig_slice_u8_const){ (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(pcs3), (size_t)((jig_add_u64((uint64_t)(pcs3), (uint64_t)(pcl3)))))).ptr, (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(pcs3), (size_t)((jig_add_u64((uint64_t)(pcs3), (uint64_t)(pcl3)))))).len }), true, &(cs), &(cpos));
     }
     else {
     if ((arg_ev).is_ptr) {
@@ -9809,13 +10221,13 @@ static void m36_c11_expr_parse_call_args_and_emit(m6_mod_graph_ModuleGraph* rest
     arg_i = jig_add_u64((uint64_t)(arg_i), (uint64_t)(1));
     m2_lexer_Lexer pk2 = (*lx);
     m2_lexer_Token pt2 = m2_lexer_lexer_next(&(pk2), src);
-    if (((pt2).kind == m36_c11_expr_TK_COMMA)) {
+    if (((pt2).kind == m38_c11_expr_TK_COMMA)) {
     *lx = pk2;
     }
     }
     bool _rp = m1_diag_append_byte(&(cs), &(cpos), 41);
-    *out = m36_c11_expr_expr_empty();
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((call_buf), (sizeof(call_buf) / sizeof((call_buf)[0])), (size_t)(0), (size_t)(cpos))).ptr, (jig_arr_subslice_u8((call_buf), (sizeof(call_buf) / sizeof((call_buf)[0])), (size_t)(0), (size_t)(cpos))).len }));
+    *out = m38_c11_expr_expr_empty();
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((call_buf), (sizeof(call_buf) / sizeof((call_buf)[0])), (size_t)(0), (size_t)(cpos))).ptr, (jig_arr_subslice_u8((call_buf), (sizeof(call_buf) / sizeof((call_buf)[0])), (size_t)(0), (size_t)(cpos))).len }));
     out->is_ptr = false;
     if ((fn_idx >= 0)) {
     size_t fi2 = ((size_t)(fn_idx));
@@ -9833,11 +10245,11 @@ static void m36_c11_expr_parse_call_args_and_emit(m6_mod_graph_ModuleGraph* rest
     bool _r2 = m1_diag_append_slice(&(rics), &((out->td).inner_c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(ris0), (size_t)((jig_add_u64((uint64_t)(ris0), (uint64_t)(ril0)))))).ptr, (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(ris0), (size_t)((jig_add_u64((uint64_t)(ris0), (uint64_t)(ril0)))))).len }));
     }
     else {
-    out->td = m35_c11_types_ctype_void();
+    out->td = m37_c11_types_ctype_void();
     }
 }
 
-static void m36_c11_expr_emit_struct_lit(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, m35_c11_types_LocalSymTable* restrict lt, size_t cur_mod, jig_slice_u8_const struct_c, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, m36_c11_expr_ExprVal* restrict out) {
+static void m38_c11_expr_emit_struct_lit(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, m37_c11_types_LocalSymTable* restrict lt, size_t cur_mod, jig_slice_u8_const struct_c, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, m38_c11_expr_ExprVal* restrict out) {
     uint8_t sb[1536] = {0};
     jig_slice_u8 ss = jig_arr_subslice_u8((sb), (sizeof(sb) / sizeof((sb)[0])), (size_t)(0), (size_t)(1536));
     size_t sp = 0;
@@ -9851,10 +10263,10 @@ static void m36_c11_expr_emit_struct_lit(m6_mod_graph_ModuleGraph* restrict mg, 
     bool first = true;
     while ((lx->idx < (src).len)) {
     m2_lexer_Token t = m2_lexer_lexer_next(lx, src);
-    if ((((t).kind == m36_c11_expr_TK_EOF) || ((t).kind == m36_c11_expr_TK_RBRACE))) {
+    if ((((t).kind == m38_c11_expr_TK_EOF) || ((t).kind == m38_c11_expr_TK_RBRACE))) {
     break;
     }
-    if (((t).kind == m36_c11_expr_TK_DOT)) {
+    if (((t).kind == m38_c11_expr_TK_DOT)) {
     m2_lexer_Token fn_tok = m2_lexer_lexer_next(lx, src);
     jig_slice_u8_const fnm = jig_subslice_u8_const(src, (size_t)(((fn_tok).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((fn_tok).lexeme).start), (uint64_t)(((fn_tok).lexeme).len)))));
     m2_lexer_Token _eq = m2_lexer_lexer_next(lx, src);
@@ -9867,10 +10279,10 @@ static void m36_c11_expr_emit_struct_lit(m6_mod_graph_ModuleGraph* restrict mg, 
     bool _d3 = m1_diag_append_slice(&(ss), &(sp), ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
     m2_lexer_Lexer pk = (*lx);
     m2_lexer_Token pt = m2_lexer_lexer_next(&(pk), src);
-    if (((pt).kind == m36_c11_expr_TK_LBRACKET)) {
+    if (((pt).kind == m38_c11_expr_TK_LBRACKET)) {
     m2_lexer_Token _v0 = m2_lexer_lexer_next(&(pk), src);
     m2_lexer_Token sep = m2_lexer_lexer_next(&(pk), src);
-    if (((sep).kind == m36_c11_expr_TK_SEMICOLON)) {
+    if (((sep).kind == m38_c11_expr_TK_SEMICOLON)) {
     m2_lexer_Token _cnt = m2_lexer_lexer_next(&(pk), src);
     m2_lexer_Token _rb = m2_lexer_lexer_next(&(pk), src);
     *lx = pk;
@@ -9883,7 +10295,7 @@ static void m36_c11_expr_emit_struct_lit(m6_mod_graph_ModuleGraph* restrict mg, 
     while ((lx->idx < (src).len)) {
     m2_lexer_Lexer pk_a = (*lx);
     m2_lexer_Token pt_a = m2_lexer_lexer_next(&(pk_a), src);
-    if ((((pt_a).kind == m36_c11_expr_TK_EOF) || ((pt_a).kind == m36_c11_expr_TK_RBRACKET))) {
+    if ((((pt_a).kind == m38_c11_expr_TK_EOF) || ((pt_a).kind == m38_c11_expr_TK_RBRACKET))) {
     *lx = pk_a;
     break;
     }
@@ -9891,12 +10303,12 @@ static void m36_c11_expr_emit_struct_lit(m6_mod_graph_ModuleGraph* restrict mg, 
     bool _ac = m1_diag_append_slice(&(ss), &(sp), ((jig_slice_u8_const){ (const uint8_t*)", ", sizeof(", ") - 1 }));
     }
     afirst = false;
-    m36_c11_expr_ExprVal aev = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(aev));
+    m38_c11_expr_ExprVal aev = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(aev));
     bool _acp = m1_diag_append_slice(&(ss), &(sp), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((aev).buf), (sizeof((aev).buf) / sizeof(((aev).buf)[0])), (size_t)(0), (size_t)((aev).len))).ptr, (jig_arr_subslice_u8(((aev).buf), (sizeof((aev).buf) / sizeof(((aev).buf)[0])), (size_t)(0), (size_t)((aev).len))).len }));
     m2_lexer_Lexer pk_ac = (*lx);
     m2_lexer_Token pt_ac = m2_lexer_lexer_next(&(pk_ac), src);
-    if (((pt_ac).kind == m36_c11_expr_TK_COMMA)) {
+    if (((pt_ac).kind == m38_c11_expr_TK_COMMA)) {
     *lx = pk_ac;
     }
     }
@@ -9904,12 +10316,12 @@ static void m36_c11_expr_emit_struct_lit(m6_mod_graph_ModuleGraph* restrict mg, 
     }
     }
     else {
-    m36_c11_expr_ExprVal fev2 = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(fev2));
-    int64_t fi_fld = m35_c11_types_sym_find_field(st, struct_c, fnm);
+    m38_c11_expr_ExprVal fev2 = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(fev2));
+    int64_t fi_fld = m37_c11_types_sym_find_field(st, struct_c, fnm);
     if ((fi_fld >= 0)) {
     size_t ffi = ((size_t)(fi_fld));
-    if ((st->fld_kind[(size_t)(ffi)] == m36_c11_expr_CT_ARRAY)) {
+    if ((st->fld_kind[(size_t)(ffi)] == m38_c11_expr_CT_ARRAY)) {
     bool _za = m1_diag_append_slice(&(ss), &(sp), ((jig_slice_u8_const){ (const uint8_t*)"{0}", sizeof("{0}") - 1 }));
     jig_slice_u8 afs = jig_arr_subslice_u8((arr_fnm), (sizeof(arr_fnm) / sizeof((arr_fnm)[0])), (size_t)(0), (size_t)(64));
     arr_fnm_ln = 0;
@@ -9921,7 +10333,7 @@ static void m36_c11_expr_emit_struct_lit(m6_mod_graph_ModuleGraph* restrict mg, 
     else {
     size_t fcs = st->fld_c_st[(size_t)(ffi)];
     size_t fcl = st->fld_c_ln[(size_t)(ffi)];
-    m36_c11_expr_coerce_expr(fev2, st->fld_kind[(size_t)(ffi)], ((jig_slice_u8_const){ (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(fcs), (size_t)((jig_add_u64((uint64_t)(fcs), (uint64_t)(fcl)))))).ptr, (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(fcs), (size_t)((jig_add_u64((uint64_t)(fcs), (uint64_t)(fcl)))))).len }), st->fld_is_const[(size_t)(ffi)], &(ss), &(sp));
+    m38_c11_expr_coerce_expr(fev2, st->fld_kind[(size_t)(ffi)], ((jig_slice_u8_const){ (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(fcs), (size_t)((jig_add_u64((uint64_t)(fcs), (uint64_t)(fcl)))))).ptr, (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(fcs), (size_t)((jig_add_u64((uint64_t)(fcs), (uint64_t)(fcl)))))).len }), st->fld_is_const[(size_t)(ffi)], &(ss), &(sp));
     }
     }
     else {
@@ -9930,13 +10342,13 @@ static void m36_c11_expr_emit_struct_lit(m6_mod_graph_ModuleGraph* restrict mg, 
     }
     m2_lexer_Lexer pk_c = (*lx);
     m2_lexer_Token pt_c = m2_lexer_lexer_next(&(pk_c), src);
-    if (((pt_c).kind == m36_c11_expr_TK_COMMA)) {
+    if (((pt_c).kind == m38_c11_expr_TK_COMMA)) {
     *lx = pk_c;
     }
     }
     }
     bool _e = m1_diag_append_slice(&(ss), &(sp), ((jig_slice_u8_const){ (const uint8_t*)" })", sizeof(" })") - 1 }));
-    *out = m36_c11_expr_expr_empty();
+    *out = m38_c11_expr_expr_empty();
     if ((arr_fnm_ln > 0)) {
     uint8_t wb_a[1536] = {0};
     jig_slice_u8 ws_a = jig_arr_subslice_u8((wb_a), (sizeof(wb_a) / sizeof((wb_a)[0])), (size_t)(0), (size_t)(1536));
@@ -9949,24 +10361,24 @@ static void m36_c11_expr_emit_struct_lit(m6_mod_graph_ModuleGraph* restrict mg, 
     bool _w6 = m1_diag_append_slice(&(ws_a), &(wp_a), ((jig_slice_u8_const){ (const uint8_t*)", ", sizeof(", ") - 1 }));
     bool _w7 = m1_diag_append_slice(&(ws_a), &(wp_a), ((jig_slice_u8_const){ (jig_arr_subslice_u8((arr_val), (sizeof(arr_val) / sizeof((arr_val)[0])), (size_t)(0), (size_t)(arr_val_ln))).ptr, (jig_arr_subslice_u8((arr_val), (sizeof(arr_val) / sizeof((arr_val)[0])), (size_t)(0), (size_t)(arr_val_ln))).len }));
     bool _w8 = m1_diag_append_byte(&(ws_a), &(wp_a), 41);
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((wb_a), (sizeof(wb_a) / sizeof((wb_a)[0])), (size_t)(0), (size_t)(wp_a))).ptr, (jig_arr_subslice_u8((wb_a), (sizeof(wb_a) / sizeof((wb_a)[0])), (size_t)(0), (size_t)(wp_a))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((wb_a), (sizeof(wb_a) / sizeof((wb_a)[0])), (size_t)(0), (size_t)(wp_a))).ptr, (jig_arr_subslice_u8((wb_a), (sizeof(wb_a) / sizeof((wb_a)[0])), (size_t)(0), (size_t)(wp_a))).len }));
     }
     else {
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((sb), (sizeof(sb) / sizeof((sb)[0])), (size_t)(0), (size_t)(sp))).ptr, (jig_arr_subslice_u8((sb), (sizeof(sb) / sizeof((sb)[0])), (size_t)(0), (size_t)(sp))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((sb), (sizeof(sb) / sizeof((sb)[0])), (size_t)(0), (size_t)(sp))).ptr, (jig_arr_subslice_u8((sb), (sizeof(sb) / sizeof((sb)[0])), (size_t)(0), (size_t)(sp))).len }));
     }
-    (out->td).kind = m36_c11_expr_CT_STRUCT;
+    (out->td).kind = m38_c11_expr_CT_STRUCT;
     (out->td).c_name_len = 0;
     jig_slice_u8 ocs = jig_arr_subslice_u8(((out->td).c_name), (sizeof((out->td).c_name) / sizeof(((out->td).c_name)[0])), (size_t)(0), (size_t)(96));
     bool _oc = m1_diag_append_slice(&(ocs), &((out->td).c_name_len), struct_c);
 }
 
-static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, m35_c11_types_LocalSymTable* restrict lt, size_t cur_mod, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, m36_c11_expr_ExprVal* restrict out) {
-    *out = m36_c11_expr_expr_empty();
+static void m38_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, m37_c11_types_LocalSymTable* restrict lt, size_t cur_mod, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, m38_c11_expr_ExprVal* restrict out) {
+    *out = m38_c11_expr_expr_empty();
     m2_lexer_Token t = m2_lexer_lexer_next(lx, src);
     jig_slice_u8_const tlex = jig_subslice_u8_const(src, (size_t)(((t).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((t).lexeme).start), (uint64_t)(((t).lexeme).len)))));
-    if (((((t).kind == m36_c11_expr_TK_BANG) || ((t).kind == m36_c11_expr_TK_MINUS)) || ((t).kind == m36_c11_expr_TK_TILDE))) {
-    m36_c11_expr_ExprVal sub = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_primary_and_postfix(mg, st, lt, cur_mod, lx, src, &(sub));
+    if (((((t).kind == m38_c11_expr_TK_BANG) || ((t).kind == m38_c11_expr_TK_MINUS)) || ((t).kind == m38_c11_expr_TK_TILDE))) {
+    m38_c11_expr_ExprVal sub = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_primary_and_postfix(mg, st, lt, cur_mod, lx, src, &(sub));
     uint8_t ub[1536] = {0};
     jig_slice_u8 us = jig_arr_subslice_u8((ub), (sizeof(ub) / sizeof((ub)[0])), (size_t)(0), (size_t)(1536));
     size_t up = 0;
@@ -9982,15 +10394,15 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     }
     bool _u7 = m1_diag_append_byte(&(us), &(up), 41);
     out->td = (sub).td;
-    if (((t).kind == m36_c11_expr_TK_BANG)) {
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"bool", sizeof("bool") - 1 }));
+    if (((t).kind == m38_c11_expr_TK_BANG)) {
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"bool", sizeof("bool") - 1 }));
     }
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((ub), (sizeof(ub) / sizeof((ub)[0])), (size_t)(0), (size_t)(up))).ptr, (jig_arr_subslice_u8((ub), (sizeof(ub) / sizeof((ub)[0])), (size_t)(0), (size_t)(up))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((ub), (sizeof(ub) / sizeof((ub)[0])), (size_t)(0), (size_t)(up))).ptr, (jig_arr_subslice_u8((ub), (sizeof(ub) / sizeof((ub)[0])), (size_t)(0), (size_t)(up))).len }));
     return;
     }
-    if (((t).kind == m36_c11_expr_TK_LPAREN)) {
-    m36_c11_expr_ExprVal inner = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(inner));
+    if (((t).kind == m38_c11_expr_TK_LPAREN)) {
+    m38_c11_expr_ExprVal inner = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(inner));
     m2_lexer_Token _rp = m2_lexer_lexer_next(lx, src);
     uint8_t pb[1536] = {0};
     jig_slice_u8 ps = jig_arr_subslice_u8((pb), (sizeof(pb) / sizeof((pb)[0])), (size_t)(0), (size_t)(1536));
@@ -9999,36 +10411,36 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _p2 = m1_diag_append_slice(&(ps), &(pp), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((inner).buf), (sizeof((inner).buf) / sizeof(((inner).buf)[0])), (size_t)(0), (size_t)((inner).len))).ptr, (jig_arr_subslice_u8(((inner).buf), (sizeof((inner).buf) / sizeof(((inner).buf)[0])), (size_t)(0), (size_t)((inner).len))).len }));
     bool _p3 = m1_diag_append_byte(&(ps), &(pp), 41);
     out->td = (inner).td;
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pb), (sizeof(pb) / sizeof((pb)[0])), (size_t)(0), (size_t)(pp))).ptr, (jig_arr_subslice_u8((pb), (sizeof(pb) / sizeof((pb)[0])), (size_t)(0), (size_t)(pp))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((pb), (sizeof(pb) / sizeof((pb)[0])), (size_t)(0), (size_t)(pp))).ptr, (jig_arr_subslice_u8((pb), (sizeof(pb) / sizeof((pb)[0])), (size_t)(0), (size_t)(pp))).len }));
     }
-    else     if (((t).kind == m36_c11_expr_TK_INT_LIT)) {
+    else     if (((t).kind == m38_c11_expr_TK_INT_LIT)) {
     if (((tlex).len >= 19)) {
     uint8_t ib_u[64] = {0};
     jig_slice_u8 is_u = jig_arr_subslice_u8((ib_u), (sizeof(ib_u) / sizeof((ib_u)[0])), (size_t)(0), (size_t)(64));
     size_t ip_u = 0;
     bool _iu1 = m1_diag_append_slice(&(is_u), &(ip_u), tlex);
     bool _iu2 = m1_diag_append_slice(&(is_u), &(ip_u), ((jig_slice_u8_const){ (const uint8_t*)"ULL", sizeof("ULL") - 1 }));
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((ib_u), (sizeof(ib_u) / sizeof((ib_u)[0])), (size_t)(0), (size_t)(ip_u))).ptr, (jig_arr_subslice_u8((ib_u), (sizeof(ib_u) / sizeof((ib_u)[0])), (size_t)(0), (size_t)(ip_u))).len }));
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"uint64_t", sizeof("uint64_t") - 1 }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((ib_u), (sizeof(ib_u) / sizeof((ib_u)[0])), (size_t)(0), (size_t)(ip_u))).ptr, (jig_arr_subslice_u8((ib_u), (sizeof(ib_u) / sizeof((ib_u)[0])), (size_t)(0), (size_t)(ip_u))).len }));
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"uint64_t", sizeof("uint64_t") - 1 }));
     }
     else {
-    m36_c11_expr_ev_set(out, tlex);
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
+    m38_c11_expr_ev_set(out, tlex);
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
     }
     }
-    else     if (((t).kind == m36_c11_expr_TK_KW_TRUE)) {
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }));
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"bool", sizeof("bool") - 1 }));
+    else     if (((t).kind == m38_c11_expr_TK_KW_TRUE)) {
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (const uint8_t*)"true", sizeof("true") - 1 }));
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"bool", sizeof("bool") - 1 }));
     }
-    else     if (((t).kind == m36_c11_expr_TK_KW_FALSE)) {
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (const uint8_t*)"false", sizeof("false") - 1 }));
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"bool", sizeof("bool") - 1 }));
+    else     if (((t).kind == m38_c11_expr_TK_KW_FALSE)) {
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (const uint8_t*)"false", sizeof("false") - 1 }));
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"bool", sizeof("bool") - 1 }));
     }
-    else     if (((t).kind == m36_c11_expr_TK_KW_NULL)) {
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (const uint8_t*)"NULL", sizeof("NULL") - 1 }));
-    (out->td).kind = m36_c11_expr_CT_NULL;
+    else     if (((t).kind == m38_c11_expr_TK_KW_NULL)) {
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (const uint8_t*)"NULL", sizeof("NULL") - 1 }));
+    (out->td).kind = m38_c11_expr_CT_NULL;
     }
-    else     if (((t).kind == m36_c11_expr_TK_STRING_LIT)) {
+    else     if (((t).kind == m38_c11_expr_TK_STRING_LIT)) {
     uint8_t sb[1536] = {0};
     jig_slice_u8 ss = jig_arr_subslice_u8((sb), (sizeof(sb) / sizeof((sb)[0])), (size_t)(0), (size_t)(1536));
     size_t sp = 0;
@@ -10037,8 +10449,8 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _s3 = m1_diag_append_slice(&(ss), &(sp), ((jig_slice_u8_const){ (const uint8_t*)", sizeof(", sizeof(", sizeof(") - 1 }));
     bool _s4 = m1_diag_append_slice(&(ss), &(sp), tlex);
     bool _s5 = m1_diag_append_slice(&(ss), &(sp), ((jig_slice_u8_const){ (const uint8_t*)") - 1 })", sizeof(") - 1 })") - 1 }));
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((sb), (sizeof(sb) / sizeof((sb)[0])), (size_t)(0), (size_t)(sp))).ptr, (jig_arr_subslice_u8((sb), (sizeof(sb) / sizeof((sb)[0])), (size_t)(0), (size_t)(sp))).len }));
-    (out->td).kind = m36_c11_expr_CT_SLICE;
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((sb), (sizeof(sb) / sizeof((sb)[0])), (size_t)(0), (size_t)(sp))).ptr, (jig_arr_subslice_u8((sb), (sizeof(sb) / sizeof((sb)[0])), (size_t)(0), (size_t)(sp))).len }));
+    (out->td).kind = m38_c11_expr_CT_SLICE;
     (out->td).is_const = true;
     (out->td).c_name_len = 0;
     jig_slice_u8 scs = jig_arr_subslice_u8(((out->td).c_name), (sizeof((out->td).c_name) / sizeof(((out->td).c_name)[0])), (size_t)(0), (size_t)(96));
@@ -10047,12 +10459,12 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     jig_slice_u8 sics = jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)(96));
     bool _sic = m1_diag_append_slice(&(sics), &((out->td).inner_c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"uint8_t", sizeof("uint8_t") - 1 }));
     }
-    else     if ((((t).kind == m36_c11_expr_TK_BUILTIN) && m1_diag_slices_equal(tlex, ((jig_slice_u8_const){ (const uint8_t*)"@as", sizeof("@as") - 1 })))) {
+    else     if ((((t).kind == m38_c11_expr_TK_BUILTIN) && m1_diag_slices_equal(tlex, ((jig_slice_u8_const){ (const uint8_t*)"@as", sizeof("@as") - 1 })))) {
     m2_lexer_Token _lp = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_CTypeDesc dst_td = m35_c11_types_resolve_type_from_lexer(mg, cur_mod, lx, src);
+    m37_c11_types_CTypeDesc dst_td = m37_c11_types_resolve_type_from_lexer(mg, cur_mod, lx, src);
     m2_lexer_Token _cm = m2_lexer_lexer_next(lx, src);
-    m36_c11_expr_ExprVal val_ev = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(val_ev));
+    m38_c11_expr_ExprVal val_ev = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(val_ev));
     m2_lexer_Token _rp2 = m2_lexer_lexer_next(lx, src);
     uint8_t ab[1536] = {0};
     jig_slice_u8 as_s = jig_arr_subslice_u8((ab), (sizeof(ab) / sizeof((ab)[0])), (size_t)(0), (size_t)(1536));
@@ -10066,24 +10478,24 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _a4 = m1_diag_append_slice(&(as_s), &(ap), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((val_ev).buf), (sizeof((val_ev).buf) / sizeof(((val_ev).buf)[0])), (size_t)(0), (size_t)((val_ev).len))).ptr, (jig_arr_subslice_u8(((val_ev).buf), (sizeof((val_ev).buf) / sizeof(((val_ev).buf)[0])), (size_t)(0), (size_t)((val_ev).len))).len }));
     bool _a5 = m1_diag_append_slice(&(as_s), &(ap), ((jig_slice_u8_const){ (const uint8_t*)"))", sizeof("))") - 1 }));
     out->td = dst_td;
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((ab), (sizeof(ab) / sizeof((ab)[0])), (size_t)(0), (size_t)(ap))).ptr, (jig_arr_subslice_u8((ab), (sizeof(ab) / sizeof((ab)[0])), (size_t)(0), (size_t)(ap))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((ab), (sizeof(ab) / sizeof((ab)[0])), (size_t)(0), (size_t)(ap))).ptr, (jig_arr_subslice_u8((ab), (sizeof(ab) / sizeof((ab)[0])), (size_t)(0), (size_t)(ap))).len }));
     }
-    else     if (((t).kind == m36_c11_expr_TK_KW_ERROR)) {
+    else     if (((t).kind == m38_c11_expr_TK_KW_ERROR)) {
     m2_lexer_Token _dt = m2_lexer_lexer_next(lx, src);
     m2_lexer_Token et = m2_lexer_lexer_next(lx, src);
     jig_slice_u8_const ename = jig_subslice_u8_const(src, (size_t)(((et).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((et).lexeme).start), (uint64_t)(((et).lexeme).len)))));
-    size_t _eid = m35_c11_types_sym_add_error(st, ename);
+    size_t _eid = m37_c11_types_sym_add_error(st, ename);
     uint8_t eb[128] = {0};
     jig_slice_u8 es = jig_arr_subslice_u8((eb), (sizeof(eb) / sizeof((eb)[0])), (size_t)(0), (size_t)(128));
     size_t ep = 0;
     bool _e1 = m1_diag_append_slice(&(es), &(ep), ((jig_slice_u8_const){ (const uint8_t*)"JIG_ERR_", sizeof("JIG_ERR_") - 1 }));
     bool _e2 = m1_diag_append_slice(&(es), &(ep), ename);
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((eb), (sizeof(eb) / sizeof((eb)[0])), (size_t)(0), (size_t)(ep))).ptr, (jig_arr_subslice_u8((eb), (sizeof(eb) / sizeof((eb)[0])), (size_t)(0), (size_t)(ep))).len }));
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"uint16_t", sizeof("uint16_t") - 1 }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((eb), (sizeof(eb) / sizeof((eb)[0])), (size_t)(0), (size_t)(ep))).ptr, (jig_arr_subslice_u8((eb), (sizeof(eb) / sizeof((eb)[0])), (size_t)(0), (size_t)(ep))).len }));
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"uint16_t", sizeof("uint16_t") - 1 }));
     }
-    else     if ((((t).kind == m36_c11_expr_TK_IDENT) && m1_diag_slices_equal(tlex, ((jig_slice_u8_const){ (const uint8_t*)"Arena", sizeof("Arena") - 1 })))) {
+    else     if ((((t).kind == m38_c11_expr_TK_IDENT) && m1_diag_slices_equal(tlex, ((jig_slice_u8_const){ (const uint8_t*)"Arena", sizeof("Arena") - 1 })))) {
     m2_lexer_Token _lp3 = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_CTypeDesc elem_td = m35_c11_types_resolve_type_from_lexer(mg, cur_mod, lx, src);
+    m37_c11_types_CTypeDesc elem_td = m37_c11_types_resolve_type_from_lexer(mg, cur_mod, lx, src);
     m2_lexer_Token _rp3 = m2_lexer_lexer_next(lx, src);
     m2_lexer_Token _dt3 = m2_lexer_lexer_next(lx, src);
     m2_lexer_Token _in3 = m2_lexer_lexer_next(lx, src);
@@ -10095,19 +10507,19 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _ar1 = m1_diag_append_slice(&(ars), &(arp), ((jig_slice_u8_const){ (const uint8_t*)"jig_arena_", sizeof("jig_arena_") - 1 }));
     bool _ar2 = m1_diag_append_slice(&(ars), &(arp), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((elem_td).c_name), (sizeof((elem_td).c_name) / sizeof(((elem_td).c_name)[0])), (size_t)(0), (size_t)((elem_td).c_name_len))).ptr, (jig_arr_subslice_u8(((elem_td).c_name), (sizeof((elem_td).c_name) / sizeof(((elem_td).c_name)[0])), (size_t)(0), (size_t)((elem_td).c_name_len))).len }));
     bool _ar3 = m1_diag_append_slice(&(ars), &(arp), ((jig_slice_u8_const){ (const uint8_t*)"_init()", sizeof("_init()") - 1 }));
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((arb), (sizeof(arb) / sizeof((arb)[0])), (size_t)(0), (size_t)(arp))).ptr, (jig_arr_subslice_u8((arb), (sizeof(arb) / sizeof((arb)[0])), (size_t)(0), (size_t)(arp))).len }));
-    (out->td).kind = m36_c11_expr_CT_ARENA;
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((arb), (sizeof(arb) / sizeof((arb)[0])), (size_t)(0), (size_t)(arp))).ptr, (jig_arr_subslice_u8((arb), (sizeof(arb) / sizeof((arb)[0])), (size_t)(0), (size_t)(arp))).len }));
+    (out->td).kind = m38_c11_expr_CT_ARENA;
     (out->td).c_name_len = 0;
     jig_slice_u8 acs = jig_arr_subslice_u8(((out->td).c_name), (sizeof((out->td).c_name) / sizeof(((out->td).c_name)[0])), (size_t)(0), (size_t)(96));
     bool _ac1 = m1_diag_append_slice(&(acs), &((out->td).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_arena_", sizeof("jig_arena_") - 1 }));
     bool _ac2 = m1_diag_append_slice(&(acs), &((out->td).c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((elem_td).c_name), (sizeof((elem_td).c_name) / sizeof(((elem_td).c_name)[0])), (size_t)(0), (size_t)((elem_td).c_name_len))).ptr, (jig_arr_subslice_u8(((elem_td).c_name), (sizeof((elem_td).c_name) / sizeof(((elem_td).c_name)[0])), (size_t)(0), (size_t)((elem_td).c_name_len))).len }));
     return;
     }
-    else     if (((t).kind == m36_c11_expr_TK_IDENT)) {
-    int64_t loc_i = m35_c11_types_locals_find(lt, tlex);
+    else     if (((t).kind == m38_c11_expr_TK_IDENT)) {
+    int64_t loc_i = m37_c11_types_locals_find(lt, tlex);
     if ((loc_i >= 0)) {
     size_t li = ((size_t)(loc_i));
-    m36_c11_expr_ev_set(out, tlex);
+    m38_c11_expr_ev_set(out, tlex);
     out->is_ptr = lt->is_ptr[(size_t)(li)];
     (out->td).kind = lt->kind[(size_t)(li)];
     (out->td).is_const = lt->is_const[(size_t)(li)];
@@ -10123,19 +10535,19 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     int64_t imp_tgt = m6_mod_graph_find_import_target((*mg), cur_mod, tlex);
     m2_lexer_Lexer pk_dot = (*lx);
     m2_lexer_Token td_tok = m2_lexer_lexer_next(&(pk_dot), src);
-    if (((imp_tgt >= 0) && ((td_tok).kind == m36_c11_expr_TK_DOT))) {
+    if (((imp_tgt >= 0) && ((td_tok).kind == m38_c11_expr_TK_DOT))) {
     *lx = pk_dot;
     m2_lexer_Token sym_tok = m2_lexer_lexer_next(lx, src);
     jig_slice_u8_const sym_nm = jig_subslice_u8_const(src, (size_t)(((sym_tok).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((sym_tok).lexeme).start), (uint64_t)(((sym_tok).lexeme).len)))));
     size_t tmod = ((size_t)(imp_tgt));
     m2_lexer_Lexer pk_n = (*lx);
     m2_lexer_Token tn_tok = m2_lexer_lexer_next(&(pk_n), src);
-    if (((tn_tok).kind == m36_c11_expr_TK_LPAREN)) {
+    if (((tn_tok).kind == m38_c11_expr_TK_LPAREN)) {
     *lx = pk_n;
-    int64_t fi_imp = m35_c11_types_sym_find_fn(st, tmod, sym_nm);
-    m36_c11_expr_parse_call_args_and_emit(mg, st, lt, cur_mod, fi_imp, sym_nm, lx, src, out);
+    int64_t fi_imp = m37_c11_types_sym_find_fn(st, tmod, sym_nm);
+    m38_c11_expr_parse_call_args_and_emit(mg, st, lt, cur_mod, fi_imp, sym_nm, lx, src, out);
     }
-    else     if (((tn_tok).kind == m36_c11_expr_TK_LBRACE)) {
+    else     if (((tn_tok).kind == m38_c11_expr_TK_LBRACE)) {
     *lx = pk_n;
     uint8_t sc_b[128] = {0};
     jig_slice_u8 sc_s = jig_arr_subslice_u8((sc_b), (sizeof(sc_b) / sizeof((sc_b)[0])), (size_t)(0), (size_t)(128));
@@ -10143,9 +10555,9 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _s1 = m6_mod_graph_append_mod_prefix((*mg), tmod, &(sc_s), &(sc_p));
     bool _s2 = m1_diag_append_byte(&(sc_s), &(sc_p), 95);
     bool _s3 = m1_diag_append_slice(&(sc_s), &(sc_p), sym_nm);
-    m36_c11_expr_emit_struct_lit(mg, st, lt, cur_mod, ((jig_slice_u8_const){ (jig_arr_subslice_u8((sc_b), (sizeof(sc_b) / sizeof((sc_b)[0])), (size_t)(0), (size_t)(sc_p))).ptr, (jig_arr_subslice_u8((sc_b), (sizeof(sc_b) / sizeof((sc_b)[0])), (size_t)(0), (size_t)(sc_p))).len }), lx, src, out);
+    m38_c11_expr_emit_struct_lit(mg, st, lt, cur_mod, ((jig_slice_u8_const){ (jig_arr_subslice_u8((sc_b), (sizeof(sc_b) / sizeof((sc_b)[0])), (size_t)(0), (size_t)(sc_p))).ptr, (jig_arr_subslice_u8((sc_b), (sizeof(sc_b) / sizeof((sc_b)[0])), (size_t)(0), (size_t)(sc_p))).len }), lx, src, out);
     }
-    else     if (((tn_tok).kind == m36_c11_expr_TK_DOT)) {
+    else     if (((tn_tok).kind == m38_c11_expr_TK_DOT)) {
     *lx = pk_n;
     m2_lexer_Token var_tok = m2_lexer_lexer_next(lx, src);
     jig_slice_u8_const var_nm = jig_subslice_u8_const(src, (size_t)(((var_tok).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((var_tok).lexeme).start), (uint64_t)(((var_tok).lexeme).len)))));
@@ -10157,8 +10569,8 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _e3 = m1_diag_append_slice(&(evs), &(evp), sym_nm);
     bool _e4 = m1_diag_append_byte(&(evs), &(evp), 95);
     bool _e5 = m1_diag_append_slice(&(evs), &(evp), var_nm);
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((evb), (sizeof(evb) / sizeof((evb)[0])), (size_t)(0), (size_t)(evp))).ptr, (jig_arr_subslice_u8((evb), (sizeof(evb) / sizeof((evb)[0])), (size_t)(0), (size_t)(evp))).len }));
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((evb), (sizeof(evb) / sizeof((evb)[0])), (size_t)(0), (size_t)(evp))).ptr, (jig_arr_subslice_u8((evb), (sizeof(evb) / sizeof((evb)[0])), (size_t)(0), (size_t)(evp))).len }));
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
     }
     else {
     uint8_t cb[128] = {0};
@@ -10167,23 +10579,23 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _c1 = m6_mod_graph_append_mod_prefix((*mg), tmod, &(cs2), &(cp2));
     bool _c2 = m1_diag_append_byte(&(cs2), &(cp2), 95);
     bool _c3 = m1_diag_append_slice(&(cs2), &(cp2), sym_nm);
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((cb), (sizeof(cb) / sizeof((cb)[0])), (size_t)(0), (size_t)(cp2))).ptr, (jig_arr_subslice_u8((cb), (sizeof(cb) / sizeof((cb)[0])), (size_t)(0), (size_t)(cp2))).len }));
-    int64_t ci = m35_c11_types_sym_find_const(st, tmod, sym_nm);
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((cb), (sizeof(cb) / sizeof((cb)[0])), (size_t)(0), (size_t)(cp2))).ptr, (jig_arr_subslice_u8((cb), (sizeof(cb) / sizeof((cb)[0])), (size_t)(0), (size_t)(cp2))).len }));
+    int64_t ci = m37_c11_types_sym_find_const(st, tmod, sym_nm);
     if ((ci >= 0)) {
     (out->td).kind = st->const_kind[(size_t)(((size_t)(ci)))];
     }
     else {
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
     }
     }
     }
     else {
-    if (((td_tok).kind == m36_c11_expr_TK_LPAREN)) {
+    if (((td_tok).kind == m38_c11_expr_TK_LPAREN)) {
     *lx = pk_dot;
-    int64_t fi_loc = m35_c11_types_sym_find_fn(st, cur_mod, tlex);
-    m36_c11_expr_parse_call_args_and_emit(mg, st, lt, cur_mod, fi_loc, tlex, lx, src, out);
+    int64_t fi_loc = m37_c11_types_sym_find_fn(st, cur_mod, tlex);
+    m38_c11_expr_parse_call_args_and_emit(mg, st, lt, cur_mod, fi_loc, tlex, lx, src, out);
     }
-    else     if (((td_tok).kind == m36_c11_expr_TK_LBRACE)) {
+    else     if (((td_tok).kind == m38_c11_expr_TK_LBRACE)) {
     *lx = pk_dot;
     uint8_t sc_b2[128] = {0};
     jig_slice_u8 sc_s2 = jig_arr_subslice_u8((sc_b2), (sizeof(sc_b2) / sizeof((sc_b2)[0])), (size_t)(0), (size_t)(128));
@@ -10191,10 +10603,10 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _s1b = m6_mod_graph_append_mod_prefix((*mg), cur_mod, &(sc_s2), &(sc_p2));
     bool _s2b = m1_diag_append_byte(&(sc_s2), &(sc_p2), 95);
     bool _s3b = m1_diag_append_slice(&(sc_s2), &(sc_p2), tlex);
-    m36_c11_expr_emit_struct_lit(mg, st, lt, cur_mod, ((jig_slice_u8_const){ (jig_arr_subslice_u8((sc_b2), (sizeof(sc_b2) / sizeof((sc_b2)[0])), (size_t)(0), (size_t)(sc_p2))).ptr, (jig_arr_subslice_u8((sc_b2), (sizeof(sc_b2) / sizeof((sc_b2)[0])), (size_t)(0), (size_t)(sc_p2))).len }), lx, src, out);
+    m38_c11_expr_emit_struct_lit(mg, st, lt, cur_mod, ((jig_slice_u8_const){ (jig_arr_subslice_u8((sc_b2), (sizeof(sc_b2) / sizeof((sc_b2)[0])), (size_t)(0), (size_t)(sc_p2))).ptr, (jig_arr_subslice_u8((sc_b2), (sizeof(sc_b2) / sizeof((sc_b2)[0])), (size_t)(0), (size_t)(sc_p2))).len }), lx, src, out);
     }
     else {
-    int64_t ci_loc = m35_c11_types_sym_find_const(st, cur_mod, tlex);
+    int64_t ci_loc = m37_c11_types_sym_find_const(st, cur_mod, tlex);
     if ((ci_loc >= 0)) {
     uint8_t cb2[128] = {0};
     jig_slice_u8 cs3 = jig_arr_subslice_u8((cb2), (sizeof(cb2) / sizeof((cb2)[0])), (size_t)(0), (size_t)(128));
@@ -10202,10 +10614,10 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _c1b = m6_mod_graph_append_mod_prefix((*mg), cur_mod, &(cs3), &(cp3));
     bool _c2b = m1_diag_append_byte(&(cs3), &(cp3), 95);
     bool _c3b = m1_diag_append_slice(&(cs3), &(cp3), tlex);
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((cb2), (sizeof(cb2) / sizeof((cb2)[0])), (size_t)(0), (size_t)(cp3))).ptr, (jig_arr_subslice_u8((cb2), (sizeof(cb2) / sizeof((cb2)[0])), (size_t)(0), (size_t)(cp3))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((cb2), (sizeof(cb2) / sizeof((cb2)[0])), (size_t)(0), (size_t)(cp3))).ptr, (jig_arr_subslice_u8((cb2), (sizeof(cb2) / sizeof((cb2)[0])), (size_t)(0), (size_t)(cp3))).len }));
     (out->td).kind = st->const_kind[(size_t)(((size_t)(ci_loc)))];
     }
-    else     if (((td_tok).kind == m36_c11_expr_TK_DOT)) {
+    else     if (((td_tok).kind == m38_c11_expr_TK_DOT)) {
     *lx = pk_dot;
     m2_lexer_Token vt2 = m2_lexer_lexer_next(lx, src);
     jig_slice_u8_const vnm2 = jig_subslice_u8_const(src, (size_t)(((vt2).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((vt2).lexeme).start), (uint64_t)(((vt2).lexeme).len)))));
@@ -10217,12 +10629,12 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _e3b = m1_diag_append_slice(&(evs2), &(evp2), tlex);
     bool _e4b = m1_diag_append_byte(&(evs2), &(evp2), 95);
     bool _e5b = m1_diag_append_slice(&(evs2), &(evp2), vnm2);
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((evb2), (sizeof(evb2) / sizeof((evb2)[0])), (size_t)(0), (size_t)(evp2))).ptr, (jig_arr_subslice_u8((evb2), (sizeof(evb2) / sizeof((evb2)[0])), (size_t)(0), (size_t)(evp2))).len }));
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((evb2), (sizeof(evb2) / sizeof((evb2)[0])), (size_t)(0), (size_t)(evp2))).ptr, (jig_arr_subslice_u8((evb2), (sizeof(evb2) / sizeof((evb2)[0])), (size_t)(0), (size_t)(evp2))).len }));
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
     }
     else {
-    m36_c11_expr_ev_set(out, tlex);
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
+    m38_c11_expr_ev_set(out, tlex);
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
     }
     }
     }
@@ -10231,9 +10643,9 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     while ((lx->idx < (src).len)) {
     m2_lexer_Lexer pk = (*lx);
     m2_lexer_Token pt = m2_lexer_lexer_next(&(pk), src);
-    if (((pt).kind == m36_c11_expr_TK_DOT)) {
+    if (((pt).kind == m38_c11_expr_TK_DOT)) {
     m2_lexer_Token nxt = m2_lexer_lexer_next(&(pk), src);
-    if (((nxt).kind == m36_c11_expr_TK_QUESTION)) {
+    if (((nxt).kind == m38_c11_expr_TK_QUESTION)) {
     *lx = pk;
     uint8_t wb[1536] = {0};
     jig_slice_u8 ws = jig_arr_subslice_u8((wb), (sizeof(wb) / sizeof((wb)[0])), (size_t)(0), (size_t)(1536));
@@ -10245,17 +10657,17 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     }
     bool _w3 = m1_diag_append_slice(&(ws), &(wp), ((jig_slice_u8_const){ (jig_arr_subslice_u8((out->buf), (sizeof(out->buf) / sizeof((out->buf)[0])), (size_t)(0), (size_t)(out->len))).ptr, (jig_arr_subslice_u8((out->buf), (sizeof(out->buf) / sizeof((out->buf)[0])), (size_t)(0), (size_t)(out->len))).len }));
     bool _w4 = m1_diag_append_byte(&(ws), &(wp), 41);
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((wb), (sizeof(wb) / sizeof((wb)[0])), (size_t)(0), (size_t)(wp))).ptr, (jig_arr_subslice_u8((wb), (sizeof(wb) / sizeof((wb)[0])), (size_t)(0), (size_t)(wp))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((wb), (sizeof(wb) / sizeof((wb)[0])), (size_t)(0), (size_t)(wp))).ptr, (jig_arr_subslice_u8((wb), (sizeof(wb) / sizeof((wb)[0])), (size_t)(0), (size_t)(wp))).len }));
     out->is_ptr = false;
     (out->td).kind = (out->td).inner_kind;
     (out->td).c_name_len = 0;
     jig_slice_u8 ncs = jig_arr_subslice_u8(((out->td).c_name), (sizeof((out->td).c_name) / sizeof(((out->td).c_name)[0])), (size_t)(0), (size_t)(96));
     bool _nc = m1_diag_append_slice(&(ncs), &((out->td).c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).len }));
     }
-    else     if (((nxt).kind == m36_c11_expr_TK_IDENT)) {
+    else     if (((nxt).kind == m38_c11_expr_TK_IDENT)) {
     *lx = pk;
     jig_slice_u8_const mnm = jig_subslice_u8_const(src, (size_t)(((nxt).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((nxt).lexeme).start), (uint64_t)(((nxt).lexeme).len)))));
-    if (((out->td).kind == m36_c11_expr_CT_ARENA)) {
+    if (((out->td).kind == m38_c11_expr_CT_ARENA)) {
     m2_lexer_Token _lp_a = m2_lexer_lexer_next(lx, src);
     uint8_t ab2[1536] = {0};
     jig_slice_u8 as2 = jig_arr_subslice_u8((ab2), (sizeof(ab2) / sizeof((ab2)[0])), (size_t)(0), (size_t)(1536));
@@ -10271,29 +10683,29 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     while ((lx->idx < (src).len)) {
     m2_lexer_Lexer pk_r = (*lx);
     m2_lexer_Token pt_r = m2_lexer_lexer_next(&(pk_r), src);
-    if ((((pt_r).kind == m36_c11_expr_TK_EOF) || ((pt_r).kind == m36_c11_expr_TK_RPAREN))) {
+    if ((((pt_r).kind == m38_c11_expr_TK_EOF) || ((pt_r).kind == m38_c11_expr_TK_RPAREN))) {
     *lx = pk_r;
     break;
     }
     bool _cm2 = m1_diag_append_slice(&(as2), &(ap2), ((jig_slice_u8_const){ (const uint8_t*)", ", sizeof(", ") - 1 }));
-    m36_c11_expr_ExprVal aarg = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(aarg));
+    m38_c11_expr_ExprVal aarg = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(aarg));
     if ((aarg).is_ptr) {
     bool _st_a = m1_diag_append_byte(&(as2), &(ap2), 42);
     }
     bool _a6 = m1_diag_append_slice(&(as2), &(ap2), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((aarg).buf), (sizeof((aarg).buf) / sizeof(((aarg).buf)[0])), (size_t)(0), (size_t)((aarg).len))).ptr, (jig_arr_subslice_u8(((aarg).buf), (sizeof((aarg).buf) / sizeof(((aarg).buf)[0])), (size_t)(0), (size_t)((aarg).len))).len }));
     m2_lexer_Lexer pk_cm = (*lx);
     m2_lexer_Token pt_cm = m2_lexer_lexer_next(&(pk_cm), src);
-    if (((pt_cm).kind == m36_c11_expr_TK_COMMA)) {
+    if (((pt_cm).kind == m38_c11_expr_TK_COMMA)) {
     *lx = pk_cm;
     }
     }
     bool _a7 = m1_diag_append_byte(&(as2), &(ap2), 41);
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((ab2), (sizeof(ab2) / sizeof((ab2)[0])), (size_t)(0), (size_t)(ap2))).ptr, (jig_arr_subslice_u8((ab2), (sizeof(ab2) / sizeof((ab2)[0])), (size_t)(0), (size_t)(ap2))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((ab2), (sizeof(ab2) / sizeof((ab2)[0])), (size_t)(0), (size_t)(ap2))).ptr, (jig_arr_subslice_u8((ab2), (sizeof(ab2) / sizeof((ab2)[0])), (size_t)(0), (size_t)(ap2))).len }));
     out->is_ptr = false;
     if (m1_diag_slices_equal(mnm, ((jig_slice_u8_const){ (const uint8_t*)"alloc", sizeof("alloc") - 1 }))) {
-    (out->td).kind = m36_c11_expr_CT_RES;
-    (out->td).inner_kind = m36_c11_expr_CT_HANDLE;
+    (out->td).kind = m38_c11_expr_CT_RES;
+    (out->td).inner_kind = m38_c11_expr_CT_HANDLE;
     (out->td).c_name_len = 0;
     jig_slice_u8 rcs2 = jig_arr_subslice_u8(((out->td).c_name), (sizeof((out->td).c_name) / sizeof(((out->td).c_name)[0])), (size_t)(0), (size_t)(96));
     bool _r1 = m1_diag_append_slice(&(rcs2), &((out->td).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_res_handle", sizeof("jig_res_handle") - 1 }));
@@ -10306,21 +10718,21 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     jig_slice_u8 ics_c = jig_arr_subslice_u8((inn_copy), (sizeof(inn_copy) / sizeof((inn_copy)[0])), (size_t)(0), (size_t)(96));
     size_t ic_len = 0;
     bool _ic = m1_diag_append_slice(&(ics_c), &(ic_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).len }));
-    (out->td).kind = m36_c11_expr_CT_OPT;
-    (out->td).inner_kind = m36_c11_expr_CT_STRUCT;
+    (out->td).kind = m38_c11_expr_CT_OPT;
+    (out->td).inner_kind = m38_c11_expr_CT_STRUCT;
     (out->td).c_name_len = 0;
     jig_slice_u8 ocs2 = jig_arr_subslice_u8(((out->td).c_name), (sizeof((out->td).c_name) / sizeof(((out->td).c_name)[0])), (size_t)(0), (size_t)(96));
     bool _o1 = m1_diag_append_slice(&(ocs2), &((out->td).c_name_len), ((jig_slice_u8_const){ (const uint8_t*)"jig_opt_", sizeof("jig_opt_") - 1 }));
     bool _o2 = m1_diag_append_slice(&(ocs2), &((out->td).c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8((inn_copy), (sizeof(inn_copy) / sizeof((inn_copy)[0])), (size_t)(0), (size_t)(ic_len))).ptr, (jig_arr_subslice_u8((inn_copy), (sizeof(inn_copy) / sizeof((inn_copy)[0])), (size_t)(0), (size_t)(ic_len))).len }));
     }
     else     if (m1_diag_slices_equal(mnm, ((jig_slice_u8_const){ (const uint8_t*)"set", sizeof("set") - 1 }))) {
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"bool", sizeof("bool") - 1 }));
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"bool", sizeof("bool") - 1 }));
     }
     else {
-    out->td = m35_c11_types_ctype_void();
+    out->td = m37_c11_types_ctype_void();
     }
     }
-    else     if ((((out->td).kind == m36_c11_expr_CT_SLICE) && m1_diag_slices_equal(mnm, ((jig_slice_u8_const){ (const uint8_t*)"len", sizeof("len") - 1 })))) {
+    else     if ((((out->td).kind == m38_c11_expr_CT_SLICE) && m1_diag_slices_equal(mnm, ((jig_slice_u8_const){ (const uint8_t*)"len", sizeof("len") - 1 })))) {
     uint8_t lb[1536] = {0};
     jig_slice_u8 ls = jig_arr_subslice_u8((lb), (sizeof(lb) / sizeof((lb)[0])), (size_t)(0), (size_t)(1536));
     size_t lp = 0;
@@ -10333,9 +10745,9 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _l2b = m1_diag_append_slice(&(ls), &(lp), ((jig_slice_u8_const){ (jig_arr_subslice_u8((out->buf), (sizeof(out->buf) / sizeof((out->buf)[0])), (size_t)(0), (size_t)(out->len))).ptr, (jig_arr_subslice_u8((out->buf), (sizeof(out->buf) / sizeof((out->buf)[0])), (size_t)(0), (size_t)(out->len))).len }));
     bool _l3b = m1_diag_append_slice(&(ls), &(lp), ((jig_slice_u8_const){ (const uint8_t*)").len", sizeof(").len") - 1 }));
     }
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((lb), (sizeof(lb) / sizeof((lb)[0])), (size_t)(0), (size_t)(lp))).ptr, (jig_arr_subslice_u8((lb), (sizeof(lb) / sizeof((lb)[0])), (size_t)(0), (size_t)(lp))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((lb), (sizeof(lb) / sizeof((lb)[0])), (size_t)(0), (size_t)(lp))).ptr, (jig_arr_subslice_u8((lb), (sizeof(lb) / sizeof((lb)[0])), (size_t)(0), (size_t)(lp))).len }));
     out->is_ptr = false;
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"size_t", sizeof("size_t") - 1 }));
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"size_t", sizeof("size_t") - 1 }));
     }
     else {
     uint8_t fb[1536] = {0};
@@ -10352,8 +10764,8 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _f3b = m1_diag_append_slice(&(fs_b), &(fp), ((jig_slice_u8_const){ (const uint8_t*)").", sizeof(").") - 1 }));
     bool _f4b = m1_diag_append_slice(&(fs_b), &(fp), mnm);
     }
-    int64_t fi_f = m35_c11_types_sym_find_field(st, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((out->td).c_name), (sizeof((out->td).c_name) / sizeof(((out->td).c_name)[0])), (size_t)(0), (size_t)((out->td).c_name_len))).ptr, (jig_arr_subslice_u8(((out->td).c_name), (sizeof((out->td).c_name) / sizeof(((out->td).c_name)[0])), (size_t)(0), (size_t)((out->td).c_name_len))).len }), mnm);
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((fb), (sizeof(fb) / sizeof((fb)[0])), (size_t)(0), (size_t)(fp))).ptr, (jig_arr_subslice_u8((fb), (sizeof(fb) / sizeof((fb)[0])), (size_t)(0), (size_t)(fp))).len }));
+    int64_t fi_f = m37_c11_types_sym_find_field(st, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((out->td).c_name), (sizeof((out->td).c_name) / sizeof(((out->td).c_name)[0])), (size_t)(0), (size_t)((out->td).c_name_len))).ptr, (jig_arr_subslice_u8(((out->td).c_name), (sizeof((out->td).c_name) / sizeof(((out->td).c_name)[0])), (size_t)(0), (size_t)((out->td).c_name_len))).len }), mnm);
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((fb), (sizeof(fb) / sizeof((fb)[0])), (size_t)(0), (size_t)(fp))).ptr, (jig_arr_subslice_u8((fb), (sizeof(fb) / sizeof((fb)[0])), (size_t)(0), (size_t)(fp))).len }));
     out->is_ptr = false;
     if ((fi_f >= 0)) {
     size_t ffi2 = ((size_t)(fi_f));
@@ -10367,7 +10779,7 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _fc2 = m1_diag_append_slice(&(fics2), &((out->td).inner_c_name_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(st->fld_inn_c_st[(size_t)(ffi2)]), (size_t)(((st->fld_inn_c_st[(size_t)(ffi2)] + st->fld_inn_c_ln[(size_t)(ffi2)]))))).ptr, (jig_arr_subslice_u8((st->str_pool), (sizeof(st->str_pool) / sizeof((st->str_pool)[0])), (size_t)(st->fld_inn_c_st[(size_t)(ffi2)]), (size_t)(((st->fld_inn_c_st[(size_t)(ffi2)] + st->fld_inn_c_ln[(size_t)(ffi2)]))))).len }));
     }
     else {
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
     }
     }
     }
@@ -10375,23 +10787,23 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     break;
     }
     }
-    else     if (((pt).kind == m36_c11_expr_TK_LBRACKET)) {
+    else     if (((pt).kind == m38_c11_expr_TK_LBRACKET)) {
     *lx = pk;
-    m36_c11_expr_ExprVal idx1 = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(idx1));
+    m38_c11_expr_ExprVal idx1 = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(idx1));
     m2_lexer_Lexer pk_b = (*lx);
     m2_lexer_Token pt_b = m2_lexer_lexer_next(&(pk_b), src);
-    if (((pt_b).kind == m36_c11_expr_TK_DOT_DOT)) {
+    if (((pt_b).kind == m38_c11_expr_TK_DOT_DOT)) {
     *lx = pk_b;
-    m36_c11_expr_ExprVal idx2 = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(idx2));
+    m38_c11_expr_ExprVal idx2 = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(idx2));
     m2_lexer_Token _rb = m2_lexer_lexer_next(lx, src);
     uint8_t slb[1536] = {0};
     jig_slice_u8 sls = jig_arr_subslice_u8((slb), (sizeof(slb) / sizeof((slb)[0])), (size_t)(0), (size_t)(1536));
     size_t slp = 0;
-    if (((out->td).kind == m36_c11_expr_CT_SLICE)) {
+    if (((out->td).kind == m38_c11_expr_CT_SLICE)) {
     bool _s1 = m1_diag_append_slice(&(sls), &(slp), ((jig_slice_u8_const){ (const uint8_t*)"jig_subslice_", sizeof("jig_subslice_") - 1 }));
-    bool _s2 = m35_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).len }), &(sls), &(slp));
+    bool _s2 = m37_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).len }), &(sls), &(slp));
     if ((out->td).is_const) {
     bool _sc = m1_diag_append_slice(&(sls), &(slp), ((jig_slice_u8_const){ (const uint8_t*)"_const", sizeof("_const") - 1 }));
     }
@@ -10411,7 +10823,7 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     }
     bool _s8 = m1_diag_append_slice(&(sls), &(slp), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((idx2).buf), (sizeof((idx2).buf) / sizeof(((idx2).buf)[0])), (size_t)(0), (size_t)((idx2).len))).ptr, (jig_arr_subslice_u8(((idx2).buf), (sizeof((idx2).buf) / sizeof(((idx2).buf)[0])), (size_t)(0), (size_t)((idx2).len))).len }));
     bool _s9 = m1_diag_append_slice(&(sls), &(slp), ((jig_slice_u8_const){ (const uint8_t*)"))", sizeof("))") - 1 }));
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((slb), (sizeof(slb) / sizeof((slb)[0])), (size_t)(0), (size_t)(slp))).ptr, (jig_arr_subslice_u8((slb), (sizeof(slb) / sizeof((slb)[0])), (size_t)(0), (size_t)(slp))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((slb), (sizeof(slb) / sizeof((slb)[0])), (size_t)(0), (size_t)(slp))).ptr, (jig_arr_subslice_u8((slb), (sizeof(slb) / sizeof((slb)[0])), (size_t)(0), (size_t)(slp))).len }));
     out->is_ptr = false;
     }
     else {
@@ -10419,9 +10831,9 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     jig_slice_u8 sname_s = jig_arr_subslice_u8((sname_b), (sizeof(sname_b) / sizeof((sname_b)[0])), (size_t)(0), (size_t)(64));
     size_t sname_p = 0;
     bool _sn1 = m1_diag_append_slice(&(sname_s), &(sname_p), ((jig_slice_u8_const){ (const uint8_t*)"jig_slice_", sizeof("jig_slice_") - 1 }));
-    bool _sn2 = m35_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).len }), &(sname_s), &(sname_p));
+    bool _sn2 = m37_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).len }), &(sname_s), &(sname_p));
     bool _a1 = m1_diag_append_slice(&(sls), &(slp), ((jig_slice_u8_const){ (const uint8_t*)"jig_arr_subslice_", sizeof("jig_arr_subslice_") - 1 }));
-    bool _a2 = m35_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).len }), &(sls), &(slp));
+    bool _a2 = m37_c11_types_prim_slice_suffix(((jig_slice_u8_const){ (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((out->td).inner_c_name), (sizeof((out->td).inner_c_name) / sizeof(((out->td).inner_c_name)[0])), (size_t)(0), (size_t)((out->td).inner_c_name_len))).len }), &(sls), &(slp));
     bool _a3 = m1_diag_append_slice(&(sls), &(slp), ((jig_slice_u8_const){ (const uint8_t*)"((", sizeof("((") - 1 }));
     bool _a4 = m1_diag_append_slice(&(sls), &(slp), ((jig_slice_u8_const){ (jig_arr_subslice_u8((out->buf), (sizeof(out->buf) / sizeof((out->buf)[0])), (size_t)(0), (size_t)(out->len))).ptr, (jig_arr_subslice_u8((out->buf), (sizeof(out->buf) / sizeof((out->buf)[0])), (size_t)(0), (size_t)(out->len))).len }));
     bool _a5 = m1_diag_append_slice(&(sls), &(slp), ((jig_slice_u8_const){ (const uint8_t*)"), (sizeof(", sizeof("), (sizeof(") - 1 }));
@@ -10439,9 +10851,9 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     }
     bool _a8 = m1_diag_append_slice(&(sls), &(slp), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((idx2).buf), (sizeof((idx2).buf) / sizeof(((idx2).buf)[0])), (size_t)(0), (size_t)((idx2).len))).ptr, (jig_arr_subslice_u8(((idx2).buf), (sizeof((idx2).buf) / sizeof(((idx2).buf)[0])), (size_t)(0), (size_t)((idx2).len))).len }));
     bool _a11 = m1_diag_append_slice(&(sls), &(slp), ((jig_slice_u8_const){ (const uint8_t*)"))", sizeof("))") - 1 }));
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((slb), (sizeof(slb) / sizeof((slb)[0])), (size_t)(0), (size_t)(slp))).ptr, (jig_arr_subslice_u8((slb), (sizeof(slb) / sizeof((slb)[0])), (size_t)(0), (size_t)(slp))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((slb), (sizeof(slb) / sizeof((slb)[0])), (size_t)(0), (size_t)(slp))).ptr, (jig_arr_subslice_u8((slb), (sizeof(slb) / sizeof((slb)[0])), (size_t)(0), (size_t)(slp))).len }));
     out->is_ptr = false;
-    (out->td).kind = m36_c11_expr_CT_SLICE;
+    (out->td).kind = m38_c11_expr_CT_SLICE;
     (out->td).is_const = false;
     (out->td).c_name_len = 0;
     jig_slice_u8 ncs2 = jig_arr_subslice_u8(((out->td).c_name), (sizeof((out->td).c_name) / sizeof(((out->td).c_name)[0])), (size_t)(0), (size_t)(96));
@@ -10453,7 +10865,7 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     uint8_t ib[1536] = {0};
     jig_slice_u8 is_b = jig_arr_subslice_u8((ib), (sizeof(ib) / sizeof((ib)[0])), (size_t)(0), (size_t)(1536));
     size_t ip = 0;
-    if (((out->td).kind == m36_c11_expr_CT_SLICE)) {
+    if (((out->td).kind == m38_c11_expr_CT_SLICE)) {
     if (out->is_ptr) {
     bool _i1 = m1_diag_append_slice(&(is_b), &(ip), ((jig_slice_u8_const){ (jig_arr_subslice_u8((out->buf), (sizeof(out->buf) / sizeof((out->buf)[0])), (size_t)(0), (size_t)(out->len))).ptr, (jig_arr_subslice_u8((out->buf), (sizeof(out->buf) / sizeof((out->buf)[0])), (size_t)(0), (size_t)(out->len))).len }));
     bool _i2 = m1_diag_append_slice(&(is_b), &(ip), ((jig_slice_u8_const){ (const uint8_t*)"->ptr[jig_check_idx((size_t)(", sizeof("->ptr[jig_check_idx((size_t)(") - 1 }));
@@ -10487,7 +10899,7 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     bool _i3c = m1_diag_append_slice(&(is_b), &(ip), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((idx1).buf), (sizeof((idx1).buf) / sizeof(((idx1).buf)[0])), (size_t)(0), (size_t)((idx1).len))).ptr, (jig_arr_subslice_u8(((idx1).buf), (sizeof((idx1).buf) / sizeof(((idx1).buf)[0])), (size_t)(0), (size_t)((idx1).len))).len }));
     bool _i4c = m1_diag_append_slice(&(is_b), &(ip), ((jig_slice_u8_const){ (const uint8_t*)")]", sizeof(")]") - 1 }));
     }
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((ib), (sizeof(ib) / sizeof((ib)[0])), (size_t)(0), (size_t)(ip))).ptr, (jig_arr_subslice_u8((ib), (sizeof(ib) / sizeof((ib)[0])), (size_t)(0), (size_t)(ip))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((ib), (sizeof(ib) / sizeof((ib)[0])), (size_t)(0), (size_t)(ip))).ptr, (jig_arr_subslice_u8((ib), (sizeof(ib) / sizeof((ib)[0])), (size_t)(0), (size_t)(ip))).len }));
     out->is_ptr = false;
     (out->td).kind = (out->td).inner_kind;
     (out->td).c_name_len = 0;
@@ -10501,29 +10913,29 @@ static void m36_c11_expr_parse_primary_and_postfix(m6_mod_graph_ModuleGraph* res
     }
 }
 
-static void m36_c11_expr_parse_expr_prec(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, m35_c11_types_LocalSymTable* restrict lt, size_t cur_mod, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, uint8_t min_prec, m36_c11_expr_ExprVal* restrict out) {
-    m36_c11_expr_parse_primary_and_postfix(mg, st, lt, cur_mod, lx, src, out);
+static void m38_c11_expr_parse_expr_prec(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, m37_c11_types_LocalSymTable* restrict lt, size_t cur_mod, m2_lexer_Lexer* restrict lx, jig_slice_u8_const src, uint8_t min_prec, m38_c11_expr_ExprVal* restrict out) {
+    m38_c11_expr_parse_primary_and_postfix(mg, st, lt, cur_mod, lx, src, out);
     while ((lx->idx < (src).len)) {
     m2_lexer_Lexer pk = (*lx);
     m2_lexer_Token op = m2_lexer_lexer_next(&(pk), src);
-    uint8_t prec = m36_c11_expr_binop_prec((op).kind);
+    uint8_t prec = m38_c11_expr_binop_prec((op).kind);
     if (((prec == 0) || (prec < min_prec))) {
     break;
     }
     *lx = pk;
-    m36_c11_expr_ExprVal rhs = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, jig_add_u64((uint64_t)(prec), (uint64_t)(1)), &(rhs));
+    m38_c11_expr_ExprVal rhs = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, jig_add_u64((uint64_t)(prec), (uint64_t)(1)), &(rhs));
     uint8_t bb[1536] = {0};
     jig_slice_u8 bs = jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(1536));
     size_t bp = 0;
-    if ((((((op).kind == m36_c11_expr_TK_EQ_EQ) || ((op).kind == m36_c11_expr_TK_BANG_EQ))) && ((((out->td).kind == m36_c11_expr_CT_NULL) || (((rhs).td).kind == m36_c11_expr_CT_NULL))))) {
-    if (((op).kind == m36_c11_expr_TK_EQ_EQ)) {
+    if ((((((op).kind == m38_c11_expr_TK_EQ_EQ) || ((op).kind == m38_c11_expr_TK_BANG_EQ))) && ((((out->td).kind == m38_c11_expr_CT_NULL) || (((rhs).td).kind == m38_c11_expr_CT_NULL))))) {
+    if (((op).kind == m38_c11_expr_TK_EQ_EQ)) {
     bool _n1 = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (const uint8_t*)"(!(", sizeof("(!(") - 1 }));
     }
     else {
     bool _n1b = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (const uint8_t*)"((", sizeof("((") - 1 }));
     }
-    if ((((rhs).td).kind == m36_c11_expr_CT_NULL)) {
+    if ((((rhs).td).kind == m38_c11_expr_CT_NULL)) {
     if (out->is_ptr) {
     bool _st = m1_diag_append_byte(&(bs), &(bp), 42);
     }
@@ -10536,13 +10948,13 @@ static void m36_c11_expr_parse_expr_prec(m6_mod_graph_ModuleGraph* restrict mg, 
     bool _n2b = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rhs).buf), (sizeof((rhs).buf) / sizeof(((rhs).buf)[0])), (size_t)(0), (size_t)((rhs).len))).ptr, (jig_arr_subslice_u8(((rhs).buf), (sizeof((rhs).buf) / sizeof(((rhs).buf)[0])), (size_t)(0), (size_t)((rhs).len))).len }));
     }
     bool _n3 = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (const uint8_t*)").is_some)", sizeof(").is_some)") - 1 }));
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).ptr, (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).ptr, (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).len }));
     out->is_ptr = false;
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"bool", sizeof("bool") - 1 }));
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"bool", sizeof("bool") - 1 }));
     }
-    else     if ((((op).kind == m36_c11_expr_TK_SLASH) || ((op).kind == m36_c11_expr_TK_PERCENT))) {
+    else     if ((((op).kind == m38_c11_expr_TK_SLASH) || ((op).kind == m38_c11_expr_TK_PERCENT))) {
     bool is_unsigned_div = ((((out->td).c_name_len > 0) && ((((out->td).c_name[(size_t)(0)] == 117) || ((out->td).c_name[(size_t)(0)] == 115)))));
-    if (((op).kind == m36_c11_expr_TK_SLASH)) {
+    if (((op).kind == m38_c11_expr_TK_SLASH)) {
     if (is_unsigned_div) {
     bool _d1 = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (const uint8_t*)"jig_div_u64((uint64_t)(", sizeof("jig_div_u64((uint64_t)(") - 1 }));
     }
@@ -10573,12 +10985,12 @@ static void m36_c11_expr_parse_expr_prec(m6_mod_graph_ModuleGraph* restrict mg, 
     }
     bool _b3 = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rhs).buf), (sizeof((rhs).buf) / sizeof(((rhs).buf)[0])), (size_t)(0), (size_t)((rhs).len))).ptr, (jig_arr_subslice_u8(((rhs).buf), (sizeof((rhs).buf) / sizeof(((rhs).buf)[0])), (size_t)(0), (size_t)((rhs).len))).len }));
     bool _b4 = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (const uint8_t*)"))", sizeof("))") - 1 }));
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).ptr, (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).ptr, (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).len }));
     out->is_ptr = false;
     }
-    else     if (((((((((((op).kind == m36_c11_expr_TK_PLUS) || ((op).kind == m36_c11_expr_TK_MINUS)) || ((op).kind == m36_c11_expr_TK_STAR))) && ((out->td).kind == m36_c11_expr_CT_PRIM)) && ((out->td).c_name_len > 0)) && ((out->td).c_name[(size_t)(0)] != 100)) && ((out->td).c_name[(size_t)(0)] != 102)) && ((out->td).c_name[(size_t)(0)] != 98))) {
+    else     if (((((((((((op).kind == m38_c11_expr_TK_PLUS) || ((op).kind == m38_c11_expr_TK_MINUS)) || ((op).kind == m38_c11_expr_TK_STAR))) && ((out->td).kind == m38_c11_expr_CT_PRIM)) && ((out->td).c_name_len > 0)) && ((out->td).c_name[(size_t)(0)] != 100)) && ((out->td).c_name[(size_t)(0)] != 102)) && ((out->td).c_name[(size_t)(0)] != 98))) {
     bool is_unsigned_arith = ((((out->td).c_name[(size_t)(0)] == 117) || ((out->td).c_name[(size_t)(0)] == 115)));
-    if (((op).kind == m36_c11_expr_TK_PLUS)) {
+    if (((op).kind == m38_c11_expr_TK_PLUS)) {
     if (is_unsigned_arith) {
     bool _a1 = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (const uint8_t*)"jig_add_u64((uint64_t)(", sizeof("jig_add_u64((uint64_t)(") - 1 }));
     }
@@ -10586,7 +10998,7 @@ static void m36_c11_expr_parse_expr_prec(m6_mod_graph_ModuleGraph* restrict mg, 
     bool _a1b = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (const uint8_t*)"jig_add_i64((int64_t)(", sizeof("jig_add_i64((int64_t)(") - 1 }));
     }
     }
-    else     if (((op).kind == m36_c11_expr_TK_MINUS)) {
+    else     if (((op).kind == m38_c11_expr_TK_MINUS)) {
     if (is_unsigned_arith) {
     bool _a2 = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (const uint8_t*)"jig_sub_u64((uint64_t)(", sizeof("jig_sub_u64((uint64_t)(") - 1 }));
     }
@@ -10617,7 +11029,7 @@ static void m36_c11_expr_parse_expr_prec(m6_mod_graph_ModuleGraph* restrict mg, 
     }
     bool _b3a = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rhs).buf), (sizeof((rhs).buf) / sizeof(((rhs).buf)[0])), (size_t)(0), (size_t)((rhs).len))).ptr, (jig_arr_subslice_u8(((rhs).buf), (sizeof((rhs).buf) / sizeof(((rhs).buf)[0])), (size_t)(0), (size_t)((rhs).len))).len }));
     bool _b4a = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (const uint8_t*)"))", sizeof("))") - 1 }));
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).ptr, (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).ptr, (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).len }));
     out->is_ptr = false;
     }
     else {
@@ -10626,126 +11038,126 @@ static void m36_c11_expr_parse_expr_prec(m6_mod_graph_ModuleGraph* restrict mg, 
     bool _st3 = m1_diag_append_byte(&(bs), &(bp), 42);
     }
     bool _b2 = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (jig_arr_subslice_u8((out->buf), (sizeof(out->buf) / sizeof((out->buf)[0])), (size_t)(0), (size_t)(out->len))).ptr, (jig_arr_subslice_u8((out->buf), (sizeof(out->buf) / sizeof((out->buf)[0])), (size_t)(0), (size_t)(out->len))).len }));
-    m36_c11_expr_append_binop_c((op).kind, &(bs), &(bp));
+    m38_c11_expr_append_binop_c((op).kind, &(bs), &(bp));
     if ((rhs).is_ptr) {
     bool _st4 = m1_diag_append_byte(&(bs), &(bp), 42);
     }
     bool _b3 = m1_diag_append_slice(&(bs), &(bp), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rhs).buf), (sizeof((rhs).buf) / sizeof(((rhs).buf)[0])), (size_t)(0), (size_t)((rhs).len))).ptr, (jig_arr_subslice_u8(((rhs).buf), (sizeof((rhs).buf) / sizeof(((rhs).buf)[0])), (size_t)(0), (size_t)((rhs).len))).len }));
     bool _b4 = m1_diag_append_byte(&(bs), &(bp), 41);
-    m36_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).ptr, (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).len }));
+    m38_c11_expr_ev_set(out, ((jig_slice_u8_const){ (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).ptr, (jig_arr_subslice_u8((bb), (sizeof(bb) / sizeof((bb)[0])), (size_t)(0), (size_t)(bp))).len }));
     out->is_ptr = false;
     if (((prec <= 7) && (((((prec == 1) || (prec == 2)) || (prec == 6)) || (prec == 7))))) {
-    out->td = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"bool", sizeof("bool") - 1 }));
+    out->td = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"bool", sizeof("bool") - 1 }));
     }
     }
     }
 }
 
-static void m16_c11_multi_emit_runtime_header(m35_c11_types_C11Out* restrict o, bool freestanding) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"/* Generated by Self-Hosted Jig C11 Multi-Module Backend (Route B) */\n", sizeof("/* Generated by Self-Hosted Jig C11 Multi-Module Backend (Route B) */\n") - 1 }));
+static void m16_c11_multi_emit_runtime_header(m37_c11_types_C11Out* restrict o, bool freestanding) {
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"/* Generated by Self-Hosted Jig C11 Multi-Module Backend (Route B) */\n", sizeof("/* Generated by Self-Hosted Jig C11 Multi-Module Backend (Route B) */\n") - 1 }));
     if (freestanding) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#define JIG_FREESTANDING 1\n", sizeof("#define JIG_FREESTANDING 1\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#define JIG_FREESTANDING 1\n", sizeof("#define JIG_FREESTANDING 1\n") - 1 }));
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n", sizeof("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n", sizeof("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n") - 1 }));
     if ((!freestanding)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n", sizeof("#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n", sizeof("#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n") - 1 }));
     }
     if (freestanding) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"\nstatic inline void jig_panic(const char* msg, const char* file, uint32_t line) { (void)msg; (void)file; (void)line; for (;;) {} }\n", sizeof("\nstatic inline void jig_panic(const char* msg, const char* file, uint32_t line) { (void)msg; (void)file; (void)line; for (;;) {} }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"\nstatic inline void jig_panic(const char* msg, const char* file, uint32_t line) { (void)msg; (void)file; (void)line; for (;;) {} }\n", sizeof("\nstatic inline void jig_panic(const char* msg, const char* file, uint32_t line) { (void)msg; (void)file; (void)line; for (;;) {} }\n") - 1 }));
     }
     else {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"\nstatic inline void jig_panic(const char* msg, const char* file, uint32_t line) { fprintf(stderr, \"jig panic at %s:%u: %s\\n\", file, line, msg); exit(134); }\n", sizeof("\nstatic inline void jig_panic(const char* msg, const char* file, uint32_t line) { fprintf(stderr, \"jig panic at %s:%u: %s\\n\", file, line, msg); exit(134); }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"\nstatic inline void jig_panic(const char* msg, const char* file, uint32_t line) { fprintf(stderr, \"jig panic at %s:%u: %s\\n\", file, line, msg); exit(134); }\n", sizeof("\nstatic inline void jig_panic(const char* msg, const char* file, uint32_t line) { fprintf(stderr, \"jig panic at %s:%u: %s\\n\", file, line, msg); exit(134); }\n") - 1 }));
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline size_t jig_check_idx(size_t idx, size_t len, const char* f, uint32_t l) { if (idx >= len) jig_panic(\"slice index out of bounds\", f, l); return idx; }\n", sizeof("static inline size_t jig_check_idx(size_t idx, size_t len, const char* f, uint32_t l) { if (idx >= len) jig_panic(\"slice index out of bounds\", f, l); return idx; }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline int64_t jig_div_i64(int64_t a, int64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); if (a == INT64_MIN && b == -1) jig_panic(\"signed division overflow\", \"jig\", 0); return a / b; }\n", sizeof("static inline int64_t jig_div_i64(int64_t a, int64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); if (a == INT64_MIN && b == -1) jig_panic(\"signed division overflow\", \"jig\", 0); return a / b; }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline int64_t jig_rem_i64(int64_t a, int64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); if (a == INT64_MIN && b == -1) jig_panic(\"integer overflow\", \"jig\", 0); return a % b; }\n", sizeof("static inline int64_t jig_rem_i64(int64_t a, int64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); if (a == INT64_MIN && b == -1) jig_panic(\"integer overflow\", \"jig\", 0); return a % b; }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline uint64_t jig_div_u64(uint64_t a, uint64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); return a / b; }\n", sizeof("static inline uint64_t jig_div_u64(uint64_t a, uint64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); return a / b; }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline uint64_t jig_rem_u64(uint64_t a, uint64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); return a % b; }\n", sizeof("static inline uint64_t jig_rem_u64(uint64_t a, uint64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); return a % b; }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline int64_t jig_add_i64(int64_t a, int64_t b) { if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) jig_panic(\"integer overflow\", \"jig\", 0); return a + b; }\n", sizeof("static inline int64_t jig_add_i64(int64_t a, int64_t b) { if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) jig_panic(\"integer overflow\", \"jig\", 0); return a + b; }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline int64_t jig_sub_i64(int64_t a, int64_t b) { if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) jig_panic(\"integer overflow\", \"jig\", 0); return a - b; }\n", sizeof("static inline int64_t jig_sub_i64(int64_t a, int64_t b) { if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) jig_panic(\"integer overflow\", \"jig\", 0); return a - b; }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline int64_t jig_mul_i64(int64_t a, int64_t b) { if (a != 0 && b != 0) { if ((a == -1 && b == INT64_MIN) || (b == -1 && a == INT64_MIN)) jig_panic(\"integer overflow\", \"jig\", 0); if ((a > 0 && b > 0 && a > INT64_MAX / b) || (a < 0 && b < 0 && a < INT64_MAX / b) || (a > 0 && b < 0 && b < INT64_MIN / a) || (a < 0 && b > 0 && a < INT64_MIN / b)) jig_panic(\"integer overflow\", \"jig\", 0); } return a * b; }\n", sizeof("static inline int64_t jig_mul_i64(int64_t a, int64_t b) { if (a != 0 && b != 0) { if ((a == -1 && b == INT64_MIN) || (b == -1 && a == INT64_MIN)) jig_panic(\"integer overflow\", \"jig\", 0); if ((a > 0 && b > 0 && a > INT64_MAX / b) || (a < 0 && b < 0 && a < INT64_MAX / b) || (a > 0 && b < 0 && b < INT64_MIN / a) || (a < 0 && b > 0 && a < INT64_MIN / b)) jig_panic(\"integer overflow\", \"jig\", 0); } return a * b; }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline uint64_t jig_add_u64(uint64_t a, uint64_t b) { if (b > UINT64_MAX - a) jig_panic(\"integer overflow\", \"jig\", 0); return a + b; }\n", sizeof("static inline uint64_t jig_add_u64(uint64_t a, uint64_t b) { if (b > UINT64_MAX - a) jig_panic(\"integer overflow\", \"jig\", 0); return a + b; }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline uint64_t jig_sub_u64(uint64_t a, uint64_t b) { if (a < b) jig_panic(\"integer overflow\", \"jig\", 0); return a - b; }\n", sizeof("static inline uint64_t jig_sub_u64(uint64_t a, uint64_t b) { if (a < b) jig_panic(\"integer overflow\", \"jig\", 0); return a - b; }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline uint64_t jig_mul_u64(uint64_t a, uint64_t b) { if (a != 0 && b > UINT64_MAX / a) jig_panic(\"integer overflow\", \"jig\", 0); return a * b; }\n", sizeof("static inline uint64_t jig_mul_u64(uint64_t a, uint64_t b) { if (a != 0 && b > UINT64_MAX / a) jig_panic(\"integer overflow\", \"jig\", 0); return a * b; }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"\n#define JIG_DEFINE_SLICE(SUF, T) \\\n", sizeof("\n#define JIG_DEFINE_SLICE(SUF, T) \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { T* ptr; size_t len; } jig_slice_##SUF; \\\n", sizeof("typedef struct { T* ptr; size_t len; } jig_slice_##SUF; \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { const T* ptr; size_t len; } jig_slice_##SUF##_const; \\\n", sizeof("typedef struct { const T* ptr; size_t len; } jig_slice_##SUF##_const; \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline jig_slice_##SUF jig_subslice_##SUF(jig_slice_##SUF s, size_t lo, size_t hi) { \\\n", sizeof("static inline jig_slice_##SUF jig_subslice_##SUF(jig_slice_##SUF s, size_t lo, size_t hi) { \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (lo > hi || hi > s.len) jig_panic(\"subslice out of bounds\", \"jig\", 0); \\\n", sizeof("    if (lo > hi || hi > s.len) jig_panic(\"subslice out of bounds\", \"jig\", 0); \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    jig_slice_##SUF r = { s.ptr + lo, hi - lo }; return r; } \\\n", sizeof("    jig_slice_##SUF r = { s.ptr + lo, hi - lo }; return r; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline jig_slice_##SUF##_const jig_subslice_##SUF##_const(jig_slice_##SUF##_const s, size_t lo, size_t hi) { \\\n", sizeof("static inline jig_slice_##SUF##_const jig_subslice_##SUF##_const(jig_slice_##SUF##_const s, size_t lo, size_t hi) { \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (lo > hi || hi > s.len) jig_panic(\"subslice out of bounds\", \"jig\", 0); \\\n", sizeof("    if (lo > hi || hi > s.len) jig_panic(\"subslice out of bounds\", \"jig\", 0); \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    jig_slice_##SUF##_const r = { s.ptr + lo, hi - lo }; return r; } \\\n", sizeof("    jig_slice_##SUF##_const r = { s.ptr + lo, hi - lo }; return r; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline jig_slice_##SUF jig_arr_subslice_##SUF(T* ptr, size_t arr_len, size_t lo, size_t hi) { \\\n", sizeof("static inline jig_slice_##SUF jig_arr_subslice_##SUF(T* ptr, size_t arr_len, size_t lo, size_t hi) { \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (lo > hi || hi > arr_len) jig_panic(\"array subslice out of bounds\", \"jig\", 0); \\\n", sizeof("    if (lo > hi || hi > arr_len) jig_panic(\"array subslice out of bounds\", \"jig\", 0); \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    jig_slice_##SUF r = { ptr + lo, hi - lo }; return r; }\n\n", sizeof("    jig_slice_##SUF r = { ptr + lo, hi - lo }; return r; }\n\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(u8, uint8_t)\n", sizeof("JIG_DEFINE_SLICE(u8, uint8_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(u16, uint16_t)\n", sizeof("JIG_DEFINE_SLICE(u16, uint16_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(u32, uint32_t)\n", sizeof("JIG_DEFINE_SLICE(u32, uint32_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(u64, uint64_t)\n", sizeof("JIG_DEFINE_SLICE(u64, uint64_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(i32, int32_t)\n", sizeof("JIG_DEFINE_SLICE(i32, int32_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(i64, int64_t)\n", sizeof("JIG_DEFINE_SLICE(i64, int64_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(usize, size_t)\n", sizeof("JIG_DEFINE_SLICE(usize, size_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(bool, bool)\n", sizeof("JIG_DEFINE_SLICE(bool, bool)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { const jig_slice_u8_const* ptr; size_t len; } jig_slice_slice_u8_const;\n\n", sizeof("typedef struct { const jig_slice_u8_const* ptr; size_t len; } jig_slice_slice_u8_const;\n\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { uint32_t index; uint32_t gen; } jig_handle_t;\n", sizeof("typedef struct { uint32_t index; uint32_t gen; } jig_handle_t;\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { uint16_t err; uint8_t _pad; } jig_res_void;\n\n", sizeof("typedef struct { uint16_t err; uint8_t _pad; } jig_res_void;\n\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline size_t jig_check_idx(size_t idx, size_t len, const char* f, uint32_t l) { if (idx >= len) jig_panic(\"slice index out of bounds\", f, l); return idx; }\n", sizeof("static inline size_t jig_check_idx(size_t idx, size_t len, const char* f, uint32_t l) { if (idx >= len) jig_panic(\"slice index out of bounds\", f, l); return idx; }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline int64_t jig_div_i64(int64_t a, int64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); if (a == INT64_MIN && b == -1) jig_panic(\"signed division overflow\", \"jig\", 0); return a / b; }\n", sizeof("static inline int64_t jig_div_i64(int64_t a, int64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); if (a == INT64_MIN && b == -1) jig_panic(\"signed division overflow\", \"jig\", 0); return a / b; }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline int64_t jig_rem_i64(int64_t a, int64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); if (a == INT64_MIN && b == -1) jig_panic(\"integer overflow\", \"jig\", 0); return a % b; }\n", sizeof("static inline int64_t jig_rem_i64(int64_t a, int64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); if (a == INT64_MIN && b == -1) jig_panic(\"integer overflow\", \"jig\", 0); return a % b; }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline uint64_t jig_div_u64(uint64_t a, uint64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); return a / b; }\n", sizeof("static inline uint64_t jig_div_u64(uint64_t a, uint64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); return a / b; }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline uint64_t jig_rem_u64(uint64_t a, uint64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); return a % b; }\n", sizeof("static inline uint64_t jig_rem_u64(uint64_t a, uint64_t b) { if (b == 0) jig_panic(\"division by zero\", \"jig\", 0); return a % b; }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline int64_t jig_add_i64(int64_t a, int64_t b) { if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) jig_panic(\"integer overflow\", \"jig\", 0); return a + b; }\n", sizeof("static inline int64_t jig_add_i64(int64_t a, int64_t b) { if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) jig_panic(\"integer overflow\", \"jig\", 0); return a + b; }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline int64_t jig_sub_i64(int64_t a, int64_t b) { if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) jig_panic(\"integer overflow\", \"jig\", 0); return a - b; }\n", sizeof("static inline int64_t jig_sub_i64(int64_t a, int64_t b) { if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) jig_panic(\"integer overflow\", \"jig\", 0); return a - b; }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline int64_t jig_mul_i64(int64_t a, int64_t b) { if (a != 0 && b != 0) { if ((a == -1 && b == INT64_MIN) || (b == -1 && a == INT64_MIN)) jig_panic(\"integer overflow\", \"jig\", 0); if ((a > 0 && b > 0 && a > INT64_MAX / b) || (a < 0 && b < 0 && a < INT64_MAX / b) || (a > 0 && b < 0 && b < INT64_MIN / a) || (a < 0 && b > 0 && a < INT64_MIN / b)) jig_panic(\"integer overflow\", \"jig\", 0); } return a * b; }\n", sizeof("static inline int64_t jig_mul_i64(int64_t a, int64_t b) { if (a != 0 && b != 0) { if ((a == -1 && b == INT64_MIN) || (b == -1 && a == INT64_MIN)) jig_panic(\"integer overflow\", \"jig\", 0); if ((a > 0 && b > 0 && a > INT64_MAX / b) || (a < 0 && b < 0 && a < INT64_MAX / b) || (a > 0 && b < 0 && b < INT64_MIN / a) || (a < 0 && b > 0 && a < INT64_MIN / b)) jig_panic(\"integer overflow\", \"jig\", 0); } return a * b; }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline uint64_t jig_add_u64(uint64_t a, uint64_t b) { if (b > UINT64_MAX - a) jig_panic(\"integer overflow\", \"jig\", 0); return a + b; }\n", sizeof("static inline uint64_t jig_add_u64(uint64_t a, uint64_t b) { if (b > UINT64_MAX - a) jig_panic(\"integer overflow\", \"jig\", 0); return a + b; }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline uint64_t jig_sub_u64(uint64_t a, uint64_t b) { if (a < b) jig_panic(\"integer overflow\", \"jig\", 0); return a - b; }\n", sizeof("static inline uint64_t jig_sub_u64(uint64_t a, uint64_t b) { if (a < b) jig_panic(\"integer overflow\", \"jig\", 0); return a - b; }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline uint64_t jig_mul_u64(uint64_t a, uint64_t b) { if (a != 0 && b > UINT64_MAX / a) jig_panic(\"integer overflow\", \"jig\", 0); return a * b; }\n", sizeof("static inline uint64_t jig_mul_u64(uint64_t a, uint64_t b) { if (a != 0 && b > UINT64_MAX / a) jig_panic(\"integer overflow\", \"jig\", 0); return a * b; }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"\n#define JIG_DEFINE_SLICE(SUF, T) \\\n", sizeof("\n#define JIG_DEFINE_SLICE(SUF, T) \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { T* ptr; size_t len; } jig_slice_##SUF; \\\n", sizeof("typedef struct { T* ptr; size_t len; } jig_slice_##SUF; \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { const T* ptr; size_t len; } jig_slice_##SUF##_const; \\\n", sizeof("typedef struct { const T* ptr; size_t len; } jig_slice_##SUF##_const; \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline jig_slice_##SUF jig_subslice_##SUF(jig_slice_##SUF s, size_t lo, size_t hi) { \\\n", sizeof("static inline jig_slice_##SUF jig_subslice_##SUF(jig_slice_##SUF s, size_t lo, size_t hi) { \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (lo > hi || hi > s.len) jig_panic(\"subslice out of bounds\", \"jig\", 0); \\\n", sizeof("    if (lo > hi || hi > s.len) jig_panic(\"subslice out of bounds\", \"jig\", 0); \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    jig_slice_##SUF r = { s.ptr + lo, hi - lo }; return r; } \\\n", sizeof("    jig_slice_##SUF r = { s.ptr + lo, hi - lo }; return r; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline jig_slice_##SUF##_const jig_subslice_##SUF##_const(jig_slice_##SUF##_const s, size_t lo, size_t hi) { \\\n", sizeof("static inline jig_slice_##SUF##_const jig_subslice_##SUF##_const(jig_slice_##SUF##_const s, size_t lo, size_t hi) { \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (lo > hi || hi > s.len) jig_panic(\"subslice out of bounds\", \"jig\", 0); \\\n", sizeof("    if (lo > hi || hi > s.len) jig_panic(\"subslice out of bounds\", \"jig\", 0); \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    jig_slice_##SUF##_const r = { s.ptr + lo, hi - lo }; return r; } \\\n", sizeof("    jig_slice_##SUF##_const r = { s.ptr + lo, hi - lo }; return r; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline jig_slice_##SUF jig_arr_subslice_##SUF(T* ptr, size_t arr_len, size_t lo, size_t hi) { \\\n", sizeof("static inline jig_slice_##SUF jig_arr_subslice_##SUF(T* ptr, size_t arr_len, size_t lo, size_t hi) { \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (lo > hi || hi > arr_len) jig_panic(\"array subslice out of bounds\", \"jig\", 0); \\\n", sizeof("    if (lo > hi || hi > arr_len) jig_panic(\"array subslice out of bounds\", \"jig\", 0); \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    jig_slice_##SUF r = { ptr + lo, hi - lo }; return r; }\n\n", sizeof("    jig_slice_##SUF r = { ptr + lo, hi - lo }; return r; }\n\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(u8, uint8_t)\n", sizeof("JIG_DEFINE_SLICE(u8, uint8_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(u16, uint16_t)\n", sizeof("JIG_DEFINE_SLICE(u16, uint16_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(u32, uint32_t)\n", sizeof("JIG_DEFINE_SLICE(u32, uint32_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(u64, uint64_t)\n", sizeof("JIG_DEFINE_SLICE(u64, uint64_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(i32, int32_t)\n", sizeof("JIG_DEFINE_SLICE(i32, int32_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(i64, int64_t)\n", sizeof("JIG_DEFINE_SLICE(i64, int64_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(usize, size_t)\n", sizeof("JIG_DEFINE_SLICE(usize, size_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_SLICE(bool, bool)\n", sizeof("JIG_DEFINE_SLICE(bool, bool)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { const jig_slice_u8_const* ptr; size_t len; } jig_slice_slice_u8_const;\n\n", sizeof("typedef struct { const jig_slice_u8_const* ptr; size_t len; } jig_slice_slice_u8_const;\n\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { uint32_t index; uint32_t gen; } jig_handle_t;\n", sizeof("typedef struct { uint32_t index; uint32_t gen; } jig_handle_t;\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { uint16_t err; uint8_t _pad; } jig_res_void;\n\n", sizeof("typedef struct { uint16_t err; uint8_t _pad; } jig_res_void;\n\n") - 1 }));
     if ((!freestanding)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline void jig_println_i64(int64_t v) { printf(\"%lld\\n\", (long long)v); }\n", sizeof("static inline void jig_println_i64(int64_t v) { printf(\"%lld\\n\", (long long)v); }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline void jig_print_i64(int64_t v) { printf(\"%lld\", (long long)v); }\n", sizeof("static inline void jig_print_i64(int64_t v) { printf(\"%lld\", (long long)v); }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline void jig_println_str(jig_slice_u8_const s) { if (s.len > 0) fwrite(s.ptr, 1, s.len, stdout); fputc('\\n', stdout); }\n", sizeof("static inline void jig_println_str(jig_slice_u8_const s) { if (s.len > 0) fwrite(s.ptr, 1, s.len, stdout); fputc('\\n', stdout); }\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline void jig_print_str(jig_slice_u8_const s) { if (s.len > 0) fwrite(s.ptr, 1, s.len, stdout); }\n", sizeof("static inline void jig_print_str(jig_slice_u8_const s) { if (s.len > 0) fwrite(s.ptr, 1, s.len, stdout); }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline void jig_println_i64(int64_t v) { printf(\"%lld\\n\", (long long)v); }\n", sizeof("static inline void jig_println_i64(int64_t v) { printf(\"%lld\\n\", (long long)v); }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline void jig_print_i64(int64_t v) { printf(\"%lld\", (long long)v); }\n", sizeof("static inline void jig_print_i64(int64_t v) { printf(\"%lld\", (long long)v); }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline void jig_println_str(jig_slice_u8_const s) { if (s.len > 0) fwrite(s.ptr, 1, s.len, stdout); fputc('\\n', stdout); }\n", sizeof("static inline void jig_println_str(jig_slice_u8_const s) { if (s.len > 0) fwrite(s.ptr, 1, s.len, stdout); fputc('\\n', stdout); }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline void jig_print_str(jig_slice_u8_const s) { if (s.len > 0) fwrite(s.ptr, 1, s.len, stdout); }\n", sizeof("static inline void jig_print_str(jig_slice_u8_const s) { if (s.len > 0) fwrite(s.ptr, 1, s.len, stdout); }\n") - 1 }));
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"\n", sizeof("\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#define JIG_DEFINE_PRIM_OPT_RES(SUF, T) \\\n", sizeof("#define JIG_DEFINE_PRIM_OPT_RES(SUF, T) \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { bool is_some; T val; } jig_opt_##SUF; \\\n", sizeof("typedef struct { bool is_some; T val; } jig_opt_##SUF; \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline T jig_opt_##SUF##_unwrap(jig_opt_##SUF o) { if (!o.is_some) jig_panic(\"unwrap null\", \"jig\", 0); return o.val; } \\\n", sizeof("static inline T jig_opt_##SUF##_unwrap(jig_opt_##SUF o) { if (!o.is_some) jig_panic(\"unwrap null\", \"jig\", 0); return o.val; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { uint16_t err; T val; } jig_res_##SUF;\n\n", sizeof("typedef struct { uint16_t err; T val; } jig_res_##SUF;\n\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(u8, uint8_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(u8, uint8_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(u16, uint16_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(u16, uint16_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(u32, uint32_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(u32, uint32_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(u64, uint64_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(u64, uint64_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(i32, int32_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(i32, int32_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(i64, int64_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(i64, int64_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(usize, size_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(usize, size_t)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(bool, bool)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(bool, bool)\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(handle, jig_handle_t)\ntypedef struct { uint16_t err; jig_opt_handle val; } jig_res_jig_opt_handle;\n\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(handle, jig_handle_t)\ntypedef struct { uint16_t err; jig_opt_handle val; } jig_res_jig_opt_handle;\n\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#define JIG_DEFINE_STRUCT_HELPERS(T) \\\n", sizeof("#define JIG_DEFINE_STRUCT_HELPERS(T) \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { bool is_some; T val; } jig_opt_##T; \\\n", sizeof("typedef struct { bool is_some; T val; } jig_opt_##T; \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline T jig_opt_##T##_unwrap(jig_opt_##T o) { if (!o.is_some) jig_panic(\"unwrap null\", \"jig\", 0); return o.val; } \\\n", sizeof("static inline T jig_opt_##T##_unwrap(jig_opt_##T o) { if (!o.is_some) jig_panic(\"unwrap null\", \"jig\", 0); return o.val; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { uint16_t err; T val; } jig_res_##T; \\\n", sizeof("typedef struct { uint16_t err; T val; } jig_res_##T; \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { uint32_t gen; bool alive; T value; } jig_arena_##T##_slot; \\\n", sizeof("typedef struct { uint32_t gen; bool alive; T value; } jig_arena_##T##_slot; \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { jig_arena_##T##_slot* slots; uint32_t* free_list; size_t len; size_t cap; size_t free_len; size_t free_cap; size_t live; } jig_arena_##T; \\\n", sizeof("typedef struct { jig_arena_##T##_slot* slots; uint32_t* free_list; size_t len; size_t cap; size_t free_len; size_t free_cap; size_t live; } jig_arena_##T; \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline jig_arena_##T jig_arena_##T##_init(void) { jig_arena_##T a = { NULL, NULL, 0, 0, 0, 0, 0 }; return a; } \\\n", sizeof("static inline jig_arena_##T jig_arena_##T##_init(void) { jig_arena_##T a = { NULL, NULL, 0, 0, 0, 0, 0 }; return a; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline void jig_arena_##T##_deinit(jig_arena_##T* a) { free(a->slots); free(a->free_list); a->slots = NULL; a->free_list = NULL; a->len = a->cap = a->free_len = a->free_cap = a->live = 0; } \\\n", sizeof("static inline void jig_arena_##T##_deinit(jig_arena_##T* a) { free(a->slots); free(a->free_list); a->slots = NULL; a->free_list = NULL; a->len = a->cap = a->free_len = a->free_cap = a->live = 0; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline jig_res_handle jig_arena_##T##_alloc(jig_arena_##T* a, T v) { \\\n", sizeof("static inline jig_res_handle jig_arena_##T##_alloc(jig_arena_##T* a, T v) { \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    uint32_t idx; \\\n", sizeof("    uint32_t idx; \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (a->free_len > 0) { idx = a->free_list[--a->free_len]; a->slots[idx].gen++; if (a->slots[idx].gen == 0) a->slots[idx].gen = 1; a->slots[idx].value = v; a->slots[idx].alive = true; } \\\n", sizeof("    if (a->free_len > 0) { idx = a->free_list[--a->free_len]; a->slots[idx].gen++; if (a->slots[idx].gen == 0) a->slots[idx].gen = 1; a->slots[idx].value = v; a->slots[idx].alive = true; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    else { \\\n", sizeof("    else { \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"        if (a->len == a->cap) { size_t nc = a->cap ? a->cap * 2 : 8; jig_arena_##T##_slot* ns = (jig_arena_##T##_slot*)realloc(a->slots, nc * sizeof(jig_arena_##T##_slot)); if (!ns) { jig_res_handle r = { 1, { 0, 0 } }; return r; } a->slots = ns; a->cap = nc; } \\\n", sizeof("        if (a->len == a->cap) { size_t nc = a->cap ? a->cap * 2 : 8; jig_arena_##T##_slot* ns = (jig_arena_##T##_slot*)realloc(a->slots, nc * sizeof(jig_arena_##T##_slot)); if (!ns) { jig_res_handle r = { 1, { 0, 0 } }; return r; } a->slots = ns; a->cap = nc; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"        idx = (uint32_t)a->len++; a->slots[idx].gen = 1; a->slots[idx].alive = true; a->slots[idx].value = v; } \\\n", sizeof("        idx = (uint32_t)a->len++; a->slots[idx].gen = 1; a->slots[idx].alive = true; a->slots[idx].value = v; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    a->live++; jig_res_handle r = { 0, { idx, a->slots[idx].gen } }; return r; } \\\n", sizeof("    a->live++; jig_res_handle r = { 0, { idx, a->slots[idx].gen } }; return r; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline jig_opt_##T jig_arena_##T##_get(const jig_arena_##T* a, jig_handle_t h) { \\\n", sizeof("static inline jig_opt_##T jig_arena_##T##_get(const jig_arena_##T* a, jig_handle_t h) { \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { jig_opt_##T r = { true, a->slots[h.index].value }; return r; } \\\n", sizeof("    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { jig_opt_##T r = { true, a->slots[h.index].value }; return r; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    jig_opt_##T none = { false, {0} }; return none; } \\\n", sizeof("    jig_opt_##T none = { false, {0} }; return none; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline bool jig_arena_##T##_set(jig_arena_##T* a, jig_handle_t h, T v) { \\\n", sizeof("static inline bool jig_arena_##T##_set(jig_arena_##T* a, jig_handle_t h, T v) { \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { a->slots[h.index].value = v; return true; } \\\n", sizeof("    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { a->slots[h.index].value = v; return true; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return false; } \\\n", sizeof("    return false; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline bool jig_arena_##T##_remove(jig_arena_##T* a, jig_handle_t h) { \\\n", sizeof("static inline bool jig_arena_##T##_remove(jig_arena_##T* a, jig_handle_t h) { \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { \\\n", sizeof("    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"        a->slots[h.index].alive = false; a->slots[h.index].gen++; if (a->slots[h.index].gen == 0) a->slots[h.index].gen = 1; \\\n", sizeof("        a->slots[h.index].alive = false; a->slots[h.index].gen++; if (a->slots[h.index].gen == 0) a->slots[h.index].gen = 1; \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"        if (a->free_len == a->free_cap) { size_t nfc = a->free_cap ? a->free_cap * 2 : 8; uint32_t* nf = (uint32_t*)realloc(a->free_list, nfc * sizeof(uint32_t)); if (nf) { a->free_list = nf; a->free_cap = nfc; } } \\\n", sizeof("        if (a->free_len == a->free_cap) { size_t nfc = a->free_cap ? a->free_cap * 2 : 8; uint32_t* nf = (uint32_t*)realloc(a->free_list, nfc * sizeof(uint32_t)); if (nf) { a->free_list = nf; a->free_cap = nfc; } } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"        if (a->free_len < a->free_cap) a->free_list[a->free_len++] = h.index; \\\n", sizeof("        if (a->free_len < a->free_cap) a->free_list[a->free_len++] = h.index; \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"        if (a->live > 0) a->live--; return true; } \\\n", sizeof("        if (a->live > 0) a->live--; return true; } \\\n") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return false; }\n\n", sizeof("    return false; }\n\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"\n", sizeof("\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#define JIG_DEFINE_PRIM_OPT_RES(SUF, T) \\\n", sizeof("#define JIG_DEFINE_PRIM_OPT_RES(SUF, T) \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { bool is_some; T val; } jig_opt_##SUF; \\\n", sizeof("typedef struct { bool is_some; T val; } jig_opt_##SUF; \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline T jig_opt_##SUF##_unwrap(jig_opt_##SUF o) { if (!o.is_some) jig_panic(\"unwrap null\", \"jig\", 0); return o.val; } \\\n", sizeof("static inline T jig_opt_##SUF##_unwrap(jig_opt_##SUF o) { if (!o.is_some) jig_panic(\"unwrap null\", \"jig\", 0); return o.val; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { uint16_t err; T val; } jig_res_##SUF;\n\n", sizeof("typedef struct { uint16_t err; T val; } jig_res_##SUF;\n\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(u8, uint8_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(u8, uint8_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(u16, uint16_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(u16, uint16_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(u32, uint32_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(u32, uint32_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(u64, uint64_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(u64, uint64_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(i32, int32_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(i32, int32_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(i64, int64_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(i64, int64_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(usize, size_t)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(usize, size_t)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(bool, bool)\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(bool, bool)\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"JIG_DEFINE_PRIM_OPT_RES(handle, jig_handle_t)\ntypedef struct { uint16_t err; jig_opt_handle val; } jig_res_jig_opt_handle;\n\n", sizeof("JIG_DEFINE_PRIM_OPT_RES(handle, jig_handle_t)\ntypedef struct { uint16_t err; jig_opt_handle val; } jig_res_jig_opt_handle;\n\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#define JIG_DEFINE_STRUCT_HELPERS(T) \\\n", sizeof("#define JIG_DEFINE_STRUCT_HELPERS(T) \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { bool is_some; T val; } jig_opt_##T; \\\n", sizeof("typedef struct { bool is_some; T val; } jig_opt_##T; \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline T jig_opt_##T##_unwrap(jig_opt_##T o) { if (!o.is_some) jig_panic(\"unwrap null\", \"jig\", 0); return o.val; } \\\n", sizeof("static inline T jig_opt_##T##_unwrap(jig_opt_##T o) { if (!o.is_some) jig_panic(\"unwrap null\", \"jig\", 0); return o.val; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { uint16_t err; T val; } jig_res_##T; \\\n", sizeof("typedef struct { uint16_t err; T val; } jig_res_##T; \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { uint32_t gen; bool alive; T value; } jig_arena_##T##_slot; \\\n", sizeof("typedef struct { uint32_t gen; bool alive; T value; } jig_arena_##T##_slot; \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"typedef struct { jig_arena_##T##_slot* slots; uint32_t* free_list; size_t len; size_t cap; size_t free_len; size_t free_cap; size_t live; } jig_arena_##T; \\\n", sizeof("typedef struct { jig_arena_##T##_slot* slots; uint32_t* free_list; size_t len; size_t cap; size_t free_len; size_t free_cap; size_t live; } jig_arena_##T; \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline jig_arena_##T jig_arena_##T##_init(void) { jig_arena_##T a = { NULL, NULL, 0, 0, 0, 0, 0 }; return a; } \\\n", sizeof("static inline jig_arena_##T jig_arena_##T##_init(void) { jig_arena_##T a = { NULL, NULL, 0, 0, 0, 0, 0 }; return a; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline void jig_arena_##T##_deinit(jig_arena_##T* a) { free(a->slots); free(a->free_list); a->slots = NULL; a->free_list = NULL; a->len = a->cap = a->free_len = a->free_cap = a->live = 0; } \\\n", sizeof("static inline void jig_arena_##T##_deinit(jig_arena_##T* a) { free(a->slots); free(a->free_list); a->slots = NULL; a->free_list = NULL; a->len = a->cap = a->free_len = a->free_cap = a->live = 0; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline jig_res_handle jig_arena_##T##_alloc(jig_arena_##T* a, T v) { \\\n", sizeof("static inline jig_res_handle jig_arena_##T##_alloc(jig_arena_##T* a, T v) { \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    uint32_t idx; \\\n", sizeof("    uint32_t idx; \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (a->free_len > 0) { idx = a->free_list[--a->free_len]; a->slots[idx].gen++; if (a->slots[idx].gen == 0) a->slots[idx].gen = 1; a->slots[idx].value = v; a->slots[idx].alive = true; } \\\n", sizeof("    if (a->free_len > 0) { idx = a->free_list[--a->free_len]; a->slots[idx].gen++; if (a->slots[idx].gen == 0) a->slots[idx].gen = 1; a->slots[idx].value = v; a->slots[idx].alive = true; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    else { \\\n", sizeof("    else { \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"        if (a->len == a->cap) { size_t nc = a->cap ? a->cap * 2 : 8; jig_arena_##T##_slot* ns = (jig_arena_##T##_slot*)realloc(a->slots, nc * sizeof(jig_arena_##T##_slot)); if (!ns) { jig_res_handle r = { 1, { 0, 0 } }; return r; } a->slots = ns; a->cap = nc; } \\\n", sizeof("        if (a->len == a->cap) { size_t nc = a->cap ? a->cap * 2 : 8; jig_arena_##T##_slot* ns = (jig_arena_##T##_slot*)realloc(a->slots, nc * sizeof(jig_arena_##T##_slot)); if (!ns) { jig_res_handle r = { 1, { 0, 0 } }; return r; } a->slots = ns; a->cap = nc; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"        idx = (uint32_t)a->len++; a->slots[idx].gen = 1; a->slots[idx].alive = true; a->slots[idx].value = v; } \\\n", sizeof("        idx = (uint32_t)a->len++; a->slots[idx].gen = 1; a->slots[idx].alive = true; a->slots[idx].value = v; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    a->live++; jig_res_handle r = { 0, { idx, a->slots[idx].gen } }; return r; } \\\n", sizeof("    a->live++; jig_res_handle r = { 0, { idx, a->slots[idx].gen } }; return r; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline jig_opt_##T jig_arena_##T##_get(const jig_arena_##T* a, jig_handle_t h) { \\\n", sizeof("static inline jig_opt_##T jig_arena_##T##_get(const jig_arena_##T* a, jig_handle_t h) { \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { jig_opt_##T r = { true, a->slots[h.index].value }; return r; } \\\n", sizeof("    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { jig_opt_##T r = { true, a->slots[h.index].value }; return r; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    jig_opt_##T none = { false, {0} }; return none; } \\\n", sizeof("    jig_opt_##T none = { false, {0} }; return none; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline bool jig_arena_##T##_set(jig_arena_##T* a, jig_handle_t h, T v) { \\\n", sizeof("static inline bool jig_arena_##T##_set(jig_arena_##T* a, jig_handle_t h, T v) { \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { a->slots[h.index].value = v; return true; } \\\n", sizeof("    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { a->slots[h.index].value = v; return true; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return false; } \\\n", sizeof("    return false; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static inline bool jig_arena_##T##_remove(jig_arena_##T* a, jig_handle_t h) { \\\n", sizeof("static inline bool jig_arena_##T##_remove(jig_arena_##T* a, jig_handle_t h) { \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { \\\n", sizeof("    if (h.index < a->len && a->slots[h.index].alive && a->slots[h.index].gen == h.gen) { \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"        a->slots[h.index].alive = false; a->slots[h.index].gen++; if (a->slots[h.index].gen == 0) a->slots[h.index].gen = 1; \\\n", sizeof("        a->slots[h.index].alive = false; a->slots[h.index].gen++; if (a->slots[h.index].gen == 0) a->slots[h.index].gen = 1; \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"        if (a->free_len == a->free_cap) { size_t nfc = a->free_cap ? a->free_cap * 2 : 8; uint32_t* nf = (uint32_t*)realloc(a->free_list, nfc * sizeof(uint32_t)); if (nf) { a->free_list = nf; a->free_cap = nfc; } } \\\n", sizeof("        if (a->free_len == a->free_cap) { size_t nfc = a->free_cap ? a->free_cap * 2 : 8; uint32_t* nf = (uint32_t*)realloc(a->free_list, nfc * sizeof(uint32_t)); if (nf) { a->free_list = nf; a->free_cap = nfc; } } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"        if (a->free_len < a->free_cap) a->free_list[a->free_len++] = h.index; \\\n", sizeof("        if (a->free_len < a->free_cap) a->free_list[a->free_len++] = h.index; \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"        if (a->live > 0) a->live--; return true; } \\\n", sizeof("        if (a->live > 0) a->live--; return true; } \\\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return false; }\n\n", sizeof("    return false; }\n\n") - 1 }));
 }
 
-static void m16_c11_multi_emit_mod_prefix_out(m6_mod_graph_ModuleGraph* restrict mg, size_t mid, m35_c11_types_C11Out* restrict o) {
+static void m16_c11_multi_emit_mod_prefix_out(m6_mod_graph_ModuleGraph* restrict mg, size_t mid, m37_c11_types_C11Out* restrict o) {
     uint8_t b[128] = {0};
     jig_slice_u8 bs = jig_arr_subslice_u8((b), (sizeof(b) / sizeof((b)[0])), (size_t)(0), (size_t)(128));
     size_t p = 0;
     bool _ok = m6_mod_graph_append_mod_prefix((*mg), mid, &(bs), &(p));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((b), (sizeof(b) / sizeof((b)[0])), (size_t)(0), (size_t)(p))).ptr, (jig_arr_subslice_u8((b), (sizeof(b) / sizeof((b)[0])), (size_t)(0), (size_t)(p))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((b), (sizeof(b) / sizeof((b)[0])), (size_t)(0), (size_t)(p))).ptr, (jig_arr_subslice_u8((b), (sizeof(b) / sizeof((b)[0])), (size_t)(0), (size_t)(p))).len }));
 }
 
 static m1_diag_SliceSpan m16_c11_multi_find_fn_body_span(jig_slice_u8_const src, size_t start_off) {
@@ -10776,14 +11188,14 @@ static m1_diag_SliceSpan m16_c11_multi_find_fn_body_span(jig_slice_u8_const src,
     return m1_diag_slice_span_new(start_off, 0);
 }
 
-static void m16_c11_multi_emit_const_decl(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, size_t cur_mod, jig_slice_u8_const cur_path, m3_ast_DeclNode d, jig_arena_m3_ast_TypeNode types_arena, jig_slice_u8_const src, m35_c11_types_C11Out* restrict o) {
+static void m16_c11_multi_emit_const_decl(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, size_t cur_mod, jig_slice_u8_const cur_path, m3_ast_DeclNode d, jig_arena_m3_ast_TypeNode types_arena, jig_slice_u8_const src, m37_c11_types_C11Out* restrict o) {
     jig_slice_u8_const cname = jig_subslice_u8_const(src, (size_t)(((d).name).start), (size_t)((jig_add_u64((uint64_t)(((d).name).start), (uint64_t)(((d).name).len)))));
-    m35_c11_types_CTypeDesc ctd = m35_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
+    m37_c11_types_CTypeDesc ctd = m37_c11_types_ctype_prim(((jig_slice_u8_const){ (const uint8_t*)"int64_t", sizeof("int64_t") - 1 }));
     if ((((d).const_ty).is_some)) {
-    ctd = m35_c11_types_resolve_ast_type(mg, cur_mod, types_arena, jig_opt_handle_unwrap((d).const_ty), src);
+    ctd = m37_c11_types_resolve_ast_type(mg, cur_mod, types_arena, jig_opt_handle_unwrap((d).const_ty), src);
     }
     if ((st->const_count < m16_c11_multi_MAX_CONSTS)) {
-    m1_diag_SliceSpan sp = m35_c11_types_sym_intern(st, cname);
+    m1_diag_SliceSpan sp = m37_c11_types_sym_intern(st, cname);
     size_t ci = st->const_count;
     st->const_mod[(size_t)(ci)] = cur_mod;
     st->const_name_st[(size_t)(ci)] = (sp).start;
@@ -10820,62 +11232,62 @@ static void m16_c11_multi_emit_const_decl(m6_mod_graph_ModuleGraph* restrict mg,
     }
     }
     if (embed_escaped) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#error \"E_EMBED_PATH_ESCAPE: @embedFile path escapes workspace\"\n", sizeof("#error \"E_EMBED_PATH_ESCAPE: @embedFile path escapes workspace\"\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#error \"E_EMBED_PATH_ESCAPE: @embedFile path escapes workspace\"\n", sizeof("#error \"E_EMBED_PATH_ESCAPE: @embedFile path escapes workspace\"\n") - 1 }));
     return;
     }
     uint8_t eb[262144] = {0};
     jig_slice_u8 es = jig_arr_subslice_u8((eb), (sizeof(eb) / sizeof((eb)[0])), (size_t)(0), (size_t)(262144));
-    int64_t enr = m26_fs_fs_read_into(((jig_slice_u8_const){ (jig_arr_subslice_u8((rel_b), (sizeof(rel_b) / sizeof((rel_b)[0])), (size_t)(0), (size_t)(rel_ln))).ptr, (jig_arr_subslice_u8((rel_b), (sizeof(rel_b) / sizeof((rel_b)[0])), (size_t)(0), (size_t)(rel_ln))).len }), es);
+    int64_t enr = m28_fs_fs_read_into(((jig_slice_u8_const){ (jig_arr_subslice_u8((rel_b), (sizeof(rel_b) / sizeof((rel_b)[0])), (size_t)(0), (size_t)(rel_ln))).ptr, (jig_arr_subslice_u8((rel_b), (sizeof(rel_b) / sizeof((rel_b)[0])), (size_t)(0), (size_t)(rel_ln))).len }), es);
     size_t elen = 0;
     if ((enr > 0)) {
     elen = ((size_t)(enr));
     if ((elen >= 262144)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#error \"E_EMBED_TOO_LARGE: @embedFile exceeds 256KB selfhost buffer\"\n", sizeof("#error \"E_EMBED_TOO_LARGE: @embedFile exceeds 256KB selfhost buffer\"\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#error \"E_EMBED_TOO_LARGE: @embedFile exceeds 256KB selfhost buffer\"\n", sizeof("#error \"E_EMBED_TOO_LARGE: @embedFile exceeds 256KB selfhost buffer\"\n") - 1 }));
     return;
     }
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static const uint8_t ", sizeof("static const uint8_t ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static const uint8_t ", sizeof("static const uint8_t ") - 1 }));
     m16_c11_multi_emit_mod_prefix_out(mg, cur_mod, o);
-    m35_c11_types_w_byte(o, 95);
-    m35_c11_types_w_str(o, cname);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"_data[] = {", sizeof("_data[] = {") - 1 }));
+    m37_c11_types_w_byte(o, 95);
+    m37_c11_types_w_str(o, cname);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"_data[] = {", sizeof("_data[] = {") - 1 }));
     size_t bi = 0;
     while ((bi < elen)) {
     if ((bi > 0)) {
-    m35_c11_types_w_byte(o, 44);
+    m37_c11_types_w_byte(o, 44);
     }
     if (((jig_rem_u64((uint64_t)(bi), (uint64_t)(24))) == 0)) {
-    m35_c11_types_w_byte(o, 10);
+    m37_c11_types_w_byte(o, 10);
     }
-    m35_c11_types_w_usize(o, ((size_t)(eb[(size_t)(bi)])));
+    m37_c11_types_w_usize(o, ((size_t)(eb[(size_t)(bi)])));
     bi = jig_add_u64((uint64_t)(bi), (uint64_t)(1));
     }
     if ((elen == 0)) {
-    m35_c11_types_w_byte(o, 48);
+    m37_c11_types_w_byte(o, 48);
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"};\nstatic const jig_slice_u8_const ", sizeof("};\nstatic const jig_slice_u8_const ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"};\nstatic const jig_slice_u8_const ", sizeof("};\nstatic const jig_slice_u8_const ") - 1 }));
     m16_c11_multi_emit_mod_prefix_out(mg, cur_mod, o);
-    m35_c11_types_w_byte(o, 95);
-    m35_c11_types_w_str(o, cname);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = { ", sizeof(" = { ") - 1 }));
+    m37_c11_types_w_byte(o, 95);
+    m37_c11_types_w_str(o, cname);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = { ", sizeof(" = { ") - 1 }));
     m16_c11_multi_emit_mod_prefix_out(mg, cur_mod, o);
-    m35_c11_types_w_byte(o, 95);
-    m35_c11_types_w_str(o, cname);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"_data, ", sizeof("_data, ") - 1 }));
-    m35_c11_types_w_usize(o, elen);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" };\n", sizeof(" };\n") - 1 }));
+    m37_c11_types_w_byte(o, 95);
+    m37_c11_types_w_str(o, cname);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"_data, ", sizeof("_data, ") - 1 }));
+    m37_c11_types_w_usize(o, elen);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" };\n", sizeof(" };\n") - 1 }));
     return;
     }
     if (((ctd).kind == m16_c11_multi_CT_ARRAY)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static const ", sizeof("static const ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ctd).inner_c_name), (sizeof((ctd).inner_c_name) / sizeof(((ctd).inner_c_name)[0])), (size_t)(0), (size_t)((ctd).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((ctd).inner_c_name), (sizeof((ctd).inner_c_name) / sizeof(((ctd).inner_c_name)[0])), (size_t)(0), (size_t)((ctd).inner_c_name_len))).len }));
-    m35_c11_types_w_byte(o, 32);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static const ", sizeof("static const ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ctd).inner_c_name), (sizeof((ctd).inner_c_name) / sizeof(((ctd).inner_c_name)[0])), (size_t)(0), (size_t)((ctd).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((ctd).inner_c_name), (sizeof((ctd).inner_c_name) / sizeof(((ctd).inner_c_name)[0])), (size_t)(0), (size_t)((ctd).inner_c_name_len))).len }));
+    m37_c11_types_w_byte(o, 32);
     m16_c11_multi_emit_mod_prefix_out(mg, cur_mod, o);
-    m35_c11_types_w_byte(o, 95);
-    m35_c11_types_w_str(o, cname);
-    m35_c11_types_w_byte(o, 91);
-    m35_c11_types_w_usize(o, (ctd).arr_len);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"] = { ", sizeof("] = { ") - 1 }));
+    m37_c11_types_w_byte(o, 95);
+    m37_c11_types_w_str(o, cname);
+    m37_c11_types_w_byte(o, 91);
+    m37_c11_types_w_usize(o, (ctd).arr_len);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"] = { ", sizeof("] = { ") - 1 }));
     lx = pk;
     while (((lx).idx < (src).len)) {
     m2_lexer_Token et = m2_lexer_lexer_next(&(lx), src);
@@ -10883,52 +11295,52 @@ static void m16_c11_multi_emit_const_decl(m6_mod_graph_ModuleGraph* restrict mg,
     break;
     }
     if (((et).kind == m16_c11_multi_TK_COMMA)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)", ", sizeof(", ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)", ", sizeof(", ") - 1 }));
     }
     else {
-    m35_c11_types_w_str(o, jig_subslice_u8_const(src, (size_t)(((et).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((et).lexeme).start), (uint64_t)(((et).lexeme).len))))));
+    m37_c11_types_w_str(o, jig_subslice_u8_const(src, (size_t)(((et).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((et).lexeme).start), (uint64_t)(((et).lexeme).len))))));
     }
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" };\n", sizeof(" };\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" };\n", sizeof(" };\n") - 1 }));
     return;
     }
-    m35_c11_types_LocalSymTable empty_lt = m35_c11_types_locals_init();
-    m36_c11_expr_ExprVal ev = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, &(empty_lt), cur_mod, &(lx), src, 1, &(ev));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#define ", sizeof("#define ") - 1 }));
+    m37_c11_types_LocalSymTable empty_lt = m37_c11_types_locals_init();
+    m38_c11_expr_ExprVal ev = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, &(empty_lt), cur_mod, &(lx), src, 1, &(ev));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"#define ", sizeof("#define ") - 1 }));
     m16_c11_multi_emit_mod_prefix_out(mg, cur_mod, o);
-    m35_c11_types_w_byte(o, 95);
-    m35_c11_types_w_str(o, cname);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" ((", sizeof(" ((") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ctd).c_name), (sizeof((ctd).c_name) / sizeof(((ctd).c_name)[0])), (size_t)(0), (size_t)((ctd).c_name_len))).ptr, (jig_arr_subslice_u8(((ctd).c_name), (sizeof((ctd).c_name) / sizeof(((ctd).c_name)[0])), (size_t)(0), (size_t)((ctd).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)")(", sizeof(")(") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ev).buf), (sizeof((ev).buf) / sizeof(((ev).buf)[0])), (size_t)(0), (size_t)((ev).len))).ptr, (jig_arr_subslice_u8(((ev).buf), (sizeof((ev).buf) / sizeof(((ev).buf)[0])), (size_t)(0), (size_t)((ev).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"))\n", sizeof("))\n") - 1 }));
+    m37_c11_types_w_byte(o, 95);
+    m37_c11_types_w_str(o, cname);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" ((", sizeof(" ((") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ctd).c_name), (sizeof((ctd).c_name) / sizeof(((ctd).c_name)[0])), (size_t)(0), (size_t)((ctd).c_name_len))).ptr, (jig_arr_subslice_u8(((ctd).c_name), (sizeof((ctd).c_name) / sizeof(((ctd).c_name)[0])), (size_t)(0), (size_t)((ctd).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)")(", sizeof(")(") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ev).buf), (sizeof((ev).buf) / sizeof(((ev).buf)[0])), (size_t)(0), (size_t)((ev).len))).ptr, (jig_arr_subslice_u8(((ev).buf), (sizeof((ev).buf) / sizeof(((ev).buf)[0])), (size_t)(0), (size_t)((ev).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"))\n", sizeof("))\n") - 1 }));
 }
 
-static m35_c11_types_CTypeDesc m16_c11_multi_emit_fn_sig(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, size_t cur_mod, m3_ast_DeclNode d, bool is_extern, bool record_in_sym, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_ParamNode param_arena, jig_slice_u8_const src, m35_c11_types_C11Out* restrict o) {
+static m37_c11_types_CTypeDesc m16_c11_multi_emit_fn_sig(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, size_t cur_mod, m3_ast_DeclNode d, bool is_extern, bool record_in_sym, jig_arena_m3_ast_TypeNode types_arena, jig_arena_m3_ast_ParamNode param_arena, jig_slice_u8_const src, m37_c11_types_C11Out* restrict o) {
     jig_slice_u8_const fname = jig_subslice_u8_const(src, (size_t)(((d).name).start), (size_t)((jig_add_u64((uint64_t)(((d).name).start), (uint64_t)(((d).name).len)))));
-    m35_c11_types_CTypeDesc rtd = m35_c11_types_ctype_void();
+    m37_c11_types_CTypeDesc rtd = m37_c11_types_ctype_void();
     if ((((d).ret_ty).is_some)) {
-    rtd = m35_c11_types_resolve_ast_type(mg, cur_mod, types_arena, jig_opt_handle_unwrap((d).ret_ty), src);
+    rtd = m37_c11_types_resolve_ast_type(mg, cur_mod, types_arena, jig_opt_handle_unwrap((d).ret_ty), src);
     }
     if (is_extern) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"extern ", sizeof("extern ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"extern ", sizeof("extern ") - 1 }));
     }
     else {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static ", sizeof("static ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"static ", sizeof("static ") - 1 }));
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rtd).c_name), (sizeof((rtd).c_name) / sizeof(((rtd).c_name)[0])), (size_t)(0), (size_t)((rtd).c_name_len))).ptr, (jig_arr_subslice_u8(((rtd).c_name), (sizeof((rtd).c_name) / sizeof(((rtd).c_name)[0])), (size_t)(0), (size_t)((rtd).c_name_len))).len }));
-    m35_c11_types_w_byte(o, 32);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rtd).c_name), (sizeof((rtd).c_name) / sizeof(((rtd).c_name)[0])), (size_t)(0), (size_t)((rtd).c_name_len))).ptr, (jig_arr_subslice_u8(((rtd).c_name), (sizeof((rtd).c_name) / sizeof(((rtd).c_name)[0])), (size_t)(0), (size_t)((rtd).c_name_len))).len }));
+    m37_c11_types_w_byte(o, 32);
     if (is_extern) {
-    m35_c11_types_w_str(o, fname);
+    m37_c11_types_w_str(o, fname);
     }
     else {
     m16_c11_multi_emit_mod_prefix_out(mg, cur_mod, o);
-    m35_c11_types_w_byte(o, 95);
-    m35_c11_types_w_str(o, fname);
+    m37_c11_types_w_byte(o, 95);
+    m37_c11_types_w_str(o, fname);
     }
-    m35_c11_types_w_byte(o, 40);
+    m37_c11_types_w_byte(o, 40);
     size_t p_start = st->param_total;
     size_t p_cnt = 0;
     uint64_t io_mask = 0;
@@ -10943,7 +11355,7 @@ static m35_c11_types_CTypeDesc m16_c11_multi_emit_fn_sig(m6_mod_graph_ModuleGrap
     }
     m3_ast_ParamNode pm = jig_opt_m3_ast_ParamNode_unwrap(po);
     jig_slice_u8_const pnm = jig_subslice_u8_const(src, (size_t)(((pm).name).start), (size_t)((jig_add_u64((uint64_t)(((pm).name).start), (uint64_t)(((pm).name).len)))));
-    m35_c11_types_CTypeDesc ptd = m35_c11_types_resolve_ast_type(mg, cur_mod, types_arena, (pm).ty, src);
+    m37_c11_types_CTypeDesc ptd = m37_c11_types_resolve_ast_type(mg, cur_mod, types_arena, (pm).ty, src);
     uint64_t bit = ((((uint64_t)(1)) << ((uint64_t)(p_cnt))));
     if (((pm).mode == m16_c11_multi_PASS_INOUT)) {
     io_mask = (io_mask | bit);
@@ -10958,41 +11370,41 @@ static m35_c11_types_CTypeDesc m16_c11_multi_emit_fn_sig(m6_mod_graph_ModuleGrap
     op_mask = (op_mask | bit);
     }
     if ((record_in_sym && (st->param_total < m16_c11_multi_MAX_FN_PARAMS))) {
-    m1_diag_SliceSpan psp = m35_c11_types_sym_intern(st, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ptd).c_name), (sizeof((ptd).c_name) / sizeof(((ptd).c_name)[0])), (size_t)(0), (size_t)((ptd).c_name_len))).ptr, (jig_arr_subslice_u8(((ptd).c_name), (sizeof((ptd).c_name) / sizeof(((ptd).c_name)[0])), (size_t)(0), (size_t)((ptd).c_name_len))).len }));
+    m1_diag_SliceSpan psp = m37_c11_types_sym_intern(st, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ptd).c_name), (sizeof((ptd).c_name) / sizeof(((ptd).c_name)[0])), (size_t)(0), (size_t)((ptd).c_name_len))).ptr, (jig_arr_subslice_u8(((ptd).c_name), (sizeof((ptd).c_name) / sizeof(((ptd).c_name)[0])), (size_t)(0), (size_t)((ptd).c_name_len))).len }));
     st->param_c_st[(size_t)(st->param_total)] = (psp).start;
     st->param_c_ln[(size_t)(st->param_total)] = (psp).len;
     st->param_kind[(size_t)(st->param_total)] = (ptd).kind;
     st->param_total = jig_add_u64((uint64_t)(st->param_total), (uint64_t)(1));
     }
     if ((p_cnt > 0)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)", ", sizeof(", ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)", ", sizeof(", ") - 1 }));
     }
     if ((is_extern && ((ptd).kind == m16_c11_multi_CT_SLICE))) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"const void* ", sizeof("const void* ") - 1 }));
-    m35_c11_types_w_str(o, pnm);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"const void* ", sizeof("const void* ") - 1 }));
+    m37_c11_types_w_str(o, pnm);
     }
     else     if (((pm).mode == m16_c11_multi_PASS_INOUT)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ptd).c_name), (sizeof((ptd).c_name) / sizeof(((ptd).c_name)[0])), (size_t)(0), (size_t)((ptd).c_name_len))).ptr, (jig_arr_subslice_u8(((ptd).c_name), (sizeof((ptd).c_name) / sizeof(((ptd).c_name)[0])), (size_t)(0), (size_t)((ptd).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"* restrict ", sizeof("* restrict ") - 1 }));
-    m35_c11_types_w_str(o, pnm);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ptd).c_name), (sizeof((ptd).c_name) / sizeof(((ptd).c_name)[0])), (size_t)(0), (size_t)((ptd).c_name_len))).ptr, (jig_arr_subslice_u8(((ptd).c_name), (sizeof((ptd).c_name) / sizeof(((ptd).c_name)[0])), (size_t)(0), (size_t)((ptd).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"* restrict ", sizeof("* restrict ") - 1 }));
+    m37_c11_types_w_str(o, pnm);
     }
     else {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ptd).c_name), (sizeof((ptd).c_name) / sizeof(((ptd).c_name)[0])), (size_t)(0), (size_t)((ptd).c_name_len))).ptr, (jig_arr_subslice_u8(((ptd).c_name), (sizeof((ptd).c_name) / sizeof(((ptd).c_name)[0])), (size_t)(0), (size_t)((ptd).c_name_len))).len }));
-    m35_c11_types_w_byte(o, 32);
-    m35_c11_types_w_str(o, pnm);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ptd).c_name), (sizeof((ptd).c_name) / sizeof(((ptd).c_name)[0])), (size_t)(0), (size_t)((ptd).c_name_len))).ptr, (jig_arr_subslice_u8(((ptd).c_name), (sizeof((ptd).c_name) / sizeof(((ptd).c_name)[0])), (size_t)(0), (size_t)((ptd).c_name_len))).len }));
+    m37_c11_types_w_byte(o, 32);
+    m37_c11_types_w_str(o, pnm);
     }
     p_cnt = jig_add_u64((uint64_t)(p_cnt), (uint64_t)(1));
     pc = (pm).next;
     }
     if ((p_cnt == 0)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"void", sizeof("void") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"void", sizeof("void") - 1 }));
     }
-    m35_c11_types_w_byte(o, 41);
+    m37_c11_types_w_byte(o, 41);
     if ((record_in_sym && (st->fn_count < m16_c11_multi_MAX_FNS))) {
     size_t fi = st->fn_count;
-    m1_diag_SliceSpan fsp = m35_c11_types_sym_intern(st, fname);
-    m1_diag_SliceSpan rcsp = m35_c11_types_sym_intern(st, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rtd).c_name), (sizeof((rtd).c_name) / sizeof(((rtd).c_name)[0])), (size_t)(0), (size_t)((rtd).c_name_len))).ptr, (jig_arr_subslice_u8(((rtd).c_name), (sizeof((rtd).c_name) / sizeof(((rtd).c_name)[0])), (size_t)(0), (size_t)((rtd).c_name_len))).len }));
-    m1_diag_SliceSpan ricsp = m35_c11_types_sym_intern(st, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rtd).inner_c_name), (sizeof((rtd).inner_c_name) / sizeof(((rtd).inner_c_name)[0])), (size_t)(0), (size_t)((rtd).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((rtd).inner_c_name), (sizeof((rtd).inner_c_name) / sizeof(((rtd).inner_c_name)[0])), (size_t)(0), (size_t)((rtd).inner_c_name_len))).len }));
+    m1_diag_SliceSpan fsp = m37_c11_types_sym_intern(st, fname);
+    m1_diag_SliceSpan rcsp = m37_c11_types_sym_intern(st, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rtd).c_name), (sizeof((rtd).c_name) / sizeof(((rtd).c_name)[0])), (size_t)(0), (size_t)((rtd).c_name_len))).ptr, (jig_arr_subslice_u8(((rtd).c_name), (sizeof((rtd).c_name) / sizeof(((rtd).c_name)[0])), (size_t)(0), (size_t)((rtd).c_name_len))).len }));
+    m1_diag_SliceSpan ricsp = m37_c11_types_sym_intern(st, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rtd).inner_c_name), (sizeof((rtd).inner_c_name) / sizeof(((rtd).inner_c_name)[0])), (size_t)(0), (size_t)((rtd).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((rtd).inner_c_name), (sizeof((rtd).inner_c_name) / sizeof(((rtd).inner_c_name)[0])), (size_t)(0), (size_t)((rtd).inner_c_name_len))).len }));
     st->fn_mod[(size_t)(fi)] = cur_mod;
     st->fn_name_st[(size_t)(fi)] = (fsp).start;
     st->fn_name_ln[(size_t)(fi)] = (fsp).len;
@@ -11014,7 +11426,7 @@ static m35_c11_types_CTypeDesc m16_c11_multi_emit_fn_sig(m6_mod_graph_ModuleGrap
     return rtd;
 }
 
-static void m16_c11_multi_emit_block_stmts(m6_mod_graph_ModuleGraph* restrict mg, m35_c11_types_GlobalSymTable* restrict st, m35_c11_types_LocalSymTable* restrict lt, size_t cur_mod, m35_c11_types_CTypeDesc fn_ret, size_t* restrict try_id, m2_lexer_Lexer* restrict lx, size_t end_off, jig_slice_u8_const src, m35_c11_types_C11Out* restrict o) {
+static void m16_c11_multi_emit_block_stmts(m6_mod_graph_ModuleGraph* restrict mg, m37_c11_types_GlobalSymTable* restrict st, m37_c11_types_LocalSymTable* restrict lt, size_t cur_mod, m37_c11_types_CTypeDesc fn_ret, size_t* restrict try_id, m2_lexer_Lexer* restrict lx, size_t end_off, jig_slice_u8_const src, m37_c11_types_C11Out* restrict o) {
     size_t saved_locals = lt->count;
     while ((lx->idx < end_off)) {
     m2_lexer_Token t = m2_lexer_lexer_next(lx, src);
@@ -11028,9 +11440,9 @@ static void m16_c11_multi_emit_block_stmts(m6_mod_graph_ModuleGraph* restrict mg
     continue;
     }
     if (((t).kind == m16_c11_multi_TK_LBRACE)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"{\n", sizeof("{\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"{\n", sizeof("{\n") - 1 }));
     m16_c11_multi_emit_block_stmts(mg, st, lt, cur_mod, fn_ret, try_id, lx, end_off, src, o);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"}\n", sizeof("}\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"}\n", sizeof("}\n") - 1 }));
     }
     else     if (((t).kind == m16_c11_multi_TK_KW_INVARIANT)) {
     while ((lx->idx < end_off)) {
@@ -11044,84 +11456,84 @@ static void m16_c11_multi_emit_block_stmts(m6_mod_graph_ModuleGraph* restrict mg
     m2_lexer_Token ntok = m2_lexer_lexer_next(lx, src);
     jig_slice_u8_const vname = jig_subslice_u8_const(src, (size_t)(((ntok).lexeme).start), (size_t)((jig_add_u64((uint64_t)(((ntok).lexeme).start), (uint64_t)(((ntok).lexeme).len)))));
     m2_lexer_Token _col = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_CTypeDesc vtd = m35_c11_types_resolve_type_from_lexer(mg, cur_mod, lx, src);
+    m37_c11_types_CTypeDesc vtd = m37_c11_types_resolve_type_from_lexer(mg, cur_mod, lx, src);
     m2_lexer_Token _eq = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_locals_add(lt, vname, false, vtd);
+    m37_c11_types_locals_add(lt, vname, false, vtd);
     m2_lexer_Lexer pk = (*lx);
     m2_lexer_Token nxt = m2_lexer_lexer_next(&(pk), src);
     if (((nxt).kind == m16_c11_multi_TK_KW_TRY)) {
     *lx = pk;
-    m36_c11_expr_ExprVal tev = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(tev));
+    m38_c11_expr_ExprVal tev = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(tev));
     m2_lexer_Token _sc = m2_lexer_lexer_next(lx, src);
     size_t tid = (*try_id);
     *try_id = jig_add_u64((uint64_t)(*try_id), (uint64_t)(1));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((tev).td).c_name), (sizeof(((tev).td).c_name) / sizeof((((tev).td).c_name)[0])), (size_t)(0), (size_t)(((tev).td).c_name_len))).ptr, (jig_arr_subslice_u8((((tev).td).c_name), (sizeof(((tev).td).c_name) / sizeof((((tev).td).c_name)[0])), (size_t)(0), (size_t)(((tev).td).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" _try_", sizeof(" _try_") - 1 }));
-    m35_c11_types_w_usize(o, tid);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((tev).buf), (sizeof((tev).buf) / sizeof(((tev).buf)[0])), (size_t)(0), (size_t)((tev).len))).ptr, (jig_arr_subslice_u8(((tev).buf), (sizeof((tev).buf) / sizeof(((tev).buf)[0])), (size_t)(0), (size_t)((tev).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n    if (_try_", sizeof(";\n    if (_try_") - 1 }));
-    m35_c11_types_w_usize(o, tid);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err != 0) return ((", sizeof(".err != 0) return ((") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = _try_", sizeof("){ .err = _try_") - 1 }));
-    m35_c11_types_w_usize(o, tid);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err });\n    ", sizeof(".err });\n    ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).len }));
-    m35_c11_types_w_byte(o, 32);
-    m35_c11_types_w_str(o, vname);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((tev).td).c_name), (sizeof(((tev).td).c_name) / sizeof((((tev).td).c_name)[0])), (size_t)(0), (size_t)(((tev).td).c_name_len))).ptr, (jig_arr_subslice_u8((((tev).td).c_name), (sizeof(((tev).td).c_name) / sizeof((((tev).td).c_name)[0])), (size_t)(0), (size_t)(((tev).td).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" _try_", sizeof(" _try_") - 1 }));
+    m37_c11_types_w_usize(o, tid);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((tev).buf), (sizeof((tev).buf) / sizeof(((tev).buf)[0])), (size_t)(0), (size_t)((tev).len))).ptr, (jig_arr_subslice_u8(((tev).buf), (sizeof((tev).buf) / sizeof(((tev).buf)[0])), (size_t)(0), (size_t)((tev).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n    if (_try_", sizeof(";\n    if (_try_") - 1 }));
+    m37_c11_types_w_usize(o, tid);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err != 0) return ((", sizeof(".err != 0) return ((") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = _try_", sizeof("){ .err = _try_") - 1 }));
+    m37_c11_types_w_usize(o, tid);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err });\n    ", sizeof(".err });\n    ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).len }));
+    m37_c11_types_w_byte(o, 32);
+    m37_c11_types_w_str(o, vname);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
     if ((((vtd).kind == m16_c11_multi_CT_OPT) && (((tev).td).inner_kind != m16_c11_multi_CT_OPT))) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"((", sizeof("((") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .is_some = true, .val = _try_", sizeof("){ .is_some = true, .val = _try_") - 1 }));
-    m35_c11_types_w_usize(o, tid);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".val });\n", sizeof(".val });\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"((", sizeof("((") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .is_some = true, .val = _try_", sizeof("){ .is_some = true, .val = _try_") - 1 }));
+    m37_c11_types_w_usize(o, tid);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".val });\n", sizeof(".val });\n") - 1 }));
     }
     else {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"_try_", sizeof("_try_") - 1 }));
-    m35_c11_types_w_usize(o, tid);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".val;\n", sizeof(".val;\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"_try_", sizeof("_try_") - 1 }));
+    m37_c11_types_w_usize(o, tid);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".val;\n", sizeof(".val;\n") - 1 }));
     }
     }
     else     if ((((vtd).kind == m16_c11_multi_CT_ARRAY) && ((nxt).kind == m16_c11_multi_TK_LBRACKET))) {
     *lx = pk;
-    m36_c11_expr_ExprVal val_ev = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(val_ev));
+    m38_c11_expr_ExprVal val_ev = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(val_ev));
     m2_lexer_Token sep = m2_lexer_lexer_next(lx, src);
     if (((sep).kind == m16_c11_multi_TK_SEMICOLON)) {
     m2_lexer_Token _cnt_tok = m2_lexer_lexer_next(lx, src);
     m2_lexer_Token _rb = m2_lexer_lexer_next(lx, src);
     m2_lexer_Token _sc2 = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).inner_c_name), (sizeof((vtd).inner_c_name) / sizeof(((vtd).inner_c_name)[0])), (size_t)(0), (size_t)((vtd).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).inner_c_name), (sizeof((vtd).inner_c_name) / sizeof(((vtd).inner_c_name)[0])), (size_t)(0), (size_t)((vtd).inner_c_name_len))).len }));
-    m35_c11_types_w_byte(o, 32);
-    m35_c11_types_w_str(o, vname);
-    m35_c11_types_w_byte(o, 91);
-    m35_c11_types_w_usize(o, (vtd).arr_len);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"] = {0};\n", sizeof("] = {0};\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).inner_c_name), (sizeof((vtd).inner_c_name) / sizeof(((vtd).inner_c_name)[0])), (size_t)(0), (size_t)((vtd).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).inner_c_name), (sizeof((vtd).inner_c_name) / sizeof(((vtd).inner_c_name)[0])), (size_t)(0), (size_t)((vtd).inner_c_name_len))).len }));
+    m37_c11_types_w_byte(o, 32);
+    m37_c11_types_w_str(o, vname);
+    m37_c11_types_w_byte(o, 91);
+    m37_c11_types_w_usize(o, (vtd).arr_len);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"] = {0};\n", sizeof("] = {0};\n") - 1 }));
     jig_slice_u8_const vraw = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((val_ev).buf), (sizeof((val_ev).buf) / sizeof(((val_ev).buf)[0])), (size_t)(0), (size_t)((val_ev).len))).ptr, (jig_arr_subslice_u8(((val_ev).buf), (sizeof((val_ev).buf) / sizeof(((val_ev).buf)[0])), (size_t)(0), (size_t)((val_ev).len))).len });
     if ((!((m1_diag_slices_equal(vraw, ((jig_slice_u8_const){ (const uint8_t*)"0", sizeof("0") - 1 })) || m1_diag_slices_equal(vraw, ((jig_slice_u8_const){ (const uint8_t*)"false", sizeof("false") - 1 })))))) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    for (size_t _ai = 0; _ai < ", sizeof("    for (size_t _ai = 0; _ai < ") - 1 }));
-    m35_c11_types_w_usize(o, (vtd).arr_len);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"; _ai++) ", sizeof("; _ai++) ") - 1 }));
-    m35_c11_types_w_str(o, vname);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"[_ai] = ", sizeof("[_ai] = ") - 1 }));
-    m35_c11_types_w_str(o, vraw);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    for (size_t _ai = 0; _ai < ", sizeof("    for (size_t _ai = 0; _ai < ") - 1 }));
+    m37_c11_types_w_usize(o, (vtd).arr_len);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"; _ai++) ", sizeof("; _ai++) ") - 1 }));
+    m37_c11_types_w_str(o, vname);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"[_ai] = ", sizeof("[_ai] = ") - 1 }));
+    m37_c11_types_w_str(o, vraw);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
     }
     }
     else {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).inner_c_name), (sizeof((vtd).inner_c_name) / sizeof(((vtd).inner_c_name)[0])), (size_t)(0), (size_t)((vtd).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).inner_c_name), (sizeof((vtd).inner_c_name) / sizeof(((vtd).inner_c_name)[0])), (size_t)(0), (size_t)((vtd).inner_c_name_len))).len }));
-    m35_c11_types_w_byte(o, 32);
-    m35_c11_types_w_str(o, vname);
-    m35_c11_types_w_byte(o, 91);
-    m35_c11_types_w_usize(o, (vtd).arr_len);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"] = { ", sizeof("] = { ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((val_ev).buf), (sizeof((val_ev).buf) / sizeof(((val_ev).buf)[0])), (size_t)(0), (size_t)((val_ev).len))).ptr, (jig_arr_subslice_u8(((val_ev).buf), (sizeof((val_ev).buf) / sizeof(((val_ev).buf)[0])), (size_t)(0), (size_t)((val_ev).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).inner_c_name), (sizeof((vtd).inner_c_name) / sizeof(((vtd).inner_c_name)[0])), (size_t)(0), (size_t)((vtd).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).inner_c_name), (sizeof((vtd).inner_c_name) / sizeof(((vtd).inner_c_name)[0])), (size_t)(0), (size_t)((vtd).inner_c_name_len))).len }));
+    m37_c11_types_w_byte(o, 32);
+    m37_c11_types_w_str(o, vname);
+    m37_c11_types_w_byte(o, 91);
+    m37_c11_types_w_usize(o, (vtd).arr_len);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"] = { ", sizeof("] = { ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((val_ev).buf), (sizeof((val_ev).buf) / sizeof(((val_ev).buf)[0])), (size_t)(0), (size_t)((val_ev).len))).ptr, (jig_arr_subslice_u8(((val_ev).buf), (sizeof((val_ev).buf) / sizeof(((val_ev).buf)[0])), (size_t)(0), (size_t)((val_ev).len))).len }));
     while ((lx->idx < end_off)) {
     m2_lexer_Lexer pk_l = (*lx);
     m2_lexer_Token pt_l = m2_lexer_lexer_next(&(pk_l), src);
@@ -11129,10 +11541,10 @@ static void m16_c11_multi_emit_block_stmts(m6_mod_graph_ModuleGraph* restrict mg
     *lx = pk_l;
     break;
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)", ", sizeof(", ") - 1 }));
-    m36_c11_expr_ExprVal el_ev = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(el_ev));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((el_ev).buf), (sizeof((el_ev).buf) / sizeof(((el_ev).buf)[0])), (size_t)(0), (size_t)((el_ev).len))).ptr, (jig_arr_subslice_u8(((el_ev).buf), (sizeof((el_ev).buf) / sizeof(((el_ev).buf)[0])), (size_t)(0), (size_t)((el_ev).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)", ", sizeof(", ") - 1 }));
+    m38_c11_expr_ExprVal el_ev = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(el_ev));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((el_ev).buf), (sizeof((el_ev).buf) / sizeof(((el_ev).buf)[0])), (size_t)(0), (size_t)((el_ev).len))).ptr, (jig_arr_subslice_u8(((el_ev).buf), (sizeof((el_ev).buf) / sizeof(((el_ev).buf)[0])), (size_t)(0), (size_t)((el_ev).len))).len }));
     m2_lexer_Lexer pk_c = (*lx);
     m2_lexer_Token pt_c = m2_lexer_lexer_next(&(pk_c), src);
     if (((pt_c).kind == m16_c11_multi_TK_COMMA)) {
@@ -11140,38 +11552,38 @@ static void m16_c11_multi_emit_block_stmts(m6_mod_graph_ModuleGraph* restrict mg
     }
     }
     m2_lexer_Token _sc3 = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" };\n", sizeof(" };\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" };\n", sizeof(" };\n") - 1 }));
     }
     }
     else {
-    m36_c11_expr_ExprVal rhs = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(rhs));
+    m38_c11_expr_ExprVal rhs = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(rhs));
     m2_lexer_Lexer pk_c = (*lx);
     m2_lexer_Token tok_c = m2_lexer_lexer_next(&(pk_c), src);
     if (((tok_c).kind == m16_c11_multi_TK_KW_CATCH)) {
     *lx = pk_c;
-    m36_c11_expr_ExprVal fb_ev = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(fb_ev));
+    m38_c11_expr_ExprVal fb_ev = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(fb_ev));
     m2_lexer_Token _sc4 = m2_lexer_lexer_next(lx, src);
     size_t tid2 = (*try_id);
     *try_id = jig_add_u64((uint64_t)(*try_id), (uint64_t)(1));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((rhs).td).c_name), (sizeof(((rhs).td).c_name) / sizeof((((rhs).td).c_name)[0])), (size_t)(0), (size_t)(((rhs).td).c_name_len))).ptr, (jig_arr_subslice_u8((((rhs).td).c_name), (sizeof(((rhs).td).c_name) / sizeof((((rhs).td).c_name)[0])), (size_t)(0), (size_t)(((rhs).td).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" _try_", sizeof(" _try_") - 1 }));
-    m35_c11_types_w_usize(o, tid2);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rhs).buf), (sizeof((rhs).buf) / sizeof(((rhs).buf)[0])), (size_t)(0), (size_t)((rhs).len))).ptr, (jig_arr_subslice_u8(((rhs).buf), (sizeof((rhs).buf) / sizeof(((rhs).buf)[0])), (size_t)(0), (size_t)((rhs).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n    ", sizeof(";\n    ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).len }));
-    m35_c11_types_w_byte(o, 32);
-    m35_c11_types_w_str(o, vname);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = (_try_", sizeof(" = (_try_") - 1 }));
-    m35_c11_types_w_usize(o, tid2);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err == 0) ? _try_", sizeof(".err == 0) ? _try_") - 1 }));
-    m35_c11_types_w_usize(o, tid2);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".val : (", sizeof(".val : (") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fb_ev).buf), (sizeof((fb_ev).buf) / sizeof(((fb_ev).buf)[0])), (size_t)(0), (size_t)((fb_ev).len))).ptr, (jig_arr_subslice_u8(((fb_ev).buf), (sizeof((fb_ev).buf) / sizeof(((fb_ev).buf)[0])), (size_t)(0), (size_t)((fb_ev).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)");\n", sizeof(");\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((rhs).td).c_name), (sizeof(((rhs).td).c_name) / sizeof((((rhs).td).c_name)[0])), (size_t)(0), (size_t)(((rhs).td).c_name_len))).ptr, (jig_arr_subslice_u8((((rhs).td).c_name), (sizeof(((rhs).td).c_name) / sizeof((((rhs).td).c_name)[0])), (size_t)(0), (size_t)(((rhs).td).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" _try_", sizeof(" _try_") - 1 }));
+    m37_c11_types_w_usize(o, tid2);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rhs).buf), (sizeof((rhs).buf) / sizeof(((rhs).buf)[0])), (size_t)(0), (size_t)((rhs).len))).ptr, (jig_arr_subslice_u8(((rhs).buf), (sizeof((rhs).buf) / sizeof(((rhs).buf)[0])), (size_t)(0), (size_t)((rhs).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n    ", sizeof(";\n    ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).len }));
+    m37_c11_types_w_byte(o, 32);
+    m37_c11_types_w_str(o, vname);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = (_try_", sizeof(" = (_try_") - 1 }));
+    m37_c11_types_w_usize(o, tid2);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err == 0) ? _try_", sizeof(".err == 0) ? _try_") - 1 }));
+    m37_c11_types_w_usize(o, tid2);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".val : (", sizeof(".val : (") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fb_ev).buf), (sizeof((fb_ev).buf) / sizeof(((fb_ev).buf)[0])), (size_t)(0), (size_t)((fb_ev).len))).ptr, (jig_arr_subslice_u8(((fb_ev).buf), (sizeof((fb_ev).buf) / sizeof(((fb_ev).buf)[0])), (size_t)(0), (size_t)((fb_ev).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)");\n", sizeof(");\n") - 1 }));
     }
     else {
     if (((tok_c).kind == m16_c11_multi_TK_SEMICOLON)) {
@@ -11180,52 +11592,52 @@ static void m16_c11_multi_emit_block_stmts(m6_mod_graph_ModuleGraph* restrict mg
     uint8_t cb[1536] = {0};
     jig_slice_u8 cs_b = jig_arr_subslice_u8((cb), (sizeof(cb) / sizeof((cb)[0])), (size_t)(0), (size_t)(1536));
     size_t cp_b = 0;
-    m36_c11_expr_coerce_expr(rhs, (vtd).kind, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).len }), (vtd).is_const, &(cs_b), &(cp_b));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).len }));
-    m35_c11_types_w_byte(o, 32);
-    m35_c11_types_w_str(o, vname);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((cb), (sizeof(cb) / sizeof((cb)[0])), (size_t)(0), (size_t)(cp_b))).ptr, (jig_arr_subslice_u8((cb), (sizeof(cb) / sizeof((cb)[0])), (size_t)(0), (size_t)(cp_b))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
+    m38_c11_expr_coerce_expr(rhs, (vtd).kind, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).len }), (vtd).is_const, &(cs_b), &(cp_b));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).ptr, (jig_arr_subslice_u8(((vtd).c_name), (sizeof((vtd).c_name) / sizeof(((vtd).c_name)[0])), (size_t)(0), (size_t)((vtd).c_name_len))).len }));
+    m37_c11_types_w_byte(o, 32);
+    m37_c11_types_w_str(o, vname);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((cb), (sizeof(cb) / sizeof((cb)[0])), (size_t)(0), (size_t)(cp_b))).ptr, (jig_arr_subslice_u8((cb), (sizeof(cb) / sizeof((cb)[0])), (size_t)(0), (size_t)(cp_b))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
     }
     }
     }
     else     if (((t).kind == m16_c11_multi_TK_KW_IF)) {
     m2_lexer_Token _lp = m2_lexer_lexer_next(lx, src);
-    m36_c11_expr_ExprVal cond = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(cond));
+    m38_c11_expr_ExprVal cond = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(cond));
     m2_lexer_Token _rp = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (", sizeof("    if (") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (", sizeof("    if (") - 1 }));
     if ((cond).is_ptr) {
-    m35_c11_types_w_byte(o, 42);
+    m37_c11_types_w_byte(o, 42);
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((cond).buf), (sizeof((cond).buf) / sizeof(((cond).buf)[0])), (size_t)(0), (size_t)((cond).len))).ptr, (jig_arr_subslice_u8(((cond).buf), (sizeof((cond).buf) / sizeof(((cond).buf)[0])), (size_t)(0), (size_t)((cond).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)") ", sizeof(") ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((cond).buf), (sizeof((cond).buf) / sizeof(((cond).buf)[0])), (size_t)(0), (size_t)((cond).len))).ptr, (jig_arr_subslice_u8(((cond).buf), (sizeof((cond).buf) / sizeof(((cond).buf)[0])), (size_t)(0), (size_t)((cond).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)") ", sizeof(") ") - 1 }));
     m2_lexer_Token lb = m2_lexer_lexer_next(lx, src);
     if (((lb).kind == m16_c11_multi_TK_LBRACE)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"{\n", sizeof("{\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"{\n", sizeof("{\n") - 1 }));
     m16_c11_multi_emit_block_stmts(mg, st, lt, cur_mod, fn_ret, try_id, lx, end_off, src, o);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    }\n", sizeof("    }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    }\n", sizeof("    }\n") - 1 }));
     }
     }
     else     if (((t).kind == m16_c11_multi_TK_KW_ELSE)) {
     m2_lexer_Lexer pk_e = (*lx);
     m2_lexer_Token nxt_e = m2_lexer_lexer_next(&(pk_e), src);
     if (((nxt_e).kind == m16_c11_multi_TK_KW_IF)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    else ", sizeof("    else ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    else ", sizeof("    else ") - 1 }));
     }
     else     if (((nxt_e).kind == m16_c11_multi_TK_LBRACE)) {
     *lx = pk_e;
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    else {\n", sizeof("    else {\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    else {\n", sizeof("    else {\n") - 1 }));
     m16_c11_multi_emit_block_stmts(mg, st, lt, cur_mod, fn_ret, try_id, lx, end_off, src, o);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    }\n", sizeof("    }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    }\n", sizeof("    }\n") - 1 }));
     }
     }
     else     if (((t).kind == m16_c11_multi_TK_KW_WHILE)) {
     m2_lexer_Token _lpw = m2_lexer_lexer_next(lx, src);
-    m36_c11_expr_ExprVal wcond = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(wcond));
+    m38_c11_expr_ExprVal wcond = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(wcond));
     m2_lexer_Token _rpw = m2_lexer_lexer_next(lx, src);
     while ((lx->idx < end_off)) {
     m2_lexer_Token wt = m2_lexer_lexer_next(lx, src);
@@ -11233,27 +11645,27 @@ static void m16_c11_multi_emit_block_stmts(m6_mod_graph_ModuleGraph* restrict mg
     break;
     }
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    while (", sizeof("    while (") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    while (", sizeof("    while (") - 1 }));
     if ((wcond).is_ptr) {
-    m35_c11_types_w_byte(o, 42);
+    m37_c11_types_w_byte(o, 42);
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((wcond).buf), (sizeof((wcond).buf) / sizeof(((wcond).buf)[0])), (size_t)(0), (size_t)((wcond).len))).ptr, (jig_arr_subslice_u8(((wcond).buf), (sizeof((wcond).buf) / sizeof(((wcond).buf)[0])), (size_t)(0), (size_t)((wcond).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)") {\n", sizeof(") {\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((wcond).buf), (sizeof((wcond).buf) / sizeof(((wcond).buf)[0])), (size_t)(0), (size_t)((wcond).len))).ptr, (jig_arr_subslice_u8(((wcond).buf), (sizeof((wcond).buf) / sizeof(((wcond).buf)[0])), (size_t)(0), (size_t)((wcond).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)") {\n", sizeof(") {\n") - 1 }));
     m16_c11_multi_emit_block_stmts(mg, st, lt, cur_mod, fn_ret, try_id, lx, end_off, src, o);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    }\n", sizeof("    }\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    }\n", sizeof("    }\n") - 1 }));
     }
     else     if (((t).kind == m16_c11_multi_TK_KW_BREAK)) {
     m2_lexer_Token _scb = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    break;\n", sizeof("    break;\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    break;\n", sizeof("    break;\n") - 1 }));
     }
     else     if (((t).kind == m16_c11_multi_TK_KW_CONTINUE)) {
     m2_lexer_Token _scc = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    continue;\n", sizeof("    continue;\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    continue;\n", sizeof("    continue;\n") - 1 }));
     }
     else     if (((t).kind == m16_c11_multi_TK_KW_ASSERT)) {
     m2_lexer_Token _lpa = m2_lexer_lexer_next(lx, src);
-    m36_c11_expr_ExprVal acond = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(acond));
+    m38_c11_expr_ExprVal acond = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(acond));
     m2_lexer_Token _rpa = m2_lexer_lexer_next(lx, src);
     while ((lx->idx < end_off)) {
     m2_lexer_Token sk_a = m2_lexer_lexer_next(lx, src);
@@ -11261,29 +11673,29 @@ static void m16_c11_multi_emit_block_stmts(m6_mod_graph_ModuleGraph* restrict mg
     break;
     }
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (!(", sizeof("    if (!(") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((acond).buf), (sizeof((acond).buf) / sizeof(((acond).buf)[0])), (size_t)(0), (size_t)((acond).len))).ptr, (jig_arr_subslice_u8(((acond).buf), (sizeof((acond).buf) / sizeof(((acond).buf)[0])), (size_t)(0), (size_t)((acond).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)")) jig_panic(\"assert failed\", \"jig\", 0);\n", sizeof(")) jig_panic(\"assert failed\", \"jig\", 0);\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    if (!(", sizeof("    if (!(") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((acond).buf), (sizeof((acond).buf) / sizeof(((acond).buf)[0])), (size_t)(0), (size_t)((acond).len))).ptr, (jig_arr_subslice_u8(((acond).buf), (sizeof((acond).buf) / sizeof(((acond).buf)[0])), (size_t)(0), (size_t)((acond).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)")) jig_panic(\"assert failed\", \"jig\", 0);\n", sizeof(")) jig_panic(\"assert failed\", \"jig\", 0);\n") - 1 }));
     }
     else     if (((t).kind == m16_c11_multi_TK_KW_TRY)) {
-    m36_c11_expr_ExprVal tev2 = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(tev2));
+    m38_c11_expr_ExprVal tev2 = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(tev2));
     m2_lexer_Token _sct = m2_lexer_lexer_next(lx, src);
     size_t tid3 = (*try_id);
     *try_id = jig_add_u64((uint64_t)(*try_id), (uint64_t)(1));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((tev2).td).c_name), (sizeof(((tev2).td).c_name) / sizeof((((tev2).td).c_name)[0])), (size_t)(0), (size_t)(((tev2).td).c_name_len))).ptr, (jig_arr_subslice_u8((((tev2).td).c_name), (sizeof(((tev2).td).c_name) / sizeof((((tev2).td).c_name)[0])), (size_t)(0), (size_t)(((tev2).td).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" _try_", sizeof(" _try_") - 1 }));
-    m35_c11_types_w_usize(o, tid3);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((tev2).buf), (sizeof((tev2).buf) / sizeof(((tev2).buf)[0])), (size_t)(0), (size_t)((tev2).len))).ptr, (jig_arr_subslice_u8(((tev2).buf), (sizeof((tev2).buf) / sizeof(((tev2).buf)[0])), (size_t)(0), (size_t)((tev2).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n    if (_try_", sizeof(";\n    if (_try_") - 1 }));
-    m35_c11_types_w_usize(o, tid3);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err != 0) return ((", sizeof(".err != 0) return ((") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = _try_", sizeof("){ .err = _try_") - 1 }));
-    m35_c11_types_w_usize(o, tid3);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err });\n", sizeof(".err });\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((tev2).td).c_name), (sizeof(((tev2).td).c_name) / sizeof((((tev2).td).c_name)[0])), (size_t)(0), (size_t)(((tev2).td).c_name_len))).ptr, (jig_arr_subslice_u8((((tev2).td).c_name), (sizeof(((tev2).td).c_name) / sizeof((((tev2).td).c_name)[0])), (size_t)(0), (size_t)(((tev2).td).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" _try_", sizeof(" _try_") - 1 }));
+    m37_c11_types_w_usize(o, tid3);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((tev2).buf), (sizeof((tev2).buf) / sizeof(((tev2).buf)[0])), (size_t)(0), (size_t)((tev2).len))).ptr, (jig_arr_subslice_u8(((tev2).buf), (sizeof((tev2).buf) / sizeof(((tev2).buf)[0])), (size_t)(0), (size_t)((tev2).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n    if (_try_", sizeof(";\n    if (_try_") - 1 }));
+    m37_c11_types_w_usize(o, tid3);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err != 0) return ((", sizeof(".err != 0) return ((") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = _try_", sizeof("){ .err = _try_") - 1 }));
+    m37_c11_types_w_usize(o, tid3);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err });\n", sizeof(".err });\n") - 1 }));
     }
     else     if (((t).kind == m16_c11_multi_TK_KW_RETURN)) {
     m2_lexer_Lexer pk_r = (*lx);
@@ -11291,80 +11703,80 @@ static void m16_c11_multi_emit_block_stmts(m6_mod_graph_ModuleGraph* restrict mg
     if (((nxt_r).kind == m16_c11_multi_TK_SEMICOLON)) {
     *lx = pk_r;
     if (((fn_ret).kind == m16_c11_multi_CT_RES)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return ((jig_res_void){ .err = 0 });\n", sizeof("    return ((jig_res_void){ .err = 0 });\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return ((jig_res_void){ .err = 0 });\n", sizeof("    return ((jig_res_void){ .err = 0 });\n") - 1 }));
     }
     else {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return;\n", sizeof("    return;\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return;\n", sizeof("    return;\n") - 1 }));
     }
     }
     else     if (((nxt_r).kind == m16_c11_multi_TK_KW_ERROR)) {
-    m36_c11_expr_ExprVal eev = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(eev));
+    m38_c11_expr_ExprVal eev = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(eev));
     m2_lexer_Token _scr = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return ((", sizeof("    return ((") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = ", sizeof("){ .err = ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((eev).buf), (sizeof((eev).buf) / sizeof(((eev).buf)[0])), (size_t)(0), (size_t)((eev).len))).ptr, (jig_arr_subslice_u8(((eev).buf), (sizeof((eev).buf) / sizeof(((eev).buf)[0])), (size_t)(0), (size_t)((eev).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" });\n", sizeof(" });\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return ((", sizeof("    return ((") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = ", sizeof("){ .err = ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((eev).buf), (sizeof((eev).buf) / sizeof(((eev).buf)[0])), (size_t)(0), (size_t)((eev).len))).ptr, (jig_arr_subslice_u8(((eev).buf), (sizeof((eev).buf) / sizeof(((eev).buf)[0])), (size_t)(0), (size_t)((eev).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" });\n", sizeof(" });\n") - 1 }));
     }
     else     if (((nxt_r).kind == m16_c11_multi_TK_KW_TRY)) {
     *lx = pk_r;
-    m36_c11_expr_ExprVal rtev = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(rtev));
+    m38_c11_expr_ExprVal rtev = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(rtev));
     m2_lexer_Token _scr2 = m2_lexer_lexer_next(lx, src);
     size_t tid4 = (*try_id);
     *try_id = jig_add_u64((uint64_t)(*try_id), (uint64_t)(1));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((rtev).td).c_name), (sizeof(((rtev).td).c_name) / sizeof((((rtev).td).c_name)[0])), (size_t)(0), (size_t)(((rtev).td).c_name_len))).ptr, (jig_arr_subslice_u8((((rtev).td).c_name), (sizeof(((rtev).td).c_name) / sizeof((((rtev).td).c_name)[0])), (size_t)(0), (size_t)(((rtev).td).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" _try_", sizeof(" _try_") - 1 }));
-    m35_c11_types_w_usize(o, tid4);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rtev).buf), (sizeof((rtev).buf) / sizeof(((rtev).buf)[0])), (size_t)(0), (size_t)((rtev).len))).ptr, (jig_arr_subslice_u8(((rtev).buf), (sizeof((rtev).buf) / sizeof(((rtev).buf)[0])), (size_t)(0), (size_t)((rtev).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n    if (_try_", sizeof(";\n    if (_try_") - 1 }));
-    m35_c11_types_w_usize(o, tid4);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err != 0) return ((", sizeof(".err != 0) return ((") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = _try_", sizeof("){ .err = _try_") - 1 }));
-    m35_c11_types_w_usize(o, tid4);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err });\n    return ((", sizeof(".err });\n    return ((") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = 0, .val = _try_", sizeof("){ .err = 0, .val = _try_") - 1 }));
-    m35_c11_types_w_usize(o, tid4);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".val });\n", sizeof(".val });\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((rtev).td).c_name), (sizeof(((rtev).td).c_name) / sizeof((((rtev).td).c_name)[0])), (size_t)(0), (size_t)(((rtev).td).c_name_len))).ptr, (jig_arr_subslice_u8((((rtev).td).c_name), (sizeof(((rtev).td).c_name) / sizeof((((rtev).td).c_name)[0])), (size_t)(0), (size_t)(((rtev).td).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" _try_", sizeof(" _try_") - 1 }));
+    m37_c11_types_w_usize(o, tid4);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rtev).buf), (sizeof((rtev).buf) / sizeof(((rtev).buf)[0])), (size_t)(0), (size_t)((rtev).len))).ptr, (jig_arr_subslice_u8(((rtev).buf), (sizeof((rtev).buf) / sizeof(((rtev).buf)[0])), (size_t)(0), (size_t)((rtev).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n    if (_try_", sizeof(";\n    if (_try_") - 1 }));
+    m37_c11_types_w_usize(o, tid4);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err != 0) return ((", sizeof(".err != 0) return ((") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = _try_", sizeof("){ .err = _try_") - 1 }));
+    m37_c11_types_w_usize(o, tid4);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err });\n    return ((", sizeof(".err });\n    return ((") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = 0, .val = _try_", sizeof("){ .err = 0, .val = _try_") - 1 }));
+    m37_c11_types_w_usize(o, tid4);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".val });\n", sizeof(".val });\n") - 1 }));
     }
     else {
-    m36_c11_expr_ExprVal rev = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(rev));
+    m38_c11_expr_ExprVal rev = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(rev));
     m2_lexer_Token _scr3 = m2_lexer_lexer_next(lx, src);
     if ((((fn_ret).kind == m16_c11_multi_CT_RES) && (((rev).td).kind != m16_c11_multi_CT_RES))) {
     uint8_t cb2[1536] = {0};
     jig_slice_u8 cs2 = jig_arr_subslice_u8((cb2), (sizeof(cb2) / sizeof((cb2)[0])), (size_t)(0), (size_t)(1536));
     size_t cp2 = 0;
-    m36_c11_expr_coerce_expr(rev, (fn_ret).inner_kind, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).inner_c_name), (sizeof((fn_ret).inner_c_name) / sizeof(((fn_ret).inner_c_name)[0])), (size_t)(0), (size_t)((fn_ret).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).inner_c_name), (sizeof((fn_ret).inner_c_name) / sizeof(((fn_ret).inner_c_name)[0])), (size_t)(0), (size_t)((fn_ret).inner_c_name_len))).len }), false, &(cs2), &(cp2));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return ((", sizeof("    return ((") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = 0, .val = (", sizeof("){ .err = 0, .val = (") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((cb2), (sizeof(cb2) / sizeof((cb2)[0])), (size_t)(0), (size_t)(cp2))).ptr, (jig_arr_subslice_u8((cb2), (sizeof(cb2) / sizeof((cb2)[0])), (size_t)(0), (size_t)(cp2))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)") });\n", sizeof(") });\n") - 1 }));
+    m38_c11_expr_coerce_expr(rev, (fn_ret).inner_kind, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).inner_c_name), (sizeof((fn_ret).inner_c_name) / sizeof(((fn_ret).inner_c_name)[0])), (size_t)(0), (size_t)((fn_ret).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).inner_c_name), (sizeof((fn_ret).inner_c_name) / sizeof(((fn_ret).inner_c_name)[0])), (size_t)(0), (size_t)((fn_ret).inner_c_name_len))).len }), false, &(cs2), &(cp2));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return ((", sizeof("    return ((") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = 0, .val = (", sizeof("){ .err = 0, .val = (") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((cb2), (sizeof(cb2) / sizeof((cb2)[0])), (size_t)(0), (size_t)(cp2))).ptr, (jig_arr_subslice_u8((cb2), (sizeof(cb2) / sizeof((cb2)[0])), (size_t)(0), (size_t)(cp2))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)") });\n", sizeof(") });\n") - 1 }));
     }
     else {
     uint8_t cb3[1536] = {0};
     jig_slice_u8 cs3 = jig_arr_subslice_u8((cb3), (sizeof(cb3) / sizeof((cb3)[0])), (size_t)(0), (size_t)(1536));
     size_t cp3 = 0;
-    m36_c11_expr_coerce_expr(rev, (fn_ret).kind, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }), (fn_ret).is_const, &(cs3), &(cp3));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return ", sizeof("    return ") - 1 }));
+    m38_c11_expr_coerce_expr(rev, (fn_ret).kind, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }), (fn_ret).is_const, &(cs3), &(cp3));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    return ", sizeof("    return ") - 1 }));
     if (((rev).is_ptr && ((fn_ret).kind != m16_c11_multi_CT_OPT))) {
-    m35_c11_types_w_byte(o, 42);
+    m37_c11_types_w_byte(o, 42);
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((cb3), (sizeof(cb3) / sizeof((cb3)[0])), (size_t)(0), (size_t)(cp3))).ptr, (jig_arr_subslice_u8((cb3), (sizeof(cb3) / sizeof((cb3)[0])), (size_t)(0), (size_t)(cp3))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((cb3), (sizeof(cb3) / sizeof((cb3)[0])), (size_t)(0), (size_t)(cp3))).ptr, (jig_arr_subslice_u8((cb3), (sizeof(cb3) / sizeof((cb3)[0])), (size_t)(0), (size_t)(cp3))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
     }
     }
     }
     else {
     lx->idx = ((t).span).byte_start;
-    m36_c11_expr_ExprVal lhs = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(lhs));
+    m38_c11_expr_ExprVal lhs = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(lhs));
     m2_lexer_Lexer pk_a = (*lx);
     m2_lexer_Token tok_a = m2_lexer_lexer_next(&(pk_a), src);
     if (((tok_a).kind == m16_c11_multi_TK_EQ)) {
@@ -11373,95 +11785,95 @@ static void m16_c11_multi_emit_block_stmts(m6_mod_graph_ModuleGraph* restrict mg
     m2_lexer_Token tok_t = m2_lexer_lexer_next(&(pk_t), src);
     if (((tok_t).kind == m16_c11_multi_TK_KW_TRY)) {
     *lx = pk_t;
-    m36_c11_expr_ExprVal tev3 = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(tev3));
+    m38_c11_expr_ExprVal tev3 = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(tev3));
     m2_lexer_Token _sca2 = m2_lexer_lexer_next(lx, src);
     size_t tid5 = (*try_id);
     *try_id = jig_add_u64((uint64_t)(*try_id), (uint64_t)(1));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((tev3).td).c_name), (sizeof(((tev3).td).c_name) / sizeof((((tev3).td).c_name)[0])), (size_t)(0), (size_t)(((tev3).td).c_name_len))).ptr, (jig_arr_subslice_u8((((tev3).td).c_name), (sizeof(((tev3).td).c_name) / sizeof((((tev3).td).c_name)[0])), (size_t)(0), (size_t)(((tev3).td).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" _try_", sizeof(" _try_") - 1 }));
-    m35_c11_types_w_usize(o, tid5);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((tev3).buf), (sizeof((tev3).buf) / sizeof(((tev3).buf)[0])), (size_t)(0), (size_t)((tev3).len))).ptr, (jig_arr_subslice_u8(((tev3).buf), (sizeof((tev3).buf) / sizeof(((tev3).buf)[0])), (size_t)(0), (size_t)((tev3).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n    if (_try_", sizeof(";\n    if (_try_") - 1 }));
-    m35_c11_types_w_usize(o, tid5);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err != 0) return ((", sizeof(".err != 0) return ((") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = _try_", sizeof("){ .err = _try_") - 1 }));
-    m35_c11_types_w_usize(o, tid5);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err });\n    ", sizeof(".err });\n    ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((tev3).td).c_name), (sizeof(((tev3).td).c_name) / sizeof((((tev3).td).c_name)[0])), (size_t)(0), (size_t)(((tev3).td).c_name_len))).ptr, (jig_arr_subslice_u8((((tev3).td).c_name), (sizeof(((tev3).td).c_name) / sizeof((((tev3).td).c_name)[0])), (size_t)(0), (size_t)(((tev3).td).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" _try_", sizeof(" _try_") - 1 }));
+    m37_c11_types_w_usize(o, tid5);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((tev3).buf), (sizeof((tev3).buf) / sizeof(((tev3).buf)[0])), (size_t)(0), (size_t)((tev3).len))).ptr, (jig_arr_subslice_u8(((tev3).buf), (sizeof((tev3).buf) / sizeof(((tev3).buf)[0])), (size_t)(0), (size_t)((tev3).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n    if (_try_", sizeof(";\n    if (_try_") - 1 }));
+    m37_c11_types_w_usize(o, tid5);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err != 0) return ((", sizeof(".err != 0) return ((") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).ptr, (jig_arr_subslice_u8(((fn_ret).c_name), (sizeof((fn_ret).c_name) / sizeof(((fn_ret).c_name)[0])), (size_t)(0), (size_t)((fn_ret).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .err = _try_", sizeof("){ .err = _try_") - 1 }));
+    m37_c11_types_w_usize(o, tid5);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".err });\n    ", sizeof(".err });\n    ") - 1 }));
     if ((lhs).is_ptr) {
-    m35_c11_types_w_byte(o, 42);
+    m37_c11_types_w_byte(o, 42);
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).ptr, (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).ptr, (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
     if (((((lhs).td).kind == m16_c11_multi_CT_OPT) && (((tev3).td).inner_kind != m16_c11_multi_CT_OPT))) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"((", sizeof("((") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((lhs).td).c_name), (sizeof(((lhs).td).c_name) / sizeof((((lhs).td).c_name)[0])), (size_t)(0), (size_t)(((lhs).td).c_name_len))).ptr, (jig_arr_subslice_u8((((lhs).td).c_name), (sizeof(((lhs).td).c_name) / sizeof((((lhs).td).c_name)[0])), (size_t)(0), (size_t)(((lhs).td).c_name_len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .is_some = true, .val = _try_", sizeof("){ .is_some = true, .val = _try_") - 1 }));
-    m35_c11_types_w_usize(o, tid5);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".val });\n", sizeof(".val });\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"((", sizeof("((") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((lhs).td).c_name), (sizeof(((lhs).td).c_name) / sizeof((((lhs).td).c_name)[0])), (size_t)(0), (size_t)(((lhs).td).c_name_len))).ptr, (jig_arr_subslice_u8((((lhs).td).c_name), (sizeof(((lhs).td).c_name) / sizeof((((lhs).td).c_name)[0])), (size_t)(0), (size_t)(((lhs).td).c_name_len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"){ .is_some = true, .val = _try_", sizeof("){ .is_some = true, .val = _try_") - 1 }));
+    m37_c11_types_w_usize(o, tid5);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".val });\n", sizeof(".val });\n") - 1 }));
     }
     else {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"_try_", sizeof("_try_") - 1 }));
-    m35_c11_types_w_usize(o, tid5);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".val;\n", sizeof(".val;\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"_try_", sizeof("_try_") - 1 }));
+    m37_c11_types_w_usize(o, tid5);
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)".val;\n", sizeof(".val;\n") - 1 }));
     }
     }
     else {
-    m36_c11_expr_ExprVal rhs2 = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(rhs2));
+    m38_c11_expr_ExprVal rhs2 = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(rhs2));
     m2_lexer_Token _sca3 = m2_lexer_lexer_next(lx, src);
     uint8_t cb4[1536] = {0};
     jig_slice_u8 cs4 = jig_arr_subslice_u8((cb4), (sizeof(cb4) / sizeof((cb4)[0])), (size_t)(0), (size_t)(1536));
     size_t cp4 = 0;
-    m36_c11_expr_coerce_expr(rhs2, ((lhs).td).kind, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((lhs).td).c_name), (sizeof(((lhs).td).c_name) / sizeof((((lhs).td).c_name)[0])), (size_t)(0), (size_t)(((lhs).td).c_name_len))).ptr, (jig_arr_subslice_u8((((lhs).td).c_name), (sizeof(((lhs).td).c_name) / sizeof((((lhs).td).c_name)[0])), (size_t)(0), (size_t)(((lhs).td).c_name_len))).len }), ((lhs).td).is_const, &(cs4), &(cp4));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m38_c11_expr_coerce_expr(rhs2, ((lhs).td).kind, ((jig_slice_u8_const){ (jig_arr_subslice_u8((((lhs).td).c_name), (sizeof(((lhs).td).c_name) / sizeof((((lhs).td).c_name)[0])), (size_t)(0), (size_t)(((lhs).td).c_name_len))).ptr, (jig_arr_subslice_u8((((lhs).td).c_name), (sizeof(((lhs).td).c_name) / sizeof((((lhs).td).c_name)[0])), (size_t)(0), (size_t)(((lhs).td).c_name_len))).len }), ((lhs).td).is_const, &(cs4), &(cp4));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
     if ((lhs).is_ptr) {
-    m35_c11_types_w_byte(o, 42);
+    m37_c11_types_w_byte(o, 42);
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).ptr, (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((cb4), (sizeof(cb4) / sizeof((cb4)[0])), (size_t)(0), (size_t)(cp4))).ptr, (jig_arr_subslice_u8((cb4), (sizeof(cb4) / sizeof((cb4)[0])), (size_t)(0), (size_t)(cp4))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).ptr, (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" = ", sizeof(" = ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8((cb4), (sizeof(cb4) / sizeof((cb4)[0])), (size_t)(0), (size_t)(cp4))).ptr, (jig_arr_subslice_u8((cb4), (sizeof(cb4) / sizeof((cb4)[0])), (size_t)(0), (size_t)(cp4))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
     }
     }
     else     if ((((((tok_a).kind == m16_c11_multi_TK_PLUS_EQ) || ((tok_a).kind == m16_c11_multi_TK_MINUS_EQ)) || ((tok_a).kind == m16_c11_multi_TK_STAR_EQ)) || ((tok_a).kind == m16_c11_multi_TK_SLASH_EQ))) {
     *lx = pk_a;
-    m36_c11_expr_ExprVal rhs_ca = m36_c11_expr_expr_empty();
-    m36_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(rhs_ca));
+    m38_c11_expr_ExprVal rhs_ca = m38_c11_expr_expr_empty();
+    m38_c11_expr_parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, &(rhs_ca));
     m2_lexer_Token _scca = m2_lexer_lexer_next(lx, src);
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
     if ((lhs).is_ptr) {
-    m35_c11_types_w_byte(o, 42);
+    m37_c11_types_w_byte(o, 42);
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).ptr, (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).ptr, (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).len }));
     if (((tok_a).kind == m16_c11_multi_TK_PLUS_EQ)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" += ", sizeof(" += ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" += ", sizeof(" += ") - 1 }));
     }
     else     if (((tok_a).kind == m16_c11_multi_TK_MINUS_EQ)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" -= ", sizeof(" -= ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" -= ", sizeof(" -= ") - 1 }));
     }
     else     if (((tok_a).kind == m16_c11_multi_TK_STAR_EQ)) {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" *= ", sizeof(" *= ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" *= ", sizeof(" *= ") - 1 }));
     }
     else {
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" /= ", sizeof(" /= ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)" /= ", sizeof(" /= ") - 1 }));
     }
     if ((rhs_ca).is_ptr) {
-    m35_c11_types_w_byte(o, 42);
+    m37_c11_types_w_byte(o, 42);
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rhs_ca).buf), (sizeof((rhs_ca).buf) / sizeof(((rhs_ca).buf)[0])), (size_t)(0), (size_t)((rhs_ca).len))).ptr, (jig_arr_subslice_u8(((rhs_ca).buf), (sizeof((rhs_ca).buf) / sizeof(((rhs_ca).buf)[0])), (size_t)(0), (size_t)((rhs_ca).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((rhs_ca).buf), (sizeof((rhs_ca).buf) / sizeof(((rhs_ca).buf)[0])), (size_t)(0), (size_t)((rhs_ca).len))).ptr, (jig_arr_subslice_u8(((rhs_ca).buf), (sizeof((rhs_ca).buf) / sizeof(((rhs_ca).buf)[0])), (size_t)(0), (size_t)((rhs_ca).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
     }
     else {
     if (((tok_a).kind == m16_c11_multi_TK_SEMICOLON)) {
     *lx = pk_a;
     }
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).ptr, (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).len }));
-    m35_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).ptr, (jig_arr_subslice_u8(((lhs).buf), (sizeof((lhs).buf) / sizeof(((lhs).buf)[0])), (size_t)(0), (size_t)((lhs).len))).len }));
+    m37_c11_types_w_str(o, ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
     }
     }
     }
@@ -11474,18 +11886,18 @@ static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path
     if (((!ok_g) || ((mg).topo_count == 0))) {
     return ((jig_res_usize){ .err = 0, .val = (0) });
     }
-    m35_c11_types_C11Out o = m35_c11_types_out_init(out_c_path);
-    m35_c11_types_GlobalSymTable st = m35_c11_types_sym_table_init();
+    m37_c11_types_C11Out o = m37_c11_types_out_init(out_c_path);
+    m37_c11_types_GlobalSymTable st = m37_c11_types_sym_table_init();
     m16_c11_multi_emit_runtime_header(&(o), freestanding);
-    uint8_t src_buf[131072] = {0};
-    jig_slice_u8 src_s = jig_arr_subslice_u8((src_buf), (sizeof(src_buf) / sizeof((src_buf)[0])), (size_t)(0), (size_t)(131072));
+    uint8_t src_buf[262144] = {0};
+    jig_slice_u8 src_s = jig_arr_subslice_u8((src_buf), (sizeof(src_buf) / sizeof((src_buf)[0])), (size_t)(0), (size_t)(262144));
     size_t ti = 0;
     while ((ti < (mg).topo_count)) {
     size_t mid = (mg).topo_order[(size_t)(ti)];
     size_t pst = (mg).mod_path_st[(size_t)(mid)];
     size_t pln = (mg).mod_path_ln[(size_t)(mid)];
     jig_slice_u8_const mpath = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((mg).path_buf), (sizeof((mg).path_buf) / sizeof(((mg).path_buf)[0])), (size_t)(pst), (size_t)((jig_add_u64((uint64_t)(pst), (uint64_t)(pln)))))).ptr, (jig_arr_subslice_u8(((mg).path_buf), (sizeof((mg).path_buf) / sizeof(((mg).path_buf)[0])), (size_t)(pst), (size_t)((jig_add_u64((uint64_t)(pst), (uint64_t)(pln)))))).len });
-    int64_t nr = m26_fs_fs_read_into(mpath, src_s);
+    int64_t nr = m28_fs_fs_read_into(mpath, src_s);
     if ((nr > 0)) {
     jig_slice_u8_const src = ((jig_slice_u8_const){ (jig_arr_subslice_u8((src_buf), (sizeof(src_buf) / sizeof((src_buf)[0])), (size_t)(0), (size_t)(((size_t)(nr))))).ptr, (jig_arr_subslice_u8((src_buf), (sizeof(src_buf) / sizeof((src_buf)[0])), (size_t)(0), (size_t)(((size_t)(nr))))).len });
     jig_arena_m3_ast_DeclNode decl_arena = jig_arena_m3_ast_DeclNode_init();
@@ -11501,9 +11913,9 @@ static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path
     jig_res_jig_opt_handle _try_0 = m4_parser_parse_module(&(ps), src, &(decl_arena), &(types_arena), &(gp_arena), &(param_arena), &(cap_arena), &(contract_arena), &(field_arena), &(var_arena), &(method_arena));
     if (_try_0.err != 0) return ((jig_res_usize){ .err = _try_0.err });
     jig_opt_handle head = _try_0.val;
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"/* === Module: ", sizeof("/* === Module: ") - 1 }));
-    m35_c11_types_w_str(&(o), mpath);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)" === */\n", sizeof(" === */\n") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"/* === Module: ", sizeof("/* === Module: ") - 1 }));
+    m37_c11_types_w_str(&(o), mpath);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)" === */\n", sizeof(" === */\n") - 1 }));
     jig_opt_handle dc = head;
     while (((dc).is_some)) {
     jig_opt_m3_ast_DeclNode do_o = jig_arena_m3_ast_DeclNode_get(&decl_arena, jig_opt_handle_unwrap(dc));
@@ -11520,24 +11932,24 @@ static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path
     }
     m3_ast_VariantNode vn = jig_opt_m3_ast_VariantNode_unwrap(vo);
     jig_slice_u8_const vnm = jig_subslice_u8_const(src, (size_t)(((vn).name).start), (size_t)((jig_add_u64((uint64_t)(((vn).name).start), (uint64_t)(((vn).name).len)))));
-    size_t eid = m35_c11_types_sym_add_error(&(st), vnm);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"#ifndef JIG_ERR_", sizeof("#ifndef JIG_ERR_") - 1 }));
-    m35_c11_types_w_str(&(o), vnm);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"\n#define JIG_ERR_", sizeof("\n#define JIG_ERR_") - 1 }));
-    m35_c11_types_w_str(&(o), vnm);
-    m35_c11_types_w_byte(&(o), 32);
-    m35_c11_types_w_usize(&(o), eid);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"\n#endif\n", sizeof("\n#endif\n") - 1 }));
+    size_t eid = m37_c11_types_sym_add_error(&(st), vnm);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"#ifndef JIG_ERR_", sizeof("#ifndef JIG_ERR_") - 1 }));
+    m37_c11_types_w_str(&(o), vnm);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"\n#define JIG_ERR_", sizeof("\n#define JIG_ERR_") - 1 }));
+    m37_c11_types_w_str(&(o), vnm);
+    m37_c11_types_w_byte(&(o), 32);
+    m37_c11_types_w_usize(&(o), eid);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"\n#endif\n", sizeof("\n#endif\n") - 1 }));
     vc = (vn).next;
     }
     }
     else     if (((d).kind == m16_c11_multi_DECL_ENUM)) {
     jig_slice_u8_const enm = jig_subslice_u8_const(src, (size_t)(((d).name).start), (size_t)((jig_add_u64((uint64_t)(((d).name).start), (uint64_t)(((d).name).len)))));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"typedef int64_t ", sizeof("typedef int64_t ") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"typedef int64_t ", sizeof("typedef int64_t ") - 1 }));
     m16_c11_multi_emit_mod_prefix_out(&(mg), mid, &(o));
-    m35_c11_types_w_byte(&(o), 95);
-    m35_c11_types_w_str(&(o), enm);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
+    m37_c11_types_w_byte(&(o), 95);
+    m37_c11_types_w_str(&(o), enm);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
     size_t ev_idx = 0;
     jig_opt_handle vc2 = (d).variants;
     while (((vc2).is_some)) {
@@ -11547,15 +11959,15 @@ static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path
     }
     m3_ast_VariantNode vn2 = jig_opt_m3_ast_VariantNode_unwrap(vo2);
     jig_slice_u8_const vnm2 = jig_subslice_u8_const(src, (size_t)(((vn2).name).start), (size_t)((jig_add_u64((uint64_t)(((vn2).name).start), (uint64_t)(((vn2).name).len)))));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"#define ", sizeof("#define ") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"#define ", sizeof("#define ") - 1 }));
     m16_c11_multi_emit_mod_prefix_out(&(mg), mid, &(o));
-    m35_c11_types_w_byte(&(o), 95);
-    m35_c11_types_w_str(&(o), enm);
-    m35_c11_types_w_byte(&(o), 95);
-    m35_c11_types_w_str(&(o), vnm2);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)" ((int64_t)", sizeof(" ((int64_t)") - 1 }));
-    m35_c11_types_w_usize(&(o), ev_idx);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)")\n", sizeof(")\n") - 1 }));
+    m37_c11_types_w_byte(&(o), 95);
+    m37_c11_types_w_str(&(o), enm);
+    m37_c11_types_w_byte(&(o), 95);
+    m37_c11_types_w_str(&(o), vnm2);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)" ((int64_t)", sizeof(" ((int64_t)") - 1 }));
+    m37_c11_types_w_usize(&(o), ev_idx);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)")\n", sizeof(")\n") - 1 }));
     ev_idx = jig_add_u64((uint64_t)(ev_idx), (uint64_t)(1));
     vc2 = (vn2).next;
     }
@@ -11572,9 +11984,9 @@ static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path
     bool _sp2 = m1_diag_append_byte(&(sc_s), &(sc_p), 95);
     bool _sp3 = m1_diag_append_slice(&(sc_s), &(sc_p), snm);
     jig_slice_u8_const struct_c = ((jig_slice_u8_const){ (jig_arr_subslice_u8((sc_b), (sizeof(sc_b) / sizeof((sc_b)[0])), (size_t)(0), (size_t)(sc_p))).ptr, (jig_arr_subslice_u8((sc_b), (sizeof(sc_b) / sizeof((sc_b)[0])), (size_t)(0), (size_t)(sc_p))).len });
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"typedef struct ", sizeof("typedef struct ") - 1 }));
-    m35_c11_types_w_str(&(o), struct_c);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)" {\n", sizeof(" {\n") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"typedef struct ", sizeof("typedef struct ") - 1 }));
+    m37_c11_types_w_str(&(o), struct_c);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)" {\n", sizeof(" {\n") - 1 }));
     jig_opt_handle fc = (d).fields;
     bool f_any = false;
     while (((fc).is_some)) {
@@ -11584,30 +11996,30 @@ static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path
     }
     m3_ast_FieldNode fn_d = jig_opt_m3_ast_FieldNode_unwrap(fo);
     jig_slice_u8_const fnm = jig_subslice_u8_const(src, (size_t)(((fn_d).name).start), (size_t)((jig_add_u64((uint64_t)(((fn_d).name).start), (uint64_t)(((fn_d).name).len)))));
-    m35_c11_types_CTypeDesc ftd = m35_c11_types_resolve_ast_type(&(mg), mid, types_arena, (fn_d).ty, src);
+    m37_c11_types_CTypeDesc ftd = m37_c11_types_resolve_ast_type(&(mg), mid, types_arena, (fn_d).ty, src);
     f_any = true;
     if (((ftd).kind == m16_c11_multi_CT_ARRAY)) {
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ftd).inner_c_name), (sizeof((ftd).inner_c_name) / sizeof(((ftd).inner_c_name)[0])), (size_t)(0), (size_t)((ftd).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((ftd).inner_c_name), (sizeof((ftd).inner_c_name) / sizeof(((ftd).inner_c_name)[0])), (size_t)(0), (size_t)((ftd).inner_c_name_len))).len }));
-    m35_c11_types_w_byte(&(o), 32);
-    m35_c11_types_w_str(&(o), fnm);
-    m35_c11_types_w_byte(&(o), 91);
-    m35_c11_types_w_usize(&(o), (ftd).arr_len);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"];\n", sizeof("];\n") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ftd).inner_c_name), (sizeof((ftd).inner_c_name) / sizeof(((ftd).inner_c_name)[0])), (size_t)(0), (size_t)((ftd).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((ftd).inner_c_name), (sizeof((ftd).inner_c_name) / sizeof(((ftd).inner_c_name)[0])), (size_t)(0), (size_t)((ftd).inner_c_name_len))).len }));
+    m37_c11_types_w_byte(&(o), 32);
+    m37_c11_types_w_str(&(o), fnm);
+    m37_c11_types_w_byte(&(o), 91);
+    m37_c11_types_w_usize(&(o), (ftd).arr_len);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"];\n", sizeof("];\n") - 1 }));
     }
     else {
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ftd).c_name), (sizeof((ftd).c_name) / sizeof(((ftd).c_name)[0])), (size_t)(0), (size_t)((ftd).c_name_len))).ptr, (jig_arr_subslice_u8(((ftd).c_name), (sizeof((ftd).c_name) / sizeof(((ftd).c_name)[0])), (size_t)(0), (size_t)((ftd).c_name_len))).len }));
-    m35_c11_types_w_byte(&(o), 32);
-    m35_c11_types_w_str(&(o), fnm);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ftd).c_name), (sizeof((ftd).c_name) / sizeof(((ftd).c_name)[0])), (size_t)(0), (size_t)((ftd).c_name_len))).ptr, (jig_arr_subslice_u8(((ftd).c_name), (sizeof((ftd).c_name) / sizeof(((ftd).c_name)[0])), (size_t)(0), (size_t)((ftd).c_name_len))).len }));
+    m37_c11_types_w_byte(&(o), 32);
+    m37_c11_types_w_str(&(o), fnm);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
     }
     if (((st).fld_count < m16_c11_multi_MAX_FIELDS)) {
     size_t fi = (st).fld_count;
-    m1_diag_SliceSpan ssp = m35_c11_types_sym_intern(&(st), struct_c);
-    m1_diag_SliceSpan nsp = m35_c11_types_sym_intern(&(st), fnm);
-    m1_diag_SliceSpan csp = m35_c11_types_sym_intern(&(st), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ftd).c_name), (sizeof((ftd).c_name) / sizeof(((ftd).c_name)[0])), (size_t)(0), (size_t)((ftd).c_name_len))).ptr, (jig_arr_subslice_u8(((ftd).c_name), (sizeof((ftd).c_name) / sizeof(((ftd).c_name)[0])), (size_t)(0), (size_t)((ftd).c_name_len))).len }));
-    m1_diag_SliceSpan icsp = m35_c11_types_sym_intern(&(st), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ftd).inner_c_name), (sizeof((ftd).inner_c_name) / sizeof(((ftd).inner_c_name)[0])), (size_t)(0), (size_t)((ftd).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((ftd).inner_c_name), (sizeof((ftd).inner_c_name) / sizeof(((ftd).inner_c_name)[0])), (size_t)(0), (size_t)((ftd).inner_c_name_len))).len }));
+    m1_diag_SliceSpan ssp = m37_c11_types_sym_intern(&(st), struct_c);
+    m1_diag_SliceSpan nsp = m37_c11_types_sym_intern(&(st), fnm);
+    m1_diag_SliceSpan csp = m37_c11_types_sym_intern(&(st), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ftd).c_name), (sizeof((ftd).c_name) / sizeof(((ftd).c_name)[0])), (size_t)(0), (size_t)((ftd).c_name_len))).ptr, (jig_arr_subslice_u8(((ftd).c_name), (sizeof((ftd).c_name) / sizeof(((ftd).c_name)[0])), (size_t)(0), (size_t)((ftd).c_name_len))).len }));
+    m1_diag_SliceSpan icsp = m37_c11_types_sym_intern(&(st), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ftd).inner_c_name), (sizeof((ftd).inner_c_name) / sizeof(((ftd).inner_c_name)[0])), (size_t)(0), (size_t)((ftd).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((ftd).inner_c_name), (sizeof((ftd).inner_c_name) / sizeof(((ftd).inner_c_name)[0])), (size_t)(0), (size_t)((ftd).inner_c_name_len))).len }));
     (st).fld_struct_st[(size_t)(fi)] = (ssp).start;
     (st).fld_struct_ln[(size_t)(fi)] = (ssp).len;
     (st).fld_name_st[(size_t)(fi)] = (nsp).start;
@@ -11623,13 +12035,13 @@ static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path
     fc = (fn_d).next;
     }
     if ((!f_any)) {
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    uint8_t _empty;\n", sizeof("    uint8_t _empty;\n") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    uint8_t _empty;\n", sizeof("    uint8_t _empty;\n") - 1 }));
     }
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"} ", sizeof("} ") - 1 }));
-    m35_c11_types_w_str(&(o), struct_c);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)";\nJIG_DEFINE_STRUCT_HELPERS(", sizeof(";\nJIG_DEFINE_STRUCT_HELPERS(") - 1 }));
-    m35_c11_types_w_str(&(o), struct_c);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)")\n", sizeof(")\n") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"} ", sizeof("} ") - 1 }));
+    m37_c11_types_w_str(&(o), struct_c);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)";\nJIG_DEFINE_STRUCT_HELPERS(", sizeof(";\nJIG_DEFINE_STRUCT_HELPERS(") - 1 }));
+    m37_c11_types_w_str(&(o), struct_c);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)")\n", sizeof(")\n") - 1 }));
     jig_opt_handle fc_a = (d).fields;
     while (((fc_a).is_some)) {
     jig_opt_m3_ast_FieldNode fo_a = jig_arena_m3_ast_FieldNode_get(&field_arena, jig_opt_handle_unwrap(fc_a));
@@ -11637,35 +12049,35 @@ static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path
     break;
     }
     m3_ast_FieldNode fnd_a = jig_opt_m3_ast_FieldNode_unwrap(fo_a);
-    m35_c11_types_CTypeDesc ftd_a = m35_c11_types_resolve_ast_type(&(mg), mid, types_arena, (fnd_a).ty, src);
+    m37_c11_types_CTypeDesc ftd_a = m37_c11_types_resolve_ast_type(&(mg), mid, types_arena, (fnd_a).ty, src);
     if (((ftd_a).kind == m16_c11_multi_CT_ARRAY)) {
     jig_slice_u8_const fnm_a = jig_subslice_u8_const(src, (size_t)(((fnd_a).name).start), (size_t)((jig_add_u64((uint64_t)(((fnd_a).name).start), (uint64_t)(((fnd_a).name).len)))));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"static inline ", sizeof("static inline ") - 1 }));
-    m35_c11_types_w_str(&(o), struct_c);
-    m35_c11_types_w_byte(&(o), 32);
-    m35_c11_types_w_str(&(o), struct_c);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"_with_", sizeof("_with_") - 1 }));
-    m35_c11_types_w_str(&(o), fnm_a);
-    m35_c11_types_w_byte(&(o), 40);
-    m35_c11_types_w_str(&(o), struct_c);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)" _s, const ", sizeof(" _s, const ") - 1 }));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ftd_a).inner_c_name), (sizeof((ftd_a).inner_c_name) / sizeof(((ftd_a).inner_c_name)[0])), (size_t)(0), (size_t)((ftd_a).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((ftd_a).inner_c_name), (sizeof((ftd_a).inner_c_name) / sizeof(((ftd_a).inner_c_name)[0])), (size_t)(0), (size_t)((ftd_a).inner_c_name_len))).len }));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"* _src) { memcpy(_s.", sizeof("* _src) { memcpy(_s.") - 1 }));
-    m35_c11_types_w_str(&(o), fnm_a);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)", _src, sizeof(_s.", sizeof(", _src, sizeof(_s.") - 1 }));
-    m35_c11_types_w_str(&(o), fnm_a);
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)")); return _s; }\n", sizeof(")); return _s; }\n") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"static inline ", sizeof("static inline ") - 1 }));
+    m37_c11_types_w_str(&(o), struct_c);
+    m37_c11_types_w_byte(&(o), 32);
+    m37_c11_types_w_str(&(o), struct_c);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"_with_", sizeof("_with_") - 1 }));
+    m37_c11_types_w_str(&(o), fnm_a);
+    m37_c11_types_w_byte(&(o), 40);
+    m37_c11_types_w_str(&(o), struct_c);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)" _s, const ", sizeof(" _s, const ") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ftd_a).inner_c_name), (sizeof((ftd_a).inner_c_name) / sizeof(((ftd_a).inner_c_name)[0])), (size_t)(0), (size_t)((ftd_a).inner_c_name_len))).ptr, (jig_arr_subslice_u8(((ftd_a).inner_c_name), (sizeof((ftd_a).inner_c_name) / sizeof(((ftd_a).inner_c_name)[0])), (size_t)(0), (size_t)((ftd_a).inner_c_name_len))).len }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"* _src) { memcpy(_s.", sizeof("* _src) { memcpy(_s.") - 1 }));
+    m37_c11_types_w_str(&(o), fnm_a);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)", _src, sizeof(_s.", sizeof(", _src, sizeof(_s.") - 1 }));
+    m37_c11_types_w_str(&(o), fnm_a);
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)")); return _s; }\n", sizeof(")); return _s; }\n") - 1 }));
     }
     fc_a = (fnd_a).next;
     }
     }
     else     if (((d).kind == m16_c11_multi_DECL_EXTERN_FN)) {
-    m35_c11_types_CTypeDesc _r1 = m16_c11_multi_emit_fn_sig(&(mg), &(st), mid, d, true, true, types_arena, param_arena, src, &(o));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
+    m37_c11_types_CTypeDesc _r1 = m16_c11_multi_emit_fn_sig(&(mg), &(st), mid, d, true, true, types_arena, param_arena, src, &(o));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
     }
     else     if (((d).kind == m16_c11_multi_DECL_IMPL_FN)) {
-    m35_c11_types_CTypeDesc _r2 = m16_c11_multi_emit_fn_sig(&(mg), &(st), mid, d, false, true, types_arena, param_arena, src, &(o));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
+    m37_c11_types_CTypeDesc _r2 = m16_c11_multi_emit_fn_sig(&(mg), &(st), mid, d, false, true, types_arena, param_arena, src, &(o));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)";\n", sizeof(";\n") - 1 }));
     }
     dc = (d).next;
     }
@@ -11687,7 +12099,7 @@ static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path
     size_t pst2 = (mg).mod_path_st[(size_t)(mid2)];
     size_t pln2 = (mg).mod_path_ln[(size_t)(mid2)];
     jig_slice_u8_const mpath2 = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((mg).path_buf), (sizeof((mg).path_buf) / sizeof(((mg).path_buf)[0])), (size_t)(pst2), (size_t)((jig_add_u64((uint64_t)(pst2), (uint64_t)(pln2)))))).ptr, (jig_arr_subslice_u8(((mg).path_buf), (sizeof((mg).path_buf) / sizeof(((mg).path_buf)[0])), (size_t)(pst2), (size_t)((jig_add_u64((uint64_t)(pst2), (uint64_t)(pln2)))))).len });
-    int64_t nr2 = m26_fs_fs_read_into(mpath2, src_s);
+    int64_t nr2 = m28_fs_fs_read_into(mpath2, src_s);
     if ((nr2 > 0)) {
     jig_slice_u8_const src2 = ((jig_slice_u8_const){ (jig_arr_subslice_u8((src_buf), (sizeof(src_buf) / sizeof((src_buf)[0])), (size_t)(0), (size_t)(((size_t)(nr2))))).ptr, (jig_arr_subslice_u8((src_buf), (sizeof(src_buf) / sizeof((src_buf)[0])), (size_t)(0), (size_t)(((size_t)(nr2))))).len });
     jig_arena_m3_ast_DeclNode decl_arena2 = jig_arena_m3_ast_DeclNode_init();
@@ -11711,9 +12123,9 @@ static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path
     }
     m3_ast_DeclNode d2 = jig_opt_m3_ast_DeclNode_unwrap(do_o2);
     if (((d2).kind == m16_c11_multi_DECL_IMPL_FN)) {
-    m35_c11_types_CTypeDesc rtd2 = m16_c11_multi_emit_fn_sig(&(mg), &(st), mid2, d2, false, false, types_arena2, param_arena2, src2, &(o));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)" {\n", sizeof(" {\n") - 1 }));
-    m35_c11_types_LocalSymTable lt = m35_c11_types_locals_init();
+    m37_c11_types_CTypeDesc rtd2 = m16_c11_multi_emit_fn_sig(&(mg), &(st), mid2, d2, false, false, types_arena2, param_arena2, src2, &(o));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)" {\n", sizeof(" {\n") - 1 }));
+    m37_c11_types_LocalSymTable lt = m37_c11_types_locals_init();
     jig_opt_handle pc2 = (d2).params;
     while (((pc2).is_some)) {
     jig_opt_m3_ast_ParamNode po2 = jig_arena_m3_ast_ParamNode_get(&param_arena2, jig_opt_handle_unwrap(pc2));
@@ -11722,8 +12134,8 @@ static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path
     }
     m3_ast_ParamNode pm2 = jig_opt_m3_ast_ParamNode_unwrap(po2);
     jig_slice_u8_const pnm2 = jig_subslice_u8_const(src2, (size_t)(((pm2).name).start), (size_t)((jig_add_u64((uint64_t)(((pm2).name).start), (uint64_t)(((pm2).name).len)))));
-    m35_c11_types_CTypeDesc ptd2 = m35_c11_types_resolve_ast_type(&(mg), mid2, types_arena2, (pm2).ty, src2);
-    m35_c11_types_locals_add(&(lt), pnm2, (((pm2).mode == m16_c11_multi_PASS_INOUT)), ptd2);
+    m37_c11_types_CTypeDesc ptd2 = m37_c11_types_resolve_ast_type(&(mg), mid2, types_arena2, (pm2).ty, src2);
+    m37_c11_types_locals_add(&(lt), pnm2, (((pm2).mode == m16_c11_multi_PASS_INOUT)), ptd2);
     pc2 = (pm2).next;
     }
     m1_diag_SliceSpan bsp = m16_c11_multi_find_fn_body_span(src2, ((d2).span).byte_start);
@@ -11734,9 +12146,9 @@ static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path
     m16_c11_multi_emit_block_stmts(&(mg), &(st), &(lt), mid2, rtd2, &(tid_cnt), &(blx), jig_sub_u64((uint64_t)(jig_add_u64((uint64_t)((bsp).start), (uint64_t)((bsp).len))), (uint64_t)(1)), src2, &(o));
     }
     if ((((rtd2).kind == m16_c11_multi_CT_RES) && ((rtd2).inner_kind == m16_c11_multi_CT_VOID))) {
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    return ((jig_res_void){ .err = 0 });\n", sizeof("    return ((jig_res_void){ .err = 0 });\n") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    return ((jig_res_void){ .err = 0 });\n", sizeof("    return ((jig_res_void){ .err = 0 });\n") - 1 }));
     }
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"}\n\n", sizeof("}\n\n") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"}\n\n", sizeof("}\n\n") - 1 }));
     }
     dc2 = (d2).next;
     }
@@ -11753,31 +12165,31 @@ static jig_res_usize m16_c11_multi_emit_program_c11(jig_slice_u8_const root_path
     ti = jig_add_u64((uint64_t)(ti), (uint64_t)(1));
     }
     size_t root_mid = (mg).topo_order[(size_t)(jig_sub_u64((uint64_t)((mg).topo_count), (uint64_t)(1)))];
-    int64_t main_fi = m35_c11_types_sym_find_fn(&(st), root_mid, ((jig_slice_u8_const){ (const uint8_t*)"main", sizeof("main") - 1 }));
+    int64_t main_fi = m37_c11_types_sym_find_fn(&(st), root_mid, ((jig_slice_u8_const){ (const uint8_t*)"main", sizeof("main") - 1 }));
     if (((main_fi >= 0) && (!freestanding))) {
     size_t mfi = ((size_t)(main_fi));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"extern void jig_os_set_args(int argc, const char* const* argv);\nint main(int _jig_argc, char** _jig_argv) {\n    jig_os_set_args(_jig_argc, (const char* const*)_jig_argv);\n", sizeof("extern void jig_os_set_args(int argc, const char* const* argv);\nint main(int _jig_argc, char** _jig_argv) {\n    jig_os_set_args(_jig_argc, (const char* const*)_jig_argv);\n") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"extern void jig_os_set_args(int argc, const char* const* argv);\nint main(int _jig_argc, char** _jig_argv) {\n    jig_os_set_args(_jig_argc, (const char* const*)_jig_argv);\n", sizeof("extern void jig_os_set_args(int argc, const char* const* argv);\nint main(int _jig_argc, char** _jig_argv) {\n    jig_os_set_args(_jig_argc, (const char* const*)_jig_argv);\n") - 1 }));
     if (((st).fn_ret_kind[(size_t)(mfi)] == m16_c11_multi_CT_RES)) {
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
     size_t rs = (st).fn_ret_c_st[(size_t)(mfi)];
     size_t rl = (st).fn_ret_c_ln[(size_t)(mfi)];
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((st).str_pool), (sizeof((st).str_pool) / sizeof(((st).str_pool)[0])), (size_t)(rs), (size_t)((jig_add_u64((uint64_t)(rs), (uint64_t)(rl)))))).ptr, (jig_arr_subslice_u8(((st).str_pool), (sizeof((st).str_pool) / sizeof(((st).str_pool)[0])), (size_t)(rs), (size_t)((jig_add_u64((uint64_t)(rs), (uint64_t)(rl)))))).len }));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)" _r = ", sizeof(" _r = ") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (jig_arr_subslice_u8(((st).str_pool), (sizeof((st).str_pool) / sizeof(((st).str_pool)[0])), (size_t)(rs), (size_t)((jig_add_u64((uint64_t)(rs), (uint64_t)(rl)))))).ptr, (jig_arr_subslice_u8(((st).str_pool), (sizeof((st).str_pool) / sizeof(((st).str_pool)[0])), (size_t)(rs), (size_t)((jig_add_u64((uint64_t)(rs), (uint64_t)(rl)))))).len }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)" _r = ", sizeof(" _r = ") - 1 }));
     m16_c11_multi_emit_mod_prefix_out(&(mg), root_mid, &(o));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"_main();\n    return _r.err ? 1 : 0;\n}\n", sizeof("_main();\n    return _r.err ? 1 : 0;\n}\n") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"_main();\n    return _r.err ? 1 : 0;\n}\n", sizeof("_main();\n    return _r.err ? 1 : 0;\n}\n") - 1 }));
     }
     else     if (((st).fn_ret_kind[(size_t)(mfi)] == m16_c11_multi_CT_VOID)) {
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    ", sizeof("    ") - 1 }));
     m16_c11_multi_emit_mod_prefix_out(&(mg), root_mid, &(o));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"_main();\n    return 0;\n}\n", sizeof("_main();\n    return 0;\n}\n") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"_main();\n    return 0;\n}\n", sizeof("_main();\n    return 0;\n}\n") - 1 }));
     }
     else {
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    return (int)", sizeof("    return (int)") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"    return (int)", sizeof("    return (int)") - 1 }));
     m16_c11_multi_emit_mod_prefix_out(&(mg), root_mid, &(o));
-    m35_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"_main();\n}\n", sizeof("_main();\n}\n") - 1 }));
+    m37_c11_types_w_str(&(o), ((jig_slice_u8_const){ (const uint8_t*)"_main();\n}\n", sizeof("_main();\n}\n") - 1 }));
     }
     }
-    m35_c11_types_out_flush(&(o));
+    m37_c11_types_out_flush(&(o));
     return ((jig_res_usize){ .err = 0, .val = ((o).total_bytes) });
 }
 
@@ -12699,7 +13111,4433 @@ static size_t m17_qbe_emit_qbe_module(jig_slice_u8_const mod_id, jig_slice_u8_co
     return (st).pos;
 }
 
-static size_t m18_obj_cache_compute_unit_key(jig_slice_u8_const target, jig_slice_u8_const backend, jig_slice_u8_const opt_level, jig_slice_u8_const src_bytes, jig_slice_u8* restrict hex_out) {
+static void m39_native_obj_wr_u16(jig_slice_u8* restrict out, size_t off, uint16_t v) {
+    if ((jig_add_u64((uint64_t)(off), (uint64_t)(2)) <= out->len)) {
+    out->ptr[jig_check_idx((size_t)(off), out->len, "jig", __LINE__)] = ((uint8_t)((v & 255)));
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(off), (uint64_t)(1))), out->len, "jig", __LINE__)] = ((uint8_t)((((v >> 8)) & 255)));
+    }
+}
+
+static void m39_native_obj_wr_u32(jig_slice_u8* restrict out, size_t off, uint32_t v) {
+    if ((jig_add_u64((uint64_t)(off), (uint64_t)(4)) <= out->len)) {
+    out->ptr[jig_check_idx((size_t)(off), out->len, "jig", __LINE__)] = ((uint8_t)((v & 255)));
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(off), (uint64_t)(1))), out->len, "jig", __LINE__)] = ((uint8_t)((((v >> 8)) & 255)));
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(off), (uint64_t)(2))), out->len, "jig", __LINE__)] = ((uint8_t)((((v >> 16)) & 255)));
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(off), (uint64_t)(3))), out->len, "jig", __LINE__)] = ((uint8_t)((((v >> 24)) & 255)));
+    }
+}
+
+static void m39_native_obj_wr_u64(jig_slice_u8* restrict out, size_t off, uint64_t v) {
+    m39_native_obj_wr_u32(out, off, ((uint32_t)((v & 4294967295))));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(off), (uint64_t)(4)), ((uint32_t)((((v >> 32)) & 4294967295))));
+}
+
+static void m39_native_obj_wr_i64(jig_slice_u8* restrict out, size_t off, int64_t v) {
+    m39_native_obj_wr_u64(out, off, ((uint64_t)(v)));
+}
+
+static void m39_native_obj_wr_bytes(jig_slice_u8* restrict out, size_t off, jig_slice_u8_const data) {
+    size_t i = 0;
+    while (((i < (data).len) && (jig_add_u64((uint64_t)(off), (uint64_t)(i)) < out->len))) {
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(off), (uint64_t)(i))), out->len, "jig", __LINE__)] = (data).ptr[jig_check_idx((size_t)(i), (data).len, "jig", __LINE__)];
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+}
+
+static size_t m39_native_obj_align_up(size_t v, size_t a) {
+    return jig_mul_u64((uint64_t)((jig_div_u64((uint64_t)((jig_sub_u64((uint64_t)(jig_add_u64((uint64_t)(v), (uint64_t)(a))), (uint64_t)(1)))), (uint64_t)(a)))), (uint64_t)(a));
+}
+
+static void m39_native_obj_patch_code_i32(jig_slice_u8* restrict code, size_t pos, int32_t v) {
+    if ((jig_add_u64((uint64_t)(pos), (uint64_t)(4)) <= code->len)) {
+    uint32_t u = ((uint32_t)((((int64_t)(v)) & 4294967295)));
+    code->ptr[jig_check_idx((size_t)(pos), code->len, "jig", __LINE__)] = ((uint8_t)((u & 255)));
+    code->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(pos), (uint64_t)(1))), code->len, "jig", __LINE__)] = ((uint8_t)((((u >> 8)) & 255)));
+    code->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(pos), (uint64_t)(2))), code->len, "jig", __LINE__)] = ((uint8_t)((((u >> 16)) & 255)));
+    code->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(pos), (uint64_t)(3))), code->len, "jig", __LINE__)] = ((uint8_t)((((u >> 24)) & 255)));
+    }
+}
+
+static size_t m39_native_obj_build_elf64_exec(jig_slice_u8* restrict code, size_t code_len, jig_slice_u8_const rodata, size_t rodata_len, jig_slice_usize_const str_patch_pos, jig_slice_usize_const str_ro_offs, size_t str_reloc_cnt, jig_slice_u8* restrict out) {
+    size_t hdr_size = 120;
+    size_t code_voff = hdr_size;
+    size_t ro_voff = m39_native_obj_align_up(jig_add_u64((uint64_t)(code_voff), (uint64_t)(code_len)), 16);
+    size_t total_len = jig_add_u64((uint64_t)(ro_voff), (uint64_t)(rodata_len));
+    if ((total_len > out->len)) {
+    return 0;
+    }
+    size_t si = 0;
+    while ((si < str_reloc_cnt)) {
+    size_t ppos = (str_patch_pos).ptr[jig_check_idx((size_t)(si), (str_patch_pos).len, "jig", __LINE__)];
+    size_t target_voff = jig_add_u64((uint64_t)(ro_voff), (uint64_t)((str_ro_offs).ptr[jig_check_idx((size_t)(si), (str_ro_offs).len, "jig", __LINE__)]));
+    size_t next_rip_voff = jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(code_voff), (uint64_t)(ppos))), (uint64_t)(4));
+    int64_t disp = jig_sub_i64((int64_t)(((int64_t)(target_voff))), (int64_t)(((int64_t)(next_rip_voff))));
+    m39_native_obj_patch_code_i32(code, ppos, ((int32_t)(disp)));
+    si = jig_add_u64((uint64_t)(si), (uint64_t)(1));
+    }
+    size_t zi = 0;
+    while ((zi < total_len)) {
+    out->ptr[jig_check_idx((size_t)(zi), out->len, "jig", __LINE__)] = 0;
+    zi = jig_add_u64((uint64_t)(zi), (uint64_t)(1));
+    }
+    uint64_t vbase = 0x400000;
+    out->ptr[jig_check_idx((size_t)(0), out->len, "jig", __LINE__)] = 0x7F;
+    out->ptr[jig_check_idx((size_t)(1), out->len, "jig", __LINE__)] = 69;
+    out->ptr[jig_check_idx((size_t)(2), out->len, "jig", __LINE__)] = 76;
+    out->ptr[jig_check_idx((size_t)(3), out->len, "jig", __LINE__)] = 70;
+    out->ptr[jig_check_idx((size_t)(4), out->len, "jig", __LINE__)] = 2;
+    out->ptr[jig_check_idx((size_t)(5), out->len, "jig", __LINE__)] = 1;
+    out->ptr[jig_check_idx((size_t)(6), out->len, "jig", __LINE__)] = 1;
+    m39_native_obj_wr_u16(out, 16, 2);
+    m39_native_obj_wr_u16(out, 18, 62);
+    m39_native_obj_wr_u32(out, 20, 1);
+    m39_native_obj_wr_u64(out, 24, jig_add_u64((uint64_t)(vbase), (uint64_t)(((uint64_t)(code_voff)))));
+    m39_native_obj_wr_u64(out, 32, 64);
+    m39_native_obj_wr_u16(out, 52, 64);
+    m39_native_obj_wr_u16(out, 54, 56);
+    m39_native_obj_wr_u16(out, 56, 1);
+    m39_native_obj_wr_u32(out, 64, 1);
+    m39_native_obj_wr_u32(out, 68, 7);
+    m39_native_obj_wr_u64(out, 72, 0);
+    m39_native_obj_wr_u64(out, 80, vbase);
+    m39_native_obj_wr_u64(out, 88, vbase);
+    m39_native_obj_wr_u64(out, 96, ((uint64_t)(total_len)));
+    m39_native_obj_wr_u64(out, 104, ((uint64_t)(total_len)));
+    m39_native_obj_wr_u64(out, 112, 0x1000);
+    size_t ci = 0;
+    while ((ci < code_len)) {
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(code_voff), (uint64_t)(ci))), out->len, "jig", __LINE__)] = code->ptr[jig_check_idx((size_t)(ci), code->len, "jig", __LINE__)];
+    ci = jig_add_u64((uint64_t)(ci), (uint64_t)(1));
+    }
+    size_t ri = 0;
+    while ((ri < rodata_len)) {
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(ro_voff), (uint64_t)(ri))), out->len, "jig", __LINE__)] = (rodata).ptr[jig_check_idx((size_t)(ri), (rodata).len, "jig", __LINE__)];
+    ri = jig_add_u64((uint64_t)(ri), (uint64_t)(1));
+    }
+    return total_len;
+}
+
+static size_t m39_native_obj_build_pe64_exec(jig_slice_u8* restrict code, size_t code_len, jig_slice_u8_const rodata, size_t rodata_len, jig_slice_usize_const str_patch_pos, jig_slice_usize_const str_ro_offs, size_t str_reloc_cnt, jig_slice_usize_const iat_patch_pos, jig_slice_u8_const iat_slot, size_t iat_reloc_cnt, jig_slice_u8* restrict out) {
+    size_t hdr_raw = 0x200;
+    size_t text_rva = 0x1000;
+    size_t text_raw_size = m39_native_obj_align_up(code_len, 0x200);
+    size_t text_vsize = code_len;
+    size_t rdata_rva = jig_add_u64((uint64_t)(text_rva), (uint64_t)(m39_native_obj_align_up(text_vsize, 0x1000)));
+    size_t rdata_file_off = jig_add_u64((uint64_t)(hdr_raw), (uint64_t)(text_raw_size));
+    size_t idt_off = 0x00;
+    size_t ilt_off = 0x28;
+    size_t iat_off = 0x48;
+    size_t dll_off = 0x68;
+    size_t hn0_off = 0x78;
+    size_t hn1_off = 0x88;
+    size_t hn2_off = 0x98;
+    size_t str_base_off = 0xB0;
+    size_t rdata_vsize = jig_add_u64((uint64_t)(str_base_off), (uint64_t)(rodata_len));
+    size_t rdata_raw_size = m39_native_obj_align_up(rdata_vsize, 0x200);
+    size_t total_file_size = jig_add_u64((uint64_t)(rdata_file_off), (uint64_t)(rdata_raw_size));
+    size_t image_size = jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(m39_native_obj_align_up(rdata_vsize, 0x1000)));
+    if ((total_file_size > out->len)) {
+    return 0;
+    }
+    size_t ii = 0;
+    while ((ii < iat_reloc_cnt)) {
+    size_t ppos = (iat_patch_pos).ptr[jig_check_idx((size_t)(ii), (iat_patch_pos).len, "jig", __LINE__)];
+    size_t slot = ((size_t)((iat_slot).ptr[jig_check_idx((size_t)(ii), (iat_slot).len, "jig", __LINE__)]));
+    size_t target_rva = jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(iat_off))), (uint64_t)(jig_mul_u64((uint64_t)(slot), (uint64_t)(8))));
+    size_t next_rip_rva = jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(text_rva), (uint64_t)(ppos))), (uint64_t)(4));
+    int64_t disp = jig_sub_i64((int64_t)(((int64_t)(target_rva))), (int64_t)(((int64_t)(next_rip_rva))));
+    m39_native_obj_patch_code_i32(code, ppos, ((int32_t)(disp)));
+    ii = jig_add_u64((uint64_t)(ii), (uint64_t)(1));
+    }
+    size_t si = 0;
+    while ((si < str_reloc_cnt)) {
+    size_t ppos = (str_patch_pos).ptr[jig_check_idx((size_t)(si), (str_patch_pos).len, "jig", __LINE__)];
+    size_t target_rva = jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(str_base_off))), (uint64_t)((str_ro_offs).ptr[jig_check_idx((size_t)(si), (str_ro_offs).len, "jig", __LINE__)]));
+    size_t next_rip_rva = jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(text_rva), (uint64_t)(ppos))), (uint64_t)(4));
+    int64_t disp = jig_sub_i64((int64_t)(((int64_t)(target_rva))), (int64_t)(((int64_t)(next_rip_rva))));
+    m39_native_obj_patch_code_i32(code, ppos, ((int32_t)(disp)));
+    si = jig_add_u64((uint64_t)(si), (uint64_t)(1));
+    }
+    size_t zi = 0;
+    while ((zi < total_file_size)) {
+    out->ptr[jig_check_idx((size_t)(zi), out->len, "jig", __LINE__)] = 0;
+    zi = jig_add_u64((uint64_t)(zi), (uint64_t)(1));
+    }
+    out->ptr[jig_check_idx((size_t)(0), out->len, "jig", __LINE__)] = 77;
+    out->ptr[jig_check_idx((size_t)(1), out->len, "jig", __LINE__)] = 90;
+    m39_native_obj_wr_u32(out, 0x3C, 0x80);
+    out->ptr[jig_check_idx((size_t)(0x80), out->len, "jig", __LINE__)] = 80;
+    out->ptr[jig_check_idx((size_t)(0x81), out->len, "jig", __LINE__)] = 69;
+    m39_native_obj_wr_u16(out, 0x84, 0x8664);
+    m39_native_obj_wr_u16(out, 0x86, 2);
+    m39_native_obj_wr_u16(out, 0x94, 240);
+    m39_native_obj_wr_u16(out, 0x96, 0x0022);
+    size_t opt = 0x98;
+    m39_native_obj_wr_u16(out, jig_add_u64((uint64_t)(opt), (uint64_t)(0)), 0x020B);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(opt), (uint64_t)(4)), ((uint32_t)(text_raw_size)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(opt), (uint64_t)(8)), ((uint32_t)(rdata_raw_size)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(opt), (uint64_t)(16)), ((uint32_t)(text_rva)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(opt), (uint64_t)(20)), ((uint32_t)(text_rva)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(opt), (uint64_t)(24)), 0x140000000);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(opt), (uint64_t)(32)), 0x1000);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(opt), (uint64_t)(36)), 0x200);
+    m39_native_obj_wr_u16(out, jig_add_u64((uint64_t)(opt), (uint64_t)(40)), 6);
+    m39_native_obj_wr_u16(out, jig_add_u64((uint64_t)(opt), (uint64_t)(48)), 6);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(opt), (uint64_t)(56)), ((uint32_t)(image_size)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(opt), (uint64_t)(60)), ((uint32_t)(hdr_raw)));
+    m39_native_obj_wr_u16(out, jig_add_u64((uint64_t)(opt), (uint64_t)(68)), 3);
+    m39_native_obj_wr_u16(out, jig_add_u64((uint64_t)(opt), (uint64_t)(70)), 0x0100);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(opt), (uint64_t)(72)), 0x100000);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(opt), (uint64_t)(80)), 0x1000);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(opt), (uint64_t)(88)), 0x100000);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(opt), (uint64_t)(96)), 0x1000);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(opt), (uint64_t)(108)), 16);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(opt), (uint64_t)(112))), (uint64_t)(8)), ((uint32_t)(jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(idt_off)))));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(opt), (uint64_t)(112))), (uint64_t)(12)), 40);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(opt), (uint64_t)(112))), (uint64_t)(96)), ((uint32_t)(jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(iat_off)))));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(opt), (uint64_t)(112))), (uint64_t)(100)), 32);
+    size_t sh0 = 0x188;
+    m39_native_obj_wr_bytes(out, sh0, ((jig_slice_u8_const){ (const uint8_t*)".text", sizeof(".text") - 1 }));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(sh0), (uint64_t)(8)), ((uint32_t)(text_vsize)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(sh0), (uint64_t)(12)), ((uint32_t)(text_rva)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(sh0), (uint64_t)(16)), ((uint32_t)(text_raw_size)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(sh0), (uint64_t)(20)), ((uint32_t)(hdr_raw)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(sh0), (uint64_t)(36)), 0x60000020);
+    size_t sh1 = 0x1B0;
+    m39_native_obj_wr_bytes(out, sh1, ((jig_slice_u8_const){ (const uint8_t*)".rdata", sizeof(".rdata") - 1 }));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(sh1), (uint64_t)(8)), ((uint32_t)(rdata_vsize)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(sh1), (uint64_t)(12)), ((uint32_t)(rdata_rva)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(sh1), (uint64_t)(16)), ((uint32_t)(rdata_raw_size)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(sh1), (uint64_t)(20)), ((uint32_t)(rdata_file_off)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(sh1), (uint64_t)(36)), 0xC0000040);
+    size_t ci = 0;
+    while ((ci < code_len)) {
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(hdr_raw), (uint64_t)(ci))), out->len, "jig", __LINE__)] = code->ptr[jig_check_idx((size_t)(ci), code->len, "jig", __LINE__)];
+    ci = jig_add_u64((uint64_t)(ci), (uint64_t)(1));
+    }
+    size_t rb = rdata_file_off;
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(idt_off))), (uint64_t)(0)), ((uint32_t)(jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(ilt_off)))));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(idt_off))), (uint64_t)(12)), ((uint32_t)(jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(dll_off)))));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(idt_off))), (uint64_t)(16)), ((uint32_t)(jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(iat_off)))));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(ilt_off))), (uint64_t)(0)), ((uint64_t)(jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(hn0_off)))));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(ilt_off))), (uint64_t)(8)), ((uint64_t)(jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(hn1_off)))));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(ilt_off))), (uint64_t)(16)), ((uint64_t)(jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(hn2_off)))));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(iat_off))), (uint64_t)(0)), ((uint64_t)(jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(hn0_off)))));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(iat_off))), (uint64_t)(8)), ((uint64_t)(jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(hn1_off)))));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(iat_off))), (uint64_t)(16)), ((uint64_t)(jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(hn2_off)))));
+    m39_native_obj_wr_bytes(out, jig_add_u64((uint64_t)(rb), (uint64_t)(dll_off)), ((jig_slice_u8_const){ (const uint8_t*)"kernel32.dll", sizeof("kernel32.dll") - 1 }));
+    m39_native_obj_wr_bytes(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(hn0_off))), (uint64_t)(2)), ((jig_slice_u8_const){ (const uint8_t*)"GetStdHandle", sizeof("GetStdHandle") - 1 }));
+    m39_native_obj_wr_bytes(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(hn1_off))), (uint64_t)(2)), ((jig_slice_u8_const){ (const uint8_t*)"WriteFile", sizeof("WriteFile") - 1 }));
+    m39_native_obj_wr_bytes(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(hn2_off))), (uint64_t)(2)), ((jig_slice_u8_const){ (const uint8_t*)"ExitProcess", sizeof("ExitProcess") - 1 }));
+    size_t ri = 0;
+    while ((ri < rodata_len)) {
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(str_base_off))), (uint64_t)(ri))), out->len, "jig", __LINE__)] = (rodata).ptr[jig_check_idx((size_t)(ri), (rodata).len, "jig", __LINE__)];
+    ri = jig_add_u64((uint64_t)(ri), (uint64_t)(1));
+    }
+    return total_file_size;
+}
+
+static size_t m39_native_obj_build_elf64_obj(jig_slice_u8_const code, size_t code_len, jig_slice_u8_const rodata, size_t rodata_len, size_t main_off, jig_slice_u8_const src, jig_slice_usize_const str_patch_pos, jig_slice_usize_const str_ro_offs, size_t str_reloc_cnt, jig_slice_usize_const ext_name_starts, jig_slice_usize_const ext_name_lens, size_t ext_cnt, jig_slice_usize_const ext_patch_pos, jig_slice_usize_const ext_patch_sym, size_t ext_reloc_cnt, jig_slice_u8* restrict out) {
+    uint8_t shstr[128] = {0};
+    jig_slice_u8 shstr_s = jig_arr_subslice_u8((shstr), (sizeof(shstr) / sizeof((shstr)[0])), (size_t)(0), (size_t)(128));
+    size_t shstr_len = 1;
+    uint32_t sh_name_text = ((uint32_t)(shstr_len));
+    m39_native_obj_wr_bytes(&(shstr_s), shstr_len, ((jig_slice_u8_const){ (const uint8_t*)".text", sizeof(".text") - 1 }));
+    shstr_len = jig_add_u64((uint64_t)(shstr_len), (uint64_t)(6));
+    uint32_t sh_name_rodata = ((uint32_t)(shstr_len));
+    m39_native_obj_wr_bytes(&(shstr_s), shstr_len, ((jig_slice_u8_const){ (const uint8_t*)".rodata", sizeof(".rodata") - 1 }));
+    shstr_len = jig_add_u64((uint64_t)(shstr_len), (uint64_t)(8));
+    uint32_t sh_name_symtab = ((uint32_t)(shstr_len));
+    m39_native_obj_wr_bytes(&(shstr_s), shstr_len, ((jig_slice_u8_const){ (const uint8_t*)".symtab", sizeof(".symtab") - 1 }));
+    shstr_len = jig_add_u64((uint64_t)(shstr_len), (uint64_t)(8));
+    uint32_t sh_name_strtab = ((uint32_t)(shstr_len));
+    m39_native_obj_wr_bytes(&(shstr_s), shstr_len, ((jig_slice_u8_const){ (const uint8_t*)".strtab", sizeof(".strtab") - 1 }));
+    shstr_len = jig_add_u64((uint64_t)(shstr_len), (uint64_t)(8));
+    uint32_t sh_name_shstrtab = ((uint32_t)(shstr_len));
+    m39_native_obj_wr_bytes(&(shstr_s), shstr_len, ((jig_slice_u8_const){ (const uint8_t*)".shstrtab", sizeof(".shstrtab") - 1 }));
+    shstr_len = jig_add_u64((uint64_t)(shstr_len), (uint64_t)(10));
+    uint32_t sh_name_rela = ((uint32_t)(shstr_len));
+    m39_native_obj_wr_bytes(&(shstr_s), shstr_len, ((jig_slice_u8_const){ (const uint8_t*)".rela.text", sizeof(".rela.text") - 1 }));
+    shstr_len = jig_add_u64((uint64_t)(shstr_len), (uint64_t)(11));
+    uint8_t strtab[4096] = {0};
+    jig_slice_u8 strtab_s = jig_arr_subslice_u8((strtab), (sizeof(strtab) / sizeof((strtab)[0])), (size_t)(0), (size_t)(4096));
+    size_t strtab_len = 1;
+    uint32_t sym_name_main = ((uint32_t)(strtab_len));
+    m39_native_obj_wr_bytes(&(strtab_s), strtab_len, ((jig_slice_u8_const){ (const uint8_t*)"main", sizeof("main") - 1 }));
+    strtab_len = jig_add_u64((uint64_t)(strtab_len), (uint64_t)(5));
+    uint32_t ext_str_offs[64] = {0};
+    size_t ei = 0;
+    while (((ei < ext_cnt) && (ei < 64))) {
+    ext_str_offs[(size_t)(ei)] = ((uint32_t)(strtab_len));
+    size_t es = (ext_name_starts).ptr[jig_check_idx((size_t)(ei), (ext_name_starts).len, "jig", __LINE__)];
+    size_t el = (ext_name_lens).ptr[jig_check_idx((size_t)(ei), (ext_name_lens).len, "jig", __LINE__)];
+    if ((jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(strtab_len), (uint64_t)(el))), (uint64_t)(1)) < 4096)) {
+    m39_native_obj_wr_bytes(&(strtab_s), strtab_len, jig_subslice_u8_const(src, (size_t)(es), (size_t)(jig_add_u64((uint64_t)(es), (uint64_t)(el)))));
+    strtab_len = jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(strtab_len), (uint64_t)(el))), (uint64_t)(1));
+    }
+    ei = jig_add_u64((uint64_t)(ei), (uint64_t)(1));
+    }
+    size_t sym_cnt = jig_add_i64((int64_t)(4), (int64_t)(ext_cnt));
+    size_t symtab_size = jig_mul_u64((uint64_t)(sym_cnt), (uint64_t)(24));
+    size_t rela_cnt = jig_add_u64((uint64_t)(str_reloc_cnt), (uint64_t)(ext_reloc_cnt));
+    size_t rela_size = jig_mul_u64((uint64_t)(rela_cnt), (uint64_t)(24));
+    size_t text_off = 64;
+    size_t rodata_off = m39_native_obj_align_up(jig_add_u64((uint64_t)(text_off), (uint64_t)(code_len)), 8);
+    size_t symtab_off = m39_native_obj_align_up(jig_add_u64((uint64_t)(rodata_off), (uint64_t)(rodata_len)), 8);
+    size_t strtab_off = m39_native_obj_align_up(jig_add_u64((uint64_t)(symtab_off), (uint64_t)(symtab_size)), 8);
+    size_t shstrtab_off = m39_native_obj_align_up(jig_add_u64((uint64_t)(strtab_off), (uint64_t)(strtab_len)), 8);
+    size_t rela_off = m39_native_obj_align_up(jig_add_u64((uint64_t)(shstrtab_off), (uint64_t)(shstr_len)), 8);
+    size_t shdr_off = m39_native_obj_align_up(jig_add_u64((uint64_t)(rela_off), (uint64_t)(rela_size)), 8);
+    size_t total_len = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(jig_mul_i64((int64_t)(7), (int64_t)(64))));
+    if ((total_len > out->len)) {
+    return 0;
+    }
+    size_t zi = 0;
+    while ((zi < total_len)) {
+    out->ptr[jig_check_idx((size_t)(zi), out->len, "jig", __LINE__)] = 0;
+    zi = jig_add_u64((uint64_t)(zi), (uint64_t)(1));
+    }
+    out->ptr[jig_check_idx((size_t)(0), out->len, "jig", __LINE__)] = 0x7F;
+    out->ptr[jig_check_idx((size_t)(1), out->len, "jig", __LINE__)] = 69;
+    out->ptr[jig_check_idx((size_t)(2), out->len, "jig", __LINE__)] = 76;
+    out->ptr[jig_check_idx((size_t)(3), out->len, "jig", __LINE__)] = 70;
+    out->ptr[jig_check_idx((size_t)(4), out->len, "jig", __LINE__)] = 2;
+    out->ptr[jig_check_idx((size_t)(5), out->len, "jig", __LINE__)] = 1;
+    out->ptr[jig_check_idx((size_t)(6), out->len, "jig", __LINE__)] = 1;
+    m39_native_obj_wr_u16(out, 16, 1);
+    m39_native_obj_wr_u16(out, 18, 62);
+    m39_native_obj_wr_u32(out, 20, 1);
+    m39_native_obj_wr_u64(out, 40, ((uint64_t)(shdr_off)));
+    m39_native_obj_wr_u16(out, 52, 64);
+    m39_native_obj_wr_u16(out, 58, 64);
+    m39_native_obj_wr_u16(out, 60, 7);
+    m39_native_obj_wr_u16(out, 62, 5);
+    size_t ci = 0;
+    while ((ci < code_len)) {
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(text_off), (uint64_t)(ci))), out->len, "jig", __LINE__)] = (code).ptr[jig_check_idx((size_t)(ci), (code).len, "jig", __LINE__)];
+    ci = jig_add_u64((uint64_t)(ci), (uint64_t)(1));
+    }
+    size_t ri = 0;
+    while ((ri < rodata_len)) {
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(rodata_off), (uint64_t)(ri))), out->len, "jig", __LINE__)] = (rodata).ptr[jig_check_idx((size_t)(ri), (rodata).len, "jig", __LINE__)];
+    ri = jig_add_u64((uint64_t)(ri), (uint64_t)(1));
+    }
+    size_t s1 = jig_add_u64((uint64_t)(symtab_off), (uint64_t)(24));
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(s1), (uint64_t)(4))), out->len, "jig", __LINE__)] = 3;
+    m39_native_obj_wr_u16(out, jig_add_u64((uint64_t)(s1), (uint64_t)(6)), 1);
+    size_t s2 = jig_add_u64((uint64_t)(symtab_off), (uint64_t)(48));
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(s2), (uint64_t)(4))), out->len, "jig", __LINE__)] = 3;
+    m39_native_obj_wr_u16(out, jig_add_u64((uint64_t)(s2), (uint64_t)(6)), 2);
+    size_t s3 = jig_add_u64((uint64_t)(symtab_off), (uint64_t)(72));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(s3), (uint64_t)(0)), sym_name_main);
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(s3), (uint64_t)(4))), out->len, "jig", __LINE__)] = 0x12;
+    m39_native_obj_wr_u16(out, jig_add_u64((uint64_t)(s3), (uint64_t)(6)), 1);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(s3), (uint64_t)(8)), ((uint64_t)(main_off)));
+    size_t ej = 0;
+    while (((ej < ext_cnt) && (ej < 64))) {
+    size_t se = jig_add_u64((uint64_t)(symtab_off), (uint64_t)(jig_mul_i64((int64_t)((jig_add_i64((int64_t)(4), (int64_t)(ej)))), (int64_t)(24))));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(se), (uint64_t)(0)), ext_str_offs[(size_t)(ej)]);
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(se), (uint64_t)(4))), out->len, "jig", __LINE__)] = 0x10;
+    m39_native_obj_wr_u16(out, jig_add_u64((uint64_t)(se), (uint64_t)(6)), 0);
+    ej = jig_add_u64((uint64_t)(ej), (uint64_t)(1));
+    }
+    m39_native_obj_wr_bytes(out, strtab_off, ((jig_slice_u8_const){ (jig_arr_subslice_u8((strtab), (sizeof(strtab) / sizeof((strtab)[0])), (size_t)(0), (size_t)(strtab_len))).ptr, (jig_arr_subslice_u8((strtab), (sizeof(strtab) / sizeof((strtab)[0])), (size_t)(0), (size_t)(strtab_len))).len }));
+    m39_native_obj_wr_bytes(out, shstrtab_off, ((jig_slice_u8_const){ (jig_arr_subslice_u8((shstr), (sizeof(shstr) / sizeof((shstr)[0])), (size_t)(0), (size_t)(shstr_len))).ptr, (jig_arr_subslice_u8((shstr), (sizeof(shstr) / sizeof((shstr)[0])), (size_t)(0), (size_t)(shstr_len))).len }));
+    size_t ridx = 0;
+    size_t si = 0;
+    while ((si < str_reloc_cnt)) {
+    size_t ro = jig_add_u64((uint64_t)(rela_off), (uint64_t)(jig_mul_u64((uint64_t)(ridx), (uint64_t)(24))));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(ro), (uint64_t)(0)), ((uint64_t)((str_patch_pos).ptr[jig_check_idx((size_t)(si), (str_patch_pos).len, "jig", __LINE__)])));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(ro), (uint64_t)(8)), (((((uint64_t)(2)) << 32)) | 2));
+    m39_native_obj_wr_i64(out, jig_add_u64((uint64_t)(ro), (uint64_t)(16)), jig_sub_i64((int64_t)(((int64_t)((str_ro_offs).ptr[jig_check_idx((size_t)(si), (str_ro_offs).len, "jig", __LINE__)]))), (int64_t)(4)));
+    ridx = jig_add_u64((uint64_t)(ridx), (uint64_t)(1));
+    si = jig_add_u64((uint64_t)(si), (uint64_t)(1));
+    }
+    size_t xi = 0;
+    while ((xi < ext_reloc_cnt)) {
+    size_t ro2 = jig_add_u64((uint64_t)(rela_off), (uint64_t)(jig_mul_u64((uint64_t)(ridx), (uint64_t)(24))));
+    uint64_t sym_i = ((uint64_t)(jig_add_i64((int64_t)(4), (int64_t)((ext_patch_sym).ptr[jig_check_idx((size_t)(xi), (ext_patch_sym).len, "jig", __LINE__)]))));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(ro2), (uint64_t)(0)), ((uint64_t)((ext_patch_pos).ptr[jig_check_idx((size_t)(xi), (ext_patch_pos).len, "jig", __LINE__)])));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(ro2), (uint64_t)(8)), (((sym_i << 32)) | 4));
+    m39_native_obj_wr_i64(out, jig_add_u64((uint64_t)(ro2), (uint64_t)(16)), (-4));
+    ridx = jig_add_u64((uint64_t)(ridx), (uint64_t)(1));
+    xi = jig_add_u64((uint64_t)(xi), (uint64_t)(1));
+    }
+    size_t h1 = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(64));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h1), (uint64_t)(0)), sh_name_text);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h1), (uint64_t)(4)), 1);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h1), (uint64_t)(8)), 6);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h1), (uint64_t)(24)), ((uint64_t)(text_off)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h1), (uint64_t)(32)), ((uint64_t)(code_len)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h1), (uint64_t)(48)), 16);
+    size_t h2 = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(128));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h2), (uint64_t)(0)), sh_name_rodata);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h2), (uint64_t)(4)), 1);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h2), (uint64_t)(8)), 2);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h2), (uint64_t)(24)), ((uint64_t)(rodata_off)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h2), (uint64_t)(32)), ((uint64_t)(rodata_len)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h2), (uint64_t)(48)), 8);
+    size_t h3 = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(192));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h3), (uint64_t)(0)), sh_name_symtab);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h3), (uint64_t)(4)), 2);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h3), (uint64_t)(24)), ((uint64_t)(symtab_off)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h3), (uint64_t)(32)), ((uint64_t)(symtab_size)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h3), (uint64_t)(40)), 4);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h3), (uint64_t)(44)), 3);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h3), (uint64_t)(48)), 8);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h3), (uint64_t)(56)), 24);
+    size_t h4 = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(256));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h4), (uint64_t)(0)), sh_name_strtab);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h4), (uint64_t)(4)), 3);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h4), (uint64_t)(24)), ((uint64_t)(strtab_off)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h4), (uint64_t)(32)), ((uint64_t)(strtab_len)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h4), (uint64_t)(48)), 1);
+    size_t h5 = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(320));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h5), (uint64_t)(0)), sh_name_shstrtab);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h5), (uint64_t)(4)), 3);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h5), (uint64_t)(24)), ((uint64_t)(shstrtab_off)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h5), (uint64_t)(32)), ((uint64_t)(shstr_len)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h5), (uint64_t)(48)), 1);
+    size_t h6 = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(384));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h6), (uint64_t)(0)), sh_name_rela);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h6), (uint64_t)(4)), 4);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h6), (uint64_t)(8)), 0x40);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h6), (uint64_t)(24)), ((uint64_t)(rela_off)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h6), (uint64_t)(32)), ((uint64_t)(rela_size)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h6), (uint64_t)(40)), 3);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h6), (uint64_t)(44)), 1);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h6), (uint64_t)(48)), 8);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h6), (uint64_t)(56)), 24);
+    return total_len;
+}
+
+static size_t m39_native_obj_build_elf64_obj_multi(jig_slice_u8_const code, size_t code_len, jig_slice_u8_const rodata, size_t rodata_len, jig_slice_u8_const sym_pool, jig_slice_usize_const def_starts, jig_slice_usize_const def_lens, jig_slice_usize_const def_offs, size_t def_cnt, jig_slice_usize_const str_patch_pos, jig_slice_usize_const str_ro_offs, size_t str_reloc_cnt, jig_slice_usize_const ext_starts, jig_slice_usize_const ext_lens, size_t ext_cnt, jig_slice_usize_const ext_patch_pos, jig_slice_usize_const ext_patch_sym, size_t ext_reloc_cnt, jig_slice_u8* restrict out) {
+    uint8_t shstr[128] = {0};
+    jig_slice_u8 shstr_s = jig_arr_subslice_u8((shstr), (sizeof(shstr) / sizeof((shstr)[0])), (size_t)(0), (size_t)(128));
+    size_t shstr_len = 1;
+    uint32_t sh_name_text = ((uint32_t)(shstr_len));
+    m39_native_obj_wr_bytes(&(shstr_s), shstr_len, ((jig_slice_u8_const){ (const uint8_t*)".text", sizeof(".text") - 1 }));
+    shstr_len = jig_add_u64((uint64_t)(shstr_len), (uint64_t)(6));
+    uint32_t sh_name_rodata = ((uint32_t)(shstr_len));
+    m39_native_obj_wr_bytes(&(shstr_s), shstr_len, ((jig_slice_u8_const){ (const uint8_t*)".rodata", sizeof(".rodata") - 1 }));
+    shstr_len = jig_add_u64((uint64_t)(shstr_len), (uint64_t)(8));
+    uint32_t sh_name_symtab = ((uint32_t)(shstr_len));
+    m39_native_obj_wr_bytes(&(shstr_s), shstr_len, ((jig_slice_u8_const){ (const uint8_t*)".symtab", sizeof(".symtab") - 1 }));
+    shstr_len = jig_add_u64((uint64_t)(shstr_len), (uint64_t)(8));
+    uint32_t sh_name_strtab = ((uint32_t)(shstr_len));
+    m39_native_obj_wr_bytes(&(shstr_s), shstr_len, ((jig_slice_u8_const){ (const uint8_t*)".strtab", sizeof(".strtab") - 1 }));
+    shstr_len = jig_add_u64((uint64_t)(shstr_len), (uint64_t)(8));
+    uint32_t sh_name_shstrtab = ((uint32_t)(shstr_len));
+    m39_native_obj_wr_bytes(&(shstr_s), shstr_len, ((jig_slice_u8_const){ (const uint8_t*)".shstrtab", sizeof(".shstrtab") - 1 }));
+    shstr_len = jig_add_u64((uint64_t)(shstr_len), (uint64_t)(10));
+    uint32_t sh_name_rela = ((uint32_t)(shstr_len));
+    m39_native_obj_wr_bytes(&(shstr_s), shstr_len, ((jig_slice_u8_const){ (const uint8_t*)".rela.text", sizeof(".rela.text") - 1 }));
+    shstr_len = jig_add_u64((uint64_t)(shstr_len), (uint64_t)(11));
+    uint8_t strtab[8192] = {0};
+    jig_slice_u8 strtab_s = jig_arr_subslice_u8((strtab), (sizeof(strtab) / sizeof((strtab)[0])), (size_t)(0), (size_t)(8192));
+    size_t strtab_len = 1;
+    uint32_t def_str_offs[128] = {0};
+    size_t di = 0;
+    while (((di < def_cnt) && (di < 128))) {
+    def_str_offs[(size_t)(di)] = ((uint32_t)(strtab_len));
+    size_t ds = (def_starts).ptr[jig_check_idx((size_t)(di), (def_starts).len, "jig", __LINE__)];
+    size_t dl = (def_lens).ptr[jig_check_idx((size_t)(di), (def_lens).len, "jig", __LINE__)];
+    if (((jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(strtab_len), (uint64_t)(dl))), (uint64_t)(1)) < 8192) && (jig_add_u64((uint64_t)(ds), (uint64_t)(dl)) <= (sym_pool).len))) {
+    m39_native_obj_wr_bytes(&(strtab_s), strtab_len, jig_subslice_u8_const(sym_pool, (size_t)(ds), (size_t)(jig_add_u64((uint64_t)(ds), (uint64_t)(dl)))));
+    strtab_len = jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(strtab_len), (uint64_t)(dl))), (uint64_t)(1));
+    }
+    di = jig_add_u64((uint64_t)(di), (uint64_t)(1));
+    }
+    uint32_t ext_str_offs[128] = {0};
+    size_t ei = 0;
+    while (((ei < ext_cnt) && (ei < 128))) {
+    ext_str_offs[(size_t)(ei)] = ((uint32_t)(strtab_len));
+    size_t es = (ext_starts).ptr[jig_check_idx((size_t)(ei), (ext_starts).len, "jig", __LINE__)];
+    size_t el = (ext_lens).ptr[jig_check_idx((size_t)(ei), (ext_lens).len, "jig", __LINE__)];
+    if (((jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(strtab_len), (uint64_t)(el))), (uint64_t)(1)) < 8192) && (jig_add_u64((uint64_t)(es), (uint64_t)(el)) <= (sym_pool).len))) {
+    m39_native_obj_wr_bytes(&(strtab_s), strtab_len, jig_subslice_u8_const(sym_pool, (size_t)(es), (size_t)(jig_add_u64((uint64_t)(es), (uint64_t)(el)))));
+    strtab_len = jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(strtab_len), (uint64_t)(el))), (uint64_t)(1));
+    }
+    ei = jig_add_u64((uint64_t)(ei), (uint64_t)(1));
+    }
+    size_t sym_cnt = jig_add_i64((int64_t)(jig_add_i64((int64_t)(3), (int64_t)(def_cnt))), (int64_t)(ext_cnt));
+    size_t symtab_size = jig_mul_u64((uint64_t)(sym_cnt), (uint64_t)(24));
+    size_t rela_cnt = jig_add_u64((uint64_t)(str_reloc_cnt), (uint64_t)(ext_reloc_cnt));
+    size_t rela_size = jig_mul_u64((uint64_t)(rela_cnt), (uint64_t)(24));
+    size_t text_off = 64;
+    size_t rodata_off = m39_native_obj_align_up(jig_add_u64((uint64_t)(text_off), (uint64_t)(code_len)), 8);
+    size_t symtab_off = m39_native_obj_align_up(jig_add_u64((uint64_t)(rodata_off), (uint64_t)(rodata_len)), 8);
+    size_t strtab_off = jig_add_u64((uint64_t)(symtab_off), (uint64_t)(symtab_size));
+    size_t shstrtab_off = jig_add_u64((uint64_t)(strtab_off), (uint64_t)(strtab_len));
+    size_t rela_off = m39_native_obj_align_up(jig_add_u64((uint64_t)(shstrtab_off), (uint64_t)(shstr_len)), 8);
+    size_t shdr_off = m39_native_obj_align_up(jig_add_u64((uint64_t)(rela_off), (uint64_t)(rela_size)), 8);
+    size_t total_len = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(jig_mul_i64((int64_t)(7), (int64_t)(64))));
+    if ((total_len > out->len)) {
+    return 0;
+    }
+    size_t zi = 0;
+    while ((zi < total_len)) {
+    out->ptr[jig_check_idx((size_t)(zi), out->len, "jig", __LINE__)] = 0;
+    zi = jig_add_u64((uint64_t)(zi), (uint64_t)(1));
+    }
+    out->ptr[jig_check_idx((size_t)(0), out->len, "jig", __LINE__)] = 0x7F;
+    out->ptr[jig_check_idx((size_t)(1), out->len, "jig", __LINE__)] = 0x45;
+    out->ptr[jig_check_idx((size_t)(2), out->len, "jig", __LINE__)] = 0x4C;
+    out->ptr[jig_check_idx((size_t)(3), out->len, "jig", __LINE__)] = 0x46;
+    out->ptr[jig_check_idx((size_t)(4), out->len, "jig", __LINE__)] = 2;
+    out->ptr[jig_check_idx((size_t)(5), out->len, "jig", __LINE__)] = 1;
+    out->ptr[jig_check_idx((size_t)(6), out->len, "jig", __LINE__)] = 1;
+    m39_native_obj_wr_u16(out, 16, 1);
+    m39_native_obj_wr_u16(out, 18, 62);
+    m39_native_obj_wr_u32(out, 20, 1);
+    m39_native_obj_wr_u64(out, 40, ((uint64_t)(shdr_off)));
+    m39_native_obj_wr_u16(out, 52, 64);
+    m39_native_obj_wr_u16(out, 58, 64);
+    m39_native_obj_wr_u16(out, 60, 7);
+    m39_native_obj_wr_u16(out, 62, 5);
+    size_t ci = 0;
+    while ((ci < code_len)) {
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(text_off), (uint64_t)(ci))), out->len, "jig", __LINE__)] = (code).ptr[jig_check_idx((size_t)(ci), (code).len, "jig", __LINE__)];
+    ci = jig_add_u64((uint64_t)(ci), (uint64_t)(1));
+    }
+    size_t ri = 0;
+    while ((ri < rodata_len)) {
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(rodata_off), (uint64_t)(ri))), out->len, "jig", __LINE__)] = (rodata).ptr[jig_check_idx((size_t)(ri), (rodata).len, "jig", __LINE__)];
+    ri = jig_add_u64((uint64_t)(ri), (uint64_t)(1));
+    }
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(symtab_off), (uint64_t)(24))), (uint64_t)(4))), out->len, "jig", __LINE__)] = 0x03;
+    m39_native_obj_wr_u16(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(symtab_off), (uint64_t)(24))), (uint64_t)(6)), 1);
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(symtab_off), (uint64_t)(48))), (uint64_t)(4))), out->len, "jig", __LINE__)] = 0x03;
+    m39_native_obj_wr_u16(out, jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(symtab_off), (uint64_t)(48))), (uint64_t)(6)), 2);
+    di = 0;
+    while (((di < def_cnt) && (di < 128))) {
+    size_t so = jig_add_u64((uint64_t)(symtab_off), (uint64_t)(jig_mul_i64((int64_t)((jig_add_i64((int64_t)(3), (int64_t)(di)))), (int64_t)(24))));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(so), (uint64_t)(0)), def_str_offs[(size_t)(di)]);
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(so), (uint64_t)(4))), out->len, "jig", __LINE__)] = 0x12;
+    m39_native_obj_wr_u16(out, jig_add_u64((uint64_t)(so), (uint64_t)(6)), 1);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(so), (uint64_t)(8)), ((uint64_t)((def_offs).ptr[jig_check_idx((size_t)(di), (def_offs).len, "jig", __LINE__)])));
+    di = jig_add_u64((uint64_t)(di), (uint64_t)(1));
+    }
+    ei = 0;
+    while (((ei < ext_cnt) && (ei < 128))) {
+    size_t so2 = jig_add_u64((uint64_t)(symtab_off), (uint64_t)(jig_mul_i64((int64_t)((jig_add_i64((int64_t)(jig_add_i64((int64_t)(3), (int64_t)(def_cnt))), (int64_t)(ei)))), (int64_t)(24))));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(so2), (uint64_t)(0)), ext_str_offs[(size_t)(ei)]);
+    out->ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(so2), (uint64_t)(4))), out->len, "jig", __LINE__)] = 0x10;
+    m39_native_obj_wr_u16(out, jig_add_u64((uint64_t)(so2), (uint64_t)(6)), 0);
+    ei = jig_add_u64((uint64_t)(ei), (uint64_t)(1));
+    }
+    m39_native_obj_wr_bytes(out, strtab_off, ((jig_slice_u8_const){ (jig_arr_subslice_u8((strtab), (sizeof(strtab) / sizeof((strtab)[0])), (size_t)(0), (size_t)(strtab_len))).ptr, (jig_arr_subslice_u8((strtab), (sizeof(strtab) / sizeof((strtab)[0])), (size_t)(0), (size_t)(strtab_len))).len }));
+    m39_native_obj_wr_bytes(out, shstrtab_off, ((jig_slice_u8_const){ (jig_arr_subslice_u8((shstr), (sizeof(shstr) / sizeof((shstr)[0])), (size_t)(0), (size_t)(shstr_len))).ptr, (jig_arr_subslice_u8((shstr), (sizeof(shstr) / sizeof((shstr)[0])), (size_t)(0), (size_t)(shstr_len))).len }));
+    size_t ridx = 0;
+    size_t si = 0;
+    while ((si < str_reloc_cnt)) {
+    size_t ro = jig_add_u64((uint64_t)(rela_off), (uint64_t)(jig_mul_u64((uint64_t)(ridx), (uint64_t)(24))));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(ro), (uint64_t)(0)), ((uint64_t)((str_patch_pos).ptr[jig_check_idx((size_t)(si), (str_patch_pos).len, "jig", __LINE__)])));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(ro), (uint64_t)(8)), (((((uint64_t)(2)) << 32)) | 2));
+    m39_native_obj_wr_i64(out, jig_add_u64((uint64_t)(ro), (uint64_t)(16)), jig_sub_i64((int64_t)(((int64_t)((str_ro_offs).ptr[jig_check_idx((size_t)(si), (str_ro_offs).len, "jig", __LINE__)]))), (int64_t)(4)));
+    ridx = jig_add_u64((uint64_t)(ridx), (uint64_t)(1));
+    si = jig_add_u64((uint64_t)(si), (uint64_t)(1));
+    }
+    size_t xi = 0;
+    while ((xi < ext_reloc_cnt)) {
+    size_t ro2 = jig_add_u64((uint64_t)(rela_off), (uint64_t)(jig_mul_u64((uint64_t)(ridx), (uint64_t)(24))));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(ro2), (uint64_t)(0)), ((uint64_t)((ext_patch_pos).ptr[jig_check_idx((size_t)(xi), (ext_patch_pos).len, "jig", __LINE__)])));
+    uint64_t sym_i = ((uint64_t)(jig_add_i64((int64_t)(jig_add_i64((int64_t)(3), (int64_t)(def_cnt))), (int64_t)((ext_patch_sym).ptr[jig_check_idx((size_t)(xi), (ext_patch_sym).len, "jig", __LINE__)]))));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(ro2), (uint64_t)(8)), (((sym_i << 32)) | 4));
+    m39_native_obj_wr_i64(out, jig_add_u64((uint64_t)(ro2), (uint64_t)(16)), (-4));
+    ridx = jig_add_u64((uint64_t)(ridx), (uint64_t)(1));
+    xi = jig_add_u64((uint64_t)(xi), (uint64_t)(1));
+    }
+    size_t h1 = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(64));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h1), (uint64_t)(0)), sh_name_text);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h1), (uint64_t)(4)), 1);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h1), (uint64_t)(8)), 6);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h1), (uint64_t)(24)), ((uint64_t)(text_off)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h1), (uint64_t)(32)), ((uint64_t)(code_len)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h1), (uint64_t)(48)), 16);
+    size_t h2 = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(128));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h2), (uint64_t)(0)), sh_name_rodata);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h2), (uint64_t)(4)), 1);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h2), (uint64_t)(8)), 2);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h2), (uint64_t)(24)), ((uint64_t)(rodata_off)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h2), (uint64_t)(32)), ((uint64_t)(rodata_len)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h2), (uint64_t)(48)), 8);
+    size_t h3 = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(192));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h3), (uint64_t)(0)), sh_name_symtab);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h3), (uint64_t)(4)), 2);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h3), (uint64_t)(24)), ((uint64_t)(symtab_off)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h3), (uint64_t)(32)), ((uint64_t)(symtab_size)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h3), (uint64_t)(40)), 4);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h3), (uint64_t)(44)), 3);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h3), (uint64_t)(48)), 8);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h3), (uint64_t)(56)), 24);
+    size_t h4 = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(256));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h4), (uint64_t)(0)), sh_name_strtab);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h4), (uint64_t)(4)), 3);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h4), (uint64_t)(24)), ((uint64_t)(strtab_off)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h4), (uint64_t)(32)), ((uint64_t)(strtab_len)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h4), (uint64_t)(48)), 1);
+    size_t h5 = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(320));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h5), (uint64_t)(0)), sh_name_shstrtab);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h5), (uint64_t)(4)), 3);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h5), (uint64_t)(24)), ((uint64_t)(shstrtab_off)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h5), (uint64_t)(32)), ((uint64_t)(shstr_len)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h5), (uint64_t)(48)), 1);
+    size_t h6 = jig_add_u64((uint64_t)(shdr_off), (uint64_t)(384));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h6), (uint64_t)(0)), sh_name_rela);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h6), (uint64_t)(4)), 4);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h6), (uint64_t)(8)), 0x40);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h6), (uint64_t)(24)), ((uint64_t)(rela_off)));
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h6), (uint64_t)(32)), ((uint64_t)(rela_size)));
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h6), (uint64_t)(40)), 3);
+    m39_native_obj_wr_u32(out, jig_add_u64((uint64_t)(h6), (uint64_t)(44)), 1);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h6), (uint64_t)(48)), 8);
+    m39_native_obj_wr_u64(out, jig_add_u64((uint64_t)(h6), (uint64_t)(56)), 24);
+    return total_len;
+}
+
+static m40_native_m2_M2Meta m40_native_m2_m2_init(void) {
+    return ((m40_native_m2_M2Meta){ .sym_pool = {0}, .sym_len = 0, .def_starts = {0}, .def_lens = {0}, .def_offs = {0}, .def_cnt = 0, .ext_starts = {0}, .ext_lens = {0}, .ext_cnt = 0, .mod_pfx = {0}, .mod_pfx_len = 0, .is_entry_mod = true, .imp_alias_st = {0}, .imp_alias_ln = {0}, .imp_pfx_st = {0}, .imp_pfx_ln = {0}, .imp_cnt = 0, .cn_st = {0}, .cn_ln = {0}, .cn_val = {0}, .cn_cnt = 0, .en_st = {0}, .en_ln = {0}, .en_base = {0}, .en_vcnt = {0}, .en_cnt = 0, .ev_st = {0}, .ev_ln = {0}, .ev_val = {0}, .ev_cnt = 0, .fn_ret_err = {0}, .cur_fn_is_err = false, .last_is_opt = false });
+}
+
+static size_t m40_native_m2_m2_intern(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const s) {
+    size_t st = m->sym_len;
+    if ((jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(st), (uint64_t)((s).len))), (uint64_t)(1)) >= m40_native_m2_M2_MAX_POOL)) {
+    return 0;
+    }
+    size_t i = 0;
+    while ((i < (s).len)) {
+    m->sym_pool[(size_t)(jig_add_u64((uint64_t)(st), (uint64_t)(i)))] = (s).ptr[jig_check_idx((size_t)(i), (s).len, "jig", __LINE__)];
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    m->sym_pool[(size_t)(jig_add_u64((uint64_t)(st), (uint64_t)((s).len)))] = 0;
+    m->sym_len = jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(st), (uint64_t)((s).len))), (uint64_t)(1));
+    return st;
+}
+
+static size_t m40_native_m2_m2_intern_pair(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const a, jig_slice_u8_const b) {
+    size_t st = m->sym_len;
+    size_t tot = jig_add_u64((uint64_t)((a).len), (uint64_t)((b).len));
+    if ((jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(st), (uint64_t)(tot))), (uint64_t)(1)) >= m40_native_m2_M2_MAX_POOL)) {
+    return 0;
+    }
+    size_t i = 0;
+    while ((i < (a).len)) {
+    m->sym_pool[(size_t)(jig_add_u64((uint64_t)(st), (uint64_t)(i)))] = (a).ptr[jig_check_idx((size_t)(i), (a).len, "jig", __LINE__)];
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    size_t j = 0;
+    while ((j < (b).len)) {
+    m->sym_pool[(size_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(st), (uint64_t)((a).len))), (uint64_t)(j)))] = (b).ptr[jig_check_idx((size_t)(j), (b).len, "jig", __LINE__)];
+    j = jig_add_u64((uint64_t)(j), (uint64_t)(1));
+    }
+    m->sym_pool[(size_t)(jig_add_u64((uint64_t)(st), (uint64_t)(tot)))] = 0;
+    m->sym_len = jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(st), (uint64_t)(tot))), (uint64_t)(1));
+    return st;
+}
+
+static size_t m40_native_m2_m2_intern_triple(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const a, uint8_t sep, jig_slice_u8_const b) {
+    size_t st = m->sym_len;
+    size_t tot = jig_add_u64((uint64_t)(jig_add_u64((uint64_t)((a).len), (uint64_t)(1))), (uint64_t)((b).len));
+    if ((jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(st), (uint64_t)(tot))), (uint64_t)(1)) >= m40_native_m2_M2_MAX_POOL)) {
+    return 0;
+    }
+    size_t i = 0;
+    while ((i < (a).len)) {
+    m->sym_pool[(size_t)(jig_add_u64((uint64_t)(st), (uint64_t)(i)))] = (a).ptr[jig_check_idx((size_t)(i), (a).len, "jig", __LINE__)];
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    m->sym_pool[(size_t)(jig_add_u64((uint64_t)(st), (uint64_t)((a).len)))] = sep;
+    size_t j = 0;
+    while ((j < (b).len)) {
+    m->sym_pool[(size_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(st), (uint64_t)((a).len))), (uint64_t)(1))), (uint64_t)(j)))] = (b).ptr[jig_check_idx((size_t)(j), (b).len, "jig", __LINE__)];
+    j = jig_add_u64((uint64_t)(j), (uint64_t)(1));
+    }
+    m->sym_pool[(size_t)(jig_add_u64((uint64_t)(st), (uint64_t)(tot)))] = 0;
+    m->sym_len = jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(st), (uint64_t)(tot))), (uint64_t)(1));
+    return st;
+}
+
+static void m40_native_m2_m2_add_def(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const name, size_t off) {
+    if ((m->def_cnt >= m40_native_m2_M2_MAX_DEFS)) {
+    return;
+    }
+    size_t idx = m->def_cnt;
+    if (((m->mod_pfx_len > 0) && (!((m->is_entry_mod && m1_diag_slices_equal(name, ((jig_slice_u8_const){ (const uint8_t*)"main", sizeof("main") - 1 }))))))) {
+    jig_slice_u8_const pfx = ((jig_slice_u8_const){ (jig_arr_subslice_u8((m->mod_pfx), (sizeof(m->mod_pfx) / sizeof((m->mod_pfx)[0])), (size_t)(0), (size_t)(m->mod_pfx_len))).ptr, (jig_arr_subslice_u8((m->mod_pfx), (sizeof(m->mod_pfx) / sizeof((m->mod_pfx)[0])), (size_t)(0), (size_t)(m->mod_pfx_len))).len });
+    size_t st = m40_native_m2_m2_intern_pair(m, pfx, name);
+    m->def_starts[(size_t)(idx)] = st;
+    m->def_lens[(size_t)(idx)] = jig_add_u64((uint64_t)(m->mod_pfx_len), (uint64_t)((name).len));
+    }
+    else {
+    size_t st = m40_native_m2_m2_intern(m, name);
+    m->def_starts[(size_t)(idx)] = st;
+    m->def_lens[(size_t)(idx)] = (name).len;
+    }
+    m->def_offs[(size_t)(idx)] = off;
+    m->def_cnt = jig_add_u64((uint64_t)(m->def_cnt), (uint64_t)(1));
+}
+
+static size_t m40_native_m2_m2_get_or_add_ext(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const name) {
+    size_t i = 0;
+    while ((i < m->ext_cnt)) {
+    size_t es = m->ext_starts[(size_t)(i)];
+    size_t el = m->ext_lens[(size_t)(i)];
+    if (((el == (name).len) && m1_diag_slices_equal(((jig_slice_u8_const){ (jig_arr_subslice_u8((m->sym_pool), (sizeof(m->sym_pool) / sizeof((m->sym_pool)[0])), (size_t)(es), (size_t)(jig_add_u64((uint64_t)(es), (uint64_t)(el))))).ptr, (jig_arr_subslice_u8((m->sym_pool), (sizeof(m->sym_pool) / sizeof((m->sym_pool)[0])), (size_t)(es), (size_t)(jig_add_u64((uint64_t)(es), (uint64_t)(el))))).len }), name))) {
+    return i;
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    if ((m->ext_cnt >= m40_native_m2_M2_MAX_EXTS)) {
+    return 0;
+    }
+    size_t idx = m->ext_cnt;
+    size_t st = m40_native_m2_m2_intern(m, name);
+    m->ext_starts[(size_t)(idx)] = st;
+    m->ext_lens[(size_t)(idx)] = (name).len;
+    m->ext_cnt = jig_add_u64((uint64_t)(m->ext_cnt), (uint64_t)(1));
+    return idx;
+}
+
+static size_t m40_native_m2_m2_get_or_add_ext_pair(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const pfx, jig_slice_u8_const name) {
+    uint8_t tmp[128] = {0};
+    size_t ti = 0;
+    size_t i = 0;
+    while (((i < (pfx).len) && (ti < 127))) {
+    tmp[(size_t)(ti)] = (pfx).ptr[jig_check_idx((size_t)(i), (pfx).len, "jig", __LINE__)];
+    ti = jig_add_u64((uint64_t)(ti), (uint64_t)(1));
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    size_t j = 0;
+    while (((j < (name).len) && (ti < 127))) {
+    tmp[(size_t)(ti)] = (name).ptr[jig_check_idx((size_t)(j), (name).len, "jig", __LINE__)];
+    ti = jig_add_u64((uint64_t)(ti), (uint64_t)(1));
+    j = jig_add_u64((uint64_t)(j), (uint64_t)(1));
+    }
+    return m40_native_m2_m2_get_or_add_ext(m, ((jig_slice_u8_const){ (jig_arr_subslice_u8((tmp), (sizeof(tmp) / sizeof((tmp)[0])), (size_t)(0), (size_t)(ti))).ptr, (jig_arr_subslice_u8((tmp), (sizeof(tmp) / sizeof((tmp)[0])), (size_t)(0), (size_t)(ti))).len }));
+}
+
+static void m40_native_m2_m2_add_import(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const alias, jig_slice_u8_const pfx) {
+    if ((m->imp_cnt >= m40_native_m2_M2_MAX_IMPS)) {
+    return;
+    }
+    size_t idx = m->imp_cnt;
+    m->imp_alias_st[(size_t)(idx)] = m40_native_m2_m2_intern(m, alias);
+    m->imp_alias_ln[(size_t)(idx)] = (alias).len;
+    m->imp_pfx_st[(size_t)(idx)] = m40_native_m2_m2_intern(m, pfx);
+    m->imp_pfx_ln[(size_t)(idx)] = (pfx).len;
+    m->imp_cnt = jig_add_u64((uint64_t)(m->imp_cnt), (uint64_t)(1));
+}
+
+static int32_t m40_native_m2_m2_find_import(m40_native_m2_M2Meta m, jig_slice_u8_const alias) {
+    size_t i = 0;
+    while ((i < (m).imp_cnt)) {
+    size_t s = (m).imp_alias_st[(size_t)(i)];
+    size_t l = (m).imp_alias_ln[(size_t)(i)];
+    if (((l == (alias).len) && m1_diag_slices_equal(((jig_slice_u8_const){ (jig_arr_subslice_u8(((m).sym_pool), (sizeof((m).sym_pool) / sizeof(((m).sym_pool)[0])), (size_t)(s), (size_t)(jig_add_u64((uint64_t)(s), (uint64_t)(l))))).ptr, (jig_arr_subslice_u8(((m).sym_pool), (sizeof((m).sym_pool) / sizeof(((m).sym_pool)[0])), (size_t)(s), (size_t)(jig_add_u64((uint64_t)(s), (uint64_t)(l))))).len }), alias))) {
+    return ((int32_t)(i));
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    return (-1);
+}
+
+static void m40_native_m2_m2_add_const(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const name, int64_t val) {
+    if ((m->cn_cnt >= m40_native_m2_M2_MAX_CONSTS)) {
+    return;
+    }
+    size_t idx = m->cn_cnt;
+    m->cn_st[(size_t)(idx)] = m40_native_m2_m2_intern(m, name);
+    m->cn_ln[(size_t)(idx)] = (name).len;
+    m->cn_val[(size_t)(idx)] = val;
+    m->cn_cnt = jig_add_u64((uint64_t)(m->cn_cnt), (uint64_t)(1));
+}
+
+static void m40_native_m2_m2_add_const_qualified(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const alias, jig_slice_u8_const name, int64_t val) {
+    if ((m->cn_cnt >= m40_native_m2_M2_MAX_CONSTS)) {
+    return;
+    }
+    size_t idx = m->cn_cnt;
+    m->cn_st[(size_t)(idx)] = m40_native_m2_m2_intern_triple(m, alias, 46, name);
+    m->cn_ln[(size_t)(idx)] = jig_add_u64((uint64_t)(jig_add_u64((uint64_t)((alias).len), (uint64_t)(1))), (uint64_t)((name).len));
+    m->cn_val[(size_t)(idx)] = val;
+    m->cn_cnt = jig_add_u64((uint64_t)(m->cn_cnt), (uint64_t)(1));
+}
+
+static int32_t m40_native_m2_m2_find_const(m40_native_m2_M2Meta m, jig_slice_u8_const name) {
+    size_t i = 0;
+    while ((i < (m).cn_cnt)) {
+    size_t s = (m).cn_st[(size_t)(i)];
+    size_t l = (m).cn_ln[(size_t)(i)];
+    if (((l == (name).len) && m1_diag_slices_equal(((jig_slice_u8_const){ (jig_arr_subslice_u8(((m).sym_pool), (sizeof((m).sym_pool) / sizeof(((m).sym_pool)[0])), (size_t)(s), (size_t)(jig_add_u64((uint64_t)(s), (uint64_t)(l))))).ptr, (jig_arr_subslice_u8(((m).sym_pool), (sizeof((m).sym_pool) / sizeof(((m).sym_pool)[0])), (size_t)(s), (size_t)(jig_add_u64((uint64_t)(s), (uint64_t)(l))))).len }), name))) {
+    return ((int32_t)(i));
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    return (-1);
+}
+
+static int32_t m40_native_m2_m2_find_const_qualified(m40_native_m2_M2Meta m, jig_slice_u8_const alias, jig_slice_u8_const name) {
+    uint8_t tmp[128] = {0};
+    size_t ti = 0;
+    size_t i = 0;
+    while (((i < (alias).len) && (ti < 126))) {
+    tmp[(size_t)(ti)] = (alias).ptr[jig_check_idx((size_t)(i), (alias).len, "jig", __LINE__)];
+    ti = jig_add_u64((uint64_t)(ti), (uint64_t)(1));
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    tmp[(size_t)(ti)] = 46;
+    ti = jig_add_u64((uint64_t)(ti), (uint64_t)(1));
+    size_t j = 0;
+    while (((j < (name).len) && (ti < 127))) {
+    tmp[(size_t)(ti)] = (name).ptr[jig_check_idx((size_t)(j), (name).len, "jig", __LINE__)];
+    ti = jig_add_u64((uint64_t)(ti), (uint64_t)(1));
+    j = jig_add_u64((uint64_t)(j), (uint64_t)(1));
+    }
+    return m40_native_m2_m2_find_const(m, ((jig_slice_u8_const){ (jig_arr_subslice_u8((tmp), (sizeof(tmp) / sizeof((tmp)[0])), (size_t)(0), (size_t)(ti))).ptr, (jig_arr_subslice_u8((tmp), (sizeof(tmp) / sizeof((tmp)[0])), (size_t)(0), (size_t)(ti))).len }));
+}
+
+static int32_t m40_native_m2_m2_begin_enum(m40_native_m2_M2Meta* restrict m, jig_slice_u8_const ename) {
+    if ((m->en_cnt >= m40_native_m2_M2_MAX_ENUMS)) {
+    return (-1);
+    }
+    size_t idx = m->en_cnt;
+    m->en_st[(size_t)(idx)] = m40_native_m2_m2_intern(m, ename);
+    m->en_ln[(size_t)(idx)] = (ename).len;
+    m->en_base[(size_t)(idx)] = m->ev_cnt;
+    m->en_vcnt[(size_t)(idx)] = 0;
+    m->en_cnt = jig_add_u64((uint64_t)(m->en_cnt), (uint64_t)(1));
+    return ((int32_t)(idx));
+}
+
+static void m40_native_m2_m2_add_variant(m40_native_m2_M2Meta* restrict m, int32_t eid, jig_slice_u8_const vname, int64_t val) {
+    if (((eid < 0) || (m->ev_cnt >= m40_native_m2_M2_MAX_VARIANTS))) {
+    return;
+    }
+    size_t idx = m->ev_cnt;
+    m->ev_st[(size_t)(idx)] = m40_native_m2_m2_intern(m, vname);
+    m->ev_ln[(size_t)(idx)] = (vname).len;
+    m->ev_val[(size_t)(idx)] = val;
+    m->ev_cnt = jig_add_u64((uint64_t)(m->ev_cnt), (uint64_t)(1));
+    size_t ueid = ((size_t)(eid));
+    m->en_vcnt[(size_t)(ueid)] = (m->en_vcnt[(size_t)(ueid)] + 1);
+}
+
+static int32_t m40_native_m2_m2_find_enum_variant(m40_native_m2_M2Meta m, jig_slice_u8_const ename, jig_slice_u8_const vname) {
+    size_t i = 0;
+    while ((i < (m).en_cnt)) {
+    size_t es = (m).en_st[(size_t)(i)];
+    size_t el = (m).en_ln[(size_t)(i)];
+    if (((el == (ename).len) && m1_diag_slices_equal(((jig_slice_u8_const){ (jig_arr_subslice_u8(((m).sym_pool), (sizeof((m).sym_pool) / sizeof(((m).sym_pool)[0])), (size_t)(es), (size_t)(jig_add_u64((uint64_t)(es), (uint64_t)(el))))).ptr, (jig_arr_subslice_u8(((m).sym_pool), (sizeof((m).sym_pool) / sizeof(((m).sym_pool)[0])), (size_t)(es), (size_t)(jig_add_u64((uint64_t)(es), (uint64_t)(el))))).len }), ename))) {
+    size_t base = (m).en_base[(size_t)(i)];
+    size_t cnt = (m).en_vcnt[(size_t)(i)];
+    size_t j = 0;
+    while ((j < cnt)) {
+    size_t vi = jig_add_u64((uint64_t)(base), (uint64_t)(j));
+    size_t vs = (m).ev_st[(size_t)(vi)];
+    size_t vl = (m).ev_ln[(size_t)(vi)];
+    if (((vl == (vname).len) && m1_diag_slices_equal(((jig_slice_u8_const){ (jig_arr_subslice_u8(((m).sym_pool), (sizeof((m).sym_pool) / sizeof(((m).sym_pool)[0])), (size_t)(vs), (size_t)(jig_add_u64((uint64_t)(vs), (uint64_t)(vl))))).ptr, (jig_arr_subslice_u8(((m).sym_pool), (sizeof((m).sym_pool) / sizeof(((m).sym_pool)[0])), (size_t)(vs), (size_t)(jig_add_u64((uint64_t)(vs), (uint64_t)(vl))))).len }), vname))) {
+    return ((int32_t)(vi));
+    }
+    j = jig_add_u64((uint64_t)(j), (uint64_t)(1));
+    }
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    return (-1);
+}
+
+static int64_t m40_native_m2_m2_hash_error_tag(jig_slice_u8_const tag) {
+    uint64_t h = 1;
+    size_t i = 0;
+    while ((i < (tag).len)) {
+    h = ((jig_add_u64((uint64_t)((jig_mul_u64((uint64_t)(h), (uint64_t)(31)))), (uint64_t)(((uint64_t)((tag).ptr[jig_check_idx((size_t)(i), (tag).len, "jig", __LINE__)]))))) & 65535);
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    if ((h == 0)) {
+    h = 1;
+    }
+    return ((int64_t)(h));
+}
+
+static void m18_native_x64_em1(m18_native_x64_NativeState* restrict st, uint8_t b) {
+    if ((st->code_len < m18_native_x64_MAX_CODE)) {
+    st->code[(size_t)(st->code_len)] = b;
+    st->code_len = jig_add_u64((uint64_t)(st->code_len), (uint64_t)(1));
+    }
+    else {
+    st->ok = false;
+    }
+}
+
+static void m18_native_x64_em2(m18_native_x64_NativeState* restrict st, uint8_t a, uint8_t b) {
+    m18_native_x64_em1(st, a);
+    m18_native_x64_em1(st, b);
+}
+
+static void m18_native_x64_em3(m18_native_x64_NativeState* restrict st, uint8_t a, uint8_t b, uint8_t c) {
+    m18_native_x64_em1(st, a);
+    m18_native_x64_em1(st, b);
+    m18_native_x64_em1(st, c);
+}
+
+static void m18_native_x64_em4(m18_native_x64_NativeState* restrict st, uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
+    m18_native_x64_em1(st, a);
+    m18_native_x64_em1(st, b);
+    m18_native_x64_em1(st, c);
+    m18_native_x64_em1(st, d);
+}
+
+static void m18_native_x64_em_u32_le(m18_native_x64_NativeState* restrict st, uint32_t v) {
+    m18_native_x64_em1(st, ((uint8_t)((v & 255))));
+    m18_native_x64_em1(st, ((uint8_t)((((v >> 8)) & 255))));
+    m18_native_x64_em1(st, ((uint8_t)((((v >> 16)) & 255))));
+    m18_native_x64_em1(st, ((uint8_t)((((v >> 24)) & 255))));
+}
+
+static void m18_native_x64_em_i32_le(m18_native_x64_NativeState* restrict st, int32_t v) {
+    m18_native_x64_em_u32_le(st, ((uint32_t)((((int64_t)(v)) & 4294967295))));
+}
+
+static void m18_native_x64_em_u64_le(m18_native_x64_NativeState* restrict st, uint64_t v) {
+    m18_native_x64_em_u32_le(st, ((uint32_t)((v & 4294967295))));
+    m18_native_x64_em_u32_le(st, ((uint32_t)((((v >> 32)) & 4294967295))));
+}
+
+static void m18_native_x64_patch_i32_at(m18_native_x64_NativeState* restrict st, size_t pos, int32_t v) {
+    if ((jig_add_u64((uint64_t)(pos), (uint64_t)(4)) <= st->code_len)) {
+    uint32_t u = ((uint32_t)((((int64_t)(v)) & 4294967295)));
+    st->code[(size_t)(pos)] = ((uint8_t)((u & 255)));
+    st->code[(size_t)(jig_add_u64((uint64_t)(pos), (uint64_t)(1)))] = ((uint8_t)((((u >> 8)) & 255)));
+    st->code[(size_t)(jig_add_u64((uint64_t)(pos), (uint64_t)(2)))] = ((uint8_t)((((u >> 16)) & 255)));
+    st->code[(size_t)(jig_add_u64((uint64_t)(pos), (uint64_t)(3)))] = ((uint8_t)((((u >> 24)) & 255)));
+    }
+}
+
+static void m18_native_x64_patch_rel32_to(m18_native_x64_NativeState* restrict st, size_t patch_pos, size_t target_off) {
+    int64_t next_rip = ((int64_t)(jig_add_u64((uint64_t)(patch_pos), (uint64_t)(4))));
+    int64_t disp = jig_sub_i64((int64_t)(((int64_t)(target_off))), (int64_t)(next_rip));
+    m18_native_x64_patch_i32_at(st, patch_pos, ((int32_t)(disp)));
+}
+
+static void m18_native_x64_em_call_off(m18_native_x64_NativeState* restrict st, size_t target_off) {
+    m18_native_x64_em1(st, 0xE8);
+    size_t p = st->code_len;
+    m18_native_x64_em_i32_le(st, 0);
+    m18_native_x64_patch_rel32_to(st, p, target_off);
+}
+
+static void m18_native_x64_em_call_iat(m18_native_x64_NativeState* restrict st, uint8_t slot) {
+    m18_native_x64_em2(st, 0xFF, 0x15);
+    if ((st->iat_reloc_cnt < m18_native_x64_MAX_IAT_RELOCS)) {
+    st->iat_patch_pos[(size_t)(st->iat_reloc_cnt)] = st->code_len;
+    st->iat_slot[(size_t)(st->iat_reloc_cnt)] = slot;
+    st->iat_reloc_cnt = jig_add_u64((uint64_t)(st->iat_reloc_cnt), (uint64_t)(1));
+    }
+    m18_native_x64_em_i32_le(st, 0);
+}
+
+static void m18_native_x64_em_lea_rax_rodata(m18_native_x64_NativeState* restrict st, size_t ro_off) {
+    m18_native_x64_em3(st, 0x48, 0x8D, 0x05);
+    if ((st->str_reloc_cnt < m18_native_x64_MAX_STR_RELOCS)) {
+    st->str_patch_pos[(size_t)(st->str_reloc_cnt)] = st->code_len;
+    st->str_ro_offs[(size_t)(st->str_reloc_cnt)] = ro_off;
+    st->str_reloc_cnt = jig_add_u64((uint64_t)(st->str_reloc_cnt), (uint64_t)(1));
+    }
+    m18_native_x64_em_i32_le(st, 0);
+}
+
+static void m18_native_x64_em_mov_rax_imm64(m18_native_x64_NativeState* restrict st, int64_t val) {
+    if (((val >= 0) && (val <= 2147483647))) {
+    m18_native_x64_em1(st, 0xB8);
+    m18_native_x64_em_u32_le(st, ((uint32_t)(val)));
+    }
+    else     if (((val >= (-2147483648)) && (val < 0))) {
+    m18_native_x64_em3(st, 0x48, 0xC7, 0xC0);
+    m18_native_x64_em_i32_le(st, ((int32_t)(val)));
+    }
+    else {
+    m18_native_x64_em2(st, 0x48, 0xB8);
+    m18_native_x64_em_u64_le(st, ((uint64_t)(val)));
+    }
+}
+
+static void m18_native_x64_em_mov_rax_from_reg(m18_native_x64_NativeState* restrict st, int8_t r) {
+    if ((r == 0)) {
+    m18_native_x64_em3(st, 0x4C, 0x89, 0xE0);
+    }
+    else     if ((r == 1)) {
+    m18_native_x64_em3(st, 0x4C, 0x89, 0xE8);
+    }
+    else     if ((r == 2)) {
+    m18_native_x64_em3(st, 0x4C, 0x89, 0xF0);
+    }
+    else {
+    m18_native_x64_em3(st, 0x4C, 0x89, 0xF8);
+    }
+}
+
+static void m18_native_x64_em_mov_reg_from_rax(m18_native_x64_NativeState* restrict st, int8_t r) {
+    if ((r == 0)) {
+    m18_native_x64_em3(st, 0x49, 0x89, 0xC4);
+    }
+    else     if ((r == 1)) {
+    m18_native_x64_em3(st, 0x49, 0x89, 0xC5);
+    }
+    else     if ((r == 2)) {
+    m18_native_x64_em3(st, 0x49, 0x89, 0xC6);
+    }
+    else {
+    m18_native_x64_em3(st, 0x49, 0x89, 0xC7);
+    }
+}
+
+static void m18_native_x64_em_load_rbp(m18_native_x64_NativeState* restrict st, size_t bp_off) {
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x85);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(bp_off)))));
+}
+
+static void m18_native_x64_em_store_rbp(m18_native_x64_NativeState* restrict st, size_t bp_off) {
+    m18_native_x64_em3(st, 0x48, 0x89, 0x85);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(bp_off)))));
+}
+
+static void m18_native_x64_em_lea_rdx_rbp(m18_native_x64_NativeState* restrict st, size_t bp_off) {
+    m18_native_x64_em3(st, 0x48, 0x8D, 0x95);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(bp_off)))));
+}
+
+static void m18_native_x64_em_lea_rax_rbp(m18_native_x64_NativeState* restrict st, size_t bp_off) {
+    m18_native_x64_em3(st, 0x48, 0x8D, 0x85);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(bp_off)))));
+}
+
+static void m18_native_x64_em_load_var_scalar(m18_native_x64_NativeState* restrict st, size_t vi) {
+    int8_t r = st->var_reg[(size_t)(vi)];
+    if ((r >= 0)) {
+    m18_native_x64_em_mov_rax_from_reg(st, r);
+    }
+    else     if (st->var_is_ref[(size_t)(vi)]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(vi)]);
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x00);
+    }
+    else {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(vi)]);
+    }
+}
+
+static void m18_native_x64_em_store_var_scalar(m18_native_x64_NativeState* restrict st, size_t vi) {
+    int8_t r = st->var_reg[(size_t)(vi)];
+    if ((r >= 0)) {
+    m18_native_x64_em_mov_reg_from_rax(st, r);
+    }
+    else     if (st->var_is_ref[(size_t)(vi)]) {
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x95);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(st->var_bp_offs[(size_t)(vi)])))));
+    m18_native_x64_em3(st, 0x48, 0x89, 0x02);
+    }
+    else {
+    m18_native_x64_em_store_rbp(st, st->var_bp_offs[(size_t)(vi)]);
+    }
+}
+
+static size_t m18_native_x64_em_jmp_placeholder(m18_native_x64_NativeState* restrict st) {
+    m18_native_x64_em1(st, 0xE9);
+    size_t p = st->code_len;
+    m18_native_x64_em_i32_le(st, 0);
+    return p;
+}
+
+static size_t m18_native_x64_em_je_placeholder(m18_native_x64_NativeState* restrict st) {
+    m18_native_x64_em2(st, 0x0F, 0x84);
+    size_t p = st->code_len;
+    m18_native_x64_em_i32_le(st, 0);
+    return p;
+}
+
+static size_t m18_native_x64_em_jne_placeholder(m18_native_x64_NativeState* restrict st) {
+    m18_native_x64_em2(st, 0x0F, 0x85);
+    size_t p = st->code_len;
+    m18_native_x64_em_i32_le(st, 0);
+    return p;
+}
+
+static size_t m18_native_x64_if_end_quote(size_t lex_start, size_t lex_len) {
+    if ((lex_len >= 2)) {
+    return jig_sub_u64((uint64_t)(jig_add_u64((uint64_t)(lex_start), (uint64_t)(lex_len))), (uint64_t)(1));
+    }
+    return lex_start;
+}
+
+static size_t m18_native_x64_add_string_literal(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src, size_t lex_start, size_t lex_len, size_t* restrict out_len) {
+    size_t ro_off = st->rodata_len;
+    size_t i = jig_add_u64((uint64_t)(lex_start), (uint64_t)(1));
+    size_t end_i = m18_native_x64_if_end_quote(lex_start, lex_len);
+    size_t written = 0;
+    while (((i < end_i) && (i < (src).len))) {
+    uint8_t b = (src).ptr[jig_check_idx((size_t)(i), (src).len, "jig", __LINE__)];
+    if (((b == 92) && (jig_add_u64((uint64_t)(i), (uint64_t)(1)) < end_i))) {
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    uint8_t esc = (src).ptr[jig_check_idx((size_t)(i), (src).len, "jig", __LINE__)];
+    if ((esc == 110)) {
+    b = 10;
+    }
+    else     if ((esc == 114)) {
+    b = 13;
+    }
+    else     if ((esc == 116)) {
+    b = 9;
+    }
+    else     if ((esc == 48)) {
+    b = 0;
+    }
+    else {
+    b = esc;
+    }
+    }
+    if ((st->rodata_len < m18_native_x64_MAX_RODATA)) {
+    st->rodata[(size_t)(st->rodata_len)] = b;
+    st->rodata_len = jig_add_u64((uint64_t)(st->rodata_len), (uint64_t)(1));
+    written = jig_add_u64((uint64_t)(written), (uint64_t)(1));
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    if ((st->rodata_len < m18_native_x64_MAX_RODATA)) {
+    st->rodata[(size_t)(st->rodata_len)] = 0;
+    st->rodata_len = jig_add_u64((uint64_t)(st->rodata_len), (uint64_t)(1));
+    }
+    *out_len = written;
+    return ro_off;
+}
+
+static uint64_t m18_native_x64_parse_f64_bits(jig_slice_u8_const src, size_t start, size_t len) {
+    uint64_t int_p = 0;
+    uint64_t frac_p = 0;
+    uint64_t frac_scale = 1;
+    bool in_frac = false;
+    size_t i = start;
+    size_t e = jig_add_u64((uint64_t)(start), (uint64_t)(len));
+    while (((i < e) && (i < (src).len))) {
+    uint8_t b = (src).ptr[jig_check_idx((size_t)(i), (src).len, "jig", __LINE__)];
+    if ((b == 46)) {
+    in_frac = true;
+    }
+    else     if (((b >= 48) && (b <= 57))) {
+    uint64_t d = ((uint64_t)(jig_sub_u64((uint64_t)(b), (uint64_t)(48))));
+    if ((!in_frac)) {
+    int_p = jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(int_p), (uint64_t)(10))), (uint64_t)(d));
+    }
+    else     if ((frac_scale < 1000000000)) {
+    frac_p = jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(frac_p), (uint64_t)(10))), (uint64_t)(d));
+    frac_scale = jig_mul_u64((uint64_t)(frac_scale), (uint64_t)(10));
+    }
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    if (((int_p == 0) && (frac_p == 0))) {
+    return 0;
+    }
+    int64_t exp = 0;
+    uint64_t m = 0;
+    if ((int_p > 0)) {
+    int64_t hi = 63;
+    while (((hi > 0) && (((((int_p >> ((uint64_t)(hi)))) & 1)) == 0))) {
+    hi = jig_sub_i64((int64_t)(hi), (int64_t)(1));
+    }
+    exp = hi;
+    if ((hi >= 52)) {
+    m = (int_p >> ((uint64_t)(jig_sub_i64((int64_t)(hi), (int64_t)(52)))));
+    }
+    else {
+    uint64_t shift = ((uint64_t)(jig_sub_i64((int64_t)(52), (int64_t)(hi))));
+    m = (int_p << shift);
+    uint64_t rem = frac_p;
+    uint64_t k = shift;
+    while ((k > 0)) {
+    k = jig_sub_u64((uint64_t)(k), (uint64_t)(1));
+    rem = jig_mul_u64((uint64_t)(rem), (uint64_t)(2));
+    if ((rem >= frac_scale)) {
+    rem = jig_sub_u64((uint64_t)(rem), (uint64_t)(frac_scale));
+    m = (m | ((((uint64_t)(1)) << k)));
+    }
+    }
+    if ((jig_mul_u64((uint64_t)(rem), (uint64_t)(2)) >= frac_scale)) {
+    m = jig_add_u64((uint64_t)(m), (uint64_t)(1));
+    }
+    }
+    }
+    else {
+    uint64_t rem2 = frac_p;
+    exp = 0;
+    while (((rem2 < frac_scale) && (exp > (-1022)))) {
+    rem2 = jig_mul_u64((uint64_t)(rem2), (uint64_t)(2));
+    exp = jig_sub_i64((int64_t)(exp), (int64_t)(1));
+    }
+    rem2 = jig_sub_u64((uint64_t)(rem2), (uint64_t)(frac_scale));
+    m = (((uint64_t)(1)) << 52);
+    uint64_t k2 = 52;
+    while ((k2 > 0)) {
+    k2 = jig_sub_u64((uint64_t)(k2), (uint64_t)(1));
+    rem2 = jig_mul_u64((uint64_t)(rem2), (uint64_t)(2));
+    if ((rem2 >= frac_scale)) {
+    rem2 = jig_sub_u64((uint64_t)(rem2), (uint64_t)(frac_scale));
+    m = (m | ((((uint64_t)(1)) << k2)));
+    }
+    }
+    if ((jig_mul_u64((uint64_t)(rem2), (uint64_t)(2)) >= frac_scale)) {
+    m = jig_add_u64((uint64_t)(m), (uint64_t)(1));
+    }
+    }
+    if ((m >= ((((uint64_t)(1)) << 53)))) {
+    m = (m >> 1);
+    exp = jig_add_i64((int64_t)(exp), (int64_t)(1));
+    }
+    uint64_t biased = ((uint64_t)(jig_add_i64((int64_t)(exp), (int64_t)(1023))));
+    uint64_t frac_bits = (m & 4503599627370495);
+    return (((biased << 52)) | frac_bits);
+}
+
+static size_t m18_native_x64_emit_runtime_stubs(m18_native_x64_NativeState* restrict st) {
+    size_t main_call_patch = 0;
+    if ((!st->emit_obj)) {
+    m18_native_x64_em4(st, 0x48, 0x83, 0xE4, 0xF0);
+    if (st->target_win) {
+    m18_native_x64_em4(st, 0x48, 0x83, 0xEC, 0x20);
+    }
+    m18_native_x64_em1(st, 0xE8);
+    main_call_patch = st->code_len;
+    m18_native_x64_em_i32_le(st, 0);
+    if (st->target_win) {
+    m18_native_x64_em2(st, 0x89, 0xC1);
+    m18_native_x64_em_call_iat(st, 2);
+    m18_native_x64_em2(st, 0x0F, 0x0B);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC7);
+    m18_native_x64_em1(st, 0xB8);
+    m18_native_x64_em_u32_le(st, 231);
+    m18_native_x64_em2(st, 0x0F, 0x05);
+    m18_native_x64_em2(st, 0x0F, 0x0B);
+    }
+    }
+    st->rt_write_off = st->code_len;
+    if (st->target_win) {
+    m18_native_x64_em1(st, 0x55);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xE5);
+    m18_native_x64_em2(st, 0x41, 0x54);
+    m18_native_x64_em2(st, 0x41, 0x55);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xEC, 0x40);
+    m18_native_x64_em3(st, 0x49, 0x89, 0xCC);
+    m18_native_x64_em3(st, 0x49, 0x89, 0xD5);
+    m18_native_x64_em1(st, 0xB9);
+    m18_native_x64_em_i32_le(st, (-11));
+    m18_native_x64_em_call_iat(st, 0);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    m18_native_x64_em3(st, 0x4C, 0x89, 0xE2);
+    m18_native_x64_em3(st, 0x4D, 0x89, 0xE8);
+    m18_native_x64_em4(st, 0x4C, 0x8D, 0x4C, 0x24);
+    m18_native_x64_em1(st, 48);
+    m18_native_x64_em4(st, 0x48, 0xC7, 0x44, 0x24);
+    m18_native_x64_em1(st, 32);
+    m18_native_x64_em_i32_le(st, 0);
+    m18_native_x64_em_call_iat(st, 1);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xC4, 0x40);
+    m18_native_x64_em2(st, 0x41, 0x5D);
+    m18_native_x64_em2(st, 0x41, 0x5C);
+    m18_native_x64_em1(st, 0x5D);
+    m18_native_x64_em1(st, 0xC3);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xF2);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xFE);
+    m18_native_x64_em1(st, 0xB8);
+    m18_native_x64_em_u32_le(st, 1);
+    m18_native_x64_em1(st, 0xBF);
+    m18_native_x64_em_u32_le(st, 1);
+    m18_native_x64_em2(st, 0x0F, 0x05);
+    m18_native_x64_em1(st, 0xC3);
+    }
+    st->rt_println_str_off = st->code_len;
+    m18_native_x64_em1(st, 0x55);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xE5);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xEC, 0x30);
+    m18_native_x64_em_call_off(st, st->rt_write_off);
+    m18_native_x64_em4(st, 0xC6, 0x45, 0xF8, 0x0A);
+    if (st->target_win) {
+    m18_native_x64_em4(st, 0x48, 0x8D, 0x4D, 0xF8);
+    m18_native_x64_em1(st, 0xBA);
+    m18_native_x64_em_u32_le(st, 1);
+    }
+    else {
+    m18_native_x64_em4(st, 0x48, 0x8D, 0x7D, 0xF8);
+    m18_native_x64_em1(st, 0xBE);
+    m18_native_x64_em_u32_le(st, 1);
+    }
+    m18_native_x64_em_call_off(st, st->rt_write_off);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xC4, 0x30);
+    m18_native_x64_em1(st, 0x5D);
+    m18_native_x64_em1(st, 0xC3);
+    size_t fmt_core_off = st->code_len;
+    m18_native_x64_em1(st, 0x55);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xE5);
+    m18_native_x64_em1(st, 0x53);
+    m18_native_x64_em2(st, 0x41, 0x54);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xEC, 0x40);
+    m18_native_x64_em4(st, 0x4C, 0x8D, 0x45, 0xEF);
+    m18_native_x64_em3(st, 0x4D, 0x89, 0xC1);
+    m18_native_x64_em3(st, 0x4D, 0x85, 0xD2);
+    size_t j_no_nl = m18_native_x64_em_je_placeholder(st);
+    m18_native_x64_em4(st, 0x49, 0x83, 0xE8, 0x01);
+    m18_native_x64_em3(st, 0x41, 0xC6, 0x00);
+    m18_native_x64_em1(st, 10);
+    m18_native_x64_patch_rel32_to(st, j_no_nl, st->code_len);
+    m18_native_x64_em3(st, 0x4D, 0x31, 0xE4);
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    size_t j_nonneg = st->code_len;
+    m18_native_x64_em2(st, 0x0F, 0x89);
+    m18_native_x64_em_i32_le(st, 0);
+    m18_native_x64_em3(st, 0x49, 0xC7, 0xC4);
+    m18_native_x64_em_u32_le(st, 1);
+    m18_native_x64_em3(st, 0x48, 0xF7, 0xD8);
+    m18_native_x64_patch_rel32_to(st, jig_add_u64((uint64_t)(j_nonneg), (uint64_t)(2)), st->code_len);
+    m18_native_x64_em1(st, 0xBB);
+    m18_native_x64_em_u32_le(st, 10);
+    size_t dig_loop = st->code_len;
+    m18_native_x64_em3(st, 0x48, 0x31, 0xD2);
+    m18_native_x64_em3(st, 0x48, 0xF7, 0xF3);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xC2, 0x30);
+    m18_native_x64_em4(st, 0x49, 0x83, 0xE8, 0x01);
+    m18_native_x64_em3(st, 0x41, 0x88, 0x10);
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    size_t j_more = m18_native_x64_em_jne_placeholder(st);
+    m18_native_x64_patch_rel32_to(st, j_more, dig_loop);
+    m18_native_x64_em3(st, 0x4D, 0x85, 0xE4);
+    size_t j_no_minus = m18_native_x64_em_je_placeholder(st);
+    m18_native_x64_em4(st, 0x49, 0x83, 0xE8, 0x01);
+    m18_native_x64_em3(st, 0x41, 0xC6, 0x00);
+    m18_native_x64_em1(st, 45);
+    m18_native_x64_patch_rel32_to(st, j_no_minus, st->code_len);
+    m18_native_x64_em3(st, 0x4D, 0x29, 0xC1);
+    if (st->target_win) {
+    m18_native_x64_em3(st, 0x4C, 0x89, 0xC1);
+    m18_native_x64_em3(st, 0x4C, 0x89, 0xCA);
+    }
+    else {
+    m18_native_x64_em3(st, 0x4C, 0x89, 0xC7);
+    m18_native_x64_em3(st, 0x4C, 0x89, 0xCE);
+    }
+    m18_native_x64_em_call_off(st, st->rt_write_off);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xC4, 0x40);
+    m18_native_x64_em2(st, 0x41, 0x5C);
+    m18_native_x64_em1(st, 0x5B);
+    m18_native_x64_em1(st, 0x5D);
+    m18_native_x64_em1(st, 0xC3);
+    st->rt_print_i64_off = st->code_len;
+    if (st->target_win) {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC8);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xF8);
+    }
+    m18_native_x64_em3(st, 0x4D, 0x31, 0xD2);
+    size_t j1 = m18_native_x64_em_jmp_placeholder(st);
+    m18_native_x64_patch_rel32_to(st, j1, fmt_core_off);
+    st->rt_println_i64_off = st->code_len;
+    if (st->target_win) {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC8);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xF8);
+    }
+    m18_native_x64_em3(st, 0x49, 0xC7, 0xC2);
+    m18_native_x64_em_u32_le(st, 1);
+    size_t j2 = m18_native_x64_em_jmp_placeholder(st);
+    m18_native_x64_patch_rel32_to(st, j2, fmt_core_off);
+    st->rt_println_f64_off = st->code_len;
+    m18_native_x64_em1(st, 0x55);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xE5);
+    m18_native_x64_em1(st, 0x53);
+    m18_native_x64_em2(st, 0x41, 0x54);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xEC, 0x40);
+    if (st->target_win) {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC8);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xF8);
+    }
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    size_t jf_pos = st->code_len;
+    m18_native_x64_em2(st, 0x0F, 0x89);
+    m18_native_x64_em_i32_le(st, 0);
+    m18_native_x64_em2(st, 0x48, 0xBA);
+    m18_native_x64_em_u64_le(st, 9223372036854775807ULL);
+    m18_native_x64_em3(st, 0x48, 0x21, 0xD0);
+    m18_native_x64_em3(st, 0x49, 0x89, 0xC4);
+    m18_native_x64_em4(st, 0xC6, 0x45, 0xF0, 45);
+    if (st->target_win) {
+    m18_native_x64_em4(st, 0x48, 0x8D, 0x4D, 0xF0);
+    m18_native_x64_em1(st, 0xBA);
+    m18_native_x64_em_u32_le(st, 1);
+    }
+    else {
+    m18_native_x64_em4(st, 0x48, 0x8D, 0x7D, 0xF0);
+    m18_native_x64_em1(st, 0xBE);
+    m18_native_x64_em_u32_le(st, 1);
+    }
+    m18_native_x64_em_call_off(st, st->rt_write_off);
+    m18_native_x64_em3(st, 0x4C, 0x89, 0xE0);
+    m18_native_x64_patch_rel32_to(st, jig_add_u64((uint64_t)(jf_pos), (uint64_t)(2)), st->code_len);
+    m18_native_x64_em4(st, 0x66, 0x48, 0x0F, 0x6E);
+    m18_native_x64_em1(st, 0xC0);
+    m18_native_x64_em2(st, 0x48, 0xB8);
+    m18_native_x64_em_u64_le(st, 0x412E848000000000);
+    m18_native_x64_em4(st, 0x66, 0x48, 0x0F, 0x6E);
+    m18_native_x64_em1(st, 0xC8);
+    m18_native_x64_em4(st, 0xF2, 0x0F, 0x59, 0xC1);
+    m18_native_x64_em2(st, 0x48, 0xB8);
+    m18_native_x64_em_u64_le(st, 0x3FE0000000000000);
+    m18_native_x64_em4(st, 0x66, 0x48, 0x0F, 0x6E);
+    m18_native_x64_em1(st, 0xC8);
+    m18_native_x64_em4(st, 0xF2, 0x0F, 0x58, 0xC1);
+    m18_native_x64_em4(st, 0xF2, 0x48, 0x0F, 0x2C);
+    m18_native_x64_em1(st, 0xC0);
+    m18_native_x64_em1(st, 0xBB);
+    m18_native_x64_em_u32_le(st, 1000000);
+    m18_native_x64_em3(st, 0x48, 0x31, 0xD2);
+    m18_native_x64_em3(st, 0x48, 0xF7, 0xF3);
+    m18_native_x64_em3(st, 0x49, 0x89, 0xD4);
+    if (st->target_win) {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC7);
+    }
+    m18_native_x64_em_call_off(st, st->rt_print_i64_off);
+    m18_native_x64_em4(st, 0xC6, 0x45, 0xE0, 46);
+    m18_native_x64_em4(st, 0xC6, 0x45, 0xE7, 10);
+    m18_native_x64_em3(st, 0x4C, 0x89, 0xE0);
+    m18_native_x64_em1(st, 0xBB);
+    m18_native_x64_em_u32_le(st, 10);
+    m18_native_x64_em4(st, 0x4C, 0x8D, 0x45, 0xE6);
+    m18_native_x64_em1(st, 0xB9);
+    m18_native_x64_em_u32_le(st, 6);
+    size_t fl_loop = st->code_len;
+    m18_native_x64_em3(st, 0x48, 0x31, 0xD2);
+    m18_native_x64_em3(st, 0x48, 0xF7, 0xF3);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xC2, 0x30);
+    m18_native_x64_em3(st, 0x41, 0x88, 0x10);
+    m18_native_x64_em4(st, 0x49, 0x83, 0xE8, 0x01);
+    m18_native_x64_em3(st, 0x48, 0xFF, 0xC9);
+    size_t jf_more = m18_native_x64_em_jne_placeholder(st);
+    m18_native_x64_patch_rel32_to(st, jf_more, fl_loop);
+    if (st->target_win) {
+    m18_native_x64_em4(st, 0x48, 0x8D, 0x4D, 0xE0);
+    m18_native_x64_em1(st, 0xBA);
+    m18_native_x64_em_u32_le(st, 8);
+    }
+    else {
+    m18_native_x64_em4(st, 0x48, 0x8D, 0x7D, 0xE0);
+    m18_native_x64_em1(st, 0xBE);
+    m18_native_x64_em_u32_le(st, 8);
+    }
+    m18_native_x64_em_call_off(st, st->rt_write_off);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xC4, 0x40);
+    m18_native_x64_em2(st, 0x41, 0x5C);
+    m18_native_x64_em1(st, 0x5B);
+    m18_native_x64_em1(st, 0x5D);
+    m18_native_x64_em1(st, 0xC3);
+    return main_call_patch;
+}
+
+static m2_lexer_Token m18_native_x64_nx_peek(m18_native_x64_NativeState st, jig_slice_u8_const src) {
+    m2_lexer_Lexer lx = m2_lexer_lexer_init();
+    (lx).idx = (st).lx_idx;
+    if (((lx).idx >= (st).end_b)) {
+    (lx).idx = (src).len;
+    return m2_lexer_lexer_next(&(lx), src);
+    }
+    m2_lexer_Token tk = m2_lexer_lexer_next(&(lx), src);
+    if ((((tk).span).byte_start >= (st).end_b)) {
+    m2_lexer_Lexer lx2 = m2_lexer_lexer_init();
+    (lx2).idx = (src).len;
+    return m2_lexer_lexer_next(&(lx2), src);
+    }
+    return tk;
+}
+
+static m2_lexer_Token m18_native_x64_nx_next(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m2_lexer_Lexer lx = m2_lexer_lexer_init();
+    (lx).idx = st->lx_idx;
+    if (((lx).idx >= st->end_b)) {
+    (lx).idx = (src).len;
+    return m2_lexer_lexer_next(&(lx), src);
+    }
+    m2_lexer_Token tk = m2_lexer_lexer_next(&(lx), src);
+    if ((((tk).span).byte_start >= st->end_b)) {
+    st->lx_idx = st->end_b;
+    m2_lexer_Lexer lx2 = m2_lexer_lexer_init();
+    (lx2).idx = (src).len;
+    return m2_lexer_lexer_next(&(lx2), src);
+    }
+    st->lx_idx = (lx).idx;
+    return tk;
+}
+
+static int32_t m18_native_x64_find_struct(m18_native_x64_NativeState st, jig_slice_u8_const src, size_t ns, size_t nl) {
+    size_t i = 0;
+    while ((i < (st).st_cnt)) {
+    if ((((st).st_name_lens[(size_t)(i)] == nl) && m1_diag_slices_equal(jig_subslice_u8_const(src, (size_t)((st).st_name_starts[(size_t)(i)]), (size_t)(((st).st_name_starts[(size_t)(i)] + nl))), jig_subslice_u8_const(src, (size_t)(ns), (size_t)(jig_add_u64((uint64_t)(ns), (uint64_t)(nl))))))) {
+    return ((int32_t)(i));
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    return (-1);
+}
+
+static int32_t m18_native_x64_find_struct_field(m18_native_x64_NativeState st, jig_slice_u8_const src, int32_t sid, size_t fs, size_t fl) {
+    if ((sid < 0)) {
+    return (-1);
+    }
+    size_t usid = ((size_t)(sid));
+    size_t base = (st).st_field_base[(size_t)(usid)];
+    size_t cnt = (st).st_field_cnt[(size_t)(usid)];
+    size_t i = 0;
+    while ((i < cnt)) {
+    size_t idx = jig_add_u64((uint64_t)(base), (uint64_t)(i));
+    if ((((st).fld_name_lens[(size_t)(idx)] == fl) && m1_diag_slices_equal(jig_subslice_u8_const(src, (size_t)((st).fld_name_starts[(size_t)(idx)]), (size_t)(((st).fld_name_starts[(size_t)(idx)] + fl))), jig_subslice_u8_const(src, (size_t)(fs), (size_t)(jig_add_u64((uint64_t)(fs), (uint64_t)(fl))))))) {
+    return ((int32_t)(i));
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    return (-1);
+}
+
+static int32_t m18_native_x64_find_fn_idx(m18_native_x64_NativeState st, jig_slice_u8_const src, size_t ns, size_t nl) {
+    size_t i = 0;
+    while ((i < (st).fn_cnt)) {
+    if ((((st).fn_name_lens[(size_t)(i)] == nl) && m1_diag_slices_equal(jig_subslice_u8_const(src, (size_t)((st).fn_name_starts[(size_t)(i)]), (size_t)(((st).fn_name_starts[(size_t)(i)] + nl))), jig_subslice_u8_const(src, (size_t)(ns), (size_t)(jig_add_u64((uint64_t)(ns), (uint64_t)(nl))))))) {
+    return ((int32_t)(i));
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    return (-1);
+}
+
+static int32_t m18_native_x64_find_ext_idx(m18_native_x64_NativeState st, jig_slice_u8_const src, size_t ns, size_t nl) {
+    size_t i = 0;
+    while ((i < (st).ext_cnt)) {
+    if ((((st).ext_name_lens[(size_t)(i)] == nl) && m1_diag_slices_equal(jig_subslice_u8_const(src, (size_t)((st).ext_name_starts[(size_t)(i)]), (size_t)(((st).ext_name_starts[(size_t)(i)] + nl))), jig_subslice_u8_const(src, (size_t)(ns), (size_t)(jig_add_u64((uint64_t)(ns), (uint64_t)(nl))))))) {
+    return ((int32_t)(i));
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    return (-1);
+}
+
+static int64_t m18_native_x64_nx_find_var(m18_native_x64_NativeState st, jig_slice_u8_const src, size_t n_start, size_t n_len) {
+    size_t i = 0;
+    while ((i < (st).var_cnt)) {
+    if ((((st).var_lens[(size_t)(i)] == n_len) && m1_diag_slices_equal(jig_subslice_u8_const(src, (size_t)((st).var_starts[(size_t)(i)]), (size_t)(((st).var_starts[(size_t)(i)] + n_len))), jig_subslice_u8_const(src, (size_t)(n_start), (size_t)(jig_add_u64((uint64_t)(n_start), (uint64_t)(n_len))))))) {
+    return ((int64_t)(i));
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    return (-1);
+}
+
+static size_t m18_native_x64_nx_add_var(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src, size_t n_start, size_t n_len, uint8_t kind, int32_t struct_id, size_t arr_len, bool is_ref, bool allow_reg) {
+    int64_t ex = m18_native_x64_nx_find_var((*st), src, n_start, n_len);
+    if ((ex >= 0)) {
+    return ((size_t)(ex));
+    }
+    if ((st->var_cnt >= 64)) {
+    return 0;
+    }
+    size_t idx = st->var_cnt;
+    size_t slots = 1;
+    if ((!is_ref)) {
+    if (((kind == m18_native_x64_VK_ARR_I64) && (arr_len > 0))) {
+    slots = arr_len;
+    }
+    else     if (((kind == m18_native_x64_VK_ARR_U8) && (arr_len > 0))) {
+    slots = jig_div_u64((uint64_t)((jig_add_u64((uint64_t)(arr_len), (uint64_t)(7)))), (uint64_t)(8));
+    }
+    else     if (((kind == m18_native_x64_VK_SLICE_U8) || (kind == m18_native_x64_VK_SLICE_I64))) {
+    slots = 2;
+    }
+    else     if (((kind == m18_native_x64_VK_STRUCT) && (struct_id >= 0))) {
+    size_t fc = st->st_field_cnt[(size_t)(((size_t)(struct_id)))];
+    if ((fc > 0)) {
+    slots = fc;
+    }
+    }
+    else     if ((kind == m18_native_x64_VK_OPT_SCALAR)) {
+    slots = 2;
+    }
+    else     if ((kind == m18_native_x64_VK_OPT_STRUCT)) {
+    size_t fc2 = 1;
+    if (((struct_id >= 0) && (st->st_field_cnt[(size_t)(((size_t)(struct_id)))] > 0))) {
+    fc2 = st->st_field_cnt[(size_t)(((size_t)(struct_id)))];
+    }
+    slots = jig_add_i64((int64_t)(1), (int64_t)(fc2));
+    }
+    else     if ((kind == m18_native_x64_VK_ARENA)) {
+    slots = 7;
+    }
+    }
+    int8_t assigned_reg = (-1);
+    if ((((allow_reg && (!is_ref)) && (((kind == m18_native_x64_VK_INT) || (kind == m18_native_x64_VK_HANDLE)))) && (st->used_regs < 4))) {
+    assigned_reg = ((int8_t)(st->used_regs));
+    st->used_regs = jig_add_u64((uint64_t)(st->used_regs), (uint64_t)(1));
+    }
+    else {
+    st->frame_bytes = jig_add_u64((uint64_t)(st->frame_bytes), (uint64_t)(jig_mul_u64((uint64_t)(slots), (uint64_t)(8))));
+    }
+    st->var_starts[(size_t)(idx)] = n_start;
+    st->var_lens[(size_t)(idx)] = n_len;
+    st->var_bp_offs[(size_t)(idx)] = st->frame_bytes;
+    st->var_kind[(size_t)(idx)] = kind;
+    st->var_struct_id[(size_t)(idx)] = struct_id;
+    st->var_arr_len[(size_t)(idx)] = arr_len;
+    st->var_is_ref[(size_t)(idx)] = is_ref;
+    st->var_reg[(size_t)(idx)] = assigned_reg;
+    st->var_cnt = jig_add_u64((uint64_t)(st->var_cnt), (uint64_t)(1));
+    return idx;
+}
+
+static int64_t m18_native_x64_parse_u64_lit(jig_slice_u8_const src, size_t start, size_t len) {
+    uint64_t v = 0;
+    size_t i = start;
+    size_t e = jig_add_u64((uint64_t)(start), (uint64_t)(len));
+    if ((((len > 2) && ((src).ptr[jig_check_idx((size_t)(start), (src).len, "jig", __LINE__)] == 48)) && ((((src).ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(start), (uint64_t)(1))), (src).len, "jig", __LINE__)] == 120) || ((src).ptr[jig_check_idx((size_t)(jig_add_u64((uint64_t)(start), (uint64_t)(1))), (src).len, "jig", __LINE__)] == 88))))) {
+    i = jig_add_u64((uint64_t)(start), (uint64_t)(2));
+    while (((i < e) && (i < (src).len))) {
+    uint8_t b = (src).ptr[jig_check_idx((size_t)(i), (src).len, "jig", __LINE__)];
+    if ((b == 95)) {
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    continue;
+    }
+    uint64_t d = 0;
+    if (((b >= 48) && (b <= 57))) {
+    d = ((uint64_t)(jig_sub_u64((uint64_t)(b), (uint64_t)(48))));
+    }
+    else     if (((b >= 97) && (b <= 102))) {
+    d = ((uint64_t)(jig_sub_u64((uint64_t)(b), (uint64_t)(87))));
+    }
+    else     if (((b >= 65) && (b <= 70))) {
+    d = ((uint64_t)(jig_sub_u64((uint64_t)(b), (uint64_t)(55))));
+    }
+    v = jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(v), (uint64_t)(16))), (uint64_t)(d));
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    return ((int64_t)(v));
+    }
+    while (((i < e) && (i < (src).len))) {
+    uint8_t b = (src).ptr[jig_check_idx((size_t)(i), (src).len, "jig", __LINE__)];
+    if ((b == 95)) {
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    continue;
+    }
+    if (((b >= 48) && (b <= 57))) {
+    v = jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(v), (uint64_t)(10))), (uint64_t)(((uint64_t)(jig_sub_u64((uint64_t)(b), (uint64_t)(48))))));
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    return ((int64_t)(v));
+}
+
+static m18_native_x64_BodySpan m18_native_x64_find_body_span(jig_slice_u8_const src, size_t from_b) {
+    m2_lexer_Lexer lx = m2_lexer_lexer_init();
+    (lx).idx = from_b;
+    size_t depth = 0;
+    size_t start = 0;
+    while (((lx).idx < (src).len)) {
+    m2_lexer_Token tk = m2_lexer_lexer_next(&(lx), src);
+    if (((tk).kind == m18_native_x64_TK_EOF)) {
+    break;
+    }
+    if (((tk).kind == m18_native_x64_TK_LBRACE)) {
+    if ((depth == 0)) {
+    start = ((tk).span).byte_start;
+    }
+    depth = jig_add_u64((uint64_t)(depth), (uint64_t)(1));
+    }
+    else     if (((tk).kind == m18_native_x64_TK_RBRACE)) {
+    if ((depth > 0)) {
+    depth = jig_sub_u64((uint64_t)(depth), (uint64_t)(1));
+    if ((depth == 0)) {
+    return ((m18_native_x64_BodySpan){ .start = start, .len = jig_sub_u64((uint64_t)((jig_add_u64((uint64_t)(((tk).span).byte_start), (uint64_t)(1)))), (uint64_t)(start)) });
+    }
+    }
+    }
+    }
+    return ((m18_native_x64_BodySpan){ .start = 0, .len = 0 });
+}
+
+static void m18_native_x64_parse_type_hint(m18_native_x64_NativeState st, jig_slice_u8_const src, m2_lexer_Lexer* restrict lx, uint8_t* restrict out_kind, int32_t* restrict out_sid, size_t* restrict out_arr_len) {
+    *out_kind = m18_native_x64_VK_INT;
+    *out_sid = (-1);
+    *out_arr_len = 0;
+    m2_lexer_Token t0 = m2_lexer_lexer_next(lx, src);
+    if (((t0).kind == m18_native_x64_TK_QUESTION)) {
+    uint8_t ik = m18_native_x64_VK_INT;
+    int32_t isid = (-1);
+    size_t ialen = 0;
+    m18_native_x64_parse_type_hint(st, src, lx, &(ik), &(isid), &(ialen));
+    if ((ik == m18_native_x64_VK_STRUCT)) {
+    *out_kind = m18_native_x64_VK_OPT_STRUCT;
+    *out_sid = isid;
+    }
+    else {
+    *out_kind = m18_native_x64_VK_OPT_SCALAR;
+    *out_sid = isid;
+    }
+    return;
+    }
+    if (((t0).kind == m18_native_x64_TK_LBRACKET)) {
+    m2_lexer_Token t1 = m2_lexer_lexer_next(lx, src);
+    if (((t1).kind == m18_native_x64_TK_RBRACKET)) {
+    m2_lexer_Token te = m2_lexer_lexer_next(lx, src);
+    jig_slice_u8_const w0 = jig_subslice_u8_const(src, (size_t)(((te).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((te).lexeme).start), (uint64_t)(((te).lexeme).len))));
+    if (m1_diag_slices_equal(w0, ((jig_slice_u8_const){ (const uint8_t*)"const", sizeof("const") - 1 }))) {
+    te = m2_lexer_lexer_next(lx, src);
+    }
+    jig_slice_u8_const we = jig_subslice_u8_const(src, (size_t)(((te).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((te).lexeme).start), (uint64_t)(((te).lexeme).len))));
+    if (m1_diag_slices_equal(we, ((jig_slice_u8_const){ (const uint8_t*)"u8", sizeof("u8") - 1 }))) {
+    *out_kind = m18_native_x64_VK_SLICE_U8;
+    }
+    else {
+    *out_kind = m18_native_x64_VK_SLICE_I64;
+    }
+    return;
+    }
+    if (((t1).kind == m18_native_x64_TK_INT_LIT)) {
+    *out_arr_len = ((size_t)(m18_native_x64_parse_u64_lit(src, ((t1).lexeme).start, ((t1).lexeme).len)));
+    m2_lexer_Token _rb = m2_lexer_lexer_next(lx, src);
+    m2_lexer_Token te2 = m2_lexer_lexer_next(lx, src);
+    jig_slice_u8_const we2 = jig_subslice_u8_const(src, (size_t)(((te2).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((te2).lexeme).start), (uint64_t)(((te2).lexeme).len))));
+    if (m1_diag_slices_equal(we2, ((jig_slice_u8_const){ (const uint8_t*)"u8", sizeof("u8") - 1 }))) {
+    *out_kind = m18_native_x64_VK_ARR_U8;
+    }
+    else {
+    *out_kind = m18_native_x64_VK_ARR_I64;
+    }
+    return;
+    }
+    return;
+    }
+    jig_slice_u8_const w = jig_subslice_u8_const(src, (size_t)(((t0).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((t0).lexeme).start), (uint64_t)(((t0).lexeme).len))));
+    if ((m1_diag_slices_equal(w, ((jig_slice_u8_const){ (const uint8_t*)"f64", sizeof("f64") - 1 })) || m1_diag_slices_equal(w, ((jig_slice_u8_const){ (const uint8_t*)"f32", sizeof("f32") - 1 })))) {
+    *out_kind = m18_native_x64_VK_F64;
+    return;
+    }
+    if (m1_diag_slices_equal(w, ((jig_slice_u8_const){ (const uint8_t*)"Arena", sizeof("Arena") - 1 }))) {
+    *out_kind = m18_native_x64_VK_ARENA;
+    size_t saved_a = lx->idx;
+    m2_lexer_Token lp_a = m2_lexer_lexer_next(lx, src);
+    if (((lp_a).kind == m18_native_x64_TK_LPAREN)) {
+    uint8_t ek = m18_native_x64_VK_INT;
+    int32_t esid = (-1);
+    size_t ealen = 0;
+    m18_native_x64_parse_type_hint(st, src, lx, &(ek), &(esid), &(ealen));
+    *out_sid = esid;
+    m2_lexer_Token _rp_a = m2_lexer_lexer_next(lx, src);
+    }
+    else {
+    lx->idx = saved_a;
+    }
+    return;
+    }
+    if (m1_diag_slices_equal(w, ((jig_slice_u8_const){ (const uint8_t*)"Handle", sizeof("Handle") - 1 }))) {
+    *out_kind = m18_native_x64_VK_HANDLE;
+    size_t saved_h = lx->idx;
+    m2_lexer_Token lp_h = m2_lexer_lexer_next(lx, src);
+    if (((lp_h).kind == m18_native_x64_TK_LPAREN)) {
+    size_t hd = 1;
+    while ((hd > 0)) {
+    m2_lexer_Token th = m2_lexer_lexer_next(lx, src);
+    if (((th).kind == m18_native_x64_TK_EOF)) {
+    break;
+    }
+    if (((th).kind == m18_native_x64_TK_LPAREN)) {
+    hd = jig_add_u64((uint64_t)(hd), (uint64_t)(1));
+    }
+    else     if (((th).kind == m18_native_x64_TK_RPAREN)) {
+    hd = jig_sub_u64((uint64_t)(hd), (uint64_t)(1));
+    }
+    }
+    }
+    else {
+    lx->idx = saved_h;
+    }
+    return;
+    }
+    size_t saved_dot = lx->idx;
+    m2_lexer_Token maybe_dot = m2_lexer_lexer_next(lx, src);
+    if (((maybe_dot).kind == m18_native_x64_TK_DOT)) {
+    m2_lexer_Token t_sub = m2_lexer_lexer_next(lx, src);
+    int32_t sid2 = m18_native_x64_find_struct(st, src, ((t_sub).lexeme).start, ((t_sub).lexeme).len);
+    if ((sid2 >= 0)) {
+    *out_kind = m18_native_x64_VK_STRUCT;
+    *out_sid = sid2;
+    return;
+    }
+    }
+    else {
+    lx->idx = saved_dot;
+    }
+    int32_t sid = m18_native_x64_find_struct(st, src, ((t0).lexeme).start, ((t0).lexeme).len);
+    if ((sid >= 0)) {
+    *out_kind = m18_native_x64_VK_STRUCT;
+    *out_sid = sid;
+    }
+}
+
+static void m18_native_x64_nx_emit_aligned_call_off(m18_native_x64_NativeState* restrict st, size_t target_off) {
+    m18_native_x64_em1(st, 0x53);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xE3);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xE4, 0xF0);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xEC, 0x20);
+    m18_native_x64_em_call_off(st, target_off);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xDC);
+    m18_native_x64_em1(st, 0x5B);
+}
+
+static void m18_native_x64_nx_emit_aligned_call_ext_idx(m18_native_x64_NativeState* restrict st, size_t sym_idx) {
+    m18_native_x64_em1(st, 0x53);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xE3);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xE4, 0xF0);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xEC, 0x20);
+    m18_native_x64_em1(st, 0xE8);
+    if ((st->ext_reloc_cnt < m18_native_x64_MAX_EXT_RELOCS)) {
+    st->ext_patch_pos[(size_t)(st->ext_reloc_cnt)] = st->code_len;
+    st->ext_patch_sym[(size_t)(st->ext_reloc_cnt)] = sym_idx;
+    st->ext_reloc_cnt = jig_add_u64((uint64_t)(st->ext_reloc_cnt), (uint64_t)(1));
+    }
+    m18_native_x64_em_i32_le(st, 0);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xDC);
+    m18_native_x64_em1(st, 0x5B);
+}
+
+static void m18_native_x64_nx_emit_aligned_call_ext_name(m18_native_x64_NativeState* restrict st, jig_slice_u8_const sym_name) {
+    size_t idx = m40_native_m2_m2_get_or_add_ext(&(st->m2), sym_name);
+    m18_native_x64_nx_emit_aligned_call_ext_idx(st, idx);
+}
+
+static void m18_native_x64_nx_emit_aligned_call_named(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src, size_t name_start, size_t name_len) {
+    int32_t ext_i = m18_native_x64_find_ext_idx((*st), src, name_start, name_len);
+    if ((ext_i >= 0)) {
+    size_t idx = m40_native_m2_m2_get_or_add_ext(&(st->m2), jig_subslice_u8_const(src, (size_t)(name_start), (size_t)(jig_add_u64((uint64_t)(name_start), (uint64_t)(name_len)))));
+    m18_native_x64_nx_emit_aligned_call_ext_idx(st, idx);
+    return;
+    }
+    m18_native_x64_em1(st, 0x53);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xE3);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xE4, 0xF0);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xEC, 0x20);
+    m18_native_x64_em1(st, 0xE8);
+    if ((st->call_reloc_cnt < m18_native_x64_MAX_CALL_RELOCS)) {
+    st->call_patch_pos[(size_t)(st->call_reloc_cnt)] = st->code_len;
+    st->call_name_starts[(size_t)(st->call_reloc_cnt)] = name_start;
+    st->call_name_lens[(size_t)(st->call_reloc_cnt)] = name_len;
+    st->call_reloc_cnt = jig_add_u64((uint64_t)(st->call_reloc_cnt), (uint64_t)(1));
+    }
+    m18_native_x64_em_i32_le(st, 0);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xDC);
+    m18_native_x64_em1(st, 0x5B);
+}
+
+static void m18_native_x64_nx_primary(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m2_lexer_Token tk = m18_native_x64_nx_next(st, src);
+    st->last_is_f64 = false;
+    if (((tk).kind == m18_native_x64_TK_INT_LIT)) {
+    m18_native_x64_em_mov_rax_imm64(st, m18_native_x64_parse_u64_lit(src, ((tk).lexeme).start, ((tk).lexeme).len));
+    return;
+    }
+    if (((tk).kind == m18_native_x64_TK_FLOAT_LIT)) {
+    uint64_t bits = m18_native_x64_parse_f64_bits(src, ((tk).lexeme).start, ((tk).lexeme).len);
+    m18_native_x64_em_mov_rax_imm64(st, ((int64_t)(bits)));
+    st->last_is_f64 = true;
+    return;
+    }
+    if (((tk).kind == m18_native_x64_TK_KW_TRUE)) {
+    m18_native_x64_em_mov_rax_imm64(st, 1);
+    return;
+    }
+    if (((tk).kind == m18_native_x64_TK_KW_FALSE)) {
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    return;
+    }
+    if (((tk).kind == m18_native_x64_TK_KW_NULL)) {
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    m18_native_x64_em2(st, 0x31, 0xD2);
+    return;
+    }
+    if (((tk).kind == m18_native_x64_TK_KW_ERROR)) {
+    int64_t tag_h = 1;
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_DOT)) {
+    m2_lexer_Token _de = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token et = m18_native_x64_nx_next(st, src);
+    tag_h = m40_native_m2_m2_hash_error_tag(jig_subslice_u8_const(src, (size_t)(((et).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((et).lexeme).start), (uint64_t)(((et).lexeme).len)))));
+    }
+    m18_native_x64_em_mov_rax_imm64(st, tag_h);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC2);
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    return;
+    }
+    if (((tk).kind == m18_native_x64_TK_KW_TRY)) {
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em3(st, 0x48, 0x85, 0xD2);
+    size_t j_ok = m18_native_x64_em_je_placeholder(st);
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    m18_native_x64_nx_emit_epilogue(st);
+    m18_native_x64_patch_rel32_to(st, j_ok, st->code_len);
+    return;
+    }
+    if (((tk).kind == m18_native_x64_TK_LPAREN)) {
+    m18_native_x64_nx_expr(st, src);
+    m2_lexer_Token _rp = m18_native_x64_nx_next(st, src);
+    return;
+    }
+    if (((tk).kind == m18_native_x64_TK_BUILTIN)) {
+    m2_lexer_Token lp = m18_native_x64_nx_next(st, src);
+    if (((lp).kind == m18_native_x64_TK_LPAREN)) {
+    m2_lexer_Token ty_tk = m18_native_x64_nx_peek((*st), src);
+    jig_slice_u8_const ty_w = jig_subslice_u8_const(src, (size_t)(((ty_tk).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((ty_tk).lexeme).start), (uint64_t)(((ty_tk).lexeme).len))));
+    bool target_f64 = (m1_diag_slices_equal(ty_w, ((jig_slice_u8_const){ (const uint8_t*)"f64", sizeof("f64") - 1 })) || m1_diag_slices_equal(ty_w, ((jig_slice_u8_const){ (const uint8_t*)"f32", sizeof("f32") - 1 })));
+    size_t depth = 0;
+    while (true) {
+    m2_lexer_Token t2 = m18_native_x64_nx_next(st, src);
+    if (((t2).kind == m18_native_x64_TK_EOF)) {
+    break;
+    }
+    if ((((t2).kind == m18_native_x64_TK_LPAREN) || ((t2).kind == m18_native_x64_TK_LBRACKET))) {
+    depth = jig_add_u64((uint64_t)(depth), (uint64_t)(1));
+    }
+    else     if ((((t2).kind == m18_native_x64_TK_RPAREN) || ((t2).kind == m18_native_x64_TK_RBRACKET))) {
+    if ((depth == 0)) {
+    return;
+    }
+    depth = jig_sub_u64((uint64_t)(depth), (uint64_t)(1));
+    }
+    else     if ((((t2).kind == m18_native_x64_TK_COMMA) && (depth == 0))) {
+    break;
+    }
+    }
+    m18_native_x64_nx_expr(st, src);
+    m2_lexer_Token _rp2 = m18_native_x64_nx_next(st, src);
+    if ((target_f64 && (!st->last_is_f64))) {
+    m18_native_x64_em4(st, 0xF2, 0x48, 0x0F, 0x2A);
+    m18_native_x64_em1(st, 0xC0);
+    m18_native_x64_em4(st, 0x66, 0x48, 0x0F, 0x7E);
+    m18_native_x64_em1(st, 0xC0);
+    st->last_is_f64 = true;
+    }
+    else     if (((!target_f64) && st->last_is_f64)) {
+    m18_native_x64_em4(st, 0x66, 0x48, 0x0F, 0x6E);
+    m18_native_x64_em1(st, 0xC0);
+    m18_native_x64_em4(st, 0xF2, 0x48, 0x0F, 0x2C);
+    m18_native_x64_em1(st, 0xC0);
+    st->last_is_f64 = false;
+    }
+    }
+    return;
+    }
+    if (((tk).kind == m18_native_x64_TK_IDENT)) {
+    m2_lexer_Token pk = m18_native_x64_nx_peek((*st), src);
+    jig_slice_u8_const nm = jig_subslice_u8_const(src, (size_t)(((tk).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((tk).lexeme).start), (uint64_t)(((tk).lexeme).len))));
+    if (((pk).kind == m18_native_x64_TK_LPAREN)) {
+    m2_lexer_Token _lp = m18_native_x64_nx_next(st, src);
+    if ((m1_diag_slices_equal(nm, ((jig_slice_u8_const){ (const uint8_t*)"println_str", sizeof("println_str") - 1 })) || m1_diag_slices_equal(nm, ((jig_slice_u8_const){ (const uint8_t*)"print_str", sizeof("print_str") - 1 })))) {
+    bool is_ln = m1_diag_slices_equal(nm, ((jig_slice_u8_const){ (const uint8_t*)"println_str", sizeof("println_str") - 1 }));
+    m2_lexer_Token arg_pk = m18_native_x64_nx_peek((*st), src);
+    if (((arg_pk).kind == m18_native_x64_TK_STRING_LIT)) {
+    m2_lexer_Token st_tk = m18_native_x64_nx_next(st, src);
+    size_t slen = 0;
+    size_t ro_off = m18_native_x64_add_string_literal(st, src, ((st_tk).lexeme).start, ((st_tk).lexeme).len, &(slen));
+    m2_lexer_Token _rp = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em_lea_rax_rodata(st, ro_off);
+    if (st->target_win) {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    m18_native_x64_em1(st, 0xBA);
+    m18_native_x64_em_u32_le(st, ((uint32_t)(slen)));
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC7);
+    m18_native_x64_em1(st, 0xBE);
+    m18_native_x64_em_u32_le(st, ((uint32_t)(slen)));
+    }
+    }
+    else {
+    m2_lexer_Token id_s = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token _rp_s = m18_native_x64_nx_next(st, src);
+    int64_t vi_s = m18_native_x64_nx_find_var((*st), src, ((id_s).lexeme).start, ((id_s).lexeme).len);
+    if ((vi_s >= 0)) {
+    size_t uvis = ((size_t)(vi_s));
+    if (st->var_is_ref[(size_t)(uvis)]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(uvis)]);
+    if (st->target_win) {
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x08);
+    m18_native_x64_em4(st, 0x48, 0x8B, 0x50, 8);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x38);
+    m18_native_x64_em4(st, 0x48, 0x8B, 0x70, 8);
+    }
+    }
+    else {
+    size_t bo = st->var_bp_offs[(size_t)(uvis)];
+    if (st->target_win) {
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x8D);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(bo)))));
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x95);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(jig_sub_u64((uint64_t)(bo), (uint64_t)(8)))))));
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x8B, 0xBD);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(bo)))));
+    m18_native_x64_em3(st, 0x48, 0x8B, 0xB5);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(jig_sub_u64((uint64_t)(bo), (uint64_t)(8)))))));
+    }
+    }
+    }
+    }
+    if (is_ln) {
+    m18_native_x64_nx_emit_aligned_call_off(st, st->rt_println_str_off);
+    }
+    else {
+    m18_native_x64_nx_emit_aligned_call_off(st, st->rt_write_off);
+    }
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    return;
+    }
+    if ((m1_diag_slices_equal(nm, ((jig_slice_u8_const){ (const uint8_t*)"println_i64", sizeof("println_i64") - 1 })) || m1_diag_slices_equal(nm, ((jig_slice_u8_const){ (const uint8_t*)"print_i64", sizeof("print_i64") - 1 })))) {
+    bool is_ln2 = m1_diag_slices_equal(nm, ((jig_slice_u8_const){ (const uint8_t*)"println_i64", sizeof("println_i64") - 1 }));
+    m18_native_x64_nx_expr(st, src);
+    m2_lexer_Token _rp2 = m18_native_x64_nx_next(st, src);
+    if (st->target_win) {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC7);
+    }
+    if (is_ln2) {
+    m18_native_x64_nx_emit_aligned_call_off(st, st->rt_println_i64_off);
+    }
+    else {
+    m18_native_x64_nx_emit_aligned_call_off(st, st->rt_print_i64_off);
+    }
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    return;
+    }
+    if (m1_diag_slices_equal(nm, ((jig_slice_u8_const){ (const uint8_t*)"println_f64", sizeof("println_f64") - 1 }))) {
+    m18_native_x64_nx_expr(st, src);
+    m2_lexer_Token _rpf = m18_native_x64_nx_next(st, src);
+    if (st->target_win) {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC7);
+    }
+    m18_native_x64_nx_emit_aligned_call_off(st, st->rt_println_f64_off);
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    return;
+    }
+    int32_t fidx = m18_native_x64_find_fn_idx((*st), src, ((tk).lexeme).start, ((tk).lexeme).len);
+    size_t argc = 0;
+    if (((m18_native_x64_nx_peek((*st), src)).kind != m18_native_x64_TK_RPAREN)) {
+    while (true) {
+    bool is_inout_arg = false;
+    if (((fidx >= 0) && (argc < 8))) {
+    is_inout_arg = st->fn_param_inout[(size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(((size_t)(fidx))), (uint64_t)(8))), (uint64_t)(argc)))];
+    }
+    m2_lexer_Token apk = m18_native_x64_nx_peek((*st), src);
+    if ((is_inout_arg && ((apk).kind == m18_native_x64_TK_IDENT))) {
+    m2_lexer_Token aid = m18_native_x64_nx_next(st, src);
+    int64_t avi = m18_native_x64_nx_find_var((*st), src, ((aid).lexeme).start, ((aid).lexeme).len);
+    if ((avi >= 0)) {
+    size_t uavi = ((size_t)(avi));
+    if (st->var_is_ref[(size_t)(uavi)]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(uavi)]);
+    }
+    else {
+    m18_native_x64_em_lea_rax_rbp(st, st->var_bp_offs[(size_t)(uavi)]);
+    }
+    }
+    else {
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    }
+    }
+    else     if (((apk).kind == m18_native_x64_TK_IDENT)) {
+    size_t save_a = st->lx_idx;
+    m2_lexer_Token aid2 = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token after2 = m18_native_x64_nx_peek((*st), src);
+    int64_t avi2 = m18_native_x64_nx_find_var((*st), src, ((aid2).lexeme).start, ((aid2).lexeme).len);
+    if ((((avi2 >= 0) && ((((after2).kind == m18_native_x64_TK_COMMA) || ((after2).kind == m18_native_x64_TK_RPAREN)))) && ((((st->var_kind[(size_t)(((size_t)(avi2)))] == m18_native_x64_VK_STRUCT) || (st->var_kind[(size_t)(((size_t)(avi2)))] == m18_native_x64_VK_SLICE_U8)) || (st->var_kind[(size_t)(((size_t)(avi2)))] == m18_native_x64_VK_SLICE_I64))))) {
+    size_t uavi2 = ((size_t)(avi2));
+    if (st->var_is_ref[(size_t)(uavi2)]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(uavi2)]);
+    }
+    else {
+    m18_native_x64_em_lea_rax_rbp(st, st->var_bp_offs[(size_t)(uavi2)]);
+    }
+    }
+    else {
+    st->lx_idx = save_a;
+    m18_native_x64_nx_expr(st, src);
+    }
+    }
+    else {
+    m18_native_x64_nx_expr(st, src);
+    }
+    m18_native_x64_em1(st, 0x50);
+    argc = jig_add_u64((uint64_t)(argc), (uint64_t)(1));
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_COMMA)) {
+    m2_lexer_Token _cm = m18_native_x64_nx_next(st, src);
+    }
+    else {
+    break;
+    }
+    }
+    }
+    m2_lexer_Token _rp3 = m18_native_x64_nx_next(st, src);
+    size_t ai = argc;
+    while ((ai > 0)) {
+    ai = jig_sub_u64((uint64_t)(ai), (uint64_t)(1));
+    if (st->target_win) {
+    if ((ai == 0)) {
+    m18_native_x64_em1(st, 0x59);
+    }
+    else     if ((ai == 1)) {
+    m18_native_x64_em1(st, 0x5A);
+    }
+    else     if ((ai == 2)) {
+    m18_native_x64_em2(st, 0x41, 0x58);
+    }
+    else     if ((ai == 3)) {
+    m18_native_x64_em2(st, 0x41, 0x59);
+    }
+    else {
+    m18_native_x64_em1(st, 0x58);
+    }
+    }
+    else {
+    if ((ai == 0)) {
+    m18_native_x64_em1(st, 0x5F);
+    }
+    else     if ((ai == 1)) {
+    m18_native_x64_em1(st, 0x5E);
+    }
+    else     if ((ai == 2)) {
+    m18_native_x64_em1(st, 0x5A);
+    }
+    else     if ((ai == 3)) {
+    m18_native_x64_em1(st, 0x59);
+    }
+    else     if ((ai == 4)) {
+    m18_native_x64_em2(st, 0x41, 0x58);
+    }
+    else     if ((ai == 5)) {
+    m18_native_x64_em2(st, 0x41, 0x59);
+    }
+    else {
+    m18_native_x64_em1(st, 0x58);
+    }
+    }
+    }
+    m18_native_x64_nx_emit_aligned_call_named(st, src, ((tk).lexeme).start, ((tk).lexeme).len);
+    if (((fidx >= 0) && st->fn_ret_f64[(size_t)(((size_t)(fidx)))])) {
+    st->last_is_f64 = true;
+    }
+    return;
+    }
+    if (((pk).kind == m18_native_x64_TK_DOT)) {
+    m2_lexer_Token _dot = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token fld_tk = m18_native_x64_nx_next(st, src);
+    int64_t vi_f = m18_native_x64_nx_find_var((*st), src, ((tk).lexeme).start, ((tk).lexeme).len);
+    if ((vi_f >= 0)) {
+    size_t uvif = ((size_t)(vi_f));
+    uint8_t vk = st->var_kind[(size_t)(uvif)];
+    if ((((fld_tk).kind == m18_native_x64_TK_QUESTION) && (vk == m18_native_x64_VK_OPT_SCALAR))) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(uvif)]);
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    size_t j_some = m18_native_x64_em_jne_placeholder(st);
+    m18_native_x64_em2(st, 0x0F, 0x0B);
+    m18_native_x64_patch_rel32_to(st, j_some, st->code_len);
+    m18_native_x64_em_load_rbp(st, (st->var_bp_offs[(size_t)(uvif)] - 8));
+    return;
+    }
+    jig_slice_u8_const fw = jig_subslice_u8_const(src, (size_t)(((fld_tk).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((fld_tk).lexeme).start), (uint64_t)(((fld_tk).lexeme).len))));
+    if (((vk == m18_native_x64_VK_ARENA) && ((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_LPAREN))) {
+    m2_lexer_Token _lpa = m18_native_x64_nx_next(st, src);
+    size_t esz = 8;
+    if ((st->var_struct_id[(size_t)(uvif)] >= 0)) {
+    size_t fc_a = st->st_field_cnt[(size_t)(((size_t)(st->var_struct_id[(size_t)(uvif)])))];
+    if ((fc_a > 0)) {
+    esz = jig_mul_u64((uint64_t)(fc_a), (uint64_t)(8));
+    }
+    }
+    if (m1_diag_slices_equal(fw, ((jig_slice_u8_const){ (const uint8_t*)"alloc", sizeof("alloc") - 1 }))) {
+    m2_lexer_Token apk_a = m18_native_x64_nx_peek((*st), src);
+    size_t pushed_tmp = 0;
+    if ((((apk_a).kind == m18_native_x64_TK_IDENT) && (st->var_struct_id[(size_t)(uvif)] >= 0))) {
+    size_t save_aa = st->lx_idx;
+    m2_lexer_Token id_a = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token nx_a = m18_native_x64_nx_peek((*st), src);
+    int64_t v_a = m18_native_x64_nx_find_var((*st), src, ((id_a).lexeme).start, ((id_a).lexeme).len);
+    if ((((v_a >= 0) && (st->var_kind[(size_t)(((size_t)(v_a)))] == m18_native_x64_VK_STRUCT)) && ((nx_a).kind == m18_native_x64_TK_RPAREN))) {
+    if (st->var_is_ref[(size_t)(((size_t)(v_a)))]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(((size_t)(v_a)))]);
+    }
+    else {
+    m18_native_x64_em_lea_rax_rbp(st, st->var_bp_offs[(size_t)(((size_t)(v_a)))]);
+    }
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC2);
+    }
+    else     if (((nx_a).kind == m18_native_x64_TK_LBRACE)) {
+    m18_native_x64_em3(st, 0x48, 0x81, 0xEC);
+    m18_native_x64_em_u32_le(st, ((uint32_t)(esz)));
+    pushed_tmp = esz;
+    m2_lexer_Token _lba = m18_native_x64_nx_next(st, src);
+    while ((((m18_native_x64_nx_peek((*st), src)).kind != m18_native_x64_TK_RBRACE) && ((m18_native_x64_nx_peek((*st), src)).kind != m18_native_x64_TK_EOF))) {
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_DOT)) {
+    m2_lexer_Token _da = m18_native_x64_nx_next(st, src);
+    }
+    m2_lexer_Token fna = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_EQ)) {
+    m2_lexer_Token _ea = m18_native_x64_nx_next(st, src);
+    }
+    m18_native_x64_nx_expr(st, src);
+    int32_t fia = m18_native_x64_find_struct_field((*st), src, st->var_struct_id[(size_t)(uvif)], ((fna).lexeme).start, ((fna).lexeme).len);
+    if ((fia >= 0)) {
+    m18_native_x64_em4(st, 0x48, 0x89, 0x84, 0x24);
+    m18_native_x64_em_i32_le(st, ((int32_t)(jig_mul_u64((uint64_t)(((size_t)(fia))), (uint64_t)(8)))));
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_COMMA)) {
+    m2_lexer_Token _ca = m18_native_x64_nx_next(st, src);
+    }
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RBRACE)) {
+    m2_lexer_Token _rba = m18_native_x64_nx_next(st, src);
+    }
+    m18_native_x64_em3(st, 0x48, 0x89, 0xE2);
+    }
+    else {
+    st->lx_idx = save_aa;
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em1(st, 0x50);
+    pushed_tmp = 8;
+    m18_native_x64_em3(st, 0x48, 0x89, 0xE2);
+    }
+    }
+    else {
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em1(st, 0x50);
+    pushed_tmp = 8;
+    m18_native_x64_em3(st, 0x48, 0x89, 0xE2);
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RPAREN)) {
+    m2_lexer_Token _rpa = m18_native_x64_nx_next(st, src);
+    }
+    if (st->var_is_ref[(size_t)(uvif)]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(uvif)]);
+    }
+    else {
+    m18_native_x64_em_lea_rax_rbp(st, st->var_bp_offs[(size_t)(uvif)]);
+    }
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC7);
+    m18_native_x64_em_mov_rax_imm64(st, ((int64_t)(esz)));
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC6);
+    m18_native_x64_nx_emit_aligned_call_ext_name(st, ((jig_slice_u8_const){ (const uint8_t*)"jig_l3_arena_alloc", sizeof("jig_l3_arena_alloc") - 1 }));
+    if ((pushed_tmp > 0)) {
+    m18_native_x64_em3(st, 0x48, 0x81, 0xC4);
+    m18_native_x64_em_u32_le(st, ((uint32_t)(pushed_tmp)));
+    }
+    m18_native_x64_em2(st, 0x31, 0xD2);
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    size_t j_ok_a = m18_native_x64_em_jne_placeholder(st);
+    m18_native_x64_em1(st, 0xBA);
+    m18_native_x64_em_u32_le(st, 1);
+    m18_native_x64_patch_rel32_to(st, j_ok_a, st->code_len);
+    return;
+    }
+    if (m1_diag_slices_equal(fw, ((jig_slice_u8_const){ (const uint8_t*)"set", sizeof("set") - 1 }))) {
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em1(st, 0x50);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_COMMA)) {
+    m2_lexer_Token _cs = m18_native_x64_nx_next(st, src);
+    }
+    size_t pushed_s = 0;
+    m2_lexer_Token apk_s = m18_native_x64_nx_peek((*st), src);
+    if ((((apk_s).kind == m18_native_x64_TK_IDENT) && (st->var_struct_id[(size_t)(uvif)] >= 0))) {
+    size_t save_as = st->lx_idx;
+    m2_lexer_Token id_s = m18_native_x64_nx_next(st, src);
+    int64_t v_s = m18_native_x64_nx_find_var((*st), src, ((id_s).lexeme).start, ((id_s).lexeme).len);
+    if ((((v_s >= 0) && (st->var_kind[(size_t)(((size_t)(v_s)))] == m18_native_x64_VK_STRUCT)) && ((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RPAREN))) {
+    if (st->var_is_ref[(size_t)(((size_t)(v_s)))]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(((size_t)(v_s)))]);
+    }
+    else {
+    m18_native_x64_em_lea_rax_rbp(st, st->var_bp_offs[(size_t)(((size_t)(v_s)))]);
+    }
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    }
+    else {
+    st->lx_idx = save_as;
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em1(st, 0x50);
+    pushed_s = 8;
+    m18_native_x64_em3(st, 0x48, 0x89, 0xE1);
+    }
+    }
+    else {
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em1(st, 0x50);
+    pushed_s = 8;
+    m18_native_x64_em3(st, 0x48, 0x89, 0xE1);
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RPAREN)) {
+    m2_lexer_Token _rps = m18_native_x64_nx_next(st, src);
+    }
+    if ((pushed_s > 0)) {
+    m18_native_x64_em4(st, 0x48, 0x8B, 0x54, 0x24);
+    m18_native_x64_em1(st, ((uint8_t)(pushed_s)));
+    }
+    else {
+    m18_native_x64_em1(st, 0x5A);
+    }
+    if (st->var_is_ref[(size_t)(uvif)]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(uvif)]);
+    }
+    else {
+    m18_native_x64_em_lea_rax_rbp(st, st->var_bp_offs[(size_t)(uvif)]);
+    }
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC7);
+    m18_native_x64_em_mov_rax_imm64(st, ((int64_t)(esz)));
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC6);
+    m18_native_x64_nx_emit_aligned_call_ext_name(st, ((jig_slice_u8_const){ (const uint8_t*)"jig_l3_arena_set", sizeof("jig_l3_arena_set") - 1 }));
+    if ((pushed_s > 0)) {
+    m18_native_x64_em3(st, 0x48, 0x81, 0xC4);
+    m18_native_x64_em_u32_le(st, ((uint32_t)(jig_add_u64((uint64_t)(pushed_s), (uint64_t)(8)))));
+    }
+    return;
+    }
+    if (m1_diag_slices_equal(fw, ((jig_slice_u8_const){ (const uint8_t*)"remove", sizeof("remove") - 1 }))) {
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC2);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RPAREN)) {
+    m2_lexer_Token _rpr = m18_native_x64_nx_next(st, src);
+    }
+    if (st->var_is_ref[(size_t)(uvif)]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(uvif)]);
+    }
+    else {
+    m18_native_x64_em_lea_rax_rbp(st, st->var_bp_offs[(size_t)(uvif)]);
+    }
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC7);
+    m18_native_x64_em_mov_rax_imm64(st, ((int64_t)(esz)));
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC6);
+    m18_native_x64_nx_emit_aligned_call_ext_name(st, ((jig_slice_u8_const){ (const uint8_t*)"jig_l3_arena_remove", sizeof("jig_l3_arena_remove") - 1 }));
+    return;
+    }
+    if (m1_diag_slices_equal(fw, ((jig_slice_u8_const){ (const uint8_t*)"deinit", sizeof("deinit") - 1 }))) {
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RPAREN)) {
+    m2_lexer_Token _rpd = m18_native_x64_nx_next(st, src);
+    }
+    if (st->var_is_ref[(size_t)(uvif)]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(uvif)]);
+    }
+    else {
+    m18_native_x64_em_lea_rax_rbp(st, st->var_bp_offs[(size_t)(uvif)]);
+    }
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC7);
+    m18_native_x64_nx_emit_aligned_call_ext_name(st, ((jig_slice_u8_const){ (const uint8_t*)"jig_l3_arena_deinit", sizeof("jig_l3_arena_deinit") - 1 }));
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    return;
+    }
+    }
+    if (((((vk == m18_native_x64_VK_SLICE_U8) || (vk == m18_native_x64_VK_SLICE_I64))) && m1_diag_slices_equal(fw, ((jig_slice_u8_const){ (const uint8_t*)"len", sizeof("len") - 1 })))) {
+    if (st->var_is_ref[(size_t)(uvif)]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(uvif)]);
+    m18_native_x64_em4(st, 0x48, 0x8B, 0x40, 8);
+    }
+    else {
+    m18_native_x64_em_load_rbp(st, (st->var_bp_offs[(size_t)(uvif)] - 8));
+    }
+    return;
+    }
+    if ((vk == m18_native_x64_VK_STRUCT)) {
+    int32_t fi = m18_native_x64_find_struct_field((*st), src, st->var_struct_id[(size_t)(uvif)], ((fld_tk).lexeme).start, ((fld_tk).lexeme).len);
+    if ((fi >= 0)) {
+    size_t foff = jig_mul_u64((uint64_t)(((size_t)(fi))), (uint64_t)(8));
+    if (st->var_is_ref[(size_t)(uvif)]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(uvif)]);
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x80);
+    m18_native_x64_em_i32_le(st, ((int32_t)(foff)));
+    }
+    else {
+    m18_native_x64_em_load_rbp(st, (st->var_bp_offs[(size_t)(uvif)] - foff));
+    }
+    size_t gidx = (st->st_field_base[(size_t)(((size_t)(st->var_struct_id[(size_t)(uvif)])))] + ((size_t)(fi)));
+    st->last_is_f64 = ((st->fld_kind[(size_t)(gidx)] == m18_native_x64_VK_F64));
+    return;
+    }
+    }
+    }
+    jig_slice_u8_const lhs_w = jig_subslice_u8_const(src, (size_t)(((tk).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((tk).lexeme).start), (uint64_t)(((tk).lexeme).len))));
+    jig_slice_u8_const rhs_w = jig_subslice_u8_const(src, (size_t)(((fld_tk).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((fld_tk).lexeme).start), (uint64_t)(((fld_tk).lexeme).len))));
+    int32_t ev_i = m40_native_m2_m2_find_enum_variant(st->m2, lhs_w, rhs_w);
+    if ((ev_i >= 0)) {
+    m18_native_x64_em_mov_rax_imm64(st, (st->m2).ev_val[(size_t)(((size_t)(ev_i)))]);
+    return;
+    }
+    int32_t imp_i = m40_native_m2_m2_find_import(st->m2, lhs_w);
+    if ((imp_i >= 0)) {
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_DOT)) {
+    m2_lexer_Token _d2 = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token v_tk = m18_native_x64_nx_next(st, src);
+    jig_slice_u8_const vw = jig_subslice_u8_const(src, (size_t)(((v_tk).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((v_tk).lexeme).start), (uint64_t)(((v_tk).lexeme).len))));
+    int32_t ev_i2 = m40_native_m2_m2_find_enum_variant(st->m2, rhs_w, vw);
+    if ((ev_i2 >= 0)) {
+    m18_native_x64_em_mov_rax_imm64(st, (st->m2).ev_val[(size_t)(((size_t)(ev_i2)))]);
+    return;
+    }
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_LPAREN)) {
+    m2_lexer_Token _lpm = m18_native_x64_nx_next(st, src);
+    size_t margc = 0;
+    if (((m18_native_x64_nx_peek((*st), src)).kind != m18_native_x64_TK_RPAREN)) {
+    while (true) {
+    m2_lexer_Token mapk = m18_native_x64_nx_peek((*st), src);
+    if (((mapk).kind == m18_native_x64_TK_IDENT)) {
+    size_t save_ma = st->lx_idx;
+    m2_lexer_Token maid = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token maft = m18_native_x64_nx_peek((*st), src);
+    int64_t mavi = m18_native_x64_nx_find_var((*st), src, ((maid).lexeme).start, ((maid).lexeme).len);
+    if ((((mavi >= 0) && ((((maft).kind == m18_native_x64_TK_COMMA) || ((maft).kind == m18_native_x64_TK_RPAREN)))) && (((((st->var_kind[(size_t)(((size_t)(mavi)))] == m18_native_x64_VK_STRUCT) || (st->var_kind[(size_t)(((size_t)(mavi)))] == m18_native_x64_VK_SLICE_U8)) || (st->var_kind[(size_t)(((size_t)(mavi)))] == m18_native_x64_VK_SLICE_I64)) || (st->var_kind[(size_t)(((size_t)(mavi)))] == m18_native_x64_VK_ARENA))))) {
+    size_t umavi = ((size_t)(mavi));
+    if (st->var_is_ref[(size_t)(umavi)]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(umavi)]);
+    }
+    else {
+    m18_native_x64_em_lea_rax_rbp(st, st->var_bp_offs[(size_t)(umavi)]);
+    }
+    }
+    else {
+    st->lx_idx = save_ma;
+    m18_native_x64_nx_expr(st, src);
+    }
+    }
+    else {
+    m18_native_x64_nx_expr(st, src);
+    }
+    m18_native_x64_em1(st, 0x50);
+    margc = jig_add_u64((uint64_t)(margc), (uint64_t)(1));
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_COMMA)) {
+    m2_lexer_Token _cm = m18_native_x64_nx_next(st, src);
+    }
+    else {
+    break;
+    }
+    }
+    }
+    m2_lexer_Token _rpm = m18_native_x64_nx_next(st, src);
+    size_t mai = margc;
+    while ((mai > 0)) {
+    mai = jig_sub_u64((uint64_t)(mai), (uint64_t)(1));
+    if ((mai == 0)) {
+    m18_native_x64_em1(st, 0x5F);
+    }
+    else     if ((mai == 1)) {
+    m18_native_x64_em1(st, 0x5E);
+    }
+    else     if ((mai == 2)) {
+    m18_native_x64_em1(st, 0x5A);
+    }
+    else     if ((mai == 3)) {
+    m18_native_x64_em1(st, 0x59);
+    }
+    else     if ((mai == 4)) {
+    m18_native_x64_em2(st, 0x41, 0x58);
+    }
+    else     if ((mai == 5)) {
+    m18_native_x64_em2(st, 0x41, 0x59);
+    }
+    else {
+    m18_native_x64_em1(st, 0x58);
+    }
+    }
+    size_t ui = ((size_t)(imp_i));
+    size_t ps = (st->m2).imp_pfx_st[(size_t)(ui)];
+    size_t pl = (st->m2).imp_pfx_ln[(size_t)(ui)];
+    uint8_t pbuf[64] = {0};
+    size_t pi_c = 0;
+    while (((pi_c < pl) && (pi_c < 64))) {
+    pbuf[(size_t)(pi_c)] = (st->m2).sym_pool[(size_t)(jig_add_u64((uint64_t)(ps), (uint64_t)(pi_c)))];
+    pi_c = jig_add_u64((uint64_t)(pi_c), (uint64_t)(1));
+    }
+    size_t ext_idx_m = m40_native_m2_m2_get_or_add_ext_pair(&(st->m2), ((jig_slice_u8_const){ (jig_arr_subslice_u8((pbuf), (sizeof(pbuf) / sizeof((pbuf)[0])), (size_t)(0), (size_t)(pl))).ptr, (jig_arr_subslice_u8((pbuf), (sizeof(pbuf) / sizeof((pbuf)[0])), (size_t)(0), (size_t)(pl))).len }), rhs_w);
+    m18_native_x64_nx_emit_aligned_call_ext_idx(st, ext_idx_m);
+    return;
+    }
+    int32_t ci_q = m40_native_m2_m2_find_const_qualified(st->m2, lhs_w, rhs_w);
+    if ((ci_q >= 0)) {
+    m18_native_x64_em_mov_rax_imm64(st, (st->m2).cn_val[(size_t)(((size_t)(ci_q)))]);
+    return;
+    }
+    }
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    return;
+    }
+    if (((pk).kind == m18_native_x64_TK_LBRACKET)) {
+    m2_lexer_Token _lb = m18_native_x64_nx_next(st, src);
+    int64_t vi = m18_native_x64_nx_find_var((*st), src, ((tk).lexeme).start, ((tk).lexeme).len);
+    m18_native_x64_nx_expr(st, src);
+    m2_lexer_Token _rb = m18_native_x64_nx_next(st, src);
+    if ((vi >= 0)) {
+    size_t uvi = ((size_t)(vi));
+    uint8_t vk2 = st->var_kind[(size_t)(uvi)];
+    if (((vk2 == m18_native_x64_VK_SLICE_U8) || (vk2 == m18_native_x64_VK_SLICE_I64))) {
+    if (st->var_is_ref[(size_t)(uvi)]) {
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x95);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(st->var_bp_offs[(size_t)(uvi)])))));
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x12);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x95);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(st->var_bp_offs[(size_t)(uvi)])))));
+    }
+    if ((vk2 == m18_native_x64_VK_SLICE_U8)) {
+    m18_native_x64_em4(st, 0x0F, 0xB6, 0x04, 0x02);
+    }
+    else {
+    m18_native_x64_em4(st, 0x48, 0x8B, 0x04, 0xC2);
+    }
+    }
+    else     if ((vk2 == m18_native_x64_VK_ARR_U8)) {
+    m18_native_x64_em_lea_rdx_rbp(st, st->var_bp_offs[(size_t)(uvi)]);
+    m18_native_x64_em4(st, 0x0F, 0xB6, 0x04, 0x02);
+    }
+    else {
+    m18_native_x64_em_lea_rdx_rbp(st, st->var_bp_offs[(size_t)(uvi)]);
+    m18_native_x64_em4(st, 0x48, 0x8B, 0x04, 0xC2);
+    }
+    }
+    else {
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    }
+    return;
+    }
+    int64_t vi2 = m18_native_x64_nx_find_var((*st), src, ((tk).lexeme).start, ((tk).lexeme).len);
+    if ((vi2 >= 0)) {
+    size_t uvi2 = ((size_t)(vi2));
+    m18_native_x64_em_load_var_scalar(st, uvi2);
+    st->last_is_f64 = ((st->var_kind[(size_t)(uvi2)] == m18_native_x64_VK_F64));
+    }
+    else {
+    jig_slice_u8_const cw = jig_subslice_u8_const(src, (size_t)(((tk).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((tk).lexeme).start), (uint64_t)(((tk).lexeme).len))));
+    int32_t ci_l = m40_native_m2_m2_find_const(st->m2, cw);
+    if ((ci_l >= 0)) {
+    m18_native_x64_em_mov_rax_imm64(st, (st->m2).cn_val[(size_t)(((size_t)(ci_l)))]);
+    }
+    else {
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    }
+    }
+    return;
+    }
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+}
+
+static void m18_native_x64_nx_unary(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m2_lexer_Token pk = m18_native_x64_nx_peek((*st), src);
+    if (((pk).kind == m18_native_x64_TK_MINUS)) {
+    m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    m18_native_x64_nx_unary(st, src);
+    if (st->last_is_f64) {
+    m18_native_x64_em2(st, 0x48, 0xB9);
+    m18_native_x64_em_u64_le(st, 0x8000000000000000);
+    m18_native_x64_em3(st, 0x48, 0x31, 0xC8);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0xF7, 0xD8);
+    }
+    return;
+    }
+    if (((pk).kind == m18_native_x64_TK_BANG)) {
+    m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    m18_native_x64_nx_unary(st, src);
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    m18_native_x64_em3(st, 0x0F, 0x94, 0xC0);
+    m18_native_x64_em4(st, 0x48, 0x0F, 0xB6, 0xC0);
+    st->last_is_f64 = false;
+    return;
+    }
+    if (((pk).kind == m18_native_x64_TK_TILDE)) {
+    m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    m18_native_x64_nx_unary(st, src);
+    m18_native_x64_em3(st, 0x48, 0xF7, 0xD0);
+    st->last_is_f64 = false;
+    return;
+    }
+    m18_native_x64_nx_primary(st, src);
+}
+
+static void m18_native_x64_nx_mul(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m18_native_x64_nx_unary(st, src);
+    while (true) {
+    m2_lexer_Token pk = m18_native_x64_nx_peek((*st), src);
+    if ((((((pk).kind == m18_native_x64_TK_STAR) || ((pk).kind == m18_native_x64_TK_STAR_PCT)) || ((pk).kind == m18_native_x64_TK_SLASH)) || ((pk).kind == m18_native_x64_TK_PERCENT))) {
+    bool lhs_f = st->last_is_f64;
+    m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em1(st, 0x50);
+    m18_native_x64_nx_unary(st, src);
+    bool is_f = (lhs_f || st->last_is_f64);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    m18_native_x64_em1(st, 0x58);
+    if (is_f) {
+    m18_native_x64_em4(st, 0x66, 0x48, 0x0F, 0x6E);
+    m18_native_x64_em1(st, 0xC0);
+    m18_native_x64_em4(st, 0x66, 0x48, 0x0F, 0x6E);
+    m18_native_x64_em1(st, 0xC9);
+    if ((((pk).kind == m18_native_x64_TK_STAR) || ((pk).kind == m18_native_x64_TK_STAR_PCT))) {
+    m18_native_x64_em4(st, 0xF2, 0x0F, 0x59, 0xC1);
+    }
+    else {
+    m18_native_x64_em4(st, 0xF2, 0x0F, 0x5E, 0xC1);
+    }
+    m18_native_x64_em4(st, 0x66, 0x48, 0x0F, 0x7E);
+    m18_native_x64_em1(st, 0xC0);
+    st->last_is_f64 = true;
+    }
+    else     if ((((pk).kind == m18_native_x64_TK_STAR) || ((pk).kind == m18_native_x64_TK_STAR_PCT))) {
+    m18_native_x64_em4(st, 0x48, 0x0F, 0xAF, 0xC1);
+    }
+    else     if (((pk).kind == m18_native_x64_TK_SLASH)) {
+    m18_native_x64_em2(st, 0x48, 0x99);
+    m18_native_x64_em3(st, 0x48, 0xF7, 0xF9);
+    }
+    else {
+    m18_native_x64_em2(st, 0x48, 0x99);
+    m18_native_x64_em3(st, 0x48, 0xF7, 0xF9);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xD0);
+    }
+    }
+    else {
+    break;
+    }
+    }
+}
+
+static void m18_native_x64_nx_add(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m18_native_x64_nx_mul(st, src);
+    while (true) {
+    m2_lexer_Token pk = m18_native_x64_nx_peek((*st), src);
+    if ((((((pk).kind == m18_native_x64_TK_PLUS) || ((pk).kind == m18_native_x64_TK_PLUS_PCT)) || ((pk).kind == m18_native_x64_TK_MINUS)) || ((pk).kind == m18_native_x64_TK_MINUS_PCT))) {
+    bool lhs_f = st->last_is_f64;
+    m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em1(st, 0x50);
+    m18_native_x64_nx_mul(st, src);
+    bool is_f = (lhs_f || st->last_is_f64);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    m18_native_x64_em1(st, 0x58);
+    if (is_f) {
+    m18_native_x64_em4(st, 0x66, 0x48, 0x0F, 0x6E);
+    m18_native_x64_em1(st, 0xC0);
+    m18_native_x64_em4(st, 0x66, 0x48, 0x0F, 0x6E);
+    m18_native_x64_em1(st, 0xC9);
+    if ((((pk).kind == m18_native_x64_TK_PLUS) || ((pk).kind == m18_native_x64_TK_PLUS_PCT))) {
+    m18_native_x64_em4(st, 0xF2, 0x0F, 0x58, 0xC1);
+    }
+    else {
+    m18_native_x64_em4(st, 0xF2, 0x0F, 0x5C, 0xC1);
+    }
+    m18_native_x64_em4(st, 0x66, 0x48, 0x0F, 0x7E);
+    m18_native_x64_em1(st, 0xC0);
+    st->last_is_f64 = true;
+    }
+    else     if ((((pk).kind == m18_native_x64_TK_PLUS) || ((pk).kind == m18_native_x64_TK_PLUS_PCT))) {
+    m18_native_x64_em3(st, 0x48, 0x01, 0xC8);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x29, 0xC8);
+    }
+    }
+    else {
+    break;
+    }
+    }
+}
+
+static void m18_native_x64_nx_shift(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m18_native_x64_nx_add(st, src);
+    while (true) {
+    m2_lexer_Token pk = m18_native_x64_nx_peek((*st), src);
+    if ((((pk).kind == m18_native_x64_TK_LT_LT) || ((pk).kind == m18_native_x64_TK_GT_GT))) {
+    m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em1(st, 0x50);
+    m18_native_x64_nx_add(st, src);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    m18_native_x64_em1(st, 0x58);
+    if (((pk).kind == m18_native_x64_TK_LT_LT)) {
+    m18_native_x64_em3(st, 0x48, 0xD3, 0xE0);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0xD3, 0xF8);
+    }
+    st->last_is_f64 = false;
+    }
+    else {
+    break;
+    }
+    }
+}
+
+static void m18_native_x64_nx_bitand(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m18_native_x64_nx_shift(st, src);
+    while (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_AMP)) {
+    m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em1(st, 0x50);
+    m18_native_x64_nx_shift(st, src);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    m18_native_x64_em1(st, 0x58);
+    m18_native_x64_em3(st, 0x48, 0x21, 0xC8);
+    st->last_is_f64 = false;
+    }
+}
+
+static void m18_native_x64_nx_bitxor(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m18_native_x64_nx_bitand(st, src);
+    while (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_CARET)) {
+    m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em1(st, 0x50);
+    m18_native_x64_nx_bitand(st, src);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    m18_native_x64_em1(st, 0x58);
+    m18_native_x64_em3(st, 0x48, 0x31, 0xC8);
+    st->last_is_f64 = false;
+    }
+}
+
+static void m18_native_x64_nx_bitor(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m18_native_x64_nx_bitxor(st, src);
+    while (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_PIPE)) {
+    m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em1(st, 0x50);
+    m18_native_x64_nx_bitxor(st, src);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    m18_native_x64_em1(st, 0x58);
+    m18_native_x64_em3(st, 0x48, 0x09, 0xC8);
+    st->last_is_f64 = false;
+    }
+}
+
+static void m18_native_x64_nx_cmp(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m18_native_x64_nx_bitor(st, src);
+    m2_lexer_Token pk = m18_native_x64_nx_peek((*st), src);
+    if ((((((((pk).kind == m18_native_x64_TK_EQ_EQ) || ((pk).kind == m18_native_x64_TK_BANG_EQ)) || ((pk).kind == m18_native_x64_TK_LT)) || ((pk).kind == m18_native_x64_TK_LT_EQ)) || ((pk).kind == m18_native_x64_TK_GT)) || ((pk).kind == m18_native_x64_TK_GT_EQ))) {
+    bool lhs_f = st->last_is_f64;
+    m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em1(st, 0x50);
+    m18_native_x64_nx_bitor(st, src);
+    bool is_f = (lhs_f || st->last_is_f64);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    m18_native_x64_em1(st, 0x58);
+    if (is_f) {
+    m18_native_x64_em4(st, 0x66, 0x48, 0x0F, 0x6E);
+    m18_native_x64_em1(st, 0xC0);
+    m18_native_x64_em4(st, 0x66, 0x48, 0x0F, 0x6E);
+    m18_native_x64_em1(st, 0xC9);
+    m18_native_x64_em4(st, 0x66, 0x0F, 0x2E, 0xC1);
+    if (((pk).kind == m18_native_x64_TK_EQ_EQ)) {
+    m18_native_x64_em3(st, 0x0F, 0x94, 0xC0);
+    }
+    else     if (((pk).kind == m18_native_x64_TK_BANG_EQ)) {
+    m18_native_x64_em3(st, 0x0F, 0x95, 0xC0);
+    }
+    else     if (((pk).kind == m18_native_x64_TK_LT)) {
+    m18_native_x64_em3(st, 0x0F, 0x92, 0xC0);
+    }
+    else     if (((pk).kind == m18_native_x64_TK_LT_EQ)) {
+    m18_native_x64_em3(st, 0x0F, 0x96, 0xC0);
+    }
+    else     if (((pk).kind == m18_native_x64_TK_GT)) {
+    m18_native_x64_em3(st, 0x0F, 0x97, 0xC0);
+    }
+    else {
+    m18_native_x64_em3(st, 0x0F, 0x93, 0xC0);
+    }
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x39, 0xC8);
+    if (((pk).kind == m18_native_x64_TK_EQ_EQ)) {
+    m18_native_x64_em3(st, 0x0F, 0x94, 0xC0);
+    }
+    else     if (((pk).kind == m18_native_x64_TK_BANG_EQ)) {
+    m18_native_x64_em3(st, 0x0F, 0x95, 0xC0);
+    }
+    else     if (((pk).kind == m18_native_x64_TK_LT)) {
+    m18_native_x64_em3(st, 0x0F, 0x9C, 0xC0);
+    }
+    else     if (((pk).kind == m18_native_x64_TK_LT_EQ)) {
+    m18_native_x64_em3(st, 0x0F, 0x9E, 0xC0);
+    }
+    else     if (((pk).kind == m18_native_x64_TK_GT)) {
+    m18_native_x64_em3(st, 0x0F, 0x9F, 0xC0);
+    }
+    else {
+    m18_native_x64_em3(st, 0x0F, 0x9D, 0xC0);
+    }
+    }
+    m18_native_x64_em4(st, 0x48, 0x0F, 0xB6, 0xC0);
+    st->last_is_f64 = false;
+    }
+}
+
+static void m18_native_x64_nx_logand(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m18_native_x64_nx_cmp(st, src);
+    while (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_AMP_AMP)) {
+    m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    size_t j_false = m18_native_x64_em_je_placeholder(st);
+    m18_native_x64_nx_cmp(st, src);
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    m18_native_x64_em3(st, 0x0F, 0x95, 0xC0);
+    m18_native_x64_em4(st, 0x48, 0x0F, 0xB6, 0xC0);
+    size_t j_done = m18_native_x64_em_jmp_placeholder(st);
+    m18_native_x64_patch_rel32_to(st, j_false, st->code_len);
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    m18_native_x64_patch_rel32_to(st, j_done, st->code_len);
+    st->last_is_f64 = false;
+    }
+}
+
+static void m18_native_x64_nx_expr(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m18_native_x64_nx_logand(st, src);
+    while (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_PIPE_PIPE)) {
+    m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    size_t j_true = m18_native_x64_em_jne_placeholder(st);
+    m18_native_x64_nx_logand(st, src);
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    m18_native_x64_em3(st, 0x0F, 0x95, 0xC0);
+    m18_native_x64_em4(st, 0x48, 0x0F, 0xB6, 0xC0);
+    size_t j_done = m18_native_x64_em_jmp_placeholder(st);
+    m18_native_x64_patch_rel32_to(st, j_true, st->code_len);
+    m18_native_x64_em_mov_rax_imm64(st, 1);
+    m18_native_x64_patch_rel32_to(st, j_done, st->code_len);
+    st->last_is_f64 = false;
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_KW_CATCH)) {
+    m2_lexer_Token _ck = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em3(st, 0x48, 0x85, 0xD2);
+    size_t j_ok_c = m18_native_x64_em_je_placeholder(st);
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em2(st, 0x31, 0xD2);
+    m18_native_x64_patch_rel32_to(st, j_ok_c, st->code_len);
+    }
+}
+
+static void m18_native_x64_nx_emit_epilogue(m18_native_x64_NativeState* restrict st) {
+    if ((st->used_regs > 0)) {
+    int32_t reg_bytes = jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(jig_mul_u64((uint64_t)(st->used_regs), (uint64_t)(8))))));
+    m18_native_x64_em3(st, 0x48, 0x8D, 0xA5);
+    m18_native_x64_em_i32_le(st, reg_bytes);
+    if ((st->used_regs >= 4)) {
+    m18_native_x64_em2(st, 0x41, 0x5F);
+    }
+    if ((st->used_regs >= 3)) {
+    m18_native_x64_em2(st, 0x41, 0x5E);
+    }
+    if ((st->used_regs >= 2)) {
+    m18_native_x64_em2(st, 0x41, 0x5D);
+    }
+    if ((st->used_regs >= 1)) {
+    m18_native_x64_em2(st, 0x41, 0x5C);
+    }
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xEC);
+    }
+    m18_native_x64_em1(st, 0x5D);
+    m18_native_x64_em1(st, 0xC3);
+}
+
+static void m18_native_x64_nx_skip_to_semi(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    while (true) {
+    m2_lexer_Token t = m18_native_x64_nx_next(st, src);
+    if ((((t).kind == m18_native_x64_TK_EOF) || ((t).kind == m18_native_x64_TK_SEMICOLON))) {
+    break;
+    }
+    }
+}
+
+static void m18_native_x64_nx_stmt(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m2_lexer_Token pk = m18_native_x64_nx_peek((*st), src);
+    if ((((pk).kind == m18_native_x64_TK_EOF) || ((pk).kind == m18_native_x64_TK_RBRACE))) {
+    return;
+    }
+    if ((((pk).kind == m18_native_x64_TK_KW_LET) || ((pk).kind == m18_native_x64_TK_KW_VAR))) {
+    m2_lexer_Token _kw = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token nm = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_COLON)) {
+    m2_lexer_Token _col = m18_native_x64_nx_next(st, src);
+    while (true) {
+    m2_lexer_Token t2 = m18_native_x64_nx_peek((*st), src);
+    if (((((t2).kind == m18_native_x64_TK_EOF) || ((t2).kind == m18_native_x64_TK_EQ)) || ((t2).kind == m18_native_x64_TK_SEMICOLON))) {
+    break;
+    }
+    m2_lexer_Token _sk = m18_native_x64_nx_next(st, src);
+    }
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_EQ)) {
+    m2_lexer_Token _eq = m18_native_x64_nx_next(st, src);
+    int64_t vi = m18_native_x64_nx_find_var((*st), src, ((nm).lexeme).start, ((nm).lexeme).len);
+    m2_lexer_Token rpk = m18_native_x64_nx_peek((*st), src);
+    if (((vi >= 0) && (st->var_kind[(size_t)(((size_t)(vi)))] == m18_native_x64_VK_ARENA))) {
+    size_t bo_a = st->var_bp_offs[(size_t)(((size_t)(vi)))];
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    size_t ka = 0;
+    while ((ka < 7)) {
+    m18_native_x64_em_store_rbp(st, jig_sub_u64((uint64_t)(bo_a), (uint64_t)(jig_mul_u64((uint64_t)(ka), (uint64_t)(8)))));
+    ka = jig_add_u64((uint64_t)(ka), (uint64_t)(1));
+    }
+    m18_native_x64_nx_skip_to_semi(st, src);
+    return;
+    }
+    else     if (((vi >= 0) && (st->var_kind[(size_t)(((size_t)(vi)))] == m18_native_x64_VK_OPT_STRUCT))) {
+    size_t uvi_os = ((size_t)(vi));
+    size_t bo_os = st->var_bp_offs[(size_t)(uvi_os)];
+    if (((rpk).kind == m18_native_x64_TK_KW_NULL)) {
+    m2_lexer_Token _nl = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    m18_native_x64_em_store_rbp(st, bo_os);
+    }
+    else     if (((rpk).kind == m18_native_x64_TK_IDENT)) {
+    m2_lexer_Token ar_tk = m18_native_x64_nx_next(st, src);
+    int64_t ar_vi = m18_native_x64_nx_find_var((*st), src, ((ar_tk).lexeme).start, ((ar_tk).lexeme).len);
+    if ((((ar_vi >= 0) && (st->var_kind[(size_t)(((size_t)(ar_vi)))] == m18_native_x64_VK_ARENA)) && ((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_DOT))) {
+    m2_lexer_Token _da = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token _ga = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_LPAREN)) {
+    m2_lexer_Token _la = m18_native_x64_nx_next(st, src);
+    }
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC2);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RPAREN)) {
+    m2_lexer_Token _ra = m18_native_x64_nx_next(st, src);
+    }
+    size_t esz_g = 8;
+    if (((st->var_struct_id[(size_t)(uvi_os)] >= 0) && (st->st_field_cnt[(size_t)(((size_t)(st->var_struct_id[(size_t)(uvi_os)])))] > 0))) {
+    esz_g = (st->st_field_cnt[(size_t)(((size_t)(st->var_struct_id[(size_t)(uvi_os)])))] * 8);
+    }
+    if (st->var_is_ref[(size_t)(((size_t)(ar_vi)))]) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(((size_t)(ar_vi)))]);
+    }
+    else {
+    m18_native_x64_em_lea_rax_rbp(st, st->var_bp_offs[(size_t)(((size_t)(ar_vi)))]);
+    }
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC7);
+    m18_native_x64_em_mov_rax_imm64(st, ((int64_t)(esz_g)));
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC6);
+    m18_native_x64_em_lea_rax_rbp(st, jig_sub_u64((uint64_t)(bo_os), (uint64_t)(8)));
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    m18_native_x64_nx_emit_aligned_call_ext_name(st, ((jig_slice_u8_const){ (const uint8_t*)"jig_l3_arena_get", sizeof("jig_l3_arena_get") - 1 }));
+    m18_native_x64_em_store_rbp(st, bo_os);
+    }
+    else {
+    m18_native_x64_nx_skip_to_semi(st, src);
+    return;
+    }
+    }
+    }
+    else     if (((vi >= 0) && (st->var_kind[(size_t)(((size_t)(vi)))] == m18_native_x64_VK_OPT_SCALAR))) {
+    size_t uvi_oc = ((size_t)(vi));
+    size_t bo_oc = st->var_bp_offs[(size_t)(uvi_oc)];
+    if (((rpk).kind == m18_native_x64_TK_KW_NULL)) {
+    m2_lexer_Token _nl2 = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    m18_native_x64_em_store_rbp(st, bo_oc);
+    m18_native_x64_em_store_rbp(st, jig_sub_u64((uint64_t)(bo_oc), (uint64_t)(8)));
+    }
+    else {
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em_store_rbp(st, jig_sub_u64((uint64_t)(bo_oc), (uint64_t)(8)));
+    m18_native_x64_em_mov_rax_imm64(st, 1);
+    m18_native_x64_em_store_rbp(st, bo_oc);
+    }
+    }
+    else     if ((((vi >= 0) && (st->var_kind[(size_t)(((size_t)(vi)))] == m18_native_x64_VK_STRUCT)) && ((rpk).kind == m18_native_x64_TK_IDENT))) {
+    size_t uvi_st = ((size_t)(vi));
+    int32_t sid = st->var_struct_id[(size_t)(uvi_st)];
+    m2_lexer_Token _tnm = m18_native_x64_nx_next(st, src);
+    int64_t src_opt_vi = m18_native_x64_nx_find_var((*st), src, ((_tnm).lexeme).start, ((_tnm).lexeme).len);
+    if ((((src_opt_vi >= 0) && (st->var_kind[(size_t)(((size_t)(src_opt_vi)))] == m18_native_x64_VK_OPT_STRUCT)) && ((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_DOT))) {
+    m2_lexer_Token _dq = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token _qq = m18_native_x64_nx_next(st, src);
+    size_t bo_src = st->var_bp_offs[(size_t)(((size_t)(src_opt_vi)))];
+    m18_native_x64_em_load_rbp(st, bo_src);
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    size_t j_sm = m18_native_x64_em_jne_placeholder(st);
+    m18_native_x64_em2(st, 0x0F, 0x0B);
+    m18_native_x64_patch_rel32_to(st, j_sm, st->code_len);
+    size_t fc_cp = 1;
+    if (((sid >= 0) && (st->st_field_cnt[(size_t)(((size_t)(sid)))] > 0))) {
+    fc_cp = st->st_field_cnt[(size_t)(((size_t)(sid)))];
+    }
+    size_t kcp = 0;
+    while ((kcp < fc_cp)) {
+    m18_native_x64_em_load_rbp(st, jig_sub_u64((uint64_t)(jig_sub_u64((uint64_t)(bo_src), (uint64_t)(8))), (uint64_t)(jig_mul_u64((uint64_t)(kcp), (uint64_t)(8)))));
+    m18_native_x64_em_store_rbp(st, (st->var_bp_offs[(size_t)(uvi_st)] - jig_mul_u64((uint64_t)(kcp), (uint64_t)(8))));
+    kcp = jig_add_u64((uint64_t)(kcp), (uint64_t)(1));
+    }
+    }
+    else     if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_LBRACE)) {
+    m2_lexer_Token _lb_s = m18_native_x64_nx_next(st, src);
+    while ((((m18_native_x64_nx_peek((*st), src)).kind != m18_native_x64_TK_RBRACE) && ((m18_native_x64_nx_peek((*st), src)).kind != m18_native_x64_TK_EOF))) {
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_DOT)) {
+    m2_lexer_Token _d = m18_native_x64_nx_next(st, src);
+    }
+    m2_lexer_Token fnm = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_EQ)) {
+    m2_lexer_Token _e2 = m18_native_x64_nx_next(st, src);
+    }
+    m18_native_x64_nx_expr(st, src);
+    int32_t fi = m18_native_x64_find_struct_field((*st), src, sid, ((fnm).lexeme).start, ((fnm).lexeme).len);
+    if ((fi >= 0)) {
+    m18_native_x64_em_store_rbp(st, (st->var_bp_offs[(size_t)(uvi_st)] - jig_mul_u64((uint64_t)(((size_t)(fi))), (uint64_t)(8))));
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_COMMA)) {
+    m2_lexer_Token _cm = m18_native_x64_nx_next(st, src);
+    }
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RBRACE)) {
+    m2_lexer_Token _rb_s = m18_native_x64_nx_next(st, src);
+    }
+    }
+    }
+    else     if (((vi >= 0) && (((st->var_kind[(size_t)(((size_t)(vi)))] == m18_native_x64_VK_SLICE_U8) || (st->var_kind[(size_t)(((size_t)(vi)))] == m18_native_x64_VK_SLICE_I64))))) {
+    size_t uvi_sl = ((size_t)(vi));
+    size_t bo_sl = st->var_bp_offs[(size_t)(uvi_sl)];
+    if (((rpk).kind == m18_native_x64_TK_STRING_LIT)) {
+    m2_lexer_Token st_tk = m18_native_x64_nx_next(st, src);
+    size_t slen = 0;
+    size_t ro_off = m18_native_x64_add_string_literal(st, src, ((st_tk).lexeme).start, ((st_tk).lexeme).len, &(slen));
+    m18_native_x64_em_lea_rax_rodata(st, ro_off);
+    m18_native_x64_em_store_rbp(st, bo_sl);
+    m18_native_x64_em_mov_rax_imm64(st, ((int64_t)(slen)));
+    m18_native_x64_em_store_rbp(st, jig_sub_u64((uint64_t)(bo_sl), (uint64_t)(8)));
+    }
+    else     if (((rpk).kind == m18_native_x64_TK_IDENT)) {
+    m2_lexer_Token src_id = m18_native_x64_nx_next(st, src);
+    int64_t svi = m18_native_x64_nx_find_var((*st), src, ((src_id).lexeme).start, ((src_id).lexeme).len);
+    if ((((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_LBRACKET) && (svi >= 0))) {
+    size_t usvi = ((size_t)(svi));
+    m2_lexer_Token _lb2 = m18_native_x64_nx_next(st, src);
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em1(st, 0x50);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_DOT_DOT)) {
+    m2_lexer_Token _dd = m18_native_x64_nx_next(st, src);
+    }
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em1(st, 0x59);
+    m18_native_x64_em3(st, 0x48, 0x29, 0xC8);
+    m18_native_x64_em_store_rbp(st, jig_sub_u64((uint64_t)(bo_sl), (uint64_t)(8)));
+    uint8_t svk = st->var_kind[(size_t)(usvi)];
+    if (((svk == m18_native_x64_VK_SLICE_U8) || (svk == m18_native_x64_VK_SLICE_I64))) {
+    m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(usvi)]);
+    }
+    else {
+    m18_native_x64_em_lea_rax_rbp(st, st->var_bp_offs[(size_t)(usvi)]);
+    }
+    if (((svk == m18_native_x64_VK_ARR_I64) || (svk == m18_native_x64_VK_SLICE_I64))) {
+    m18_native_x64_em4(st, 0x48, 0xC1, 0xE1, 3);
+    }
+    m18_native_x64_em3(st, 0x48, 0x01, 0xC8);
+    m18_native_x64_em_store_rbp(st, bo_sl);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RBRACKET)) {
+    m2_lexer_Token _rb2 = m18_native_x64_nx_next(st, src);
+    }
+    }
+    }
+    }
+    else     if (((rpk).kind == m18_native_x64_TK_LBRACKET)) {
+    m2_lexer_Token _lb = m18_native_x64_nx_next(st, src);
+    m18_native_x64_nx_expr(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_SEMICOLON)) {
+    m2_lexer_Token _sc = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token cnt_tk = m18_native_x64_nx_next(st, src);
+    size_t cnt = ((size_t)(m18_native_x64_parse_u64_lit(src, ((cnt_tk).lexeme).start, ((cnt_tk).lexeme).len)));
+    m2_lexer_Token _rb = m18_native_x64_nx_next(st, src);
+    if ((vi >= 0)) {
+    size_t uvi = ((size_t)(vi));
+    size_t base_off = st->var_bp_offs[(size_t)(uvi)];
+    size_t qcnt = cnt;
+    if ((st->var_kind[(size_t)(uvi)] == m18_native_x64_VK_ARR_U8)) {
+    qcnt = jig_div_u64((uint64_t)((jig_add_u64((uint64_t)(cnt), (uint64_t)(7)))), (uint64_t)(8));
+    }
+    if ((qcnt > 0)) {
+    m18_native_x64_em3(st, 0x48, 0x8D, 0xBD);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(base_off)))));
+    m18_native_x64_em1(st, 0xB9);
+    m18_native_x64_em_u32_le(st, ((uint32_t)(qcnt)));
+    m18_native_x64_em4(st, 0xFC, 0xF3, 0x48, 0xAB);
+    }
+    }
+    }
+    else {
+    if ((vi >= 0)) {
+    size_t uvi = ((size_t)(vi));
+    size_t base_off = st->var_bp_offs[(size_t)(uvi)];
+    m18_native_x64_em_store_rbp(st, base_off);
+    size_t k = 1;
+    while (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_COMMA)) {
+    m2_lexer_Token _cm = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RBRACKET)) {
+    break;
+    }
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em_store_rbp(st, jig_sub_u64((uint64_t)(base_off), (uint64_t)(jig_mul_u64((uint64_t)(k), (uint64_t)(8)))));
+    k = jig_add_u64((uint64_t)(k), (uint64_t)(1));
+    }
+    }
+    m2_lexer_Token _rb2 = m18_native_x64_nx_next(st, src);
+    }
+    }
+    else {
+    m18_native_x64_nx_expr(st, src);
+    if ((vi >= 0)) {
+    m18_native_x64_em_store_var_scalar(st, ((size_t)(vi)));
+    }
+    }
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_SEMICOLON)) {
+    m2_lexer_Token _s = m18_native_x64_nx_next(st, src);
+    }
+    return;
+    }
+    if (((pk).kind == m18_native_x64_TK_KW_UNSAFE)) {
+    m2_lexer_Token _uk = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_LBRACE)) {
+    m18_native_x64_nx_block(st, src);
+    }
+    return;
+    }
+    if (((pk).kind == m18_native_x64_TK_KW_RETURN)) {
+    m2_lexer_Token _kw = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token rpk2 = m18_native_x64_nx_peek((*st), src);
+    if (((rpk2).kind == m18_native_x64_TK_KW_ERROR)) {
+    m18_native_x64_nx_expr(st, src);
+    }
+    else     if (((rpk2).kind != m18_native_x64_TK_SEMICOLON)) {
+    m18_native_x64_nx_expr(st, src);
+    if ((st->m2).cur_fn_is_err) {
+    m18_native_x64_em2(st, 0x31, 0xD2);
+    }
+    }
+    else {
+    m18_native_x64_em_mov_rax_imm64(st, 0);
+    if ((st->m2).cur_fn_is_err) {
+    m18_native_x64_em2(st, 0x31, 0xD2);
+    }
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_SEMICOLON)) {
+    m2_lexer_Token _s = m18_native_x64_nx_next(st, src);
+    }
+    m18_native_x64_nx_emit_epilogue(st);
+    return;
+    }
+    if (((pk).kind == m18_native_x64_TK_KW_MATCH)) {
+    m2_lexer_Token _mkw = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_LPAREN)) {
+    m2_lexer_Token _lp = m18_native_x64_nx_next(st, src);
+    }
+    m18_native_x64_nx_expr(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RPAREN)) {
+    m2_lexer_Token _rp = m18_native_x64_nx_next(st, src);
+    }
+    m18_native_x64_em1(st, 0x50);
+    size_t end_jumps[32] = {0};
+    size_t end_jcnt = 0;
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_LBRACE)) {
+    m2_lexer_Token _lb = m18_native_x64_nx_next(st, src);
+    while ((((m18_native_x64_nx_peek((*st), src)).kind != m18_native_x64_TK_RBRACE) && ((m18_native_x64_nx_peek((*st), src)).kind != m18_native_x64_TK_EOF))) {
+    m2_lexer_Token arm_tk = m18_native_x64_nx_peek((*st), src);
+    jig_slice_u8_const arm_w = jig_subslice_u8_const(src, (size_t)(((arm_tk).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((arm_tk).lexeme).start), (uint64_t)(((arm_tk).lexeme).len))));
+    size_t j_next_arm = 0;
+    bool has_cond = false;
+    if ((((arm_tk).kind == m18_native_x64_TK_IDENT) && m1_diag_slices_equal(arm_w, ((jig_slice_u8_const){ (const uint8_t*)"_", sizeof("_") - 1 })))) {
+    m2_lexer_Token _wc = m18_native_x64_nx_next(st, src);
+    }
+    else {
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em4(st, 0x48, 0x39, 0x04, 0x24);
+    j_next_arm = m18_native_x64_em_jne_placeholder(st);
+    has_cond = true;
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_FAT_ARROW)) {
+    m2_lexer_Token _fa = m18_native_x64_nx_next(st, src);
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_LBRACE)) {
+    m18_native_x64_nx_block(st, src);
+    }
+    else {
+    m18_native_x64_nx_stmt(st, src);
+    }
+    if ((end_jcnt < 32)) {
+    end_jumps[(size_t)(end_jcnt)] = m18_native_x64_em_jmp_placeholder(st);
+    end_jcnt = jig_add_u64((uint64_t)(end_jcnt), (uint64_t)(1));
+    }
+    if (has_cond) {
+    m18_native_x64_patch_rel32_to(st, j_next_arm, st->code_len);
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_COMMA)) {
+    m2_lexer_Token _cm = m18_native_x64_nx_next(st, src);
+    }
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RBRACE)) {
+    m2_lexer_Token _rb = m18_native_x64_nx_next(st, src);
+    }
+    }
+    size_t ej = 0;
+    while ((ej < end_jcnt)) {
+    m18_native_x64_patch_rel32_to(st, end_jumps[(size_t)(ej)], st->code_len);
+    ej = jig_add_u64((uint64_t)(ej), (uint64_t)(1));
+    }
+    m18_native_x64_em4(st, 0x48, 0x83, 0xC4, 8);
+    return;
+    }
+    if (((pk).kind == m18_native_x64_TK_KW_IF)) {
+    m2_lexer_Token _kw = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_LPAREN)) {
+    m2_lexer_Token _lp = m18_native_x64_nx_next(st, src);
+    }
+    m18_native_x64_nx_expr(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RPAREN)) {
+    m2_lexer_Token _rp = m18_native_x64_nx_next(st, src);
+    }
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    size_t j_else = m18_native_x64_em_je_placeholder(st);
+    m18_native_x64_nx_block(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_KW_ELSE)) {
+    m2_lexer_Token _el = m18_native_x64_nx_next(st, src);
+    size_t j_end = m18_native_x64_em_jmp_placeholder(st);
+    m18_native_x64_patch_rel32_to(st, j_else, st->code_len);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_KW_IF)) {
+    m18_native_x64_nx_stmt(st, src);
+    }
+    else {
+    m18_native_x64_nx_block(st, src);
+    }
+    m18_native_x64_patch_rel32_to(st, j_end, st->code_len);
+    }
+    else {
+    m18_native_x64_patch_rel32_to(st, j_else, st->code_len);
+    }
+    return;
+    }
+    if (((pk).kind == m18_native_x64_TK_KW_WHILE)) {
+    m2_lexer_Token _kw = m18_native_x64_nx_next(st, src);
+    size_t saved_hdr = st->loop_hdr_off;
+    bool saved_in = st->in_loop;
+    size_t saved_bcnt = st->break_cnt;
+    size_t hdr_off = st->code_len;
+    st->loop_hdr_off = hdr_off;
+    st->in_loop = true;
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_LPAREN)) {
+    m2_lexer_Token _lp = m18_native_x64_nx_next(st, src);
+    }
+    m18_native_x64_nx_expr(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RPAREN)) {
+    m2_lexer_Token _rp = m18_native_x64_nx_next(st, src);
+    }
+    while (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_KW_INVARIANT)) {
+    m18_native_x64_nx_skip_to_semi(st, src);
+    }
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    size_t j_exit = m18_native_x64_em_je_placeholder(st);
+    m18_native_x64_nx_block(st, src);
+    size_t j_back = m18_native_x64_em_jmp_placeholder(st);
+    m18_native_x64_patch_rel32_to(st, j_back, hdr_off);
+    size_t exit_off = st->code_len;
+    m18_native_x64_patch_rel32_to(st, j_exit, exit_off);
+    size_t bi = saved_bcnt;
+    while ((bi < st->break_cnt)) {
+    m18_native_x64_patch_rel32_to(st, st->break_patches[(size_t)(bi)], exit_off);
+    bi = jig_add_u64((uint64_t)(bi), (uint64_t)(1));
+    }
+    st->break_cnt = saved_bcnt;
+    st->loop_hdr_off = saved_hdr;
+    st->in_loop = saved_in;
+    return;
+    }
+    if (((pk).kind == m18_native_x64_TK_KW_BREAK)) {
+    m2_lexer_Token _kw = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_SEMICOLON)) {
+    m2_lexer_Token _s = m18_native_x64_nx_next(st, src);
+    }
+    size_t jp = m18_native_x64_em_jmp_placeholder(st);
+    if ((st->break_cnt < m18_native_x64_MAX_BREAKS)) {
+    st->break_patches[(size_t)(st->break_cnt)] = jp;
+    st->break_cnt = jig_add_u64((uint64_t)(st->break_cnt), (uint64_t)(1));
+    }
+    return;
+    }
+    if (((pk).kind == m18_native_x64_TK_KW_CONTINUE)) {
+    m2_lexer_Token _kw = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_SEMICOLON)) {
+    m2_lexer_Token _s = m18_native_x64_nx_next(st, src);
+    }
+    size_t jp = m18_native_x64_em_jmp_placeholder(st);
+    m18_native_x64_patch_rel32_to(st, jp, st->loop_hdr_off);
+    return;
+    }
+    if (((pk).kind == m18_native_x64_TK_KW_ASSERT)) {
+    m2_lexer_Token _kw = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_LPAREN)) {
+    m2_lexer_Token _lp = m18_native_x64_nx_next(st, src);
+    }
+    m18_native_x64_nx_expr(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RPAREN)) {
+    m2_lexer_Token _rp = m18_native_x64_nx_next(st, src);
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_SEMICOLON)) {
+    m2_lexer_Token _s = m18_native_x64_nx_next(st, src);
+    }
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    size_t j_ok = m18_native_x64_em_jne_placeholder(st);
+    m18_native_x64_em2(st, 0x0F, 0x0B);
+    m18_native_x64_patch_rel32_to(st, j_ok, st->code_len);
+    return;
+    }
+    if (((pk).kind == m18_native_x64_TK_IDENT)) {
+    size_t save_idx = st->lx_idx;
+    m2_lexer_Token id_tk = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token after = m18_native_x64_nx_peek((*st), src);
+    if (((after).kind == m18_native_x64_TK_EQ)) {
+    m2_lexer_Token _eq = m18_native_x64_nx_next(st, src);
+    m18_native_x64_nx_expr(st, src);
+    int64_t vi = m18_native_x64_nx_find_var((*st), src, ((id_tk).lexeme).start, ((id_tk).lexeme).len);
+    if ((vi >= 0)) {
+    m18_native_x64_em_store_var_scalar(st, ((size_t)(vi)));
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_SEMICOLON)) {
+    m2_lexer_Token _s = m18_native_x64_nx_next(st, src);
+    }
+    return;
+    }
+    if (((after).kind == m18_native_x64_TK_DOT)) {
+    m2_lexer_Token _dot = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token ftk = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_EQ)) {
+    m2_lexer_Token _eqf = m18_native_x64_nx_next(st, src);
+    m18_native_x64_nx_expr(st, src);
+    int64_t vif = m18_native_x64_nx_find_var((*st), src, ((id_tk).lexeme).start, ((id_tk).lexeme).len);
+    if ((vif >= 0)) {
+    size_t uvif = ((size_t)(vif));
+    int32_t fi = m18_native_x64_find_struct_field((*st), src, st->var_struct_id[(size_t)(uvif)], ((ftk).lexeme).start, ((ftk).lexeme).len);
+    if ((fi >= 0)) {
+    size_t foff = jig_mul_u64((uint64_t)(((size_t)(fi))), (uint64_t)(8));
+    if (st->var_is_ref[(size_t)(uvif)]) {
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x95);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(st->var_bp_offs[(size_t)(uvif)])))));
+    m18_native_x64_em3(st, 0x48, 0x89, 0x82);
+    m18_native_x64_em_i32_le(st, ((int32_t)(foff)));
+    }
+    else {
+    m18_native_x64_em_store_rbp(st, (st->var_bp_offs[(size_t)(uvif)] - foff));
+    }
+    }
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_SEMICOLON)) {
+    m2_lexer_Token _s = m18_native_x64_nx_next(st, src);
+    }
+    return;
+    }
+    }
+    if (((after).kind == m18_native_x64_TK_LBRACKET)) {
+    m2_lexer_Token _lb = m18_native_x64_nx_next(st, src);
+    m18_native_x64_nx_expr(st, src);
+    m2_lexer_Token _rb = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_EQ)) {
+    m2_lexer_Token _eq2 = m18_native_x64_nx_next(st, src);
+    m18_native_x64_em1(st, 0x50);
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em1(st, 0x59);
+    int64_t vi2 = m18_native_x64_nx_find_var((*st), src, ((id_tk).lexeme).start, ((id_tk).lexeme).len);
+    if ((vi2 >= 0)) {
+    size_t uvi2 = ((size_t)(vi2));
+    uint8_t vk2 = st->var_kind[(size_t)(uvi2)];
+    if (((vk2 == m18_native_x64_VK_SLICE_U8) || (vk2 == m18_native_x64_VK_SLICE_I64))) {
+    if (st->var_is_ref[(size_t)(uvi2)]) {
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x95);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(st->var_bp_offs[(size_t)(uvi2)])))));
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x12);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x8B, 0x95);
+    m18_native_x64_em_i32_le(st, jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(st->var_bp_offs[(size_t)(uvi2)])))));
+    }
+    if ((vk2 == m18_native_x64_VK_SLICE_U8)) {
+    m18_native_x64_em3(st, 0x88, 0x04, 0x0A);
+    }
+    else {
+    m18_native_x64_em4(st, 0x48, 0x89, 0x04, 0xCA);
+    }
+    }
+    else     if ((vk2 == m18_native_x64_VK_ARR_U8)) {
+    m18_native_x64_em_lea_rdx_rbp(st, st->var_bp_offs[(size_t)(uvi2)]);
+    m18_native_x64_em3(st, 0x88, 0x04, 0x0A);
+    }
+    else {
+    m18_native_x64_em_lea_rdx_rbp(st, st->var_bp_offs[(size_t)(uvi2)]);
+    m18_native_x64_em4(st, 0x48, 0x89, 0x04, 0xCA);
+    }
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_SEMICOLON)) {
+    m2_lexer_Token _s = m18_native_x64_nx_next(st, src);
+    }
+    return;
+    }
+    }
+    st->lx_idx = save_idx;
+    }
+    m18_native_x64_nx_expr(st, src);
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_SEMICOLON)) {
+    m2_lexer_Token _s = m18_native_x64_nx_next(st, src);
+    }
+}
+
+static void m18_native_x64_nx_block(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    m2_lexer_Token lb = m18_native_x64_nx_next(st, src);
+    if (((lb).kind != m18_native_x64_TK_LBRACE)) {
+    return;
+    }
+    while (true) {
+    m2_lexer_Token pk = m18_native_x64_nx_peek((*st), src);
+    if ((((pk).kind == m18_native_x64_TK_EOF) || ((pk).kind == m18_native_x64_TK_RBRACE))) {
+    break;
+    }
+    size_t before = st->lx_idx;
+    m18_native_x64_nx_stmt(st, src);
+    if ((st->lx_idx == before)) {
+    m2_lexer_Token _adv = m18_native_x64_nx_next(st, src);
+    }
+    }
+    if (((m18_native_x64_nx_peek((*st), src)).kind == m18_native_x64_TK_RBRACE)) {
+    m2_lexer_Token _rb = m18_native_x64_nx_next(st, src);
+    }
+}
+
+static size_t m18_native_x64_emit_native_x64_executable(jig_opt_handle head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, bool target_win, jig_slice_u8* restrict out) {
+    return m18_native_x64_emit_native_x64_full(head, src, decl_arena, param_arena, target_win, false, out);
+}
+
+static size_t m18_native_x64_emit_native_x64_full(jig_opt_handle head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, bool target_win, bool emit_obj, jig_slice_u8* restrict out) {
+    m18_native_x64_NativeState st = ((m18_native_x64_NativeState){ .target_win = target_win, .emit_obj = emit_obj, .code = {0}, .code_len = 0, .rodata = {0}, .rodata_len = 0, .rt_write_off = 0, .rt_println_str_off = 0, .rt_print_i64_off = 0, .rt_println_i64_off = 0, .rt_println_f64_off = 0, .st_name_starts = {0}, .st_name_lens = {0}, .st_field_base = {0}, .st_field_cnt = {0}, .st_cnt = 0, .fld_name_starts = {0}, .fld_name_lens = {0}, .fld_kind = {0}, .fld_total = 0, .fn_name_starts = {0}, .fn_name_lens = {0}, .fn_offs = {0}, .fn_param_inout = {0}, .fn_ret_f64 = {0}, .fn_cnt = 0, .main_off = 0, .has_main = false, .ext_name_starts = {0}, .ext_name_lens = {0}, .ext_cnt = 0, .call_patch_pos = {0}, .call_name_starts = {0}, .call_name_lens = {0}, .call_reloc_cnt = 0, .str_patch_pos = {0}, .str_ro_offs = {0}, .str_reloc_cnt = 0, .ext_patch_pos = {0}, .ext_patch_sym = {0}, .ext_reloc_cnt = 0, .iat_patch_pos = {0}, .iat_slot = {0}, .iat_reloc_cnt = 0, .lx_idx = 0, .end_b = 0, .var_starts = {0}, .var_lens = {0}, .var_bp_offs = {0}, .var_kind = {0}, .var_struct_id = {0}, .var_arr_len = {0}, .var_is_ref = {0}, .var_reg = {0}, .var_cnt = 0, .used_regs = 0, .frame_bytes = 0, .last_is_f64 = false, .loop_hdr_off = 0, .break_patches = {0}, .break_cnt = 0, .in_loop = false, .ok = true });
+    jig_opt_handle cur0 = head;
+    while (((cur0).is_some)) {
+    jig_opt_m3_ast_DeclNode do0 = jig_arena_m3_ast_DeclNode_get(&decl_arena, jig_opt_handle_unwrap(cur0));
+    if ((!(do0).is_some)) {
+    break;
+    }
+    m3_ast_DeclNode d0 = jig_opt_m3_ast_DeclNode_unwrap(do0);
+    if ((((d0).kind == m18_native_x64_DECL_STRUCT) && ((st).st_cnt < m18_native_x64_MAX_STRUCTS))) {
+    size_t sid = (st).st_cnt;
+    (st).st_name_starts[(size_t)(sid)] = ((d0).name).start;
+    (st).st_name_lens[(size_t)(sid)] = ((d0).name).len;
+    (st).st_field_base[(size_t)(sid)] = (st).fld_total;
+    size_t fcnt = 0;
+    m18_native_x64_BodySpan sbsp = m18_native_x64_find_body_span(src, ((d0).span).byte_start);
+    if (((sbsp).len >= 2)) {
+    m2_lexer_Lexer lxf = m2_lexer_lexer_init();
+    (lxf).idx = jig_add_u64((uint64_t)((sbsp).start), (uint64_t)(1));
+    size_t fend = jig_sub_u64((uint64_t)(jig_add_u64((uint64_t)((sbsp).start), (uint64_t)((sbsp).len))), (uint64_t)(1));
+    while ((((lxf).idx < fend) && ((st).fld_total < m18_native_x64_MAX_FIELDS))) {
+    m2_lexer_Token ft = m2_lexer_lexer_next(&(lxf), src);
+    if ((((ft).kind == m18_native_x64_TK_EOF) || (((ft).span).byte_start >= fend))) {
+    break;
+    }
+    jig_slice_u8_const fw = jig_subslice_u8_const(src, (size_t)(((ft).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((ft).lexeme).start), (uint64_t)(((ft).lexeme).len))));
+    if (m1_diag_slices_equal(fw, ((jig_slice_u8_const){ (const uint8_t*)"pub", sizeof("pub") - 1 }))) {
+    ft = m2_lexer_lexer_next(&(lxf), src);
+    }
+    if (((ft).kind == m18_native_x64_TK_IDENT)) {
+    m2_lexer_Token col_t = m2_lexer_lexer_next(&(lxf), src);
+    if (((col_t).kind == m18_native_x64_TK_COLON)) {
+    uint8_t fk = m18_native_x64_VK_INT;
+    int32_t fsid = (-1);
+    size_t falen = 0;
+    m18_native_x64_parse_type_hint(st, src, &(lxf), &(fk), &(fsid), &(falen));
+    (st).fld_name_starts[(size_t)((st).fld_total)] = ((ft).lexeme).start;
+    (st).fld_name_lens[(size_t)((st).fld_total)] = ((ft).lexeme).len;
+    (st).fld_kind[(size_t)((st).fld_total)] = fk;
+    (st).fld_total = jig_add_u64((uint64_t)((st).fld_total), (uint64_t)(1));
+    fcnt = jig_add_u64((uint64_t)(fcnt), (uint64_t)(1));
+    }
+    }
+    while (((lxf).idx < fend)) {
+    m2_lexer_Token sk = m2_lexer_lexer_next(&(lxf), src);
+    if (((((sk).kind == m18_native_x64_TK_COMMA) || ((sk).kind == m18_native_x64_TK_EOF)) || (((sk).span).byte_start >= fend))) {
+    break;
+    }
+    }
+    }
+    }
+    (st).st_field_cnt[(size_t)(sid)] = fcnt;
+    (st).st_cnt = jig_add_u64((uint64_t)((st).st_cnt), (uint64_t)(1));
+    }
+    else     if (((d0).kind == m18_native_x64_DECL_ENUM)) {
+    jig_slice_u8_const enm = jig_subslice_u8_const(src, (size_t)(((d0).name).start), (size_t)(jig_add_u64((uint64_t)(((d0).name).start), (uint64_t)(((d0).name).len))));
+    int32_t eid_e = m40_native_m2_m2_begin_enum(&((st).m2), enm);
+    m18_native_x64_BodySpan ebsp = m18_native_x64_find_body_span(src, ((d0).span).byte_start);
+    if (((ebsp).len >= 2)) {
+    m2_lexer_Lexer lxe = m2_lexer_lexer_init();
+    (lxe).idx = jig_add_u64((uint64_t)((ebsp).start), (uint64_t)(1));
+    size_t eend = jig_sub_u64((uint64_t)(jig_add_u64((uint64_t)((ebsp).start), (uint64_t)((ebsp).len))), (uint64_t)(1));
+    int64_t eval_n = 0;
+    while (((lxe).idx < eend)) {
+    m2_lexer_Token vt = m2_lexer_lexer_next(&(lxe), src);
+    if ((((vt).kind == m18_native_x64_TK_EOF) || (((vt).span).byte_start >= eend))) {
+    break;
+    }
+    if (((vt).kind == m18_native_x64_TK_IDENT)) {
+    jig_slice_u8_const vn = jig_subslice_u8_const(src, (size_t)(((vt).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((vt).lexeme).start), (uint64_t)(((vt).lexeme).len))));
+    m40_native_m2_m2_add_variant(&((st).m2), eid_e, vn, eval_n);
+    eval_n = jig_add_i64((int64_t)(eval_n), (int64_t)(1));
+    }
+    }
+    }
+    }
+    else     if (((d0).kind == m18_native_x64_DECL_CONST)) {
+    jig_slice_u8_const cnm = jig_subslice_u8_const(src, (size_t)(((d0).name).start), (size_t)(jig_add_u64((uint64_t)(((d0).name).start), (uint64_t)(((d0).name).len))));
+    m2_lexer_Lexer lxc = m2_lexer_lexer_init();
+    (lxc).idx = jig_add_u64((uint64_t)(((d0).name).start), (uint64_t)(((d0).name).len));
+    while (((lxc).idx < (src).len)) {
+    m2_lexer_Token tc = m2_lexer_lexer_next(&(lxc), src);
+    if ((((tc).kind == m18_native_x64_TK_EOF) || ((tc).kind == m18_native_x64_TK_SEMICOLON))) {
+    break;
+    }
+    if (((tc).kind == m18_native_x64_TK_EQ)) {
+    m2_lexer_Token tv = m2_lexer_lexer_next(&(lxc), src);
+    int64_t cval = 0;
+    if (((tv).kind == m18_native_x64_TK_MINUS)) {
+    m2_lexer_Token tv2 = m2_lexer_lexer_next(&(lxc), src);
+    cval = jig_sub_i64((int64_t)(0), (int64_t)(m18_native_x64_parse_u64_lit(src, ((tv2).lexeme).start, ((tv2).lexeme).len)));
+    }
+    else     if (((tv).kind == m18_native_x64_TK_INT_LIT)) {
+    cval = m18_native_x64_parse_u64_lit(src, ((tv).lexeme).start, ((tv).lexeme).len);
+    }
+    m40_native_m2_m2_add_const(&((st).m2), cnm, cval);
+    break;
+    }
+    }
+    }
+    else     if ((((d0).kind == m18_native_x64_DECL_EXTERN_FN) && ((st).ext_cnt < m18_native_x64_MAX_EXTS))) {
+    (st).ext_name_starts[(size_t)((st).ext_cnt)] = ((d0).name).start;
+    (st).ext_name_lens[(size_t)((st).ext_cnt)] = ((d0).name).len;
+    (st).ext_cnt = jig_add_u64((uint64_t)((st).ext_cnt), (uint64_t)(1));
+    size_t _ei2 = m40_native_m2_m2_get_or_add_ext(&((st).m2), jig_subslice_u8_const(src, (size_t)(((d0).name).start), (size_t)(jig_add_u64((uint64_t)(((d0).name).start), (uint64_t)(((d0).name).len)))));
+    }
+    else     if ((((d0).kind == m18_native_x64_DECL_IMPL_FN) && ((st).fn_cnt < m18_native_x64_MAX_FNS))) {
+    size_t fi0 = (st).fn_cnt;
+    (st).fn_name_starts[(size_t)(fi0)] = ((d0).name).start;
+    (st).fn_name_lens[(size_t)(fi0)] = ((d0).name).len;
+    jig_opt_handle pc0 = (d0).params;
+    size_t pi0 = 0;
+    while ((((pc0).is_some) && (pi0 < 8))) {
+    jig_opt_m3_ast_ParamNode po0 = jig_arena_m3_ast_ParamNode_get(&param_arena, jig_opt_handle_unwrap(pc0));
+    if ((!(po0).is_some)) {
+    break;
+    }
+    m3_ast_ParamNode pm0 = jig_opt_m3_ast_ParamNode_unwrap(po0);
+    if (((pm0).mode == m18_native_x64_PASS_INOUT)) {
+    (st).fn_param_inout[(size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(fi0), (uint64_t)(8))), (uint64_t)(pi0)))] = true;
+    }
+    pi0 = jig_add_u64((uint64_t)(pi0), (uint64_t)(1));
+    pc0 = (pm0).next;
+    }
+    m18_native_x64_BodySpan bsp0 = m18_native_x64_find_body_span(src, ((d0).span).byte_start);
+    if (((bsp0).start > ((d0).span).byte_start)) {
+    m2_lexer_Lexer lxr = m2_lexer_lexer_init();
+    (lxr).idx = ((d0).span).byte_start;
+    while (((lxr).idx < (bsp0).start)) {
+    m2_lexer_Token tr = m2_lexer_lexer_next(&(lxr), src);
+    if ((((tr).kind == m18_native_x64_TK_EOF) || (((tr).span).byte_start >= (bsp0).start))) {
+    break;
+    }
+    jig_slice_u8_const rw = jig_subslice_u8_const(src, (size_t)(((tr).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((tr).lexeme).start), (uint64_t)(((tr).lexeme).len))));
+    if ((((tr).kind == m18_native_x64_TK_BANG) && (((tr).span).byte_start > jig_add_u64((uint64_t)(((d0).name).start), (uint64_t)(((d0).name).len))))) {
+    ((st).m2).fn_ret_err[(size_t)(fi0)] = true;
+    }
+    if (m1_diag_slices_equal(rw, ((jig_slice_u8_const){ (const uint8_t*)"f64", sizeof("f64") - 1 }))) {
+    if ((((tr).span).byte_start > jig_add_u64((uint64_t)(((d0).name).start), (uint64_t)(((d0).name).len)))) {
+    (st).fn_ret_f64[(size_t)(fi0)] = true;
+    }
+    }
+    }
+    }
+    (st).fn_cnt = jig_add_u64((uint64_t)((st).fn_cnt), (uint64_t)(1));
+    }
+    cur0 = (d0).next;
+    }
+    size_t main_call_patch = m18_native_x64_emit_runtime_stubs(&(st));
+    size_t fn_cursor = 0;
+    jig_opt_handle cur = head;
+    while (((cur).is_some)) {
+    jig_opt_m3_ast_DeclNode do_n = jig_arena_m3_ast_DeclNode_get(&decl_arena, jig_opt_handle_unwrap(cur));
+    if ((!(do_n).is_some)) {
+    break;
+    }
+    m3_ast_DeclNode d = jig_opt_m3_ast_DeclNode_unwrap(do_n);
+    if (((d).kind == m18_native_x64_DECL_IMPL_FN)) {
+    size_t fn_off = (st).code_len;
+    if ((fn_cursor < (st).fn_cnt)) {
+    (st).fn_offs[(size_t)(fn_cursor)] = fn_off;
+    }
+    jig_slice_u8_const fn_nm = jig_subslice_u8_const(src, (size_t)(((d).name).start), (size_t)(jig_add_u64((uint64_t)(((d).name).start), (uint64_t)(((d).name).len))));
+    m40_native_m2_m2_add_def(&((st).m2), fn_nm, fn_off);
+    ((st).m2).cur_fn_is_err = (((fn_cursor < (st).fn_cnt) && ((st).m2).fn_ret_err[(size_t)(fn_cursor)]));
+    if (m1_diag_slices_equal(fn_nm, ((jig_slice_u8_const){ (const uint8_t*)"main", sizeof("main") - 1 }))) {
+    (st).main_off = fn_off;
+    (st).has_main = true;
+    }
+    (st).var_cnt = 0;
+    (st).used_regs = 0;
+    (st).frame_bytes = 32;
+    (st).break_cnt = 0;
+    (st).in_loop = false;
+    jig_opt_handle pc = (d).params;
+    size_t param_cnt = 0;
+    while (((pc).is_some)) {
+    jig_opt_m3_ast_ParamNode po_n = jig_arena_m3_ast_ParamNode_get(&param_arena, jig_opt_handle_unwrap(pc));
+    if ((!(po_n).is_some)) {
+    break;
+    }
+    m3_ast_ParamNode pm = jig_opt_m3_ast_ParamNode_unwrap(po_n);
+    uint8_t pk_ty = m18_native_x64_VK_INT;
+    int32_t psid = (-1);
+    size_t palen = 0;
+    m2_lexer_Lexer lxp = m2_lexer_lexer_init();
+    (lxp).idx = jig_add_u64((uint64_t)(((pm).name).start), (uint64_t)(((pm).name).len));
+    m2_lexer_Token t_colp = m2_lexer_lexer_next(&(lxp), src);
+    if (((t_colp).kind == m18_native_x64_TK_COLON)) {
+    m18_native_x64_parse_type_hint(st, src, &(lxp), &(pk_ty), &(psid), &(palen));
+    }
+    bool is_ref_p = ((((((pm).mode == m18_native_x64_PASS_INOUT)) || ((pk_ty == m18_native_x64_VK_STRUCT))) || ((pk_ty == m18_native_x64_VK_SLICE_U8))) || ((pk_ty == m18_native_x64_VK_SLICE_I64)));
+    size_t _vi = m18_native_x64_nx_add_var(&(st), src, ((pm).name).start, ((pm).name).len, pk_ty, psid, palen, is_ref_p, ((!is_ref_p) && (pk_ty == m18_native_x64_VK_INT)));
+    param_cnt = jig_add_u64((uint64_t)(param_cnt), (uint64_t)(1));
+    pc = (pm).next;
+    }
+    m18_native_x64_BodySpan bsp = m18_native_x64_find_body_span(src, ((d).span).byte_start);
+    if (((bsp).len >= 2)) {
+    m2_lexer_Lexer lxs = m2_lexer_lexer_init();
+    (lxs).idx = jig_add_u64((uint64_t)((bsp).start), (uint64_t)(1));
+    size_t end_s = jig_sub_u64((uint64_t)(jig_add_u64((uint64_t)((bsp).start), (uint64_t)((bsp).len))), (uint64_t)(1));
+    while (((lxs).idx < end_s)) {
+    m2_lexer_Token ts = m2_lexer_lexer_next(&(lxs), src);
+    if ((((ts).kind == m18_native_x64_TK_EOF) || (((ts).span).byte_start >= end_s))) {
+    break;
+    }
+    if ((((ts).kind == m18_native_x64_TK_KW_LET) || ((ts).kind == m18_native_x64_TK_KW_VAR))) {
+    m2_lexer_Token ns = m2_lexer_lexer_next(&(lxs), src);
+    if (((ns).kind == m18_native_x64_TK_IDENT)) {
+    uint8_t lk = m18_native_x64_VK_INT;
+    int32_t lsid = (-1);
+    size_t lalen = 0;
+    size_t saved_lxs = (lxs).idx;
+    m2_lexer_Token t_col = m2_lexer_lexer_next(&(lxs), src);
+    if (((t_col).kind == m18_native_x64_TK_COLON)) {
+    m18_native_x64_parse_type_hint(st, src, &(lxs), &(lk), &(lsid), &(lalen));
+    }
+    (lxs).idx = saved_lxs;
+    bool any_inout_fn = false;
+    size_t chk_i = 0;
+    while ((chk_i < jig_mul_u64((uint64_t)((st).fn_cnt), (uint64_t)(8)))) {
+    if ((st).fn_param_inout[(size_t)(chk_i)]) {
+    any_inout_fn = true;
+    break;
+    }
+    chk_i = jig_add_u64((uint64_t)(chk_i), (uint64_t)(1));
+    }
+    size_t _vi2 = m18_native_x64_nx_add_var(&(st), src, ((ns).lexeme).start, ((ns).lexeme).len, lk, lsid, lalen, false, (((lk == m18_native_x64_VK_INT)) && (!any_inout_fn)));
+    }
+    }
+    }
+    }
+    m18_native_x64_em1(&(st), 0x55);
+    m18_native_x64_em3(&(st), 0x48, 0x89, 0xE5);
+    if (((st).used_regs >= 1)) {
+    m18_native_x64_em2(&(st), 0x41, 0x54);
+    }
+    if (((st).used_regs >= 2)) {
+    m18_native_x64_em2(&(st), 0x41, 0x55);
+    }
+    if (((st).used_regs >= 3)) {
+    m18_native_x64_em2(&(st), 0x41, 0x56);
+    }
+    if (((st).used_regs >= 4)) {
+    m18_native_x64_em2(&(st), 0x41, 0x57);
+    }
+    size_t sub_bytes = m39_native_obj_align_up(jig_add_u64((uint64_t)(jig_sub_u64((uint64_t)((st).frame_bytes), (uint64_t)(jig_mul_u64((uint64_t)((st).used_regs), (uint64_t)(8))))), (uint64_t)(16)), 16);
+    m18_native_x64_em3(&(st), 0x48, 0x81, 0xEC);
+    m18_native_x64_em_u32_le(&(st), ((uint32_t)(sub_bytes)));
+    size_t pi = 0;
+    while ((pi < param_cnt)) {
+    if (target_win) {
+    if ((pi == 0)) {
+    m18_native_x64_em3(&(st), 0x48, 0x89, 0xC8);
+    }
+    else     if ((pi == 1)) {
+    m18_native_x64_em3(&(st), 0x48, 0x89, 0xD0);
+    }
+    else     if ((pi == 2)) {
+    m18_native_x64_em3(&(st), 0x4C, 0x89, 0xC0);
+    }
+    else     if ((pi == 3)) {
+    m18_native_x64_em3(&(st), 0x4C, 0x89, 0xC8);
+    }
+    }
+    else {
+    if ((pi == 0)) {
+    m18_native_x64_em3(&(st), 0x48, 0x89, 0xF8);
+    }
+    else     if ((pi == 1)) {
+    m18_native_x64_em3(&(st), 0x48, 0x89, 0xF0);
+    }
+    else     if ((pi == 2)) {
+    m18_native_x64_em3(&(st), 0x48, 0x89, 0xD0);
+    }
+    else     if ((pi == 3)) {
+    m18_native_x64_em3(&(st), 0x48, 0x89, 0xC8);
+    }
+    else     if ((pi == 4)) {
+    m18_native_x64_em3(&(st), 0x4C, 0x89, 0xC0);
+    }
+    else     if ((pi == 5)) {
+    m18_native_x64_em3(&(st), 0x4C, 0x89, 0xC8);
+    }
+    }
+    if (((st).var_reg[(size_t)(pi)] >= 0)) {
+    m18_native_x64_em_mov_reg_from_rax(&(st), (st).var_reg[(size_t)(pi)]);
+    }
+    else {
+    m18_native_x64_em_store_rbp(&(st), (st).var_bp_offs[(size_t)(pi)]);
+    }
+    pi = jig_add_u64((uint64_t)(pi), (uint64_t)(1));
+    }
+    if (((bsp).len >= 2)) {
+    (st).lx_idx = (bsp).start;
+    (st).end_b = jig_add_u64((uint64_t)((bsp).start), (uint64_t)((bsp).len));
+    m18_native_x64_nx_block(&(st), src);
+    }
+    m18_native_x64_em_mov_rax_imm64(&(st), 0);
+    m18_native_x64_nx_emit_epilogue(&(st));
+    fn_cursor = jig_add_u64((uint64_t)(fn_cursor), (uint64_t)(1));
+    }
+    cur = (d).next;
+    }
+    if (((((!(st).emit_obj) && (!(st).has_main))) || (!(st).ok))) {
+    return 0;
+    }
+    if ((!emit_obj)) {
+    m18_native_x64_patch_rel32_to(&(st), main_call_patch, (st).main_off);
+    }
+    size_t ci = 0;
+    while ((ci < (st).call_reloc_cnt)) {
+    size_t cs = (st).call_name_starts[(size_t)(ci)];
+    size_t cl = (st).call_name_lens[(size_t)(ci)];
+    jig_slice_u8_const cname = jig_subslice_u8_const(src, (size_t)(cs), (size_t)(jig_add_u64((uint64_t)(cs), (uint64_t)(cl))));
+    size_t fi = 0;
+    while ((fi < (st).fn_cnt)) {
+    size_t fs_i = (st).fn_name_starts[(size_t)(fi)];
+    size_t fl_i = (st).fn_name_lens[(size_t)(fi)];
+    if (((fl_i == cl) && m1_diag_slices_equal(jig_subslice_u8_const(src, (size_t)(fs_i), (size_t)(jig_add_u64((uint64_t)(fs_i), (uint64_t)(fl_i)))), cname))) {
+    m18_native_x64_patch_rel32_to(&(st), (st).call_patch_pos[(size_t)(ci)], (st).fn_offs[(size_t)(fi)]);
+    break;
+    }
+    fi = jig_add_u64((uint64_t)(fi), (uint64_t)(1));
+    }
+    ci = jig_add_u64((uint64_t)(ci), (uint64_t)(1));
+    }
+    jig_slice_u8 code_s = jig_arr_subslice_u8(((st).code), (sizeof((st).code) / sizeof(((st).code)[0])), (size_t)(0), (size_t)((st).code_len));
+    jig_slice_u8_const code_cs = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((st).code), (sizeof((st).code) / sizeof(((st).code)[0])), (size_t)(0), (size_t)((st).code_len))).ptr, (jig_arr_subslice_u8(((st).code), (sizeof((st).code) / sizeof(((st).code)[0])), (size_t)(0), (size_t)((st).code_len))).len });
+    jig_slice_u8_const ro_s = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((st).rodata), (sizeof((st).rodata) / sizeof(((st).rodata)[0])), (size_t)(0), (size_t)((st).rodata_len))).ptr, (jig_arr_subslice_u8(((st).rodata), (sizeof((st).rodata) / sizeof(((st).rodata)[0])), (size_t)(0), (size_t)((st).rodata_len))).len });
+    jig_slice_usize_const sp_pos = ((jig_slice_usize_const){ (jig_arr_subslice_usize(((st).str_patch_pos), (sizeof((st).str_patch_pos) / sizeof(((st).str_patch_pos)[0])), (size_t)(0), (size_t)((st).str_reloc_cnt))).ptr, (jig_arr_subslice_usize(((st).str_patch_pos), (sizeof((st).str_patch_pos) / sizeof(((st).str_patch_pos)[0])), (size_t)(0), (size_t)((st).str_reloc_cnt))).len });
+    jig_slice_usize_const sp_ro = ((jig_slice_usize_const){ (jig_arr_subslice_usize(((st).str_ro_offs), (sizeof((st).str_ro_offs) / sizeof(((st).str_ro_offs)[0])), (size_t)(0), (size_t)((st).str_reloc_cnt))).ptr, (jig_arr_subslice_usize(((st).str_ro_offs), (sizeof((st).str_ro_offs) / sizeof(((st).str_ro_offs)[0])), (size_t)(0), (size_t)((st).str_reloc_cnt))).len });
+    if (emit_obj) {
+    jig_slice_u8_const pool_s = ((jig_slice_u8_const){ (jig_arr_subslice_u8((((st).m2).sym_pool), (sizeof(((st).m2).sym_pool) / sizeof((((st).m2).sym_pool)[0])), (size_t)(0), (size_t)(((st).m2).sym_len))).ptr, (jig_arr_subslice_u8((((st).m2).sym_pool), (sizeof(((st).m2).sym_pool) / sizeof((((st).m2).sym_pool)[0])), (size_t)(0), (size_t)(((st).m2).sym_len))).len });
+    jig_slice_usize_const d_st = ((jig_slice_usize_const){ (jig_arr_subslice_usize((((st).m2).def_starts), (sizeof(((st).m2).def_starts) / sizeof((((st).m2).def_starts)[0])), (size_t)(0), (size_t)(((st).m2).def_cnt))).ptr, (jig_arr_subslice_usize((((st).m2).def_starts), (sizeof(((st).m2).def_starts) / sizeof((((st).m2).def_starts)[0])), (size_t)(0), (size_t)(((st).m2).def_cnt))).len });
+    jig_slice_usize_const d_ln = ((jig_slice_usize_const){ (jig_arr_subslice_usize((((st).m2).def_lens), (sizeof(((st).m2).def_lens) / sizeof((((st).m2).def_lens)[0])), (size_t)(0), (size_t)(((st).m2).def_cnt))).ptr, (jig_arr_subslice_usize((((st).m2).def_lens), (sizeof(((st).m2).def_lens) / sizeof((((st).m2).def_lens)[0])), (size_t)(0), (size_t)(((st).m2).def_cnt))).len });
+    jig_slice_usize_const d_of = ((jig_slice_usize_const){ (jig_arr_subslice_usize((((st).m2).def_offs), (sizeof(((st).m2).def_offs) / sizeof((((st).m2).def_offs)[0])), (size_t)(0), (size_t)(((st).m2).def_cnt))).ptr, (jig_arr_subslice_usize((((st).m2).def_offs), (sizeof(((st).m2).def_offs) / sizeof((((st).m2).def_offs)[0])), (size_t)(0), (size_t)(((st).m2).def_cnt))).len });
+    jig_slice_usize_const ex_st = ((jig_slice_usize_const){ (jig_arr_subslice_usize((((st).m2).ext_starts), (sizeof(((st).m2).ext_starts) / sizeof((((st).m2).ext_starts)[0])), (size_t)(0), (size_t)(((st).m2).ext_cnt))).ptr, (jig_arr_subslice_usize((((st).m2).ext_starts), (sizeof(((st).m2).ext_starts) / sizeof((((st).m2).ext_starts)[0])), (size_t)(0), (size_t)(((st).m2).ext_cnt))).len });
+    jig_slice_usize_const ex_ln = ((jig_slice_usize_const){ (jig_arr_subslice_usize((((st).m2).ext_lens), (sizeof(((st).m2).ext_lens) / sizeof((((st).m2).ext_lens)[0])), (size_t)(0), (size_t)(((st).m2).ext_cnt))).ptr, (jig_arr_subslice_usize((((st).m2).ext_lens), (sizeof(((st).m2).ext_lens) / sizeof((((st).m2).ext_lens)[0])), (size_t)(0), (size_t)(((st).m2).ext_cnt))).len });
+    jig_slice_usize_const ex_pp = ((jig_slice_usize_const){ (jig_arr_subslice_usize(((st).ext_patch_pos), (sizeof((st).ext_patch_pos) / sizeof(((st).ext_patch_pos)[0])), (size_t)(0), (size_t)((st).ext_reloc_cnt))).ptr, (jig_arr_subslice_usize(((st).ext_patch_pos), (sizeof((st).ext_patch_pos) / sizeof(((st).ext_patch_pos)[0])), (size_t)(0), (size_t)((st).ext_reloc_cnt))).len });
+    jig_slice_usize_const ex_ps = ((jig_slice_usize_const){ (jig_arr_subslice_usize(((st).ext_patch_sym), (sizeof((st).ext_patch_sym) / sizeof(((st).ext_patch_sym)[0])), (size_t)(0), (size_t)((st).ext_reloc_cnt))).ptr, (jig_arr_subslice_usize(((st).ext_patch_sym), (sizeof((st).ext_patch_sym) / sizeof(((st).ext_patch_sym)[0])), (size_t)(0), (size_t)((st).ext_reloc_cnt))).len });
+    return m39_native_obj_build_elf64_obj_multi(code_cs, (st).code_len, ro_s, (st).rodata_len, pool_s, d_st, d_ln, d_of, ((st).m2).def_cnt, sp_pos, sp_ro, (st).str_reloc_cnt, ex_st, ex_ln, ((st).m2).ext_cnt, ex_pp, ex_ps, (st).ext_reloc_cnt, out);
+    }
+    if (target_win) {
+    jig_slice_usize_const iat_p = ((jig_slice_usize_const){ (jig_arr_subslice_usize(((st).iat_patch_pos), (sizeof((st).iat_patch_pos) / sizeof(((st).iat_patch_pos)[0])), (size_t)(0), (size_t)((st).iat_reloc_cnt))).ptr, (jig_arr_subslice_usize(((st).iat_patch_pos), (sizeof((st).iat_patch_pos) / sizeof(((st).iat_patch_pos)[0])), (size_t)(0), (size_t)((st).iat_reloc_cnt))).len });
+    jig_slice_u8_const iat_s = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((st).iat_slot), (sizeof((st).iat_slot) / sizeof(((st).iat_slot)[0])), (size_t)(0), (size_t)((st).iat_reloc_cnt))).ptr, (jig_arr_subslice_u8(((st).iat_slot), (sizeof((st).iat_slot) / sizeof(((st).iat_slot)[0])), (size_t)(0), (size_t)((st).iat_reloc_cnt))).len });
+    return m39_native_obj_build_pe64_exec(&(code_s), (st).code_len, ro_s, (st).rodata_len, sp_pos, sp_ro, (st).str_reloc_cnt, iat_p, iat_s, (st).iat_reloc_cnt, out);
+    }
+    return m39_native_obj_build_elf64_exec(&(code_s), (st).code_len, ro_s, (st).rodata_len, sp_pos, sp_ro, (st).str_reloc_cnt, out);
+}
+
+static size_t m18_native_x64_emit_native_x64_mod_obj(jig_opt_handle head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_slice_u8_const mod_pfx, bool is_entry_mod, m40_native_m2_M2Meta m2_pre, jig_slice_u8* restrict out) {
+    m18_native_x64_NativeState st = ((m18_native_x64_NativeState){ .target_win = false, .emit_obj = true, .code = {0}, .code_len = 0, .rodata = {0}, .rodata_len = 0, .rt_write_off = 0, .rt_println_str_off = 0, .rt_print_i64_off = 0, .rt_println_i64_off = 0, .rt_println_f64_off = 0, .st_name_starts = {0}, .st_name_lens = {0}, .st_field_base = {0}, .st_field_cnt = {0}, .st_cnt = 0, .fld_name_starts = {0}, .fld_name_lens = {0}, .fld_kind = {0}, .fld_total = 0, .fn_name_starts = {0}, .fn_name_lens = {0}, .fn_offs = {0}, .fn_param_inout = {0}, .fn_ret_f64 = {0}, .fn_cnt = 0, .main_off = 0, .has_main = false, .ext_name_starts = {0}, .ext_name_lens = {0}, .ext_cnt = 0, .call_patch_pos = {0}, .call_name_starts = {0}, .call_name_lens = {0}, .call_reloc_cnt = 0, .str_patch_pos = {0}, .str_ro_offs = {0}, .str_reloc_cnt = 0, .ext_patch_pos = {0}, .ext_patch_sym = {0}, .ext_reloc_cnt = 0, .iat_patch_pos = {0}, .iat_slot = {0}, .iat_reloc_cnt = 0, .lx_idx = 0, .end_b = 0, .var_starts = {0}, .var_lens = {0}, .var_bp_offs = {0}, .var_kind = {0}, .var_struct_id = {0}, .var_arr_len = {0}, .var_is_ref = {0}, .var_reg = {0}, .var_cnt = 0, .used_regs = 0, .frame_bytes = 0, .last_is_f64 = false, .loop_hdr_off = 0, .break_patches = {0}, .break_cnt = 0, .in_loop = false, .ok = true, .m2 = m2_pre });
+    size_t mpi = 0;
+    while (((mpi < (mod_pfx).len) && (mpi < 64))) {
+    ((st).m2).mod_pfx[(size_t)(mpi)] = (mod_pfx).ptr[jig_check_idx((size_t)(mpi), (mod_pfx).len, "jig", __LINE__)];
+    mpi = jig_add_u64((uint64_t)(mpi), (uint64_t)(1));
+    }
+    ((st).m2).mod_pfx_len = mpi;
+    ((st).m2).is_entry_mod = is_entry_mod;
+    jig_opt_handle cur0 = head;
+    while (((cur0).is_some)) {
+    jig_opt_m3_ast_DeclNode do0 = jig_arena_m3_ast_DeclNode_get(&decl_arena, jig_opt_handle_unwrap(cur0));
+    if ((!(do0).is_some)) {
+    break;
+    }
+    m3_ast_DeclNode d0 = jig_opt_m3_ast_DeclNode_unwrap(do0);
+    if ((((d0).kind == m18_native_x64_DECL_STRUCT) && ((st).st_cnt < m18_native_x64_MAX_STRUCTS))) {
+    size_t sid = (st).st_cnt;
+    (st).st_name_starts[(size_t)(sid)] = ((d0).name).start;
+    (st).st_name_lens[(size_t)(sid)] = ((d0).name).len;
+    (st).st_field_base[(size_t)(sid)] = (st).fld_total;
+    size_t fcnt = 0;
+    m18_native_x64_BodySpan sbsp = m18_native_x64_find_body_span(src, ((d0).span).byte_start);
+    if (((sbsp).len >= 2)) {
+    m2_lexer_Lexer lxf = m2_lexer_lexer_init();
+    (lxf).idx = jig_add_u64((uint64_t)((sbsp).start), (uint64_t)(1));
+    size_t fend = jig_sub_u64((uint64_t)(jig_add_u64((uint64_t)((sbsp).start), (uint64_t)((sbsp).len))), (uint64_t)(1));
+    while ((((lxf).idx < fend) && ((st).fld_total < m18_native_x64_MAX_FIELDS))) {
+    m2_lexer_Token ft = m2_lexer_lexer_next(&(lxf), src);
+    if ((((ft).kind == m18_native_x64_TK_EOF) || (((ft).span).byte_start >= fend))) {
+    break;
+    }
+    jig_slice_u8_const fw = jig_subslice_u8_const(src, (size_t)(((ft).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((ft).lexeme).start), (uint64_t)(((ft).lexeme).len))));
+    if (m1_diag_slices_equal(fw, ((jig_slice_u8_const){ (const uint8_t*)"pub", sizeof("pub") - 1 }))) {
+    ft = m2_lexer_lexer_next(&(lxf), src);
+    }
+    if (((ft).kind == m18_native_x64_TK_IDENT)) {
+    m2_lexer_Token col_t = m2_lexer_lexer_next(&(lxf), src);
+    if (((col_t).kind == m18_native_x64_TK_COLON)) {
+    uint8_t fk = m18_native_x64_VK_INT;
+    int32_t fsid = (-1);
+    size_t falen = 0;
+    m18_native_x64_parse_type_hint(st, src, &(lxf), &(fk), &(fsid), &(falen));
+    (st).fld_name_starts[(size_t)((st).fld_total)] = ((ft).lexeme).start;
+    (st).fld_name_lens[(size_t)((st).fld_total)] = ((ft).lexeme).len;
+    (st).fld_kind[(size_t)((st).fld_total)] = fk;
+    (st).fld_total = jig_add_u64((uint64_t)((st).fld_total), (uint64_t)(1));
+    fcnt = jig_add_u64((uint64_t)(fcnt), (uint64_t)(1));
+    }
+    }
+    while (((lxf).idx < fend)) {
+    m2_lexer_Token sk = m2_lexer_lexer_next(&(lxf), src);
+    if (((((sk).kind == m18_native_x64_TK_COMMA) || ((sk).kind == m18_native_x64_TK_EOF)) || (((sk).span).byte_start >= fend))) {
+    break;
+    }
+    }
+    }
+    }
+    (st).st_field_cnt[(size_t)(sid)] = fcnt;
+    (st).st_cnt = jig_add_u64((uint64_t)((st).st_cnt), (uint64_t)(1));
+    }
+    else     if (((d0).kind == m18_native_x64_DECL_ENUM)) {
+    jig_slice_u8_const enm = jig_subslice_u8_const(src, (size_t)(((d0).name).start), (size_t)(jig_add_u64((uint64_t)(((d0).name).start), (uint64_t)(((d0).name).len))));
+    int32_t eid_e = m40_native_m2_m2_begin_enum(&((st).m2), enm);
+    m18_native_x64_BodySpan ebsp = m18_native_x64_find_body_span(src, ((d0).span).byte_start);
+    if (((ebsp).len >= 2)) {
+    m2_lexer_Lexer lxe = m2_lexer_lexer_init();
+    (lxe).idx = jig_add_u64((uint64_t)((ebsp).start), (uint64_t)(1));
+    size_t eend = jig_sub_u64((uint64_t)(jig_add_u64((uint64_t)((ebsp).start), (uint64_t)((ebsp).len))), (uint64_t)(1));
+    int64_t eval_n = 0;
+    while (((lxe).idx < eend)) {
+    m2_lexer_Token vt = m2_lexer_lexer_next(&(lxe), src);
+    if ((((vt).kind == m18_native_x64_TK_EOF) || (((vt).span).byte_start >= eend))) {
+    break;
+    }
+    if (((vt).kind == m18_native_x64_TK_IDENT)) {
+    jig_slice_u8_const vn = jig_subslice_u8_const(src, (size_t)(((vt).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((vt).lexeme).start), (uint64_t)(((vt).lexeme).len))));
+    m40_native_m2_m2_add_variant(&((st).m2), eid_e, vn, eval_n);
+    eval_n = jig_add_i64((int64_t)(eval_n), (int64_t)(1));
+    }
+    }
+    }
+    }
+    else     if (((d0).kind == m18_native_x64_DECL_CONST)) {
+    jig_slice_u8_const cnm = jig_subslice_u8_const(src, (size_t)(((d0).name).start), (size_t)(jig_add_u64((uint64_t)(((d0).name).start), (uint64_t)(((d0).name).len))));
+    m2_lexer_Lexer lxc = m2_lexer_lexer_init();
+    (lxc).idx = jig_add_u64((uint64_t)(((d0).name).start), (uint64_t)(((d0).name).len));
+    while (((lxc).idx < (src).len)) {
+    m2_lexer_Token tc = m2_lexer_lexer_next(&(lxc), src);
+    if ((((tc).kind == m18_native_x64_TK_EOF) || ((tc).kind == m18_native_x64_TK_SEMICOLON))) {
+    break;
+    }
+    if (((tc).kind == m18_native_x64_TK_EQ)) {
+    m2_lexer_Token tv = m2_lexer_lexer_next(&(lxc), src);
+    int64_t cval = 0;
+    if (((tv).kind == m18_native_x64_TK_MINUS)) {
+    m2_lexer_Token tv2 = m2_lexer_lexer_next(&(lxc), src);
+    cval = jig_sub_i64((int64_t)(0), (int64_t)(m18_native_x64_parse_u64_lit(src, ((tv2).lexeme).start, ((tv2).lexeme).len)));
+    }
+    else     if (((tv).kind == m18_native_x64_TK_INT_LIT)) {
+    cval = m18_native_x64_parse_u64_lit(src, ((tv).lexeme).start, ((tv).lexeme).len);
+    }
+    m40_native_m2_m2_add_const(&((st).m2), cnm, cval);
+    break;
+    }
+    }
+    }
+    else     if ((((d0).kind == m18_native_x64_DECL_EXTERN_FN) && ((st).ext_cnt < m18_native_x64_MAX_EXTS))) {
+    (st).ext_name_starts[(size_t)((st).ext_cnt)] = ((d0).name).start;
+    (st).ext_name_lens[(size_t)((st).ext_cnt)] = ((d0).name).len;
+    (st).ext_cnt = jig_add_u64((uint64_t)((st).ext_cnt), (uint64_t)(1));
+    size_t _ei2 = m40_native_m2_m2_get_or_add_ext(&((st).m2), jig_subslice_u8_const(src, (size_t)(((d0).name).start), (size_t)(jig_add_u64((uint64_t)(((d0).name).start), (uint64_t)(((d0).name).len)))));
+    }
+    else     if ((((d0).kind == m18_native_x64_DECL_IMPL_FN) && ((st).fn_cnt < m18_native_x64_MAX_FNS))) {
+    size_t fi0 = (st).fn_cnt;
+    (st).fn_name_starts[(size_t)(fi0)] = ((d0).name).start;
+    (st).fn_name_lens[(size_t)(fi0)] = ((d0).name).len;
+    jig_opt_handle pc0 = (d0).params;
+    size_t pi0 = 0;
+    while ((((pc0).is_some) && (pi0 < 8))) {
+    jig_opt_m3_ast_ParamNode po0 = jig_arena_m3_ast_ParamNode_get(&param_arena, jig_opt_handle_unwrap(pc0));
+    if ((!(po0).is_some)) {
+    break;
+    }
+    m3_ast_ParamNode pm0 = jig_opt_m3_ast_ParamNode_unwrap(po0);
+    if (((pm0).mode == m18_native_x64_PASS_INOUT)) {
+    (st).fn_param_inout[(size_t)(jig_add_u64((uint64_t)(jig_mul_u64((uint64_t)(fi0), (uint64_t)(8))), (uint64_t)(pi0)))] = true;
+    }
+    pi0 = jig_add_u64((uint64_t)(pi0), (uint64_t)(1));
+    pc0 = (pm0).next;
+    }
+    m18_native_x64_BodySpan bsp0 = m18_native_x64_find_body_span(src, ((d0).span).byte_start);
+    if (((bsp0).start > ((d0).span).byte_start)) {
+    m2_lexer_Lexer lxr = m2_lexer_lexer_init();
+    (lxr).idx = ((d0).span).byte_start;
+    while (((lxr).idx < (bsp0).start)) {
+    m2_lexer_Token tr = m2_lexer_lexer_next(&(lxr), src);
+    if ((((tr).kind == m18_native_x64_TK_EOF) || (((tr).span).byte_start >= (bsp0).start))) {
+    break;
+    }
+    if ((((tr).kind == m18_native_x64_TK_BANG) && (((tr).span).byte_start > jig_add_u64((uint64_t)(((d0).name).start), (uint64_t)(((d0).name).len))))) {
+    ((st).m2).fn_ret_err[(size_t)(fi0)] = true;
+    }
+    jig_slice_u8_const rw = jig_subslice_u8_const(src, (size_t)(((tr).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((tr).lexeme).start), (uint64_t)(((tr).lexeme).len))));
+    if ((m1_diag_slices_equal(rw, ((jig_slice_u8_const){ (const uint8_t*)"f64", sizeof("f64") - 1 })) && (((tr).span).byte_start > jig_add_u64((uint64_t)(((d0).name).start), (uint64_t)(((d0).name).len))))) {
+    (st).fn_ret_f64[(size_t)(fi0)] = true;
+    }
+    }
+    }
+    (st).fn_cnt = jig_add_u64((uint64_t)((st).fn_cnt), (uint64_t)(1));
+    }
+    cur0 = (d0).next;
+    }
+    size_t _mcp = m18_native_x64_emit_runtime_stubs(&(st));
+    size_t fn_cursor = 0;
+    jig_opt_handle cur = head;
+    while (((cur).is_some)) {
+    jig_opt_m3_ast_DeclNode do_n = jig_arena_m3_ast_DeclNode_get(&decl_arena, jig_opt_handle_unwrap(cur));
+    if ((!(do_n).is_some)) {
+    break;
+    }
+    m3_ast_DeclNode d = jig_opt_m3_ast_DeclNode_unwrap(do_n);
+    if (((d).kind == m18_native_x64_DECL_IMPL_FN)) {
+    size_t fn_off = (st).code_len;
+    if ((fn_cursor < (st).fn_cnt)) {
+    (st).fn_offs[(size_t)(fn_cursor)] = fn_off;
+    }
+    jig_slice_u8_const fn_nm = jig_subslice_u8_const(src, (size_t)(((d).name).start), (size_t)(jig_add_u64((uint64_t)(((d).name).start), (uint64_t)(((d).name).len))));
+    m40_native_m2_m2_add_def(&((st).m2), fn_nm, fn_off);
+    ((st).m2).cur_fn_is_err = (((fn_cursor < (st).fn_cnt) && ((st).m2).fn_ret_err[(size_t)(fn_cursor)]));
+    if (m1_diag_slices_equal(fn_nm, ((jig_slice_u8_const){ (const uint8_t*)"main", sizeof("main") - 1 }))) {
+    (st).main_off = fn_off;
+    (st).has_main = true;
+    }
+    (st).var_cnt = 0;
+    (st).used_regs = 0;
+    (st).frame_bytes = 32;
+    (st).break_cnt = 0;
+    (st).in_loop = false;
+    jig_opt_handle pc = (d).params;
+    size_t param_cnt = 0;
+    while (((pc).is_some)) {
+    jig_opt_m3_ast_ParamNode po_n = jig_arena_m3_ast_ParamNode_get(&param_arena, jig_opt_handle_unwrap(pc));
+    if ((!(po_n).is_some)) {
+    break;
+    }
+    m3_ast_ParamNode pm = jig_opt_m3_ast_ParamNode_unwrap(po_n);
+    uint8_t pk_ty = m18_native_x64_VK_INT;
+    int32_t psid = (-1);
+    size_t palen = 0;
+    m2_lexer_Lexer lxp = m2_lexer_lexer_init();
+    (lxp).idx = jig_add_u64((uint64_t)(((pm).name).start), (uint64_t)(((pm).name).len));
+    m2_lexer_Token t_colp = m2_lexer_lexer_next(&(lxp), src);
+    if (((t_colp).kind == m18_native_x64_TK_COLON)) {
+    m18_native_x64_parse_type_hint(st, src, &(lxp), &(pk_ty), &(psid), &(palen));
+    }
+    bool is_ref_p = (((((((pm).mode == m18_native_x64_PASS_INOUT)) || ((pk_ty == m18_native_x64_VK_STRUCT))) || ((pk_ty == m18_native_x64_VK_SLICE_U8))) || ((pk_ty == m18_native_x64_VK_SLICE_I64))) || ((pk_ty == m18_native_x64_VK_ARENA)));
+    size_t _vi = m18_native_x64_nx_add_var(&(st), src, ((pm).name).start, ((pm).name).len, pk_ty, psid, palen, is_ref_p, ((!is_ref_p) && (((pk_ty == m18_native_x64_VK_INT) || (pk_ty == m18_native_x64_VK_HANDLE)))));
+    param_cnt = jig_add_u64((uint64_t)(param_cnt), (uint64_t)(1));
+    pc = (pm).next;
+    }
+    m18_native_x64_BodySpan bsp = m18_native_x64_find_body_span(src, ((d).span).byte_start);
+    if (((bsp).len >= 2)) {
+    m2_lexer_Lexer lxs = m2_lexer_lexer_init();
+    (lxs).idx = (bsp).start;
+    size_t end_s = jig_add_u64((uint64_t)((bsp).start), (uint64_t)((bsp).len));
+    while (((lxs).idx < end_s)) {
+    m2_lexer_Token ts = m2_lexer_lexer_next(&(lxs), src);
+    if ((((ts).kind == m18_native_x64_TK_EOF) || (((ts).span).byte_start >= end_s))) {
+    break;
+    }
+    if ((((ts).kind == m18_native_x64_TK_KW_LET) || ((ts).kind == m18_native_x64_TK_KW_VAR))) {
+    m2_lexer_Token ns = m2_lexer_lexer_next(&(lxs), src);
+    if (((ns).kind == m18_native_x64_TK_IDENT)) {
+    uint8_t lk = m18_native_x64_VK_INT;
+    int32_t lsid = (-1);
+    size_t lalen = 0;
+    size_t saved_lxs = (lxs).idx;
+    m2_lexer_Token t_col = m2_lexer_lexer_next(&(lxs), src);
+    if (((t_col).kind == m18_native_x64_TK_COLON)) {
+    m18_native_x64_parse_type_hint(st, src, &(lxs), &(lk), &(lsid), &(lalen));
+    }
+    (lxs).idx = saved_lxs;
+    bool any_inout_fn = false;
+    size_t chk_i = 0;
+    while ((chk_i < jig_mul_u64((uint64_t)((st).fn_cnt), (uint64_t)(8)))) {
+    if ((st).fn_param_inout[(size_t)(chk_i)]) {
+    any_inout_fn = true;
+    break;
+    }
+    chk_i = jig_add_u64((uint64_t)(chk_i), (uint64_t)(1));
+    }
+    size_t _vi2 = m18_native_x64_nx_add_var(&(st), src, ((ns).lexeme).start, ((ns).lexeme).len, lk, lsid, lalen, false, ((((lk == m18_native_x64_VK_INT) || (lk == m18_native_x64_VK_HANDLE))) && (!any_inout_fn)));
+    }
+    }
+    }
+    }
+    m18_native_x64_em1(&(st), 0x55);
+    m18_native_x64_em3(&(st), 0x48, 0x89, 0xE5);
+    if (((st).used_regs >= 1)) {
+    m18_native_x64_em2(&(st), 0x41, 0x54);
+    }
+    if (((st).used_regs >= 2)) {
+    m18_native_x64_em2(&(st), 0x41, 0x55);
+    }
+    if (((st).used_regs >= 3)) {
+    m18_native_x64_em2(&(st), 0x41, 0x56);
+    }
+    if (((st).used_regs >= 4)) {
+    m18_native_x64_em2(&(st), 0x41, 0x57);
+    }
+    size_t sub_bytes = m39_native_obj_align_up(jig_add_u64((uint64_t)(jig_sub_u64((uint64_t)((st).frame_bytes), (uint64_t)(jig_mul_u64((uint64_t)((st).used_regs), (uint64_t)(8))))), (uint64_t)(16)), 16);
+    m18_native_x64_em3(&(st), 0x48, 0x81, 0xEC);
+    m18_native_x64_em_u32_le(&(st), ((uint32_t)(sub_bytes)));
+    if ((((st).m2).is_entry_mod && m1_diag_slices_equal(fn_nm, ((jig_slice_u8_const){ (const uint8_t*)"main", sizeof("main") - 1 })))) {
+    size_t sa_idx = m40_native_m2_m2_get_or_add_ext(&((st).m2), ((jig_slice_u8_const){ (const uint8_t*)"jig_os_set_args", sizeof("jig_os_set_args") - 1 }));
+    m18_native_x64_nx_emit_aligned_call_ext_idx(&(st), sa_idx);
+    }
+    size_t pi = 0;
+    while (((pi < param_cnt) && (pi < 6))) {
+    if ((pi == 0)) {
+    m18_native_x64_em3(&(st), 0x48, 0x89, 0xF8);
+    }
+    else     if ((pi == 1)) {
+    m18_native_x64_em3(&(st), 0x48, 0x89, 0xF0);
+    }
+    else     if ((pi == 2)) {
+    m18_native_x64_em3(&(st), 0x48, 0x89, 0xD0);
+    }
+    else     if ((pi == 3)) {
+    m18_native_x64_em3(&(st), 0x48, 0x89, 0xC8);
+    }
+    else     if ((pi == 4)) {
+    m18_native_x64_em3(&(st), 0x4C, 0x89, 0xC0);
+    }
+    else     if ((pi == 5)) {
+    m18_native_x64_em3(&(st), 0x4C, 0x89, 0xC8);
+    }
+    if (((st).var_reg[(size_t)(pi)] >= 0)) {
+    m18_native_x64_em_mov_reg_from_rax(&(st), (st).var_reg[(size_t)(pi)]);
+    }
+    else {
+    m18_native_x64_em_store_rbp(&(st), (st).var_bp_offs[(size_t)(pi)]);
+    }
+    pi = jig_add_u64((uint64_t)(pi), (uint64_t)(1));
+    }
+    if (((bsp).len >= 2)) {
+    (st).lx_idx = (bsp).start;
+    (st).end_b = jig_add_u64((uint64_t)((bsp).start), (uint64_t)((bsp).len));
+    m18_native_x64_nx_block(&(st), src);
+    }
+    m18_native_x64_em_mov_rax_imm64(&(st), 0);
+    if (((st).m2).cur_fn_is_err) {
+    m18_native_x64_em2(&(st), 0x31, 0xD2);
+    }
+    m18_native_x64_nx_emit_epilogue(&(st));
+    fn_cursor = jig_add_u64((uint64_t)(fn_cursor), (uint64_t)(1));
+    }
+    cur = (d).next;
+    }
+    if ((!(st).ok)) {
+    return 0;
+    }
+    size_t ci = 0;
+    while ((ci < (st).call_reloc_cnt)) {
+    size_t cs = (st).call_name_starts[(size_t)(ci)];
+    size_t cl = (st).call_name_lens[(size_t)(ci)];
+    jig_slice_u8_const cname = jig_subslice_u8_const(src, (size_t)(cs), (size_t)(jig_add_u64((uint64_t)(cs), (uint64_t)(cl))));
+    size_t fi = 0;
+    while ((fi < (st).fn_cnt)) {
+    size_t fs_i = (st).fn_name_starts[(size_t)(fi)];
+    size_t fl_i = (st).fn_name_lens[(size_t)(fi)];
+    if (((fl_i == cl) && m1_diag_slices_equal(jig_subslice_u8_const(src, (size_t)(fs_i), (size_t)(jig_add_u64((uint64_t)(fs_i), (uint64_t)(fl_i)))), cname))) {
+    m18_native_x64_patch_rel32_to(&(st), (st).call_patch_pos[(size_t)(ci)], (st).fn_offs[(size_t)(fi)]);
+    break;
+    }
+    fi = jig_add_u64((uint64_t)(fi), (uint64_t)(1));
+    }
+    ci = jig_add_u64((uint64_t)(ci), (uint64_t)(1));
+    }
+    jig_slice_u8_const code_cs = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((st).code), (sizeof((st).code) / sizeof(((st).code)[0])), (size_t)(0), (size_t)((st).code_len))).ptr, (jig_arr_subslice_u8(((st).code), (sizeof((st).code) / sizeof(((st).code)[0])), (size_t)(0), (size_t)((st).code_len))).len });
+    jig_slice_u8_const ro_s = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((st).rodata), (sizeof((st).rodata) / sizeof(((st).rodata)[0])), (size_t)(0), (size_t)((st).rodata_len))).ptr, (jig_arr_subslice_u8(((st).rodata), (sizeof((st).rodata) / sizeof(((st).rodata)[0])), (size_t)(0), (size_t)((st).rodata_len))).len });
+    jig_slice_usize_const sp_pos = ((jig_slice_usize_const){ (jig_arr_subslice_usize(((st).str_patch_pos), (sizeof((st).str_patch_pos) / sizeof(((st).str_patch_pos)[0])), (size_t)(0), (size_t)((st).str_reloc_cnt))).ptr, (jig_arr_subslice_usize(((st).str_patch_pos), (sizeof((st).str_patch_pos) / sizeof(((st).str_patch_pos)[0])), (size_t)(0), (size_t)((st).str_reloc_cnt))).len });
+    jig_slice_usize_const sp_ro = ((jig_slice_usize_const){ (jig_arr_subslice_usize(((st).str_ro_offs), (sizeof((st).str_ro_offs) / sizeof(((st).str_ro_offs)[0])), (size_t)(0), (size_t)((st).str_reloc_cnt))).ptr, (jig_arr_subslice_usize(((st).str_ro_offs), (sizeof((st).str_ro_offs) / sizeof(((st).str_ro_offs)[0])), (size_t)(0), (size_t)((st).str_reloc_cnt))).len });
+    jig_slice_u8_const pool_s = ((jig_slice_u8_const){ (jig_arr_subslice_u8((((st).m2).sym_pool), (sizeof(((st).m2).sym_pool) / sizeof((((st).m2).sym_pool)[0])), (size_t)(0), (size_t)(((st).m2).sym_len))).ptr, (jig_arr_subslice_u8((((st).m2).sym_pool), (sizeof(((st).m2).sym_pool) / sizeof((((st).m2).sym_pool)[0])), (size_t)(0), (size_t)(((st).m2).sym_len))).len });
+    jig_slice_usize_const d_st = ((jig_slice_usize_const){ (jig_arr_subslice_usize((((st).m2).def_starts), (sizeof(((st).m2).def_starts) / sizeof((((st).m2).def_starts)[0])), (size_t)(0), (size_t)(((st).m2).def_cnt))).ptr, (jig_arr_subslice_usize((((st).m2).def_starts), (sizeof(((st).m2).def_starts) / sizeof((((st).m2).def_starts)[0])), (size_t)(0), (size_t)(((st).m2).def_cnt))).len });
+    jig_slice_usize_const d_ln = ((jig_slice_usize_const){ (jig_arr_subslice_usize((((st).m2).def_lens), (sizeof(((st).m2).def_lens) / sizeof((((st).m2).def_lens)[0])), (size_t)(0), (size_t)(((st).m2).def_cnt))).ptr, (jig_arr_subslice_usize((((st).m2).def_lens), (sizeof(((st).m2).def_lens) / sizeof((((st).m2).def_lens)[0])), (size_t)(0), (size_t)(((st).m2).def_cnt))).len });
+    jig_slice_usize_const d_of = ((jig_slice_usize_const){ (jig_arr_subslice_usize((((st).m2).def_offs), (sizeof(((st).m2).def_offs) / sizeof((((st).m2).def_offs)[0])), (size_t)(0), (size_t)(((st).m2).def_cnt))).ptr, (jig_arr_subslice_usize((((st).m2).def_offs), (sizeof(((st).m2).def_offs) / sizeof((((st).m2).def_offs)[0])), (size_t)(0), (size_t)(((st).m2).def_cnt))).len });
+    jig_slice_usize_const ex_st = ((jig_slice_usize_const){ (jig_arr_subslice_usize((((st).m2).ext_starts), (sizeof(((st).m2).ext_starts) / sizeof((((st).m2).ext_starts)[0])), (size_t)(0), (size_t)(((st).m2).ext_cnt))).ptr, (jig_arr_subslice_usize((((st).m2).ext_starts), (sizeof(((st).m2).ext_starts) / sizeof((((st).m2).ext_starts)[0])), (size_t)(0), (size_t)(((st).m2).ext_cnt))).len });
+    jig_slice_usize_const ex_ln = ((jig_slice_usize_const){ (jig_arr_subslice_usize((((st).m2).ext_lens), (sizeof(((st).m2).ext_lens) / sizeof((((st).m2).ext_lens)[0])), (size_t)(0), (size_t)(((st).m2).ext_cnt))).ptr, (jig_arr_subslice_usize((((st).m2).ext_lens), (sizeof(((st).m2).ext_lens) / sizeof((((st).m2).ext_lens)[0])), (size_t)(0), (size_t)(((st).m2).ext_cnt))).len });
+    jig_slice_usize_const ex_pp = ((jig_slice_usize_const){ (jig_arr_subslice_usize(((st).ext_patch_pos), (sizeof((st).ext_patch_pos) / sizeof(((st).ext_patch_pos)[0])), (size_t)(0), (size_t)((st).ext_reloc_cnt))).ptr, (jig_arr_subslice_usize(((st).ext_patch_pos), (sizeof((st).ext_patch_pos) / sizeof(((st).ext_patch_pos)[0])), (size_t)(0), (size_t)((st).ext_reloc_cnt))).len });
+    jig_slice_usize_const ex_ps = ((jig_slice_usize_const){ (jig_arr_subslice_usize(((st).ext_patch_sym), (sizeof((st).ext_patch_sym) / sizeof(((st).ext_patch_sym)[0])), (size_t)(0), (size_t)((st).ext_reloc_cnt))).ptr, (jig_arr_subslice_usize(((st).ext_patch_sym), (sizeof((st).ext_patch_sym) / sizeof(((st).ext_patch_sym)[0])), (size_t)(0), (size_t)((st).ext_reloc_cnt))).len });
+    return m39_native_obj_build_elf64_obj_multi(code_cs, (st).code_len, ro_s, (st).rodata_len, pool_s, d_st, d_ln, d_of, ((st).m2).def_cnt, sp_pos, sp_ro, (st).str_reloc_cnt, ex_st, ex_ln, ((st).m2).ext_cnt, ex_pp, ex_ps, (st).ext_reloc_cnt, out);
+}
+
+static m19_native_multi_CrossExports m19_native_multi_ce_init(void) {
+    return ((m19_native_multi_CrossExports){ .pool = {0}, .pool_len = 0, .c_mod = {0}, .c_st = {0}, .c_ln = {0}, .c_val = {0}, .c_cnt = 0, .e_mod = {0}, .e_est = {0}, .e_eln = {0}, .e_vst = {0}, .e_vln = {0}, .e_val = {0}, .e_cnt = 0 });
+}
+
+static size_t m19_native_multi_ce_intern(m19_native_multi_CrossExports* restrict ce, jig_slice_u8_const s) {
+    size_t st = ce->pool_len;
+    size_t i = 0;
+    while (((i < (s).len) && (ce->pool_len < 32768))) {
+    ce->pool[(size_t)(ce->pool_len)] = (s).ptr[jig_check_idx((size_t)(i), (s).len, "jig", __LINE__)];
+    ce->pool_len = jig_add_u64((uint64_t)(ce->pool_len), (uint64_t)(1));
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    return st;
+}
+
+static int64_t m19_native_multi_parse_i64_lit(jig_slice_u8_const s) {
+    uint64_t uv = 0;
+    size_t i = 0;
+    if (((((s).len >= 2) && ((s).ptr[jig_check_idx((size_t)(0), (s).len, "jig", __LINE__)] == 48)) && ((((s).ptr[jig_check_idx((size_t)(1), (s).len, "jig", __LINE__)] == 120) || ((s).ptr[jig_check_idx((size_t)(1), (s).len, "jig", __LINE__)] == 88))))) {
+    i = 2;
+    while ((i < (s).len)) {
+    uint8_t c = (s).ptr[jig_check_idx((size_t)(i), (s).len, "jig", __LINE__)];
+    if (((c >= 48) && (c <= 57))) {
+    uv = (((uv << 4)) | ((uint64_t)(jig_sub_u64((uint64_t)(c), (uint64_t)(48)))));
+    }
+    else     if (((c >= 97) && (c <= 102))) {
+    uv = (((uv << 4)) | ((uint64_t)(jig_sub_u64((uint64_t)(c), (uint64_t)(87)))));
+    }
+    else     if (((c >= 65) && (c <= 70))) {
+    uv = (((uv << 4)) | ((uint64_t)(jig_sub_u64((uint64_t)(c), (uint64_t)(55)))));
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    return ((int64_t)(uv));
+    }
+    while ((i < (s).len)) {
+    uint8_t c = (s).ptr[jig_check_idx((size_t)(i), (s).len, "jig", __LINE__)];
+    if (((c >= 48) && (c <= 57))) {
+    uv = ((uv * 10) + ((uint64_t)(jig_sub_u64((uint64_t)(c), (uint64_t)(48)))));
+    }
+    i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
+    }
+    return ((int64_t)(uv));
+}
+
+static void m19_native_multi_scan_module_exports(m19_native_multi_CrossExports* restrict ce, size_t mid, jig_slice_u8_const src) {
+    m2_lexer_Lexer lx = m2_lexer_lexer_init();
+    size_t depth = 0;
+    while (((lx).idx < (src).len)) {
+    m2_lexer_Token t = m2_lexer_lexer_next(&(lx), src);
+    if (((t).kind == m19_native_multi_TK_EOF)) {
+    break;
+    }
+    if (((t).kind == m19_native_multi_TK_LBRACE)) {
+    depth = jig_add_u64((uint64_t)(depth), (uint64_t)(1));
+    continue;
+    }
+    if (((t).kind == m19_native_multi_TK_RBRACE)) {
+    if ((depth > 0)) {
+    depth = jig_sub_u64((uint64_t)(depth), (uint64_t)(1));
+    }
+    continue;
+    }
+    if (((depth == 0) && ((t).kind == m19_native_multi_TK_KW_CONST))) {
+    m2_lexer_Token nt = m2_lexer_lexer_next(&(lx), src);
+    if (((nt).kind == m19_native_multi_TK_IDENT)) {
+    bool neg = false;
+    bool found_val = false;
+    int64_t cval = 0;
+    while (((lx).idx < (src).len)) {
+    m2_lexer_Token ct = m2_lexer_lexer_next(&(lx), src);
+    if ((((ct).kind == m19_native_multi_TK_EOF) || ((ct).kind == m19_native_multi_TK_SEMI))) {
+    break;
+    }
+    if (((ct).kind == m19_native_multi_TK_EQ)) {
+    m2_lexer_Token vt = m2_lexer_lexer_next(&(lx), src);
+    if (((vt).kind == m19_native_multi_TK_MINUS)) {
+    neg = true;
+    m2_lexer_Token vt2 = m2_lexer_lexer_next(&(lx), src);
+    if (((vt2).kind == m19_native_multi_TK_INT_LIT)) {
+    cval = m19_native_multi_parse_i64_lit(jig_subslice_u8_const(src, (size_t)(((vt2).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((vt2).lexeme).start), (uint64_t)(((vt2).lexeme).len)))));
+    found_val = true;
+    }
+    }
+    else     if (((vt).kind == m19_native_multi_TK_INT_LIT)) {
+    cval = m19_native_multi_parse_i64_lit(jig_subslice_u8_const(src, (size_t)(((vt).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((vt).lexeme).start), (uint64_t)(((vt).lexeme).len)))));
+    found_val = true;
+    }
+    }
+    }
+    if ((found_val && (ce->c_cnt < m19_native_multi_MAX_EXP_CONSTS))) {
+    if (neg) {
+    cval = jig_sub_i64((int64_t)(0), (int64_t)(cval));
+    }
+    size_t ci = ce->c_cnt;
+    jig_slice_u8_const nm = jig_subslice_u8_const(src, (size_t)(((nt).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((nt).lexeme).start), (uint64_t)(((nt).lexeme).len))));
+    ce->c_mod[(size_t)(ci)] = mid;
+    ce->c_st[(size_t)(ci)] = m19_native_multi_ce_intern(ce, nm);
+    ce->c_ln[(size_t)(ci)] = (nm).len;
+    ce->c_val[(size_t)(ci)] = cval;
+    ce->c_cnt = jig_add_u64((uint64_t)(ci), (uint64_t)(1));
+    }
+    }
+    }
+    else     if (((depth == 0) && ((t).kind == m19_native_multi_TK_KW_ENUM))) {
+    m2_lexer_Token et = m2_lexer_lexer_next(&(lx), src);
+    if (((et).kind == m19_native_multi_TK_IDENT)) {
+    jig_slice_u8_const enm = jig_subslice_u8_const(src, (size_t)(((et).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((et).lexeme).start), (uint64_t)(((et).lexeme).len))));
+    size_t est = m19_native_multi_ce_intern(ce, enm);
+    while (((lx).idx < (src).len)) {
+    m2_lexer_Token bt = m2_lexer_lexer_next(&(lx), src);
+    if ((((bt).kind == m19_native_multi_TK_EOF) || ((bt).kind == m19_native_multi_TK_LBRACE))) {
+    break;
+    }
+    }
+    int64_t eval = 0;
+    while (((lx).idx < (src).len)) {
+    m2_lexer_Token vt = m2_lexer_lexer_next(&(lx), src);
+    if ((((vt).kind == m19_native_multi_TK_EOF) || ((vt).kind == m19_native_multi_TK_RBRACE))) {
+    break;
+    }
+    if ((((vt).kind == m19_native_multi_TK_IDENT) && (ce->e_cnt < m19_native_multi_MAX_EXP_VARS))) {
+    jig_slice_u8_const vnm = jig_subslice_u8_const(src, (size_t)(((vt).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((vt).lexeme).start), (uint64_t)(((vt).lexeme).len))));
+    size_t ei = ce->e_cnt;
+    ce->e_mod[(size_t)(ei)] = mid;
+    ce->e_est[(size_t)(ei)] = est;
+    ce->e_eln[(size_t)(ei)] = (enm).len;
+    ce->e_vst[(size_t)(ei)] = m19_native_multi_ce_intern(ce, vnm);
+    ce->e_vln[(size_t)(ei)] = (vnm).len;
+    ce->e_val[(size_t)(ei)] = eval;
+    ce->e_cnt = jig_add_u64((uint64_t)(ei), (uint64_t)(1));
+    eval = jig_add_i64((int64_t)(eval), (int64_t)(1));
+    }
+    }
+    }
+    }
+    }
+}
+
+static void m19_native_multi_append_usize_dec(jig_slice_u8* restrict buf, size_t* restrict pos, size_t v) {
+    if ((v == 0)) {
+    if ((*pos < buf->len)) {
+    buf->ptr[jig_check_idx((size_t)(*pos), buf->len, "jig", __LINE__)] = 48;
+    *pos = jig_add_u64((uint64_t)(*pos), (uint64_t)(1));
+    }
+    return;
+    }
+    uint8_t tmp[24] = {0};
+    size_t ti = 0;
+    size_t x = v;
+    while (((x > 0) && (ti < 24))) {
+    tmp[(size_t)(ti)] = ((uint8_t)(jig_add_i64((int64_t)(48), (int64_t)((jig_rem_u64((uint64_t)(x), (uint64_t)(10)))))));
+    x = jig_div_u64((uint64_t)(x), (uint64_t)(10));
+    ti = jig_add_u64((uint64_t)(ti), (uint64_t)(1));
+    }
+    while ((ti > 0)) {
+    ti = jig_sub_u64((uint64_t)(ti), (uint64_t)(1));
+    if ((*pos < buf->len)) {
+    buf->ptr[jig_check_idx((size_t)(*pos), buf->len, "jig", __LINE__)] = tmp[(size_t)(ti)];
+    *pos = jig_add_u64((uint64_t)(*pos), (uint64_t)(1));
+    }
+    }
+}
+
+static jig_res_i64 m19_native_multi_emit_program_native_multi(jig_slice_u8_const entry_path, jig_slice_u8_const out_path, bool emit_obj_only) {
+    m6_mod_graph_ModuleGraph mg = m6_mod_graph_graph_init();
+    bool ok_g = m6_mod_graph_load_module_graph(&(mg), entry_path);
+    if (((!ok_g) || ((mg).mod_count == 0))) {
+    return ((jig_res_i64){ .err = 0, .val = ((-1)) });
+    }
+    if (((mg).mod_count == 1)) {
+    return ((jig_res_i64){ .err = 0, .val = (0) });
+    }
+    m19_native_multi_CrossExports ce = m19_native_multi_ce_init();
+    uint8_t src_buf[262144] = {0};
+    jig_slice_u8 src_s = jig_arr_subslice_u8((src_buf), (sizeof(src_buf) / sizeof((src_buf)[0])), (size_t)(0), (size_t)(262144));
+    size_t mi0 = 0;
+    while ((mi0 < (mg).mod_count)) {
+    jig_slice_u8_const mp0 = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((mg).path_buf), (sizeof((mg).path_buf) / sizeof(((mg).path_buf)[0])), (size_t)((mg).mod_path_st[(size_t)(mi0)]), (size_t)((((mg).mod_path_st[(size_t)(mi0)] + (mg).mod_path_ln[(size_t)(mi0)]))))).ptr, (jig_arr_subslice_u8(((mg).path_buf), (sizeof((mg).path_buf) / sizeof(((mg).path_buf)[0])), (size_t)((mg).mod_path_st[(size_t)(mi0)]), (size_t)((((mg).mod_path_st[(size_t)(mi0)] + (mg).mod_path_ln[(size_t)(mi0)]))))).len });
+    int64_t nr0 = m28_fs_fs_read_into(mp0, src_s);
+    if ((nr0 > 0)) {
+    m19_native_multi_scan_module_exports(&(ce), mi0, ((jig_slice_u8_const){ (jig_arr_subslice_u8((src_buf), (sizeof(src_buf) / sizeof((src_buf)[0])), (size_t)(0), (size_t)(((size_t)(nr0))))).ptr, (jig_arr_subslice_u8((src_buf), (sizeof(src_buf) / sizeof((src_buf)[0])), (size_t)(0), (size_t)(((size_t)(nr0))))).len }));
+    }
+    mi0 = jig_add_u64((uint64_t)(mi0), (uint64_t)(1));
+    }
+    uint8_t ld_cmd[8192] = {0};
+    jig_slice_u8 ld_s = jig_arr_subslice_u8((ld_cmd), (sizeof(ld_cmd) / sizeof((ld_cmd)[0])), (size_t)(0), (size_t)(8192));
+    size_t ld_len = 0;
+    bool _l0 = m1_diag_append_slice(&(ld_s), &(ld_len), ((jig_slice_u8_const){ (const uint8_t*)"CRT1=/usr/lib/x86_64-linux-gnu/crt1.o; [ -f \"$CRT1\" ] || CRT1=/usr/lib64/crt1.o\n", sizeof("CRT1=/usr/lib/x86_64-linux-gnu/crt1.o; [ -f \"$CRT1\" ] || CRT1=/usr/lib64/crt1.o\n") - 1 }));
+    bool _l1 = m1_diag_append_slice(&(ld_s), &(ld_len), ((jig_slice_u8_const){ (const uint8_t*)"CRTI=/usr/lib/x86_64-linux-gnu/crti.o; [ -f \"$CRTI\" ] || CRTI=/usr/lib64/crti.o\n", sizeof("CRTI=/usr/lib/x86_64-linux-gnu/crti.o; [ -f \"$CRTI\" ] || CRTI=/usr/lib64/crti.o\n") - 1 }));
+    bool _l2 = m1_diag_append_slice(&(ld_s), &(ld_len), ((jig_slice_u8_const){ (const uint8_t*)"CRTN=/usr/lib/x86_64-linux-gnu/crtn.o; [ -f \"$CRTN\" ] || CRTN=/usr/lib64/crtn.o\n", sizeof("CRTN=/usr/lib/x86_64-linux-gnu/crtn.o; [ -f \"$CRTN\" ] || CRTN=/usr/lib64/crtn.o\n") - 1 }));
+    bool _l3 = m1_diag_append_slice(&(ld_s), &(ld_len), ((jig_slice_u8_const){ (const uint8_t*)"ld -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o \"", sizeof("ld -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o \"") - 1 }));
+    bool _l4 = m1_diag_append_slice(&(ld_s), &(ld_len), out_path);
+    bool _l5 = m1_diag_append_slice(&(ld_s), &(ld_len), ((jig_slice_u8_const){ (const uint8_t*)"\" \"$CRT1\" \"$CRTI\"", sizeof("\" \"$CRT1\" \"$CRTI\"") - 1 }));
+    uint8_t obj_buf[524288] = {0};
+    jig_slice_u8 obj_s = jig_arr_subslice_u8((obj_buf), (sizeof(obj_buf) / sizeof((obj_buf)[0])), (size_t)(0), (size_t)(524288));
+    size_t ti = 0;
+    while ((ti < (mg).topo_count)) {
+    size_t mid = (mg).topo_order[(size_t)(ti)];
+    jig_slice_u8_const mpath = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((mg).path_buf), (sizeof((mg).path_buf) / sizeof(((mg).path_buf)[0])), (size_t)((mg).mod_path_st[(size_t)(mid)]), (size_t)((((mg).mod_path_st[(size_t)(mid)] + (mg).mod_path_ln[(size_t)(mid)]))))).ptr, (jig_arr_subslice_u8(((mg).path_buf), (sizeof((mg).path_buf) / sizeof(((mg).path_buf)[0])), (size_t)((mg).mod_path_st[(size_t)(mid)]), (size_t)((((mg).mod_path_st[(size_t)(mid)] + (mg).mod_path_ln[(size_t)(mid)]))))).len });
+    int64_t nr = m28_fs_fs_read_into(mpath, src_s);
+    if ((nr <= 0)) {
+    return ((jig_res_i64){ .err = 0, .val = ((-2)) });
+    }
+    jig_slice_u8_const msrc = ((jig_slice_u8_const){ (jig_arr_subslice_u8((src_buf), (sizeof(src_buf) / sizeof((src_buf)[0])), (size_t)(0), (size_t)(((size_t)(nr))))).ptr, (jig_arr_subslice_u8((src_buf), (sizeof(src_buf) / sizeof((src_buf)[0])), (size_t)(0), (size_t)(((size_t)(nr))))).len });
+    jig_arena_m3_ast_DeclNode decl_arena = jig_arena_m3_ast_DeclNode_init();
+    jig_arena_m3_ast_TypeNode types_arena = jig_arena_m3_ast_TypeNode_init();
+    jig_arena_m3_ast_GenericParamNode gp_arena = jig_arena_m3_ast_GenericParamNode_init();
+    jig_arena_m3_ast_ParamNode param_arena = jig_arena_m3_ast_ParamNode_init();
+    jig_arena_m3_ast_CapNode cap_arena = jig_arena_m3_ast_CapNode_init();
+    jig_arena_m3_ast_ContractNode contract_arena = jig_arena_m3_ast_ContractNode_init();
+    jig_arena_m3_ast_FieldNode field_arena = jig_arena_m3_ast_FieldNode_init();
+    jig_arena_m3_ast_VariantNode var_arena = jig_arena_m3_ast_VariantNode_init();
+    jig_arena_m3_ast_MethodNode method_arena = jig_arena_m3_ast_MethodNode_init();
+    m4_parser_ParseState ps = m4_parser_parse_state_init();
+    jig_res_jig_opt_handle _try_0 = m4_parser_parse_module(&(ps), msrc, &(decl_arena), &(types_arena), &(gp_arena), &(param_arena), &(cap_arena), &(contract_arena), &(field_arena), &(var_arena), &(method_arena));
+    if (_try_0.err != 0) return ((jig_res_i64){ .err = _try_0.err });
+    jig_opt_handle head = _try_0.val;
+    m40_native_m2_M2Meta m2_pre = m40_native_m2_m2_init();
+    size_t ist = (mg).imp_start[(size_t)(mid)];
+    size_t icnt = (mg).imp_count[(size_t)(mid)];
+    size_t ei = 0;
+    while ((ei < icnt)) {
+    size_t eidx = jig_add_u64((uint64_t)(ist), (uint64_t)(ei));
+    size_t dep_mid = (mg).edge_target[(size_t)(eidx)];
+    jig_slice_u8_const alias = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((mg).imp_alias_buf), (sizeof((mg).imp_alias_buf) / sizeof(((mg).imp_alias_buf)[0])), (size_t)((mg).edge_alias_st[(size_t)(eidx)]), (size_t)((((mg).edge_alias_st[(size_t)(eidx)] + (mg).edge_alias_ln[(size_t)(eidx)]))))).ptr, (jig_arr_subslice_u8(((mg).imp_alias_buf), (sizeof((mg).imp_alias_buf) / sizeof(((mg).imp_alias_buf)[0])), (size_t)((mg).edge_alias_st[(size_t)(eidx)]), (size_t)((((mg).edge_alias_st[(size_t)(eidx)] + (mg).edge_alias_ln[(size_t)(eidx)]))))).len });
+    uint8_t dpfx_b[64] = {0};
+    jig_slice_u8 dpfx_s = jig_arr_subslice_u8((dpfx_b), (sizeof(dpfx_b) / sizeof((dpfx_b)[0])), (size_t)(0), (size_t)(64));
+    size_t dpfx_len = 0;
+    bool _dp = m6_mod_graph_append_mod_prefix(mg, dep_mid, &(dpfx_s), &(dpfx_len));
+    bool _dp2 = m1_diag_append_slice(&(dpfx_s), &(dpfx_len), ((jig_slice_u8_const){ (const uint8_t*)"_", sizeof("_") - 1 }));
+    m40_native_m2_m2_add_import(&(m2_pre), alias, ((jig_slice_u8_const){ (jig_arr_subslice_u8((dpfx_b), (sizeof(dpfx_b) / sizeof((dpfx_b)[0])), (size_t)(0), (size_t)(dpfx_len))).ptr, (jig_arr_subslice_u8((dpfx_b), (sizeof(dpfx_b) / sizeof((dpfx_b)[0])), (size_t)(0), (size_t)(dpfx_len))).len }));
+    size_t ci = 0;
+    while ((ci < (ce).c_cnt)) {
+    if (((ce).c_mod[(size_t)(ci)] == dep_mid)) {
+    jig_slice_u8_const cn = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ce).pool), (sizeof((ce).pool) / sizeof(((ce).pool)[0])), (size_t)((ce).c_st[(size_t)(ci)]), (size_t)((((ce).c_st[(size_t)(ci)] + (ce).c_ln[(size_t)(ci)]))))).ptr, (jig_arr_subslice_u8(((ce).pool), (sizeof((ce).pool) / sizeof(((ce).pool)[0])), (size_t)((ce).c_st[(size_t)(ci)]), (size_t)((((ce).c_st[(size_t)(ci)] + (ce).c_ln[(size_t)(ci)]))))).len });
+    m40_native_m2_m2_add_const_qualified(&(m2_pre), alias, cn, (ce).c_val[(size_t)(ci)]);
+    }
+    ci = jig_add_u64((uint64_t)(ci), (uint64_t)(1));
+    }
+    size_t evi = 0;
+    while ((evi < (ce).e_cnt)) {
+    if (((ce).e_mod[(size_t)(evi)] == dep_mid)) {
+    jig_slice_u8_const en = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ce).pool), (sizeof((ce).pool) / sizeof(((ce).pool)[0])), (size_t)((ce).e_est[(size_t)(evi)]), (size_t)((((ce).e_est[(size_t)(evi)] + (ce).e_eln[(size_t)(evi)]))))).ptr, (jig_arr_subslice_u8(((ce).pool), (sizeof((ce).pool) / sizeof(((ce).pool)[0])), (size_t)((ce).e_est[(size_t)(evi)]), (size_t)((((ce).e_est[(size_t)(evi)] + (ce).e_eln[(size_t)(evi)]))))).len });
+    jig_slice_u8_const vn = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((ce).pool), (sizeof((ce).pool) / sizeof(((ce).pool)[0])), (size_t)((ce).e_vst[(size_t)(evi)]), (size_t)((((ce).e_vst[(size_t)(evi)] + (ce).e_vln[(size_t)(evi)]))))).ptr, (jig_arr_subslice_u8(((ce).pool), (sizeof((ce).pool) / sizeof(((ce).pool)[0])), (size_t)((ce).e_vst[(size_t)(evi)]), (size_t)((((ce).e_vst[(size_t)(evi)] + (ce).e_vln[(size_t)(evi)]))))).len });
+    int32_t eid = m40_native_m2_m2_begin_enum(&(m2_pre), en);
+    m40_native_m2_m2_add_variant(&(m2_pre), eid, vn, (ce).e_val[(size_t)(evi)]);
+    }
+    evi = jig_add_u64((uint64_t)(evi), (uint64_t)(1));
+    }
+    ei = jig_add_u64((uint64_t)(ei), (uint64_t)(1));
+    }
+    uint8_t mpfx_b[64] = {0};
+    jig_slice_u8 mpfx_s = jig_arr_subslice_u8((mpfx_b), (sizeof(mpfx_b) / sizeof((mpfx_b)[0])), (size_t)(0), (size_t)(64));
+    size_t mpfx_len = 0;
+    bool _mp = m6_mod_graph_append_mod_prefix(mg, mid, &(mpfx_s), &(mpfx_len));
+    bool _mp2 = m1_diag_append_slice(&(mpfx_s), &(mpfx_len), ((jig_slice_u8_const){ (const uint8_t*)"_", sizeof("_") - 1 }));
+    bool is_entry = ((mid == 0));
+    size_t olen = m18_native_x64_emit_native_x64_mod_obj(head, msrc, decl_arena, param_arena, ((jig_slice_u8_const){ (jig_arr_subslice_u8((mpfx_b), (sizeof(mpfx_b) / sizeof((mpfx_b)[0])), (size_t)(0), (size_t)(mpfx_len))).ptr, (jig_arr_subslice_u8((mpfx_b), (sizeof(mpfx_b) / sizeof((mpfx_b)[0])), (size_t)(0), (size_t)(mpfx_len))).len }), is_entry, m2_pre, &(obj_s));
+    jig_arena_m3_ast_DeclNode_deinit(&decl_arena);
+    jig_arena_m3_ast_TypeNode_deinit(&types_arena);
+    jig_arena_m3_ast_GenericParamNode_deinit(&gp_arena);
+    jig_arena_m3_ast_ParamNode_deinit(&param_arena);
+    jig_arena_m3_ast_CapNode_deinit(&cap_arena);
+    jig_arena_m3_ast_ContractNode_deinit(&contract_arena);
+    jig_arena_m3_ast_FieldNode_deinit(&field_arena);
+    jig_arena_m3_ast_VariantNode_deinit(&var_arena);
+    jig_arena_m3_ast_MethodNode_deinit(&method_arena);
+    if ((olen == 0)) {
+    jig_print_str(((jig_slice_u8_const){ (const uint8_t*)"L3_MOD_FAIL: ", sizeof("L3_MOD_FAIL: ") - 1 }));
+    jig_println_str(mpath);
+    return ((jig_res_i64){ .err = 0, .val = ((-3)) });
+    }
+    uint8_t obj_p[560] = {0};
+    jig_slice_u8 obj_ps = jig_arr_subslice_u8((obj_p), (sizeof(obj_p) / sizeof((obj_p)[0])), (size_t)(0), (size_t)(560));
+    size_t obj_pl = 0;
+    bool _o1 = m1_diag_append_slice(&(obj_ps), &(obj_pl), out_path);
+    bool _o2 = m1_diag_append_slice(&(obj_ps), &(obj_pl), ((jig_slice_u8_const){ (const uint8_t*)"_m", sizeof("_m") - 1 }));
+    m19_native_multi_append_usize_dec(&(obj_ps), &(obj_pl), mid);
+    bool _o3 = m1_diag_append_slice(&(obj_ps), &(obj_pl), ((jig_slice_u8_const){ (const uint8_t*)".o", sizeof(".o") - 1 }));
+    bool _wro = m28_fs_fs_write_file_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((obj_p), (sizeof(obj_p) / sizeof((obj_p)[0])), (size_t)(0), (size_t)(obj_pl))).ptr, (jig_arr_subslice_u8((obj_p), (sizeof(obj_p) / sizeof((obj_p)[0])), (size_t)(0), (size_t)(obj_pl))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((obj_buf), (sizeof(obj_buf) / sizeof((obj_buf)[0])), (size_t)(0), (size_t)(olen))).ptr, (jig_arr_subslice_u8((obj_buf), (sizeof(obj_buf) / sizeof((obj_buf)[0])), (size_t)(0), (size_t)(olen))).len }));
+    bool _l6 = m1_diag_append_slice(&(ld_s), &(ld_len), ((jig_slice_u8_const){ (const uint8_t*)" \"", sizeof(" \"") - 1 }));
+    bool _l7 = m1_diag_append_slice(&(ld_s), &(ld_len), ((jig_slice_u8_const){ (jig_arr_subslice_u8((obj_p), (sizeof(obj_p) / sizeof((obj_p)[0])), (size_t)(0), (size_t)(obj_pl))).ptr, (jig_arr_subslice_u8((obj_p), (sizeof(obj_p) / sizeof((obj_p)[0])), (size_t)(0), (size_t)(obj_pl))).len }));
+    bool _l8 = m1_diag_append_slice(&(ld_s), &(ld_len), ((jig_slice_u8_const){ (const uint8_t*)"\"", sizeof("\"") - 1 }));
+    ti = jig_add_u64((uint64_t)(ti), (uint64_t)(1));
+    }
+    if (emit_obj_only) {
+    return ((jig_res_i64){ .err = 0, .val = (((int64_t)((mg).topo_count))) });
+    }
+    bool _l9 = m1_diag_append_slice(&(ld_s), &(ld_len), ((jig_slice_u8_const){ (const uint8_t*)" build/libjig_qbe_rt.a -lc -lm -lpthread \"$CRTN\"\n", sizeof(" build/libjig_qbe_rt.a -lc -lm -lpthread \"$CRTN\"\n") - 1 }));
+    uint8_t sh_p[560] = {0};
+    jig_slice_u8 sh_ps = jig_arr_subslice_u8((sh_p), (sizeof(sh_p) / sizeof((sh_p)[0])), (size_t)(0), (size_t)(560));
+    size_t sh_pl = 0;
+    bool _s1 = m1_diag_append_slice(&(sh_ps), &(sh_pl), out_path);
+    bool _s2 = m1_diag_append_slice(&(sh_ps), &(sh_pl), ((jig_slice_u8_const){ (const uint8_t*)".native.sh", sizeof(".native.sh") - 1 }));
+    bool _wsh = m28_fs_fs_write_file_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_p), (sizeof(sh_p) / sizeof((sh_p)[0])), (size_t)(0), (size_t)(sh_pl))).ptr, (jig_arr_subslice_u8((sh_p), (sizeof(sh_p) / sizeof((sh_p)[0])), (size_t)(0), (size_t)(sh_pl))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((ld_cmd), (sizeof(ld_cmd) / sizeof((ld_cmd)[0])), (size_t)(0), (size_t)(ld_len))).ptr, (jig_arr_subslice_u8((ld_cmd), (sizeof(ld_cmd) / sizeof((ld_cmd)[0])), (size_t)(0), (size_t)(ld_len))).len }));
+    jig_res_m30_process_ChildProcess _try_1 = m30_process_proc_spawn2(((jig_slice_u8_const){ (const uint8_t*)"/bin/sh", sizeof("/bin/sh") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_p), (sizeof(sh_p) / sizeof((sh_p)[0])), (size_t)(0), (size_t)(sh_pl))).ptr, (jig_arr_subslice_u8((sh_p), (sizeof(sh_p) / sizeof((sh_p)[0])), (size_t)(0), (size_t)(sh_pl))).len }));
+    if (_try_1.err != 0) return ((jig_res_i64){ .err = _try_1.err });
+    m30_process_ChildProcess cp = _try_1.val;
+    m30_process_proc_close_stdin(&(cp));
+    uint8_t drain[4096] = {0};
+    jig_slice_u8 ds = jig_arr_subslice_u8((drain), (sizeof(drain) / sizeof((drain)[0])), (size_t)(0), (size_t)(4096));
+    while (true) {
+    jig_res_usize _try_2 = m30_process_proc_read_stderr(&(cp), ds);
+    size_t nr_e = (_try_2.err == 0) ? _try_2.val : (0);
+    if ((nr_e == 0)) {
+    break;
+    }
+    }
+    jig_res_i32 _try_3 = m30_process_proc_wait(cp);
+    if (_try_3.err != 0) return ((jig_res_i64){ .err = _try_3.err });
+    int32_t rc = _try_3.val;
+    if ((rc != 0)) {
+    return ((jig_res_i64){ .err = 0, .val = ((-6)) });
+    }
+    return ((jig_res_i64){ .err = 0, .val = (((int64_t)((mg).topo_count))) });
+}
+
+static size_t m20_obj_cache_compute_unit_key(jig_slice_u8_const target, jig_slice_u8_const backend, jig_slice_u8_const opt_level, jig_slice_u8_const src_bytes, jig_slice_u8* restrict hex_out) {
     uint8_t buf[4096] = {0};
     jig_slice_u8 bs = jig_arr_subslice_u8((buf), (sizeof(buf) / sizeof((buf)[0])), (size_t)(0), (size_t)(4096));
     size_t pos = 0;
@@ -12716,11 +17554,11 @@ static size_t m18_obj_cache_compute_unit_key(jig_slice_u8_const target, jig_slic
     take = 3500;
     }
     bool _i = m1_diag_append_slice(&(bs), &(pos), jig_subslice_u8_const(src_bytes, (size_t)(0), (size_t)(take)));
-    m30_sha256_Sha256Digest d = m30_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_arr_subslice_u8((buf), (sizeof(buf) / sizeof((buf)[0])), (size_t)(0), (size_t)(pos))).ptr, (jig_arr_subslice_u8((buf), (sizeof(buf) / sizeof((buf)[0])), (size_t)(0), (size_t)(pos))).len }));
-    return m30_sha256_sha256_to_hex(d, hex_out);
+    m32_sha256_Sha256Digest d = m32_sha256_sha256_oneshot(((jig_slice_u8_const){ (jig_arr_subslice_u8((buf), (sizeof(buf) / sizeof((buf)[0])), (size_t)(0), (size_t)(pos))).ptr, (jig_arr_subslice_u8((buf), (sizeof(buf) / sizeof((buf)[0])), (size_t)(0), (size_t)(pos))).len }));
+    return m32_sha256_sha256_to_hex(d, hex_out);
 }
 
-static size_t m18_obj_cache_format_obj_cache_path(jig_slice_u8_const target, jig_slice_u8_const backend, jig_slice_u8_const opt_level, jig_slice_u8_const hex_key, jig_slice_u8* restrict out) {
+static size_t m20_obj_cache_format_obj_cache_path(jig_slice_u8_const target, jig_slice_u8_const backend, jig_slice_u8_const opt_level, jig_slice_u8_const hex_key, jig_slice_u8* restrict out) {
     size_t pos = 0;
     bool _a = m1_diag_append_slice(out, &(pos), ((jig_slice_u8_const){ (const uint8_t*)".jig-cache/obj/", sizeof(".jig-cache/obj/") - 1 }));
     bool _b = m1_diag_append_slice(out, &(pos), target);
@@ -12738,7 +17576,7 @@ static size_t m18_obj_cache_format_obj_cache_path(jig_slice_u8_const target, jig
     return pos;
 }
 
-static size_t m19_fmt_format_source(jig_slice_u8_const src, jig_slice_u8* restrict out) {
+static size_t m21_fmt_format_source(jig_slice_u8_const src, jig_slice_u8* restrict out) {
     size_t pos = 0;
     size_t i = 0;
     while ((i < (src).len)) {
@@ -12759,7 +17597,7 @@ static size_t m19_fmt_format_source(jig_slice_u8_const src, jig_slice_u8* restri
     return pos;
 }
 
-static size_t m20_docgen_emit_llms_txt(jig_slice_u8_const mod_id, jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_slice_u8* restrict out) {
+static size_t m22_docgen_emit_llms_txt(jig_slice_u8_const mod_id, jig_opt_handle decl_head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_slice_u8* restrict out) {
     size_t pos = 0;
     bool _h1 = m1_diag_append_slice(out, &(pos), ((jig_slice_u8_const){ (const uint8_t*)"# Module: ", sizeof("# Module: ") - 1 }));
     bool _h2 = m1_diag_append_slice(out, &(pos), mod_id);
@@ -12771,13 +17609,13 @@ static size_t m20_docgen_emit_llms_txt(jig_slice_u8_const mod_id, jig_opt_handle
     break;
     }
     m3_ast_DeclNode d = jig_opt_m3_ast_DeclNode_unwrap(do_opt);
-    if (((d).is_pub && (((((d).kind == m20_docgen_DECL_SPEC_FN) || ((d).kind == m20_docgen_DECL_STRUCT)) || ((d).kind == m20_docgen_DECL_INTERFACE))))) {
+    if (((d).is_pub && (((((d).kind == m22_docgen_DECL_SPEC_FN) || ((d).kind == m22_docgen_DECL_STRUCT)) || ((d).kind == m22_docgen_DECL_INTERFACE))))) {
     jig_slice_u8_const nm = jig_subslice_u8_const(src, (size_t)(((d).name).start), (size_t)((jig_add_u64((uint64_t)(((d).name).start), (uint64_t)(((d).name).len)))));
     bool _b = m1_diag_append_slice(out, &(pos), ((jig_slice_u8_const){ (const uint8_t*)"- ", sizeof("- ") - 1 }));
-    if (((d).kind == m20_docgen_DECL_SPEC_FN)) {
+    if (((d).kind == m22_docgen_DECL_SPEC_FN)) {
     bool _k1 = m1_diag_append_slice(out, &(pos), ((jig_slice_u8_const){ (const uint8_t*)"pub spec fn ", sizeof("pub spec fn ") - 1 }));
     }
-    else     if (((d).kind == m20_docgen_DECL_STRUCT)) {
+    else     if (((d).kind == m22_docgen_DECL_STRUCT)) {
     bool _k2 = m1_diag_append_slice(out, &(pos), ((jig_slice_u8_const){ (const uint8_t*)"pub struct ", sizeof("pub struct ") - 1 }));
     }
     else {
@@ -12791,7 +17629,7 @@ static size_t m20_docgen_emit_llms_txt(jig_slice_u8_const mod_id, jig_opt_handle
     return pos;
 }
 
-static m21_test_runner_RunnerSummary m21_test_runner_scan_test_and_bench_decls(jig_opt_handle decl_head, jig_arena_m3_ast_DeclNode decl_arena) {
+static m23_test_runner_RunnerSummary m23_test_runner_scan_test_and_bench_decls(jig_opt_handle decl_head, jig_arena_m3_ast_DeclNode decl_arena) {
     size_t tf = 0;
     size_t bf = 0;
     jig_opt_handle cur = decl_head;
@@ -12801,22 +17639,22 @@ static m21_test_runner_RunnerSummary m21_test_runner_scan_test_and_bench_decls(j
     break;
     }
     m3_ast_DeclNode d = jig_opt_m3_ast_DeclNode_unwrap(do_opt);
-    if (((d).kind == m21_test_runner_DECL_TEST)) {
+    if (((d).kind == m23_test_runner_DECL_TEST)) {
     tf = jig_add_u64((uint64_t)(tf), (uint64_t)(1));
     }
-    else     if (((d).kind == m21_test_runner_DECL_BENCH)) {
+    else     if (((d).kind == m23_test_runner_DECL_BENCH)) {
     bf = jig_add_u64((uint64_t)(bf), (uint64_t)(1));
     }
     cur = (d).next;
     }
-    return ((m21_test_runner_RunnerSummary){ .tests_found = tf, .benches_found = bf });
+    return ((m23_test_runner_RunnerSummary){ .tests_found = tf, .benches_found = bf });
 }
 
-static m22_session_DaemonSession m22_session_session_init(void) {
-    return ((m22_session_DaemonSession){ .requests_served = 0, .cache_hits = 0, .scratch_resets = 0, .last_hash = 14695981039346656037ULL });
+static m24_session_DaemonSession m24_session_session_init(void) {
+    return ((m24_session_DaemonSession){ .requests_served = 0, .cache_hits = 0, .scratch_resets = 0, .last_hash = 14695981039346656037ULL });
 }
 
-static bool m22_session_session_begin_request(m22_session_DaemonSession* restrict s, uint64_t payload_hash) {
+static bool m24_session_session_begin_request(m24_session_DaemonSession* restrict s, uint64_t payload_hash) {
     bool hit = (((s->requests_served > 0) && (s->last_hash == payload_hash)));
     s->requests_served = jig_add_u64((uint64_t)(s->requests_served), (uint64_t)(1));
     if (hit) {
@@ -12826,68 +17664,68 @@ static bool m22_session_session_begin_request(m22_session_DaemonSession* restric
     return hit;
 }
 
-static void m22_session_session_reset_scratch(m22_session_DaemonSession* restrict s) {
+static void m24_session_session_reset_scratch(m24_session_DaemonSession* restrict s) {
     s->scratch_resets = jig_add_u64((uint64_t)(s->scratch_resets), (uint64_t)(1));
 }
 
-static size_t m23_server_handle_agent_request(m22_session_DaemonSession* restrict s, jig_slice_u8_const req_json, jig_slice_u8* restrict resp_out) {
+static size_t m25_server_handle_agent_request(m24_session_DaemonSession* restrict s, jig_slice_u8_const req_json, jig_slice_u8* restrict resp_out) {
     uint64_t h = m13_mono_fnv1a_hash(req_json);
-    bool _hit = m22_session_session_begin_request(s, h);
+    bool _hit = m24_session_session_begin_request(s, h);
     size_t pos = 0;
     bool _a = m1_diag_append_slice(resp_out, &(pos), ((jig_slice_u8_const){ (const uint8_t*)"{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true,\"requests_served\":", sizeof("{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true,\"requests_served\":") - 1 }));
     bool _b = m1_diag_append_usize(resp_out, &(pos), ((size_t)(s->requests_served)));
     bool _c = m1_diag_append_slice(resp_out, &(pos), ((jig_slice_u8_const){ (const uint8_t*)"}}\n", sizeof("}}\n") - 1 }));
-    m22_session_session_reset_scratch(s);
+    m24_session_session_reset_scratch(s);
     return pos;
 }
 
-static size_t m24_server_handle_lsp_message(m22_session_DaemonSession* restrict s, jig_slice_u8_const body, jig_slice_u8* restrict resp_out) {
+static size_t m26_server_handle_lsp_message(m24_session_DaemonSession* restrict s, jig_slice_u8_const body, jig_slice_u8* restrict resp_out) {
     uint64_t h = m13_mono_fnv1a_hash(body);
-    bool _hit = m22_session_session_begin_request(s, h);
+    bool _hit = m24_session_session_begin_request(s, h);
     size_t pos = 0;
     bool _a = m1_diag_append_slice(resp_out, &(pos), ((jig_slice_u8_const){ (const uint8_t*)"{\"jsonrpc\":\"2.0\",\"result\":{\"capabilities\":{\"completionProvider\":{},\"referencesProvider\":true,\"renameProvider\":true}}}", sizeof("{\"jsonrpc\":\"2.0\",\"result\":{\"capabilities\":{\"completionProvider\":{},\"referencesProvider\":true,\"renameProvider\":true}}}") - 1 }));
-    m22_session_session_reset_scratch(s);
+    m24_session_session_reset_scratch(s);
     return pos;
 }
 
-static size_t m25_server_handle_mcp_request(m22_session_DaemonSession* restrict s, jig_slice_u8_const body, jig_slice_u8* restrict resp_out) {
+static size_t m27_server_handle_mcp_request(m24_session_DaemonSession* restrict s, jig_slice_u8_const body, jig_slice_u8* restrict resp_out) {
     uint64_t h = m13_mono_fnv1a_hash(body);
-    bool _hit = m22_session_session_begin_request(s, h);
+    bool _hit = m24_session_session_begin_request(s, h);
     size_t pos = 0;
     bool _a = m1_diag_append_slice(resp_out, &(pos), ((jig_slice_u8_const){ (const uint8_t*)"{\"jsonrpc\":\"2.0\",\"result\":{\"tools\":[\"jig_check\",\"jig_verify\",\"jig_find_references\",\"jig_rename_symbol\"]}}", sizeof("{\"jsonrpc\":\"2.0\",\"result\":{\"tools\":[\"jig_check\",\"jig_verify\",\"jig_find_references\",\"jig_rename_symbol\"]}}") - 1 }));
-    m22_session_session_reset_scratch(s);
+    m24_session_session_reset_scratch(s);
     return pos;
 }
 
-static size_t m27_args_args_count(void) {
+static size_t m29_args_args_count(void) {
     return jig_os_args_count();
 }
 
-static int64_t m27_args_args_get_into(size_t idx, jig_slice_u8 out) {
+static int64_t m29_args_args_get_into(size_t idx, jig_slice_u8 out) {
     return jig_os_args_get_into(idx, &(jig_slice_u8){ (out).ptr, (out).len });
 }
 
-static int64_t m29_cli_cli_argc(void) {
+static int64_t m31_cli_cli_argc(void) {
     return jig_os_cli_argc();
 }
 
-static int64_t m29_cli_cli_argv_into(int64_t idx, jig_slice_u8 out) {
+static int64_t m31_cli_cli_argv_into(int64_t idx, jig_slice_u8 out) {
     return jig_os_cli_argv_into(idx, &(jig_slice_u8){ (out).ptr, (out).len });
 }
 
-static int64_t m29_cli_stdin_read_line_into(jig_slice_u8 out) {
+static int64_t m31_cli_stdin_read_line_into(jig_slice_u8 out) {
     return jig_os_stdin_read_line_into(&(jig_slice_u8){ (out).ptr, (out).len });
 }
 
-static int64_t m29_cli_stdout_write_bytes(jig_slice_u8_const data) {
+static int64_t m31_cli_stdout_write_bytes(jig_slice_u8_const data) {
     return jig_os_stdout_write_bytes(&(jig_slice_u8_const){ (data).ptr, (data).len });
 }
 
-static void m29_cli_stdout_flush(void) {
+static void m31_cli_stdout_flush(void) {
     jig_os_stdout_flush();
 }
 
-static int64_t m29_cli_stderr_write_bytes(jig_slice_u8_const data) {
+static int64_t m31_cli_stderr_write_bytes(jig_slice_u8_const data) {
     return jig_os_stderr_write_bytes(&(jig_slice_u8_const){ (data).ptr, (data).len });
 }
 
@@ -13011,7 +17849,7 @@ static bool m0_main_has_import_cycle(jig_slice_u8_const cur_path, jig_slice_u8* 
     bool _p2 = m1_diag_append_byte(stack_buf, &(next_len), 10);
     uint8_t fbuf[16384] = {0};
     jig_slice_u8 fs_s = jig_arr_subslice_u8((fbuf), (sizeof(fbuf) / sizeof((fbuf)[0])), (size_t)(0), (size_t)(16384));
-    int64_t nr = m26_fs_fs_read_into(norm_p, fs_s);
+    int64_t nr = m28_fs_fs_read_into(norm_p, fs_s);
     if ((nr <= 0)) {
     return false;
     }
@@ -13125,27 +17963,27 @@ static bool m0_main_starts_with(jig_slice_u8_const s, jig_slice_u8_const prefix)
 }
 
 static jig_res_void m0_main_main(void) {
-    size_t argc = m27_args_args_count();
+    size_t argc = m29_args_args_count();
     if ((argc < 2)) {
     jig_println_str(((jig_slice_u8_const){ (const uint8_t*)"usage: jig <interface-summary|lock-specs|parse-check|check|verify|build|fmt|doc|test|bench|serve|lsp> [flags] [file.jig]", sizeof("usage: jig <interface-summary|lock-specs|parse-check|check|verify|build|fmt|doc|test|bench|serve|lsp> [flags] [file.jig]") - 1 }));
     return ((jig_res_void){ .err = 0 });
     }
     uint8_t cmd_buf[128] = {0};
     jig_slice_u8 cmd_s = jig_arr_subslice_u8((cmd_buf), (sizeof(cmd_buf) / sizeof((cmd_buf)[0])), (size_t)(0), (size_t)(128));
-    int64_t cmd_len_i = m27_args_args_get_into(1, cmd_s);
+    int64_t cmd_len_i = m29_args_args_get_into(1, cmd_s);
     if ((cmd_len_i <= 0)) {
     return ((jig_res_void){ .err = 0 });
     }
     jig_slice_u8_const cmd = ((jig_slice_u8_const){ (jig_arr_subslice_u8((cmd_buf), (sizeof(cmd_buf) / sizeof((cmd_buf)[0])), (size_t)(0), (size_t)(((size_t)(cmd_len_i))))).ptr, (jig_arr_subslice_u8((cmd_buf), (sizeof(cmd_buf) / sizeof((cmd_buf)[0])), (size_t)(0), (size_t)(((size_t)(cmd_len_i))))).len });
     if ((m1_diag_slices_equal(cmd, ((jig_slice_u8_const){ (const uint8_t*)"serve", sizeof("serve") - 1 })) || m1_diag_slices_equal(cmd, ((jig_slice_u8_const){ (const uint8_t*)"lsp", sizeof("lsp") - 1 })))) {
-    m22_session_DaemonSession ds = m22_session_session_init();
+    m24_session_DaemonSession ds = m24_session_session_init();
     uint8_t rbuf[1024] = {0};
     jig_slice_u8 rs = jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(0), (size_t)(1024));
     bool is_mcp = false;
     if ((argc >= 3)) {
     uint8_t fbuf[64] = {0};
     jig_slice_u8 fs_flag = jig_arr_subslice_u8((fbuf), (sizeof(fbuf) / sizeof((fbuf)[0])), (size_t)(0), (size_t)(64));
-    int64_t fl = m27_args_args_get_into(2, fs_flag);
+    int64_t fl = m29_args_args_get_into(2, fs_flag);
     if (((fl > 0) && m1_diag_slices_equal(((jig_slice_u8_const){ (jig_arr_subslice_u8((fbuf), (sizeof(fbuf) / sizeof((fbuf)[0])), (size_t)(0), (size_t)(((size_t)(fl))))).ptr, (jig_arr_subslice_u8((fbuf), (sizeof(fbuf) / sizeof((fbuf)[0])), (size_t)(0), (size_t)(((size_t)(fl))))).len }), ((jig_slice_u8_const){ (const uint8_t*)"--mcp", sizeof("--mcp") - 1 })))) {
     is_mcp = true;
     }
@@ -13154,36 +17992,36 @@ static jig_res_void m0_main_main(void) {
     jig_slice_u8 ls = jig_arr_subslice_u8((lbuf), (sizeof(lbuf) / sizeof((lbuf)[0])), (size_t)(0), (size_t)(4096));
     size_t handled = 0;
     while (true) {
-    int64_t nr_in = m29_cli_stdin_read_line_into(ls);
+    int64_t nr_in = m31_cli_stdin_read_line_into(ls);
     if ((nr_in <= 0)) {
     break;
     }
     jig_slice_u8_const req_line = ((jig_slice_u8_const){ (jig_arr_subslice_u8((lbuf), (sizeof(lbuf) / sizeof((lbuf)[0])), (size_t)(0), (size_t)(((size_t)(nr_in))))).ptr, (jig_arr_subslice_u8((lbuf), (sizeof(lbuf) / sizeof((lbuf)[0])), (size_t)(0), (size_t)(((size_t)(nr_in))))).len });
     if (m1_diag_slices_equal(cmd, ((jig_slice_u8_const){ (const uint8_t*)"lsp", sizeof("lsp") - 1 }))) {
-    size_t n = m24_server_handle_lsp_message(&(ds), req_line, &(rs));
+    size_t n = m26_server_handle_lsp_message(&(ds), req_line, &(rs));
     jig_println_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(0), (size_t)(n))).ptr, (jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(0), (size_t)(n))).len }));
     }
     else     if (is_mcp) {
-    size_t n2 = m25_server_handle_mcp_request(&(ds), req_line, &(rs));
+    size_t n2 = m27_server_handle_mcp_request(&(ds), req_line, &(rs));
     jig_println_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(0), (size_t)(n2))).ptr, (jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(0), (size_t)(n2))).len }));
     }
     else {
-    size_t n3 = m23_server_handle_agent_request(&(ds), req_line, &(rs));
+    size_t n3 = m25_server_handle_agent_request(&(ds), req_line, &(rs));
     jig_print_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(0), (size_t)(n3))).ptr, (jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(0), (size_t)(n3))).len }));
     }
     handled = jig_add_u64((uint64_t)(handled), (uint64_t)(1));
     }
     if ((handled == 0)) {
     if (m1_diag_slices_equal(cmd, ((jig_slice_u8_const){ (const uint8_t*)"lsp", sizeof("lsp") - 1 }))) {
-    size_t n0 = m24_server_handle_lsp_message(&(ds), ((jig_slice_u8_const){ (const uint8_t*)"{\"method\":\"initialize\"}", sizeof("{\"method\":\"initialize\"}") - 1 }), &(rs));
+    size_t n0 = m26_server_handle_lsp_message(&(ds), ((jig_slice_u8_const){ (const uint8_t*)"{\"method\":\"initialize\"}", sizeof("{\"method\":\"initialize\"}") - 1 }), &(rs));
     jig_println_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(0), (size_t)(n0))).ptr, (jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(0), (size_t)(n0))).len }));
     }
     else     if (is_mcp) {
-    size_t n02 = m25_server_handle_mcp_request(&(ds), ((jig_slice_u8_const){ (const uint8_t*)"{\"method\":\"tools/list\"}", sizeof("{\"method\":\"tools/list\"}") - 1 }), &(rs));
+    size_t n02 = m27_server_handle_mcp_request(&(ds), ((jig_slice_u8_const){ (const uint8_t*)"{\"method\":\"tools/list\"}", sizeof("{\"method\":\"tools/list\"}") - 1 }), &(rs));
     jig_println_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(0), (size_t)(n02))).ptr, (jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(0), (size_t)(n02))).len }));
     }
     else {
-    size_t n03 = m23_server_handle_agent_request(&(ds), ((jig_slice_u8_const){ (const uint8_t*)"{\"method\":\"ping\"}", sizeof("{\"method\":\"ping\"}") - 1 }), &(rs));
+    size_t n03 = m25_server_handle_agent_request(&(ds), ((jig_slice_u8_const){ (const uint8_t*)"{\"method\":\"ping\"}", sizeof("{\"method\":\"ping\"}") - 1 }), &(rs));
     jig_print_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(0), (size_t)(n03))).ptr, (jig_arr_subslice_u8((rbuf), (sizeof(rbuf) / sizeof((rbuf)[0])), (size_t)(0), (size_t)(n03))).len }));
     }
     }
@@ -13203,6 +18041,9 @@ static jig_res_void m0_main_main(void) {
     bool enable_lto = false;
     bool no_cc = false;
     bool backend_qbe = false;
+    bool backend_native = false;
+    bool target_win = false;
+    bool emit_obj = false;
     bool backend_llvm = false;
     uint8_t lock_specs_buf[512] = {0};
     size_t lock_specs_len = 0;
@@ -13214,7 +18055,7 @@ static jig_res_void m0_main_main(void) {
     jig_slice_u8 arg_s = jig_arr_subslice_u8((arg_tmp), (sizeof(arg_tmp) / sizeof((arg_tmp)[0])), (size_t)(0), (size_t)(512));
     size_t ai = 2;
     while ((ai < argc)) {
-    int64_t alen = m27_args_args_get_into(ai, arg_s);
+    int64_t alen = m29_args_args_get_into(ai, arg_s);
     if ((alen > 0)) {
     jig_slice_u8_const av = ((jig_slice_u8_const){ (jig_arr_subslice_u8((arg_tmp), (sizeof(arg_tmp) / sizeof((arg_tmp)[0])), (size_t)(0), (size_t)(((size_t)(alen))))).ptr, (jig_arr_subslice_u8((arg_tmp), (sizeof(arg_tmp) / sizeof((arg_tmp)[0])), (size_t)(0), (size_t)(((size_t)(alen))))).len });
     if (m1_diag_slices_equal(av, ((jig_slice_u8_const){ (const uint8_t*)"--forbid-unsafe", sizeof("--forbid-unsafe") - 1 }))) {
@@ -13251,6 +18092,15 @@ static jig_res_void m0_main_main(void) {
     else     if (m1_diag_slices_equal(av, ((jig_slice_u8_const){ (const uint8_t*)"--backend=qbe", sizeof("--backend=qbe") - 1 }))) {
     backend_qbe = true;
     }
+    else     if (m1_diag_slices_equal(av, ((jig_slice_u8_const){ (const uint8_t*)"--backend=native", sizeof("--backend=native") - 1 }))) {
+    backend_native = true;
+    }
+    else     if ((m1_diag_slices_equal(av, ((jig_slice_u8_const){ (const uint8_t*)"--target=x86_64-windows", sizeof("--target=x86_64-windows") - 1 })) || m1_diag_slices_equal(av, ((jig_slice_u8_const){ (const uint8_t*)"--target=windows", sizeof("--target=windows") - 1 })))) {
+    target_win = true;
+    }
+    else     if ((m1_diag_slices_equal(av, ((jig_slice_u8_const){ (const uint8_t*)"--emit=obj", sizeof("--emit=obj") - 1 })) || m1_diag_slices_equal(av, ((jig_slice_u8_const){ (const uint8_t*)"-c", sizeof("-c") - 1 })))) {
+    emit_obj = true;
+    }
     else     if (m1_diag_slices_equal(av, ((jig_slice_u8_const){ (const uint8_t*)"--backend=llvm", sizeof("--backend=llvm") - 1 }))) {
     backend_llvm = true;
     }
@@ -13266,7 +18116,7 @@ static jig_res_void m0_main_main(void) {
     }
     else     if ((m1_diag_slices_equal(av, ((jig_slice_u8_const){ (const uint8_t*)"-o", sizeof("-o") - 1 })) && (jig_add_u64((uint64_t)(ai), (uint64_t)(1)) < argc))) {
     ai = jig_add_u64((uint64_t)(ai), (uint64_t)(1));
-    int64_t olen = m27_args_args_get_into(ai, arg_s);
+    int64_t olen = m29_args_args_get_into(ai, arg_s);
     if ((olen > 0)) {
     jig_slice_u8 op_s = jig_arr_subslice_u8((out_path_buf), (sizeof(out_path_buf) / sizeof((out_path_buf)[0])), (size_t)(0), (size_t)(512));
     out_path_len = 0;
@@ -13285,14 +18135,14 @@ static jig_res_void m0_main_main(void) {
     }
     uint8_t path_buf[1024] = {0};
     jig_slice_u8 path_s = jig_arr_subslice_u8((path_buf), (sizeof(path_buf) / sizeof((path_buf)[0])), (size_t)(0), (size_t)(1024));
-    int64_t path_len_i = m27_args_args_get_into(path_idx, path_s);
+    int64_t path_len_i = m29_args_args_get_into(path_idx, path_s);
     if ((path_len_i <= 0)) {
     return ((jig_res_void){ .err = 0 });
     }
     jig_slice_u8_const file_path = ((jig_slice_u8_const){ (jig_arr_subslice_u8((path_buf), (sizeof(path_buf) / sizeof((path_buf)[0])), (size_t)(0), (size_t)(((size_t)(path_len_i))))).ptr, (jig_arr_subslice_u8((path_buf), (sizeof(path_buf) / sizeof((path_buf)[0])), (size_t)(0), (size_t)(((size_t)(path_len_i))))).len });
-    uint8_t src_buf[131072] = {0};
-    jig_slice_u8 src_s = jig_arr_subslice_u8((src_buf), (sizeof(src_buf) / sizeof((src_buf)[0])), (size_t)(0), (size_t)(131072));
-    int64_t nread = m26_fs_fs_read_into(file_path, src_s);
+    uint8_t src_buf[262144] = {0};
+    jig_slice_u8 src_s = jig_arr_subslice_u8((src_buf), (sizeof(src_buf) / sizeof((src_buf)[0])), (size_t)(0), (size_t)(262144));
+    int64_t nread = m28_fs_fs_read_into(file_path, src_s);
     if ((nread < 0)) {
     jig_println_str(((jig_slice_u8_const){ (const uint8_t*)"{\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_IO_READ\",\"severity\":\"error\"}]}", sizeof("{\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_IO_READ\",\"severity\":\"error\"}]}") - 1 }));
     return ((jig_res_void){ .err = 0 });
@@ -13331,18 +18181,18 @@ static jig_res_void m0_main_main(void) {
     }
     else     if (m1_diag_slices_equal(cmd, ((jig_slice_u8_const){ (const uint8_t*)"fmt", sizeof("fmt") - 1 }))) {
     jig_slice_u8 os_f = jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(131072));
-    size_t flen = m19_fmt_format_source(src, &(os_f));
+    size_t flen = m21_fmt_format_source(src, &(os_f));
     jig_print_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(flen))).ptr, (jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(flen))).len }));
     }
     else     if (m1_diag_slices_equal(cmd, ((jig_slice_u8_const){ (const uint8_t*)"doc", sizeof("doc") - 1 }))) {
     m1_diag_SliceSpan stem_d = m5_loader_path_stem_span(file_path);
     jig_slice_u8_const mod_d = jig_subslice_u8_const(file_path, (size_t)((stem_d).start), (size_t)((jig_add_u64((uint64_t)((stem_d).start), (uint64_t)((stem_d).len)))));
     jig_slice_u8 os_d = jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(131072));
-    size_t dlen = m20_docgen_emit_llms_txt(mod_d, head, src, decl_arena, &(os_d));
+    size_t dlen = m22_docgen_emit_llms_txt(mod_d, head, src, decl_arena, &(os_d));
     jig_print_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(dlen))).ptr, (jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(dlen))).len }));
     }
     else     if ((m1_diag_slices_equal(cmd, ((jig_slice_u8_const){ (const uint8_t*)"test", sizeof("test") - 1 })) || m1_diag_slices_equal(cmd, ((jig_slice_u8_const){ (const uint8_t*)"bench", sizeof("bench") - 1 })))) {
-    m21_test_runner_RunnerSummary rs_tb = m21_test_runner_scan_test_and_bench_decls(head, decl_arena);
+    m23_test_runner_RunnerSummary rs_tb = m23_test_runner_scan_test_and_bench_decls(head, decl_arena);
     size_t jpos_tb = 0;
     jig_slice_u8 jos_tb = jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(131072));
     bool _tb1 = m1_diag_append_slice(&(jos_tb), &(jpos_tb), ((jig_slice_u8_const){ (const uint8_t*)"{\"ok\":true,\"tests\":", sizeof("{\"ok\":true,\"tests\":") - 1 }));
@@ -13415,7 +18265,7 @@ static jig_res_void m0_main_main(void) {
     jig_slice_u8_const lpath = ((jig_slice_u8_const){ (jig_arr_subslice_u8((lock_specs_buf), (sizeof(lock_specs_buf) / sizeof((lock_specs_buf)[0])), (size_t)(0), (size_t)(lock_specs_len))).ptr, (jig_arr_subslice_u8((lock_specs_buf), (sizeof(lock_specs_buf) / sizeof((lock_specs_buf)[0])), (size_t)(0), (size_t)(lock_specs_len))).len });
     uint8_t lbuf[32768] = {0};
     jig_slice_u8 ls_b = jig_arr_subslice_u8((lbuf), (sizeof(lbuf) / sizeof((lbuf)[0])), (size_t)(0), (size_t)(32768));
-    int64_t lnr = m26_fs_fs_read_into(lpath, ls_b);
+    int64_t lnr = m28_fs_fs_read_into(lpath, ls_b);
     if ((lnr <= 0)) {
     lock_ok = false;
     }
@@ -13600,7 +18450,7 @@ static jig_res_void m0_main_main(void) {
     jig_slice_u8_const ipath = ((jig_slice_u8_const){ (jig_arr_subslice_u8((imp_paths_buf), (sizeof(imp_paths_buf) / sizeof((imp_paths_buf)[0])), (size_t)(imp_st[(size_t)(ii)]), (size_t)((jig_add_u64((uint64_t)(imp_st[(size_t)(ii)]), (uint64_t)(imp_ln[(size_t)(ii)])))))).ptr, (jig_arr_subslice_u8((imp_paths_buf), (sizeof(imp_paths_buf) / sizeof((imp_paths_buf)[0])), (size_t)(imp_st[(size_t)(ii)]), (size_t)((jig_add_u64((uint64_t)(imp_st[(size_t)(ii)]), (uint64_t)(imp_ln[(size_t)(ii)])))))).len });
     uint8_t isrc_buf[65536] = {0};
     jig_slice_u8 isrc_s = jig_arr_subslice_u8((isrc_buf), (sizeof(isrc_buf) / sizeof((isrc_buf)[0])), (size_t)(0), (size_t)(65536));
-    int64_t inr = m26_fs_fs_read_into(ipath, isrc_s);
+    int64_t inr = m28_fs_fs_read_into(ipath, isrc_s);
     if ((inr > 0)) {
     jig_slice_u8_const isrc = ((jig_slice_u8_const){ (jig_arr_subslice_u8((isrc_buf), (sizeof(isrc_buf) / sizeof((isrc_buf)[0])), (size_t)(0), (size_t)(((size_t)(inr))))).ptr, (jig_arr_subslice_u8((isrc_buf), (sizeof(isrc_buf) / sizeof((isrc_buf)[0])), (size_t)(0), (size_t)(((size_t)(inr))))).len });
     m1_diag_SliceSpan istem = m5_loader_path_stem_span(ipath);
@@ -13757,16 +18607,70 @@ static jig_res_void m0_main_main(void) {
     uint8_t key_buf[64] = {0};
     jig_slice_u8 key_s = jig_arr_subslice_u8((key_buf), (sizeof(key_buf) / sizeof((key_buf)[0])), (size_t)(0), (size_t)(64));
     jig_slice_u8_const be_name = ((jig_slice_u8_const){ (const uint8_t*)"c11", sizeof("c11") - 1 });
-    if (backend_qbe) {
+    if (backend_native) {
+    be_name = ((jig_slice_u8_const){ (const uint8_t*)"native", sizeof("native") - 1 });
+    }
+    else     if (backend_qbe) {
     be_name = ((jig_slice_u8_const){ (const uint8_t*)"qbe", sizeof("qbe") - 1 });
     }
     jig_slice_u8_const opt_name = ((jig_slice_u8_const){ (const uint8_t*)"safe", sizeof("safe") - 1 });
     if (opt_proven) {
     opt_name = ((jig_slice_u8_const){ (const uint8_t*)"proven", sizeof("proven") - 1 });
     }
-    size_t klen = m18_obj_cache_compute_unit_key(((jig_slice_u8_const){ (const uint8_t*)"x86_64-linux", sizeof("x86_64-linux") - 1 }), be_name, opt_name, src, &(key_s));
+    size_t klen = m20_obj_cache_compute_unit_key(((jig_slice_u8_const){ (const uint8_t*)"x86_64-linux", sizeof("x86_64-linux") - 1 }), be_name, opt_name, src, &(key_s));
     jig_slice_u8 bos = jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(131072));
-    if (backend_qbe) {
+    if (backend_native) {
+    bool handled_multi = false;
+    if (((!target_win) && (out_path_len > 0))) {
+    jig_slice_u8_const op_nm = ((jig_slice_u8_const){ (jig_arr_subslice_u8((out_path_buf), (sizeof(out_path_buf) / sizeof((out_path_buf)[0])), (size_t)(0), (size_t)(out_path_len))).ptr, (jig_arr_subslice_u8((out_path_buf), (sizeof(out_path_buf) / sizeof((out_path_buf)[0])), (size_t)(0), (size_t)(out_path_len))).len });
+    jig_res_i64 _try_3 = m19_native_multi_emit_program_native_multi(file_path, op_nm, emit_obj);
+    int64_t nm_res = (_try_3.err == 0) ? _try_3.val : ((-1));
+    if ((nm_res < 0)) {
+    jig_println_str(((jig_slice_u8_const){ (const uint8_t*)"{\"ok\":false,\"error\":\"native_multi_emit_failed\"}", sizeof("{\"ok\":false,\"error\":\"native_multi_emit_failed\"}") - 1 }));
+    return ((jig_res_void){ .err = 0 });
+    }
+    if ((nm_res > 1)) {
+    handled_multi = true;
+    }
+    }
+    if ((!handled_multi)) {
+    size_t nlen = m18_native_x64_emit_native_x64_full(head, src, decl_arena, param_arena, target_win, emit_obj, &(bos));
+    if ((nlen == 0)) {
+    jig_println_str(((jig_slice_u8_const){ (const uint8_t*)"{\"ok\":false,\"error\":\"native_x64_emit_failed\"}", sizeof("{\"ok\":false,\"error\":\"native_x64_emit_failed\"}") - 1 }));
+    return ((jig_res_void){ .err = 0 });
+    }
+    if ((out_path_len > 0)) {
+    jig_slice_u8_const op_n = ((jig_slice_u8_const){ (jig_arr_subslice_u8((out_path_buf), (sizeof(out_path_buf) / sizeof((out_path_buf)[0])), (size_t)(0), (size_t)(out_path_len))).ptr, (jig_arr_subslice_u8((out_path_buf), (sizeof(out_path_buf) / sizeof((out_path_buf)[0])), (size_t)(0), (size_t)(out_path_len))).len });
+    bool _wrn = m28_fs_fs_write_file_str(op_n, ((jig_slice_u8_const){ (jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(nlen))).ptr, (jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(nlen))).len }));
+    if (((!target_win) && (!emit_obj))) {
+    m28_fs_fs_chmod_exec(op_n);
+    }
+    }
+    }
+    if ((out_path_len > 0)) {
+    jig_slice_u8_const op_n = ((jig_slice_u8_const){ (jig_arr_subslice_u8((out_path_buf), (sizeof(out_path_buf) / sizeof((out_path_buf)[0])), (size_t)(0), (size_t)(out_path_len))).ptr, (jig_arr_subslice_u8((out_path_buf), (sizeof(out_path_buf) / sizeof((out_path_buf)[0])), (size_t)(0), (size_t)(out_path_len))).len });
+    if (((is_run_cmd && (!target_win)) && (!emit_obj))) {
+    jig_res_m30_process_ChildProcess _try_4 = m30_process_proc_spawn2(op_n, ((jig_slice_u8_const){ (const uint8_t*)"", sizeof("") - 1 }));
+    if (_try_4.err != 0) return ((jig_res_void){ .err = _try_4.err });
+    m30_process_ChildProcess rcpn = _try_4.val;
+    m30_process_proc_close_stdin(&(rcpn));
+    uint8_t rout_bn[4096] = {0};
+    jig_slice_u8 rout_sn = jig_arr_subslice_u8((rout_bn), (sizeof(rout_bn) / sizeof((rout_bn)[0])), (size_t)(0), (size_t)(4096));
+    while (true) {
+    jig_res_usize _try_5 = m30_process_proc_read_stdout(&(rcpn), rout_sn);
+    size_t nron = (_try_5.err == 0) ? _try_5.val : (0);
+    if ((nron == 0)) {
+    break;
+    }
+    jig_print_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((rout_bn), (sizeof(rout_bn) / sizeof((rout_bn)[0])), (size_t)(0), (size_t)(nron))).ptr, (jig_arr_subslice_u8((rout_bn), (sizeof(rout_bn) / sizeof((rout_bn)[0])), (size_t)(0), (size_t)(nron))).len }));
+    }
+    jig_res_i32 _try_6 = m30_process_proc_wait(rcpn);
+    if (_try_6.err != 0) return ((jig_res_void){ .err = _try_6.err });
+    int32_t _rrcn = _try_6.val;
+    }
+    }
+    }
+    else     if (backend_qbe) {
     size_t qlen = m17_qbe_emit_qbe_module(mod_b, file_path, head, src, decl_arena, param_arena, &(bos));
     if ((out_path_len > 0)) {
     jig_slice_u8_const op = ((jig_slice_u8_const){ (jig_arr_subslice_u8((out_path_buf), (sizeof(out_path_buf) / sizeof((out_path_buf)[0])), (size_t)(0), (size_t)(out_path_len))).ptr, (jig_arr_subslice_u8((out_path_buf), (sizeof(out_path_buf) / sizeof((out_path_buf)[0])), (size_t)(0), (size_t)(out_path_len))).len });
@@ -13775,7 +18679,7 @@ static jig_res_void m0_main_main(void) {
     size_t sp_len = 0;
     bool _sp1 = m1_diag_append_slice(&(ssa_s), &(sp_len), op);
     bool _sp2 = m1_diag_append_slice(&(ssa_s), &(sp_len), ((jig_slice_u8_const){ (const uint8_t*)".ssa", sizeof(".ssa") - 1 }));
-    bool _wr = m26_fs_fs_write_file_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((ssa_p), (sizeof(ssa_p) / sizeof((ssa_p)[0])), (size_t)(0), (size_t)(sp_len))).ptr, (jig_arr_subslice_u8((ssa_p), (sizeof(ssa_p) / sizeof((ssa_p)[0])), (size_t)(0), (size_t)(sp_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(qlen))).ptr, (jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(qlen))).len }));
+    bool _wr = m28_fs_fs_write_file_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((ssa_p), (sizeof(ssa_p) / sizeof((ssa_p)[0])), (size_t)(0), (size_t)(sp_len))).ptr, (jig_arr_subslice_u8((ssa_p), (sizeof(ssa_p) / sizeof((ssa_p)[0])), (size_t)(0), (size_t)(sp_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(qlen))).ptr, (jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(qlen))).len }));
     uint8_t sh_cmd[2048] = {0};
     jig_slice_u8 sh_s = jig_arr_subslice_u8((sh_cmd), (sizeof(sh_cmd) / sizeof((sh_cmd)[0])), (size_t)(0), (size_t)(2048));
     size_t sh_len = 0;
@@ -13814,41 +18718,41 @@ static jig_res_void m0_main_main(void) {
     size_t shp_len = 0;
     bool _sh1 = m1_diag_append_slice(&(sh_ps), &(shp_len), op);
     bool _sh2 = m1_diag_append_slice(&(sh_ps), &(shp_len), ((jig_slice_u8_const){ (const uint8_t*)".qbe.sh", sizeof(".qbe.sh") - 1 }));
-    bool _wsh = m26_fs_fs_write_file_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_p), (sizeof(sh_p) / sizeof((sh_p)[0])), (size_t)(0), (size_t)(shp_len))).ptr, (jig_arr_subslice_u8((sh_p), (sizeof(sh_p) / sizeof((sh_p)[0])), (size_t)(0), (size_t)(shp_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_cmd), (sizeof(sh_cmd) / sizeof((sh_cmd)[0])), (size_t)(0), (size_t)(sh_len))).ptr, (jig_arr_subslice_u8((sh_cmd), (sizeof(sh_cmd) / sizeof((sh_cmd)[0])), (size_t)(0), (size_t)(sh_len))).len }));
-    jig_res_m28_process_ChildProcess _try_3 = m28_process_proc_spawn2(((jig_slice_u8_const){ (const uint8_t*)"/bin/sh", sizeof("/bin/sh") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_p), (sizeof(sh_p) / sizeof((sh_p)[0])), (size_t)(0), (size_t)(shp_len))).ptr, (jig_arr_subslice_u8((sh_p), (sizeof(sh_p) / sizeof((sh_p)[0])), (size_t)(0), (size_t)(shp_len))).len }));
-    if (_try_3.err != 0) return ((jig_res_void){ .err = _try_3.err });
-    m28_process_ChildProcess cp = _try_3.val;
-    m28_process_proc_close_stdin(&(cp));
+    bool _wsh = m28_fs_fs_write_file_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_p), (sizeof(sh_p) / sizeof((sh_p)[0])), (size_t)(0), (size_t)(shp_len))).ptr, (jig_arr_subslice_u8((sh_p), (sizeof(sh_p) / sizeof((sh_p)[0])), (size_t)(0), (size_t)(shp_len))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_cmd), (sizeof(sh_cmd) / sizeof((sh_cmd)[0])), (size_t)(0), (size_t)(sh_len))).ptr, (jig_arr_subslice_u8((sh_cmd), (sizeof(sh_cmd) / sizeof((sh_cmd)[0])), (size_t)(0), (size_t)(sh_len))).len }));
+    jig_res_m30_process_ChildProcess _try_7 = m30_process_proc_spawn2(((jig_slice_u8_const){ (const uint8_t*)"/bin/sh", sizeof("/bin/sh") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_p), (sizeof(sh_p) / sizeof((sh_p)[0])), (size_t)(0), (size_t)(shp_len))).ptr, (jig_arr_subslice_u8((sh_p), (sizeof(sh_p) / sizeof((sh_p)[0])), (size_t)(0), (size_t)(shp_len))).len }));
+    if (_try_7.err != 0) return ((jig_res_void){ .err = _try_7.err });
+    m30_process_ChildProcess cp = _try_7.val;
+    m30_process_proc_close_stdin(&(cp));
     uint8_t drain_q[4096] = {0};
     jig_slice_u8 dqs = jig_arr_subslice_u8((drain_q), (sizeof(drain_q) / sizeof((drain_q)[0])), (size_t)(0), (size_t)(4096));
     while (true) {
-    jig_res_usize _try_4 = m28_process_proc_read_stderr(&(cp), dqs);
-    size_t nrq = (_try_4.err == 0) ? _try_4.val : (0);
+    jig_res_usize _try_8 = m30_process_proc_read_stderr(&(cp), dqs);
+    size_t nrq = (_try_8.err == 0) ? _try_8.val : (0);
     if ((nrq == 0)) {
     break;
     }
     }
-    jig_res_i32 _try_5 = m28_process_proc_wait(cp);
-    if (_try_5.err != 0) return ((jig_res_void){ .err = _try_5.err });
-    int32_t rcq = _try_5.val;
+    jig_res_i32 _try_9 = m30_process_proc_wait(cp);
+    if (_try_9.err != 0) return ((jig_res_void){ .err = _try_9.err });
+    int32_t rcq = _try_9.val;
     if ((is_run_cmd && (rcq == 0))) {
-    jig_res_m28_process_ChildProcess _try_6 = m28_process_proc_spawn2(op, ((jig_slice_u8_const){ (const uint8_t*)"", sizeof("") - 1 }));
-    if (_try_6.err != 0) return ((jig_res_void){ .err = _try_6.err });
-    m28_process_ChildProcess rcpq = _try_6.val;
-    m28_process_proc_close_stdin(&(rcpq));
+    jig_res_m30_process_ChildProcess _try_10 = m30_process_proc_spawn2(op, ((jig_slice_u8_const){ (const uint8_t*)"", sizeof("") - 1 }));
+    if (_try_10.err != 0) return ((jig_res_void){ .err = _try_10.err });
+    m30_process_ChildProcess rcpq = _try_10.val;
+    m30_process_proc_close_stdin(&(rcpq));
     uint8_t rout_bq[4096] = {0};
     jig_slice_u8 rout_sq = jig_arr_subslice_u8((rout_bq), (sizeof(rout_bq) / sizeof((rout_bq)[0])), (size_t)(0), (size_t)(4096));
     while (true) {
-    jig_res_usize _try_7 = m28_process_proc_read_stdout(&(rcpq), rout_sq);
-    size_t nroq = (_try_7.err == 0) ? _try_7.val : (0);
+    jig_res_usize _try_11 = m30_process_proc_read_stdout(&(rcpq), rout_sq);
+    size_t nroq = (_try_11.err == 0) ? _try_11.val : (0);
     if ((nroq == 0)) {
     break;
     }
     jig_print_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((rout_bq), (sizeof(rout_bq) / sizeof((rout_bq)[0])), (size_t)(0), (size_t)(nroq))).ptr, (jig_arr_subslice_u8((rout_bq), (sizeof(rout_bq) / sizeof((rout_bq)[0])), (size_t)(0), (size_t)(nroq))).len }));
     }
-    jig_res_i32 _try_8 = m28_process_proc_wait(rcpq);
-    if (_try_8.err != 0) return ((jig_res_void){ .err = _try_8.err });
-    int32_t _rrcq = _try_8.val;
+    jig_res_i32 _try_12 = m30_process_proc_wait(rcpq);
+    if (_try_12.err != 0) return ((jig_res_void){ .err = _try_12.err });
+    int32_t _rrcq = _try_12.val;
     }
     }
     else {
@@ -13864,9 +18768,9 @@ static jig_res_void m0_main_main(void) {
     size_t cp_len = 0;
     bool _cp1 = m1_diag_append_slice(&(c_s), &(cp_len), op2);
     bool _cp2 = m1_diag_append_slice(&(c_s), &(cp_len), ((jig_slice_u8_const){ (const uint8_t*)".c", sizeof(".c") - 1 }));
-    jig_res_usize _try_9 = m16_c11_multi_emit_program_c11(file_path, ((jig_slice_u8_const){ (jig_arr_subslice_u8((c_p), (sizeof(c_p) / sizeof((c_p)[0])), (size_t)(0), (size_t)(cp_len))).ptr, (jig_arr_subslice_u8((c_p), (sizeof(c_p) / sizeof((c_p)[0])), (size_t)(0), (size_t)(cp_len))).len }), freestanding);
-    if (_try_9.err != 0) return ((jig_res_void){ .err = _try_9.err });
-    size_t _em_bytes = _try_9.val;
+    jig_res_usize _try_13 = m16_c11_multi_emit_program_c11(file_path, ((jig_slice_u8_const){ (jig_arr_subslice_u8((c_p), (sizeof(c_p) / sizeof((c_p)[0])), (size_t)(0), (size_t)(cp_len))).ptr, (jig_arr_subslice_u8((c_p), (sizeof(c_p) / sizeof((c_p)[0])), (size_t)(0), (size_t)(cp_len))).len }), freestanding);
+    if (_try_13.err != 0) return ((jig_res_void){ .err = _try_13.err });
+    size_t _em_bytes = _try_13.val;
     uint8_t sh_cmd2[1024] = {0};
     jig_slice_u8 sh_s2 = jig_arr_subslice_u8((sh_cmd2), (sizeof(sh_cmd2) / sizeof((sh_cmd2)[0])), (size_t)(0), (size_t)(1024));
     size_t sh_len2 = 0;
@@ -13902,47 +18806,47 @@ static jig_res_void m0_main_main(void) {
     size_t shp_len2 = 0;
     bool _sh1b = m1_diag_append_slice(&(sh_ps2), &(shp_len2), op2);
     bool _sh2b = m1_diag_append_slice(&(sh_ps2), &(shp_len2), ((jig_slice_u8_const){ (const uint8_t*)".c11.sh", sizeof(".c11.sh") - 1 }));
-    bool _wsh2 = m26_fs_fs_write_file_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_p2), (sizeof(sh_p2) / sizeof((sh_p2)[0])), (size_t)(0), (size_t)(shp_len2))).ptr, (jig_arr_subslice_u8((sh_p2), (sizeof(sh_p2) / sizeof((sh_p2)[0])), (size_t)(0), (size_t)(shp_len2))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_cmd2), (sizeof(sh_cmd2) / sizeof((sh_cmd2)[0])), (size_t)(0), (size_t)(sh_len2))).ptr, (jig_arr_subslice_u8((sh_cmd2), (sizeof(sh_cmd2) / sizeof((sh_cmd2)[0])), (size_t)(0), (size_t)(sh_len2))).len }));
-    jig_res_m28_process_ChildProcess _try_10 = m28_process_proc_spawn2(((jig_slice_u8_const){ (const uint8_t*)"/bin/sh", sizeof("/bin/sh") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_p2), (sizeof(sh_p2) / sizeof((sh_p2)[0])), (size_t)(0), (size_t)(shp_len2))).ptr, (jig_arr_subslice_u8((sh_p2), (sizeof(sh_p2) / sizeof((sh_p2)[0])), (size_t)(0), (size_t)(shp_len2))).len }));
-    if (_try_10.err != 0) return ((jig_res_void){ .err = _try_10.err });
-    m28_process_ChildProcess cp2 = _try_10.val;
-    m28_process_proc_close_stdin(&(cp2));
+    bool _wsh2 = m28_fs_fs_write_file_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_p2), (sizeof(sh_p2) / sizeof((sh_p2)[0])), (size_t)(0), (size_t)(shp_len2))).ptr, (jig_arr_subslice_u8((sh_p2), (sizeof(sh_p2) / sizeof((sh_p2)[0])), (size_t)(0), (size_t)(shp_len2))).len }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_cmd2), (sizeof(sh_cmd2) / sizeof((sh_cmd2)[0])), (size_t)(0), (size_t)(sh_len2))).ptr, (jig_arr_subslice_u8((sh_cmd2), (sizeof(sh_cmd2) / sizeof((sh_cmd2)[0])), (size_t)(0), (size_t)(sh_len2))).len }));
+    jig_res_m30_process_ChildProcess _try_14 = m30_process_proc_spawn2(((jig_slice_u8_const){ (const uint8_t*)"/bin/sh", sizeof("/bin/sh") - 1 }), ((jig_slice_u8_const){ (jig_arr_subslice_u8((sh_p2), (sizeof(sh_p2) / sizeof((sh_p2)[0])), (size_t)(0), (size_t)(shp_len2))).ptr, (jig_arr_subslice_u8((sh_p2), (sizeof(sh_p2) / sizeof((sh_p2)[0])), (size_t)(0), (size_t)(shp_len2))).len }));
+    if (_try_14.err != 0) return ((jig_res_void){ .err = _try_14.err });
+    m30_process_ChildProcess cp2 = _try_14.val;
+    m30_process_proc_close_stdin(&(cp2));
     uint8_t drain_c[4096] = {0};
     jig_slice_u8 dcs = jig_arr_subslice_u8((drain_c), (sizeof(drain_c) / sizeof((drain_c)[0])), (size_t)(0), (size_t)(4096));
     while (true) {
-    jig_res_usize _try_11 = m28_process_proc_read_stderr(&(cp2), dcs);
-    size_t nrc = (_try_11.err == 0) ? _try_11.val : (0);
+    jig_res_usize _try_15 = m30_process_proc_read_stderr(&(cp2), dcs);
+    size_t nrc = (_try_15.err == 0) ? _try_15.val : (0);
     if ((nrc == 0)) {
     break;
     }
     }
-    jig_res_i32 _try_12 = m28_process_proc_wait(cp2);
-    if (_try_12.err != 0) return ((jig_res_void){ .err = _try_12.err });
-    int32_t rc2 = _try_12.val;
+    jig_res_i32 _try_16 = m30_process_proc_wait(cp2);
+    if (_try_16.err != 0) return ((jig_res_void){ .err = _try_16.err });
+    int32_t rc2 = _try_16.val;
     if ((is_run_cmd && (rc2 == 0))) {
-    jig_res_m28_process_ChildProcess _try_13 = m28_process_proc_spawn2(op2, ((jig_slice_u8_const){ (const uint8_t*)"", sizeof("") - 1 }));
-    if (_try_13.err != 0) return ((jig_res_void){ .err = _try_13.err });
-    m28_process_ChildProcess rcp = _try_13.val;
-    m28_process_proc_close_stdin(&(rcp));
+    jig_res_m30_process_ChildProcess _try_17 = m30_process_proc_spawn2(op2, ((jig_slice_u8_const){ (const uint8_t*)"", sizeof("") - 1 }));
+    if (_try_17.err != 0) return ((jig_res_void){ .err = _try_17.err });
+    m30_process_ChildProcess rcp = _try_17.val;
+    m30_process_proc_close_stdin(&(rcp));
     uint8_t rout_b[4096] = {0};
     jig_slice_u8 rout_s = jig_arr_subslice_u8((rout_b), (sizeof(rout_b) / sizeof((rout_b)[0])), (size_t)(0), (size_t)(4096));
     while (true) {
-    jig_res_usize _try_14 = m28_process_proc_read_stdout(&(rcp), rout_s);
-    size_t nro = (_try_14.err == 0) ? _try_14.val : (0);
+    jig_res_usize _try_18 = m30_process_proc_read_stdout(&(rcp), rout_s);
+    size_t nro = (_try_18.err == 0) ? _try_18.val : (0);
     if ((nro == 0)) {
     break;
     }
     jig_print_str(((jig_slice_u8_const){ (jig_arr_subslice_u8((rout_b), (sizeof(rout_b) / sizeof((rout_b)[0])), (size_t)(0), (size_t)(nro))).ptr, (jig_arr_subslice_u8((rout_b), (sizeof(rout_b) / sizeof((rout_b)[0])), (size_t)(0), (size_t)(nro))).len }));
     }
-    jig_res_i32 _try_15 = m28_process_proc_wait(rcp);
-    if (_try_15.err != 0) return ((jig_res_void){ .err = _try_15.err });
-    int32_t _rrc = _try_15.val;
+    jig_res_i32 _try_19 = m30_process_proc_wait(rcp);
+    if (_try_19.err != 0) return ((jig_res_void){ .err = _try_19.err });
+    int32_t _rrc = _try_19.val;
     }
     }
     else {
-    jig_res_usize _try_16 = m16_c11_multi_emit_program_c11(file_path, ((jig_slice_u8_const){ (const uint8_t*)"", sizeof("") - 1 }), freestanding);
-    if (_try_16.err != 0) return ((jig_res_void){ .err = _try_16.err });
-    size_t _em_bytes2 = _try_16.val;
+    jig_res_usize _try_20 = m16_c11_multi_emit_program_c11(file_path, ((jig_slice_u8_const){ (const uint8_t*)"", sizeof("") - 1 }), freestanding);
+    if (_try_20.err != 0) return ((jig_res_void){ .err = _try_20.err });
+    size_t _em_bytes2 = _try_20.val;
     }
     }
     size_t _k_used = klen;

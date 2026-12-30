@@ -1,0 +1,709 @@
+// Self-Hosted Jig Compiler — L3 Binary Container & Relocation Emitter
+// Produces:
+//   1. Standalone Linux x86-64 ELF64 Executable (ET_EXEC, zero libc, zero linker)
+//   2. Standalone Windows x86-64 PE32+ Executable (.exe, kernel32.dll IAT, zero CRT/linker)
+//   3. Standard Linux x86-64 ELF64 Relocatable Object (.o, ET_REL) with full .symtab/.strtab/.rela.text
+//      (R_X86_64_PLT32 for extern fn FFI & R_X86_64_PC32 for .rodata — links directly with libjig_qbe_rt.a)
+
+import diag = "../diag.jig";
+
+pub impl fn wr_u16(inout out: []u8, in off: usize, in v: u16) -> void caps(pure) {
+    if (off + 2 <= out.len) {
+        out[off] = @as(u8, v & 255);
+        out[off + 1] = @as(u8, (v >> 8) & 255);
+    }
+}
+
+pub impl fn wr_u32(inout out: []u8, in off: usize, in v: u32) -> void caps(pure) {
+    if (off + 4 <= out.len) {
+        out[off] = @as(u8, v & 255);
+        out[off + 1] = @as(u8, (v >> 8) & 255);
+        out[off + 2] = @as(u8, (v >> 16) & 255);
+        out[off + 3] = @as(u8, (v >> 24) & 255);
+    }
+}
+
+pub impl fn wr_u64(inout out: []u8, in off: usize, in v: u64) -> void caps(pure) {
+    wr_u32(out, off, @as(u32, v & 4294967295));
+    wr_u32(out, off + 4, @as(u32, (v >> 32) & 4294967295));
+}
+
+pub impl fn wr_i64(inout out: []u8, in off: usize, in v: i64) -> void caps(pure) {
+    wr_u64(out, off, @as(u64, v));
+}
+
+pub impl fn wr_bytes(inout out: []u8, in off: usize, in data: []const u8) -> void caps(pure) {
+    var i: usize = 0;
+    while (i < data.len && off + i < out.len) {
+        out[off + i] = data[i];
+        i = i + 1;
+    }
+}
+
+pub impl fn align_up(in v: usize, in a: usize) -> usize caps(pure) {
+    return ((v + a - 1) / a) * a;
+}
+
+impl fn patch_code_i32(inout code: []u8, in pos: usize, in v: i32) -> void caps(pure) {
+    if (pos + 4 <= code.len) {
+        let u: u32 = @as(u32, @as(i64, v) & 4294967295);
+        code[pos] = @as(u8, u & 255);
+        code[pos + 1] = @as(u8, (u >> 8) & 255);
+        code[pos + 2] = @as(u8, (u >> 16) & 255);
+        code[pos + 3] = @as(u8, (u >> 24) & 255);
+    }
+}
+
+// 1. Standalone Linux x86-64 ELF64 Executable (ET_EXEC)
+pub spec fn build_elf64_exec(
+    inout code: []u8,
+    in code_len: usize,
+    in rodata: []const u8,
+    in rodata_len: usize,
+    in str_patch_pos: []const usize,
+    in str_ro_offs: []const usize,
+    in str_reloc_cnt: usize,
+    inout out: []u8
+) -> usize caps(pure);
+
+pub impl fn build_elf64_exec(
+    inout code: []u8,
+    in code_len: usize,
+    in rodata: []const u8,
+    in rodata_len: usize,
+    in str_patch_pos: []const usize,
+    in str_ro_offs: []const usize,
+    in str_reloc_cnt: usize,
+    inout out: []u8
+) -> usize caps(pure) {
+    let hdr_size: usize = 120; // 64B Ehdr + 56B Phdr
+    let code_voff: usize = hdr_size;
+    let ro_voff: usize = align_up(code_voff + code_len, 16);
+    let total_len: usize = ro_voff + rodata_len;
+    if (total_len > out.len) { return 0; }
+
+    var si: usize = 0;
+    while (si < str_reloc_cnt) {
+        let ppos: usize = str_patch_pos[si];
+        let target_voff: usize = ro_voff + str_ro_offs[si];
+        let next_rip_voff: usize = code_voff + ppos + 4;
+        let disp: i64 = @as(i64, target_voff) - @as(i64, next_rip_voff);
+        patch_code_i32(code, ppos, @as(i32, disp));
+        si = si + 1;
+    }
+
+    var zi: usize = 0;
+    while (zi < total_len) { out[zi] = 0; zi = zi + 1; }
+
+    let vbase: u64 = 0x400000;
+    out[0] = 0x7F; out[1] = 69; out[2] = 76; out[3] = 70; // \x7fELF
+    out[4] = 2; out[5] = 1; out[6] = 1;
+    wr_u16(out, 16, 2);  // ET_EXEC
+    wr_u16(out, 18, 62); // EM_X86_64
+    wr_u32(out, 20, 1);
+    wr_u64(out, 24, vbase + @as(u64, code_voff)); // e_entry
+    wr_u64(out, 32, 64); // e_phoff
+    wr_u16(out, 52, 64); // e_ehsize
+    wr_u16(out, 54, 56); // e_phentsize
+    wr_u16(out, 56, 1);  // e_phnum
+
+    wr_u32(out, 64, 1); // PT_LOAD
+    wr_u32(out, 68, 7); // PF_R | PF_W | PF_X
+    wr_u64(out, 72, 0);
+    wr_u64(out, 80, vbase);
+    wr_u64(out, 88, vbase);
+    wr_u64(out, 96, @as(u64, total_len));
+    wr_u64(out, 104, @as(u64, total_len));
+    wr_u64(out, 112, 0x1000);
+
+    var ci: usize = 0;
+    while (ci < code_len) { out[code_voff + ci] = code[ci]; ci = ci + 1; }
+    var ri: usize = 0;
+    while (ri < rodata_len) { out[ro_voff + ri] = rodata[ri]; ri = ri + 1; }
+    return total_len;
+}
+
+// 2. Standalone Windows x86-64 PE32+ Executable (.exe)
+pub spec fn build_pe64_exec(
+    inout code: []u8,
+    in code_len: usize,
+    in rodata: []const u8,
+    in rodata_len: usize,
+    in str_patch_pos: []const usize,
+    in str_ro_offs: []const usize,
+    in str_reloc_cnt: usize,
+    in iat_patch_pos: []const usize,
+    in iat_slot: []const u8,
+    in iat_reloc_cnt: usize,
+    inout out: []u8
+) -> usize caps(pure);
+
+pub impl fn build_pe64_exec(
+    inout code: []u8,
+    in code_len: usize,
+    in rodata: []const u8,
+    in rodata_len: usize,
+    in str_patch_pos: []const usize,
+    in str_ro_offs: []const usize,
+    in str_reloc_cnt: usize,
+    in iat_patch_pos: []const usize,
+    in iat_slot: []const u8,
+    in iat_reloc_cnt: usize,
+    inout out: []u8
+) -> usize caps(pure) {
+    let hdr_raw: usize = 0x200;
+    let text_rva: usize = 0x1000;
+    let text_raw_size: usize = align_up(code_len, 0x200);
+    let text_vsize: usize = code_len;
+    let rdata_rva: usize = text_rva + align_up(text_vsize, 0x1000);
+    let rdata_file_off: usize = hdr_raw + text_raw_size;
+
+    let idt_off: usize = 0x00;
+    let ilt_off: usize = 0x28;
+    let iat_off: usize = 0x48;
+    let dll_off: usize = 0x68;
+    let hn0_off: usize = 0x78;
+    let hn1_off: usize = 0x88;
+    let hn2_off: usize = 0x98;
+    let str_base_off: usize = 0xB0;
+
+    let rdata_vsize: usize = str_base_off + rodata_len;
+    let rdata_raw_size: usize = align_up(rdata_vsize, 0x200);
+    let total_file_size: usize = rdata_file_off + rdata_raw_size;
+    let image_size: usize = rdata_rva + align_up(rdata_vsize, 0x1000);
+    if (total_file_size > out.len) { return 0; }
+
+    var ii: usize = 0;
+    while (ii < iat_reloc_cnt) {
+        let ppos: usize = iat_patch_pos[ii];
+        let slot: usize = @as(usize, iat_slot[ii]);
+        let target_rva: usize = rdata_rva + iat_off + slot * 8;
+        let next_rip_rva: usize = text_rva + ppos + 4;
+        let disp: i64 = @as(i64, target_rva) - @as(i64, next_rip_rva);
+        patch_code_i32(code, ppos, @as(i32, disp));
+        ii = ii + 1;
+    }
+
+    var si: usize = 0;
+    while (si < str_reloc_cnt) {
+        let ppos: usize = str_patch_pos[si];
+        let target_rva: usize = rdata_rva + str_base_off + str_ro_offs[si];
+        let next_rip_rva: usize = text_rva + ppos + 4;
+        let disp: i64 = @as(i64, target_rva) - @as(i64, next_rip_rva);
+        patch_code_i32(code, ppos, @as(i32, disp));
+        si = si + 1;
+    }
+
+    var zi: usize = 0;
+    while (zi < total_file_size) { out[zi] = 0; zi = zi + 1; }
+
+    out[0] = 77; out[1] = 90; // MZ
+    wr_u32(out, 0x3C, 0x80);
+    out[0x80] = 80; out[0x81] = 69; // PE\0\0
+    wr_u16(out, 0x84, 0x8664);
+    wr_u16(out, 0x86, 2);
+    wr_u16(out, 0x94, 240);
+    wr_u16(out, 0x96, 0x0022);
+
+    let opt: usize = 0x98;
+    wr_u16(out, opt + 0, 0x020B);
+    wr_u32(out, opt + 4, @as(u32, text_raw_size));
+    wr_u32(out, opt + 8, @as(u32, rdata_raw_size));
+    wr_u32(out, opt + 16, @as(u32, text_rva));
+    wr_u32(out, opt + 20, @as(u32, text_rva));
+    wr_u64(out, opt + 24, 0x140000000);
+    wr_u32(out, opt + 32, 0x1000);
+    wr_u32(out, opt + 36, 0x200);
+    wr_u16(out, opt + 40, 6);
+    wr_u16(out, opt + 48, 6);
+    wr_u32(out, opt + 56, @as(u32, image_size));
+    wr_u32(out, opt + 60, @as(u32, hdr_raw));
+    wr_u16(out, opt + 68, 3);
+    wr_u16(out, opt + 70, 0x0100);
+    wr_u64(out, opt + 72, 0x100000);
+    wr_u64(out, opt + 80, 0x1000);
+    wr_u64(out, opt + 88, 0x100000);
+    wr_u64(out, opt + 96, 0x1000);
+    wr_u32(out, opt + 108, 16);
+    wr_u32(out, opt + 112 + 8, @as(u32, rdata_rva + idt_off));
+    wr_u32(out, opt + 112 + 12, 40);
+    wr_u32(out, opt + 112 + 96, @as(u32, rdata_rva + iat_off));
+    wr_u32(out, opt + 112 + 100, 32);
+
+    let sh0: usize = 0x188;
+    wr_bytes(out, sh0, ".text");
+    wr_u32(out, sh0 + 8, @as(u32, text_vsize));
+    wr_u32(out, sh0 + 12, @as(u32, text_rva));
+    wr_u32(out, sh0 + 16, @as(u32, text_raw_size));
+    wr_u32(out, sh0 + 20, @as(u32, hdr_raw));
+    wr_u32(out, sh0 + 36, 0x60000020);
+
+    let sh1: usize = 0x1B0;
+    wr_bytes(out, sh1, ".rdata");
+    wr_u32(out, sh1 + 8, @as(u32, rdata_vsize));
+    wr_u32(out, sh1 + 12, @as(u32, rdata_rva));
+    wr_u32(out, sh1 + 16, @as(u32, rdata_raw_size));
+    wr_u32(out, sh1 + 20, @as(u32, rdata_file_off));
+    wr_u32(out, sh1 + 36, 0xC0000040);
+
+    var ci: usize = 0;
+    while (ci < code_len) { out[hdr_raw + ci] = code[ci]; ci = ci + 1; }
+
+    let rb: usize = rdata_file_off;
+    wr_u32(out, rb + idt_off + 0, @as(u32, rdata_rva + ilt_off));
+    wr_u32(out, rb + idt_off + 12, @as(u32, rdata_rva + dll_off));
+    wr_u32(out, rb + idt_off + 16, @as(u32, rdata_rva + iat_off));
+    wr_u64(out, rb + ilt_off + 0, @as(u64, rdata_rva + hn0_off));
+    wr_u64(out, rb + ilt_off + 8, @as(u64, rdata_rva + hn1_off));
+    wr_u64(out, rb + ilt_off + 16, @as(u64, rdata_rva + hn2_off));
+    wr_u64(out, rb + iat_off + 0, @as(u64, rdata_rva + hn0_off));
+    wr_u64(out, rb + iat_off + 8, @as(u64, rdata_rva + hn1_off));
+    wr_u64(out, rb + iat_off + 16, @as(u64, rdata_rva + hn2_off));
+    wr_bytes(out, rb + dll_off, "kernel32.dll");
+    wr_bytes(out, rb + hn0_off + 2, "GetStdHandle");
+    wr_bytes(out, rb + hn1_off + 2, "WriteFile");
+    wr_bytes(out, rb + hn2_off + 2, "ExitProcess");
+
+    var ri: usize = 0;
+    while (ri < rodata_len) { out[rb + str_base_off + ri] = rodata[ri]; ri = ri + 1; }
+    return total_file_size;
+}
+
+// 3. Standard Linux x86-64 ELF64 Relocatable Object (.o, ET_REL)
+// Emits .text, .rodata, .symtab, .strtab, .shstrtab, .rela.text for full FFI & multi-object linking.
+pub spec fn build_elf64_obj(
+    in code: []const u8,
+    in code_len: usize,
+    in rodata: []const u8,
+    in rodata_len: usize,
+    in main_off: usize,
+    in src: []const u8,
+    in str_patch_pos: []const usize,
+    in str_ro_offs: []const usize,
+    in str_reloc_cnt: usize,
+    in ext_name_starts: []const usize,
+    in ext_name_lens: []const usize,
+    in ext_cnt: usize,
+    in ext_patch_pos: []const usize,
+    in ext_patch_sym: []const usize,
+    in ext_reloc_cnt: usize,
+    inout out: []u8
+) -> usize caps(pure);
+
+pub impl fn build_elf64_obj(
+    in code: []const u8,
+    in code_len: usize,
+    in rodata: []const u8,
+    in rodata_len: usize,
+    in main_off: usize,
+    in src: []const u8,
+    in str_patch_pos: []const usize,
+    in str_ro_offs: []const usize,
+    in str_reloc_cnt: usize,
+    in ext_name_starts: []const usize,
+    in ext_name_lens: []const usize,
+    in ext_cnt: usize,
+    in ext_patch_pos: []const usize,
+    in ext_patch_sym: []const usize,
+    in ext_reloc_cnt: usize,
+    inout out: []u8
+) -> usize caps(pure) {
+    // Build .shstrtab: "\0.text\0.rodata\0.symtab\0.strtab\0.shstrtab\0.rela.text\0"
+    var shstr: [128]u8 = [0; 128];
+    var shstr_s: []u8 = shstr[0..128];
+    var shstr_len: usize = 1; // byte 0 is '\0'
+    let sh_name_text: u32 = @as(u32, shstr_len);
+    wr_bytes(shstr_s, shstr_len, ".text"); shstr_len = shstr_len + 6;
+    let sh_name_rodata: u32 = @as(u32, shstr_len);
+    wr_bytes(shstr_s, shstr_len, ".rodata"); shstr_len = shstr_len + 8;
+    let sh_name_symtab: u32 = @as(u32, shstr_len);
+    wr_bytes(shstr_s, shstr_len, ".symtab"); shstr_len = shstr_len + 8;
+    let sh_name_strtab: u32 = @as(u32, shstr_len);
+    wr_bytes(shstr_s, shstr_len, ".strtab"); shstr_len = shstr_len + 8;
+    let sh_name_shstrtab: u32 = @as(u32, shstr_len);
+    wr_bytes(shstr_s, shstr_len, ".shstrtab"); shstr_len = shstr_len + 10;
+    let sh_name_rela: u32 = @as(u32, shstr_len);
+    wr_bytes(shstr_s, shstr_len, ".rela.text"); shstr_len = shstr_len + 11;
+
+    // Build .strtab: "\0main\0<ext0>\0<ext1>\0..."
+    var strtab: [4096]u8 = [0; 4096];
+    var strtab_s: []u8 = strtab[0..4096];
+    var strtab_len: usize = 1;
+    let sym_name_main: u32 = @as(u32, strtab_len);
+    wr_bytes(strtab_s, strtab_len, "main"); strtab_len = strtab_len + 5;
+    var ext_str_offs: [64]u32 = [0; 64];
+    var ei: usize = 0;
+    while (ei < ext_cnt && ei < 64) {
+        ext_str_offs[ei] = @as(u32, strtab_len);
+        let es: usize = ext_name_starts[ei];
+        let el: usize = ext_name_lens[ei];
+        if (strtab_len + el + 1 < 4096) {
+            wr_bytes(strtab_s, strtab_len, src[es..es + el]);
+            strtab_len = strtab_len + el + 1;
+        }
+        ei = ei + 1;
+    }
+
+    // Symbols:
+    //   0: NULL
+    //   1: SECTION .text   (LOCAL, shndx=1)
+    //   2: SECTION .rodata (LOCAL, shndx=2)
+    //   3: GLOBAL FUNC main (shndx=1, value=main_off)
+    //   4..4+ext_cnt-1: GLOBAL UNDEF extern fns (shndx=0)
+    let sym_cnt: usize = 4 + ext_cnt;
+    let symtab_size: usize = sym_cnt * 24;
+    let rela_cnt: usize = str_reloc_cnt + ext_reloc_cnt;
+    let rela_size: usize = rela_cnt * 24;
+
+    // File offsets (all cleanly aligned)
+    let text_off: usize = 64; // right after 64B Elf64_Ehdr
+    let rodata_off: usize = align_up(text_off + code_len, 8);
+    let symtab_off: usize = align_up(rodata_off + rodata_len, 8);
+    let strtab_off: usize = align_up(symtab_off + symtab_size, 8);
+    let shstrtab_off: usize = align_up(strtab_off + strtab_len, 8);
+    let rela_off: usize = align_up(shstrtab_off + shstr_len, 8);
+    let shdr_off: usize = align_up(rela_off + rela_size, 8);
+    let total_len: usize = shdr_off + 7 * 64; // 7 section headers
+    if (total_len > out.len) { return 0; }
+
+    var zi: usize = 0;
+    while (zi < total_len) { out[zi] = 0; zi = zi + 1; }
+
+    // 1. Elf64_Ehdr (ET_REL = 1)
+    out[0] = 0x7F; out[1] = 69; out[2] = 76; out[3] = 70;
+    out[4] = 2; out[5] = 1; out[6] = 1;
+    wr_u16(out, 16, 1);  // ET_REL
+    wr_u16(out, 18, 62); // EM_X86_64
+    wr_u32(out, 20, 1);
+    wr_u64(out, 40, @as(u64, shdr_off)); // e_shoff
+    wr_u16(out, 52, 64); // e_ehsize
+    wr_u16(out, 58, 64); // e_shentsize
+    wr_u16(out, 60, 7);  // e_shnum
+    wr_u16(out, 62, 5);  // e_shstrndx = 5 (.shstrtab)
+
+    // 2. Copy .text & .rodata
+    var ci: usize = 0;
+    while (ci < code_len) { out[text_off + ci] = code[ci]; ci = ci + 1; }
+    var ri: usize = 0;
+    while (ri < rodata_len) { out[rodata_off + ri] = rodata[ri]; ri = ri + 1; }
+
+    // 3. Write .symtab (Elf64_Sym = 24 bytes each)
+    // Sym 1: STT_SECTION (3), STB_LOCAL (0) -> st_info=3, shndx=1 (.text)
+    let s1: usize = symtab_off + 24;
+    out[s1 + 4] = 3;
+    wr_u16(out, s1 + 6, 1);
+    // Sym 2: STT_SECTION (3), STB_LOCAL (0) -> st_info=3, shndx=2 (.rodata)
+    let s2: usize = symtab_off + 48;
+    out[s2 + 4] = 3;
+    wr_u16(out, s2 + 6, 2);
+    // Sym 3: main (STB_GLOBAL=1 << 4 | STT_FUNC=2 = 0x12, shndx=1, st_value=main_off)
+    let s3: usize = symtab_off + 72;
+    wr_u32(out, s3 + 0, sym_name_main);
+    out[s3 + 4] = 0x12;
+    wr_u16(out, s3 + 6, 1);
+    wr_u64(out, s3 + 8, @as(u64, main_off));
+    // Syms 4..: extern fns (STB_GLOBAL=1 << 4 | STT_NOTYPE=0 = 0x10, shndx=0 UNDEF)
+    var ej: usize = 0;
+    while (ej < ext_cnt && ej < 64) {
+        let se: usize = symtab_off + (4 + ej) * 24;
+        wr_u32(out, se + 0, ext_str_offs[ej]);
+        out[se + 4] = 0x10;
+        wr_u16(out, se + 6, 0);
+        ej = ej + 1;
+    }
+
+    // 4. Copy .strtab & .shstrtab
+    wr_bytes(out, strtab_off, strtab[0..strtab_len]);
+    wr_bytes(out, shstrtab_off, shstr[0..shstr_len]);
+
+    // 5. Write .rela.text (Elf64_Rela = 24 bytes: r_offset(8), r_info(8), r_addend(8))
+    var ridx: usize = 0;
+    var si: usize = 0;
+    while (si < str_reloc_cnt) {
+        let ro: usize = rela_off + ridx * 24;
+        wr_u64(out, ro + 0, @as(u64, str_patch_pos[si]));
+        // sym = 2 (.rodata), type = R_X86_64_PC32 (2)
+        wr_u64(out, ro + 8, (@as(u64, 2) << 32) | 2);
+        wr_i64(out, ro + 16, @as(i64, str_ro_offs[si]) - 4);
+        ridx = ridx + 1;
+        si = si + 1;
+    }
+    var xi: usize = 0;
+    while (xi < ext_reloc_cnt) {
+        let ro2: usize = rela_off + ridx * 24;
+        let sym_i: u64 = @as(u64, 4 + ext_patch_sym[xi]);
+        wr_u64(out, ro2 + 0, @as(u64, ext_patch_pos[xi]));
+        // sym = 4 + ext_idx, type = R_X86_64_PLT32 (4)
+        wr_u64(out, ro2 + 8, (sym_i << 32) | 4);
+        wr_i64(out, ro2 + 16, -4);
+        ridx = ridx + 1;
+        xi = xi + 1;
+    }
+
+    // 6. Write 7 Section Headers (64 bytes each)
+    // SH 1: .text
+    let h1: usize = shdr_off + 64;
+    wr_u32(out, h1 + 0, sh_name_text);
+    wr_u32(out, h1 + 4, 1); // SHT_PROGBITS
+    wr_u64(out, h1 + 8, 6); // SHF_ALLOC | SHF_EXECINSTR
+    wr_u64(out, h1 + 24, @as(u64, text_off));
+    wr_u64(out, h1 + 32, @as(u64, code_len));
+    wr_u64(out, h1 + 48, 16);
+
+    // SH 2: .rodata
+    let h2: usize = shdr_off + 128;
+    wr_u32(out, h2 + 0, sh_name_rodata);
+    wr_u32(out, h2 + 4, 1); // SHT_PROGBITS
+    wr_u64(out, h2 + 8, 2); // SHF_ALLOC
+    wr_u64(out, h2 + 24, @as(u64, rodata_off));
+    wr_u64(out, h2 + 32, @as(u64, rodata_len));
+    wr_u64(out, h2 + 48, 8);
+
+    // SH 3: .symtab
+    let h3: usize = shdr_off + 192;
+    wr_u32(out, h3 + 0, sh_name_symtab);
+    wr_u32(out, h3 + 4, 2); // SHT_SYMTAB
+    wr_u64(out, h3 + 24, @as(u64, symtab_off));
+    wr_u64(out, h3 + 32, @as(u64, symtab_size));
+    wr_u32(out, h3 + 40, 4); // sh_link = .strtab
+    wr_u32(out, h3 + 44, 3); // sh_info = first global sym (index 3: main)
+    wr_u64(out, h3 + 48, 8);
+    wr_u64(out, h3 + 56, 24); // sh_entsize
+
+    // SH 4: .strtab
+    let h4: usize = shdr_off + 256;
+    wr_u32(out, h4 + 0, sh_name_strtab);
+    wr_u32(out, h4 + 4, 3); // SHT_STRTAB
+    wr_u64(out, h4 + 24, @as(u64, strtab_off));
+    wr_u64(out, h4 + 32, @as(u64, strtab_len));
+    wr_u64(out, h4 + 48, 1);
+
+    // SH 5: .shstrtab
+    let h5: usize = shdr_off + 320;
+    wr_u32(out, h5 + 0, sh_name_shstrtab);
+    wr_u32(out, h5 + 4, 3); // SHT_STRTAB
+    wr_u64(out, h5 + 24, @as(u64, shstrtab_off));
+    wr_u64(out, h5 + 32, @as(u64, shstr_len));
+    wr_u64(out, h5 + 48, 1);
+
+    // SH 6: .rela.text
+    let h6: usize = shdr_off + 384;
+    wr_u32(out, h6 + 0, sh_name_rela);
+    wr_u32(out, h6 + 4, 4); // SHT_RELA
+    wr_u64(out, h6 + 8, 0x40); // SHF_INFO_LINK
+    wr_u64(out, h6 + 24, @as(u64, rela_off));
+    wr_u64(out, h6 + 32, @as(u64, rela_size));
+    wr_u32(out, h6 + 40, 3); // sh_link = .symtab
+    wr_u32(out, h6 + 44, 1); // sh_info = .text
+    wr_u64(out, h6 + 48, 8);
+    wr_u64(out, h6 + 56, 24); // sh_entsize
+
+    return total_len;
+}
+
+// ---- Multi-Symbol ELF64 Relocatable Object (.o / ET_REL) for Multi-Module Linking ----
+// Exports `def_cnt` global functions from `sym_pool` and references `ext_cnt` undefined symbols.
+
+pub spec fn build_elf64_obj_multi(
+    in code: []const u8,
+    in code_len: usize,
+    in rodata: []const u8,
+    in rodata_len: usize,
+    in sym_pool: []const u8,
+    in def_starts: []const usize,
+    in def_lens: []const usize,
+    in def_offs: []const usize,
+    in def_cnt: usize,
+    in str_patch_pos: []const usize,
+    in str_ro_offs: []const usize,
+    in str_reloc_cnt: usize,
+    in ext_starts: []const usize,
+    in ext_lens: []const usize,
+    in ext_cnt: usize,
+    in ext_patch_pos: []const usize,
+    in ext_patch_sym: []const usize,
+    in ext_reloc_cnt: usize,
+    inout out: []u8
+) -> usize caps(pure);
+
+pub impl fn build_elf64_obj_multi(
+    in code: []const u8,
+    in code_len: usize,
+    in rodata: []const u8,
+    in rodata_len: usize,
+    in sym_pool: []const u8,
+    in def_starts: []const usize,
+    in def_lens: []const usize,
+    in def_offs: []const usize,
+    in def_cnt: usize,
+    in str_patch_pos: []const usize,
+    in str_ro_offs: []const usize,
+    in str_reloc_cnt: usize,
+    in ext_starts: []const usize,
+    in ext_lens: []const usize,
+    in ext_cnt: usize,
+    in ext_patch_pos: []const usize,
+    in ext_patch_sym: []const usize,
+    in ext_reloc_cnt: usize,
+    inout out: []u8
+) -> usize caps(pure) {
+    // 1. Build .shstrtab
+    var shstr: [128]u8 = [0; 128];
+    var shstr_s: []u8 = shstr[0..128];
+    var shstr_len: usize = 1;
+    let sh_name_text: u32 = @as(u32, shstr_len);
+    wr_bytes(shstr_s, shstr_len, ".text"); shstr_len = shstr_len + 6;
+    let sh_name_rodata: u32 = @as(u32, shstr_len);
+    wr_bytes(shstr_s, shstr_len, ".rodata"); shstr_len = shstr_len + 8;
+    let sh_name_symtab: u32 = @as(u32, shstr_len);
+    wr_bytes(shstr_s, shstr_len, ".symtab"); shstr_len = shstr_len + 8;
+    let sh_name_strtab: u32 = @as(u32, shstr_len);
+    wr_bytes(shstr_s, shstr_len, ".strtab"); shstr_len = shstr_len + 8;
+    let sh_name_shstrtab: u32 = @as(u32, shstr_len);
+    wr_bytes(shstr_s, shstr_len, ".shstrtab"); shstr_len = shstr_len + 10;
+    let sh_name_rela: u32 = @as(u32, shstr_len);
+    wr_bytes(shstr_s, shstr_len, ".rela.text"); shstr_len = shstr_len + 11;
+
+    // 2. Build .strtab
+    var strtab: [8192]u8 = [0; 8192];
+    var strtab_s: []u8 = strtab[0..8192];
+    var strtab_len: usize = 1;
+    var def_str_offs: [128]u32 = [0; 128];
+    var di: usize = 0;
+    while (di < def_cnt && di < 128) {
+        def_str_offs[di] = @as(u32, strtab_len);
+        let ds: usize = def_starts[di];
+        let dl: usize = def_lens[di];
+        if (strtab_len + dl + 1 < 8192 && ds + dl <= sym_pool.len) {
+            wr_bytes(strtab_s, strtab_len, sym_pool[ds..ds + dl]);
+            strtab_len = strtab_len + dl + 1;
+        }
+        di = di + 1;
+    }
+    var ext_str_offs: [128]u32 = [0; 128];
+    var ei: usize = 0;
+    while (ei < ext_cnt && ei < 128) {
+        ext_str_offs[ei] = @as(u32, strtab_len);
+        let es: usize = ext_starts[ei];
+        let el: usize = ext_lens[ei];
+        if (strtab_len + el + 1 < 8192 && es + el <= sym_pool.len) {
+            wr_bytes(strtab_s, strtab_len, sym_pool[es..es + el]);
+            strtab_len = strtab_len + el + 1;
+        }
+        ei = ei + 1;
+    }
+
+    // 3. Layout sections
+    let sym_cnt: usize = 3 + def_cnt + ext_cnt;
+    let symtab_size: usize = sym_cnt * 24;
+    let rela_cnt: usize = str_reloc_cnt + ext_reloc_cnt;
+    let rela_size: usize = rela_cnt * 24;
+
+    let text_off: usize = 64;
+    let rodata_off: usize = align_up(text_off + code_len, 8);
+    let symtab_off: usize = align_up(rodata_off + rodata_len, 8);
+    let strtab_off: usize = symtab_off + symtab_size;
+    let shstrtab_off: usize = strtab_off + strtab_len;
+    let rela_off: usize = align_up(shstrtab_off + shstr_len, 8);
+    let shdr_off: usize = align_up(rela_off + rela_size, 8);
+    let total_len: usize = shdr_off + 7 * 64;
+    if (total_len > out.len) { return 0; }
+
+    var zi: usize = 0;
+    while (zi < total_len) { out[zi] = 0; zi = zi + 1; }
+
+    // 4. ELF64 Header (ET_REL)
+    out[0] = 0x7F; out[1] = 0x45; out[2] = 0x4C; out[3] = 0x46;
+    out[4] = 2; out[5] = 1; out[6] = 1;
+    wr_u16(out, 16, 1); // ET_REL
+    wr_u16(out, 18, 62); // EM_X86_64
+    wr_u32(out, 20, 1);
+    wr_u64(out, 40, @as(u64, shdr_off));
+    wr_u16(out, 52, 64);
+    wr_u16(out, 58, 64);
+    wr_u16(out, 60, 7);
+    wr_u16(out, 62, 5);
+
+    // 5. Copy sections
+    var ci: usize = 0;
+    while (ci < code_len) { out[text_off + ci] = code[ci]; ci = ci + 1; }
+    var ri: usize = 0;
+    while (ri < rodata_len) { out[rodata_off + ri] = rodata[ri]; ri = ri + 1; }
+
+    // .symtab: 0=UND, 1=.text, 2=.rodata, 3..3+def_cnt-1=defined globals, 3+def_cnt..=UND globals
+    out[symtab_off + 24 + 4] = 0x03; wr_u16(out, symtab_off + 24 + 6, 1);
+    out[symtab_off + 48 + 4] = 0x03; wr_u16(out, symtab_off + 48 + 6, 2);
+
+    di = 0;
+    while (di < def_cnt && di < 128) {
+        let so: usize = symtab_off + (3 + di) * 24;
+        wr_u32(out, so + 0, def_str_offs[di]);
+        out[so + 4] = 0x12; // STB_GLOBAL | STT_FUNC
+        wr_u16(out, so + 6, 1); // .text
+        wr_u64(out, so + 8, @as(u64, def_offs[di]));
+        di = di + 1;
+    }
+
+    ei = 0;
+    while (ei < ext_cnt && ei < 128) {
+        let so2: usize = symtab_off + (3 + def_cnt + ei) * 24;
+        wr_u32(out, so2 + 0, ext_str_offs[ei]);
+        out[so2 + 4] = 0x10; // STB_GLOBAL | STT_NOTYPE
+        wr_u16(out, so2 + 6, 0); // SHN_UNDEF
+        ei = ei + 1;
+    }
+
+    wr_bytes(out, strtab_off, strtab[0..strtab_len]);
+    wr_bytes(out, shstrtab_off, shstr[0..shstr_len]);
+
+    // .rela.text
+    var ridx: usize = 0;
+    var si: usize = 0;
+    while (si < str_reloc_cnt) {
+        let ro: usize = rela_off + ridx * 24;
+        wr_u64(out, ro + 0, @as(u64, str_patch_pos[si]));
+        wr_u64(out, ro + 8, (@as(u64, 2) << 32) | 2); // sym 2 (.rodata), R_X86_64_PC32
+        wr_i64(out, ro + 16, @as(i64, str_ro_offs[si]) - 4);
+        ridx = ridx + 1;
+        si = si + 1;
+    }
+    var xi: usize = 0;
+    while (xi < ext_reloc_cnt) {
+        let ro2: usize = rela_off + ridx * 24;
+        wr_u64(out, ro2 + 0, @as(u64, ext_patch_pos[xi]));
+        let sym_i: u64 = @as(u64, 3 + def_cnt + ext_patch_sym[xi]);
+        wr_u64(out, ro2 + 8, (sym_i << 32) | 4); // R_X86_64_PLT32
+        wr_i64(out, ro2 + 16, -4);
+        ridx = ridx + 1;
+        xi = xi + 1;
+    }
+
+    // 6. 7 Section Headers
+    let h1: usize = shdr_off + 64;
+    wr_u32(out, h1 + 0, sh_name_text); wr_u32(out, h1 + 4, 1); wr_u64(out, h1 + 8, 6);
+    wr_u64(out, h1 + 24, @as(u64, text_off)); wr_u64(out, h1 + 32, @as(u64, code_len)); wr_u64(out, h1 + 48, 16);
+
+    let h2: usize = shdr_off + 128;
+    wr_u32(out, h2 + 0, sh_name_rodata); wr_u32(out, h2 + 4, 1); wr_u64(out, h2 + 8, 2);
+    wr_u64(out, h2 + 24, @as(u64, rodata_off)); wr_u64(out, h2 + 32, @as(u64, rodata_len)); wr_u64(out, h2 + 48, 8);
+
+    let h3: usize = shdr_off + 192;
+    wr_u32(out, h3 + 0, sh_name_symtab); wr_u32(out, h3 + 4, 2);
+    wr_u64(out, h3 + 24, @as(u64, symtab_off)); wr_u64(out, h3 + 32, @as(u64, symtab_size));
+    wr_u32(out, h3 + 40, 4); wr_u32(out, h3 + 44, 3); wr_u64(out, h3 + 48, 8); wr_u64(out, h3 + 56, 24);
+
+    let h4: usize = shdr_off + 256;
+    wr_u32(out, h4 + 0, sh_name_strtab); wr_u32(out, h4 + 4, 3);
+    wr_u64(out, h4 + 24, @as(u64, strtab_off)); wr_u64(out, h4 + 32, @as(u64, strtab_len)); wr_u64(out, h4 + 48, 1);
+
+    let h5: usize = shdr_off + 320;
+    wr_u32(out, h5 + 0, sh_name_shstrtab); wr_u32(out, h5 + 4, 3);
+    wr_u64(out, h5 + 24, @as(u64, shstrtab_off)); wr_u64(out, h5 + 32, @as(u64, shstr_len)); wr_u64(out, h5 + 48, 1);
+
+    let h6: usize = shdr_off + 384;
+    wr_u32(out, h6 + 0, sh_name_rela); wr_u32(out, h6 + 4, 4); wr_u64(out, h6 + 8, 0x40);
+    wr_u64(out, h6 + 24, @as(u64, rela_off)); wr_u64(out, h6 + 32, @as(u64, rela_size));
+    wr_u32(out, h6 + 40, 3); wr_u32(out, h6 + 44, 1); wr_u64(out, h6 + 48, 8); wr_u64(out, h6 + 56, 24);
+
+    return total_len;
+}

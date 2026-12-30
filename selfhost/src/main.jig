@@ -32,6 +32,7 @@ import z3_pipe = "./smt/z3_pipe.jig";
 import be_c11_multi = "./backend/c11_multi.jig";
 import be_qbe = "./backend/qbe.jig";
 import be_native = "./backend/native_x64.jig";
+import be_native_multi = "./backend/native_multi.jig";
 import obj_cache = "./backend/obj_cache.jig";
 import fmt_mod = "./fmt.jig";
 import doc_mod = "./docgen.jig";
@@ -367,6 +368,7 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
     var backend_qbe: bool = false;
     var backend_native: bool = false;
     var target_win: bool = false;
+    var emit_obj: bool = false;
     var backend_llvm: bool = false;
     var lock_specs_buf: [512]u8 = [0; 512];
     var lock_specs_len: usize = 0;
@@ -409,6 +411,8 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 backend_native = true;
             } else if (diag.slices_equal(av, "--target=x86_64-windows") || diag.slices_equal(av, "--target=windows")) {
                 target_win = true;
+            } else if (diag.slices_equal(av, "--emit=obj") || diag.slices_equal(av, "-c")) {
+                emit_obj = true;
             } else if (diag.slices_equal(av, "--backend=llvm")) {
                 backend_llvm = true;
             } else if (diag.slices_equal(av, "--backend=c11") || diag.slices_equal(av, "--format=json") || diag.slices_equal(av, "--check")) {
@@ -445,8 +449,8 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
     if (path_len_i <= 0) { return; }
     let file_path: []const u8 = path_buf[0..@as(usize, path_len_i)];
 
-    var src_buf: [131072]u8 = [0; 131072];
-    var src_s: []u8 = src_buf[0..131072];
+    var src_buf: [262144]u8 = [0; 262144];
+    var src_s: []u8 = src_buf[0..262144];
     let nread: i64 = fs.fs_read_into(file_path, src_s);
     if (nread < 0) {
         println_str("{\"ok\":false,\"diagnostics\":[{\"error_code\":\"E_IO_READ\",\"severity\":\"error\"}]}");
@@ -924,18 +928,35 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
 
         var bos: []u8 = out_buf[0..131072];
         if (backend_native) {
-            let nlen: usize = be_native.emit_native_x64_executable(head, src, decl_arena, param_arena, target_win, bos);
-            if (nlen == 0) {
-                println_str("{\"ok\":false,\"error\":\"native_x64_emit_failed\"}");
-                return;
+            var handled_multi: bool = false;
+            if (!target_win && out_path_len > 0) {
+                let op_nm: []const u8 = out_path_buf[0..out_path_len];
+                let nm_res: i64 = be_native_multi.emit_program_native_multi(file_path, op_nm, emit_obj) catch -1;
+                if (nm_res < 0) {
+                    println_str("{\"ok\":false,\"error\":\"native_multi_emit_failed\"}");
+                    return;
+                }
+                if (nm_res > 1) {
+                    handled_multi = true;
+                }
+            }
+            if (!handled_multi) {
+                let nlen: usize = be_native.emit_native_x64_full(head, src, decl_arena, param_arena, target_win, emit_obj, bos);
+                if (nlen == 0) {
+                    println_str("{\"ok\":false,\"error\":\"native_x64_emit_failed\"}");
+                    return;
+                }
+                if (out_path_len > 0) {
+                    let op_n: []const u8 = out_path_buf[0..out_path_len];
+                    let _wrn: bool = fs.fs_write_file_str(op_n, out_buf[0..nlen]);
+                    if (!target_win && !emit_obj) {
+                        fs.fs_chmod_exec(op_n);
+                    }
+                }
             }
             if (out_path_len > 0) {
                 let op_n: []const u8 = out_path_buf[0..out_path_len];
-                let _wrn: bool = fs.fs_write_file_str(op_n, out_buf[0..nlen]);
-                if (!target_win) {
-                    fs.fs_chmod_exec(op_n);
-                }
-                if (is_run_cmd && !target_win) {
+                if (is_run_cmd && !target_win && !emit_obj) {
                     var rcpn: proc.ChildProcess = try proc.proc_spawn2(op_n, "");
                     proc.proc_close_stdin(rcpn);
                     var rout_bn: [4096]u8 = [0; 4096];

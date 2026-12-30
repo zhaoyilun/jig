@@ -1,19 +1,42 @@
-// Self-Hosted Jig Compiler — L3 Pure-Jig Native x86-64 Machine Code Backend
-// Direct Linux ELF64 & Windows PE32+ (.exe) Executable Emitter
-// ZERO LLVM, ZERO Zig, ZERO C Compiler, ZERO QBE, ZERO GNU as, ZERO ld, ZERO libc/CRT!
+// Self-Hosted Jig Compiler — L3 v2 Pure-Jig Native x86-64 Machine Code Backend
+// Features:
+//   - Callee-saved hardware register allocator (r12, r13, r14, r15)
+//   - Structs (literals, field read/write, inout struct pointers)
+//   - Slices ([]u8, []const u8, []i64: 16B fat ptr, .len, indexing, subslicing)
+//   - Pass-by-reference (inout scalars, structs, slices)
+//   - SSE2 Floating-Point (f64 literals, +,-,*,/, comparisons, @as casts, println_f64)
+//   - External FFI (extern fn) via standard ELF64 relocatable .o (ET_REL) + libjig_qbe_rt.a
+//   - Direct zero-linker Linux ELF64 (ET_EXEC) & Windows PE32+ (.exe) executables
 
 import diag = "../diag.jig";
 import lex = "../lexer.jig";
 import ast = "../ast.jig";
+import nobj = "./native_obj.jig";
+import nm2 = "./native_m2.jig";
 
 const DECL_IMPL_FN: u8 = 1;
+const DECL_EXTERN_FN: u8 = 2;
+const DECL_STRUCT: u8 = 3;
+const DECL_ENUM: u8 = 4;
+const DECL_CONST: u8 = 7;
+const PASS_INOUT: u8 = 1;
+
 const TK_EOF: u16 = 0;
 const TK_IDENT: u16 = 2;
 const TK_INT_LIT: u16 = 3;
+const TK_FLOAT_LIT: u16 = 4;
 const TK_STRING_LIT: u16 = 5;
 const TK_KW_INVARIANT: u16 = 17;
 const TK_KW_LET: u16 = 29;
+const TK_KW_ENUM: u16 = 22;
+const TK_KW_MATCH: u16 = 23;
+const TK_KW_CATCH: u16 = 25;
+const TK_KW_NULL: u16 = 26;
+const TK_KW_CONST: u16 = 28;
 const TK_KW_VAR: u16 = 30;
+const TK_KW_UNSAFE: u16 = 33;
+const TK_KW_ERROR: u16 = 46;
+const TK_KW_TRY: u16 = 47;
 const TK_KW_IF: u16 = 34;
 const TK_KW_ELSE: u16 = 35;
 const TK_KW_WHILE: u16 = 36;
@@ -33,6 +56,8 @@ const TK_RBRACKET: u16 = 105;
 const TK_COMMA: u16 = 106;
 const TK_COLON: u16 = 107;
 const TK_SEMICOLON: u16 = 108;
+const TK_DOT: u16 = 109;
+const TK_DOT_DOT: u16 = 110;
 const TK_EQ: u16 = 114;
 const TK_EQ_EQ: u16 = 115;
 const TK_BANG: u16 = 116;
@@ -56,44 +81,84 @@ const TK_LT_LT: u16 = 137;
 const TK_GT_GT: u16 = 138;
 const TK_PLUS_PCT: u16 = 139;
 const TK_MINUS_PCT: u16 = 140;
+const TK_FAT_ARROW: u16 = 113;
 const TK_STAR_PCT: u16 = 141;
+const TK_QUESTION: u16 = 142;
 
-const MAX_CODE: usize = 65536;
-const MAX_RODATA: usize = 16384;
+// Variable kinds
+const VK_INT: u8 = 0;
+const VK_F64: u8 = 1;
+const VK_ARR_I64: u8 = 2;
+const VK_ARR_U8: u8 = 3;
+const VK_SLICE_U8: u8 = 4;
+const VK_SLICE_I64: u8 = 5;
+const VK_STRUCT: u8 = 6;
+const VK_OPT_SCALAR: u8 = 7;
+const VK_OPT_STRUCT: u8 = 8;
+const VK_ARENA: u8 = 9;
+const VK_HANDLE: u8 = 10;
+
+const MAX_CODE: usize = 262144;
+const MAX_RODATA: usize = 65536;
 const MAX_FNS: usize = 128;
-const MAX_CALL_RELOCS: usize = 512;
-const MAX_STR_RELOCS: usize = 256;
+const MAX_EXTS: usize = 64;
+const MAX_STRUCTS: usize = 32;
+const MAX_FIELDS: usize = 256;
+const MAX_CALL_RELOCS: usize = 1024;
+const MAX_STR_RELOCS: usize = 1024;
+const MAX_EXT_RELOCS: usize = 1024;
 const MAX_IAT_RELOCS: usize = 64;
 const MAX_BREAKS: usize = 64;
 
+struct BodySpan { start: usize, len: usize }
+
 struct NativeState {
     target_win: bool,
-    code: [65536]u8,
+    emit_obj: bool,
+    code: [262144]u8,
     code_len: usize,
-    rodata: [16384]u8,
+    rodata: [65536]u8,
     rodata_len: usize,
     // Runtime helper offsets in `code`
     rt_write_off: usize,
     rt_println_str_off: usize,
     rt_print_i64_off: usize,
     rt_println_i64_off: usize,
-    // Function table
+    rt_println_f64_off: usize,
+    // Struct definitions table
+    st_name_starts: [32]usize,
+    st_name_lens: [32]usize,
+    st_field_base: [32]usize,
+    st_field_cnt: [32]usize,
+    st_cnt: usize,
+    fld_name_starts: [256]usize,
+    fld_name_lens: [256]usize,
+    fld_kind: [256]u8, // VK_INT or VK_F64
+    fld_total: usize,
+    // Defined function table
     fn_name_starts: [128]usize,
     fn_name_lens: [128]usize,
     fn_offs: [128]usize,
+    fn_param_inout: [1024]bool, // fn_idx * 8 + param_idx
+    fn_ret_f64: [128]bool,
     fn_cnt: usize,
     main_off: usize,
     has_main: bool,
-    // Call relocations (patch rel32 at patch_pos -> fn_name)
-    call_patch_pos: [512]usize,
-    call_name_starts: [512]usize,
-    call_name_lens: [512]usize,
+    // Extern function table (FFI)
+    ext_name_starts: [64]usize,
+    ext_name_lens: [64]usize,
+    ext_cnt: usize,
+    // Relocations
+    call_patch_pos: [1024]usize,
+    call_name_starts: [1024]usize,
+    call_name_lens: [1024]usize,
     call_reloc_cnt: usize,
-    // String relocations (patch rip-rel32 at patch_pos -> rodata_off)
-    str_patch_pos: [256]usize,
-    str_ro_offs: [256]usize,
+    str_patch_pos: [1024]usize,
+    str_ro_offs: [1024]usize,
     str_reloc_cnt: usize,
-    // Windows IAT relocations (patch rip-rel32 at patch_pos -> iat_slot 0/1/2)
+    ext_patch_pos: [1024]usize,
+    ext_patch_sym: [1024]usize,
+    ext_reloc_cnt: usize,
     iat_patch_pos: [64]usize,
     iat_slot: [64]u8,
     iat_reloc_cnt: usize,
@@ -102,17 +167,23 @@ struct NativeState {
     end_b: usize,
     var_starts: [64]usize,
     var_lens: [64]usize,
-    var_bp_offs: [64]usize, // positive offset below rbp: [rbp - var_bp_offs[i]]
-    var_is_arr: [64]bool,
+    var_bp_offs: [64]usize,
+    var_kind: [64]u8,
+    var_struct_id: [64]i32,
     var_arr_len: [64]usize,
+    var_is_ref: [64]bool,  // true if inout param (holds pointer to caller's storage)
+    var_reg: [64]i8,       // -1 = stack, 0..3 = callee-saved r12..r15
     var_cnt: usize,
+    used_regs: usize,      // number of callee-saved regs (0..4) allocated in current fn
     frame_bytes: usize,
-    // Current loop state (supports nested loops via save/restore)
+    last_is_f64: bool,     // tracks whether last evaluated expression in RAX is f64 bits
+    // Current loop state
     loop_hdr_off: usize,
     break_patches: [64]usize,
     break_cnt: usize,
     in_loop: bool,
     ok: bool,
+    m2: nm2.M2Meta,
 }
 
 // ---- Low-level byte emission helpers ----
@@ -126,17 +197,9 @@ impl fn em1(inout st: NativeState, in b: u8) -> void caps(pure) {
     }
 }
 
-impl fn em2(inout st: NativeState, in a: u8, in b: u8) -> void caps(pure) {
-    em1(st, a); em1(st, b);
-}
-
-impl fn em3(inout st: NativeState, in a: u8, in b: u8, in c: u8) -> void caps(pure) {
-    em1(st, a); em1(st, b); em1(st, c);
-}
-
-impl fn em4(inout st: NativeState, in a: u8, in b: u8, in c: u8, in d: u8) -> void caps(pure) {
-    em1(st, a); em1(st, b); em1(st, c); em1(st, d);
-}
+impl fn em2(inout st: NativeState, in a: u8, in b: u8) -> void caps(pure) { em1(st, a); em1(st, b); }
+impl fn em3(inout st: NativeState, in a: u8, in b: u8, in c: u8) -> void caps(pure) { em1(st, a); em1(st, b); em1(st, c); }
+impl fn em4(inout st: NativeState, in a: u8, in b: u8, in c: u8, in d: u8) -> void caps(pure) { em1(st, a); em1(st, b); em1(st, c); em1(st, d); }
 
 impl fn em_u32_le(inout st: NativeState, in v: u32) -> void caps(pure) {
     em1(st, @as(u8, v & 255));
@@ -146,8 +209,7 @@ impl fn em_u32_le(inout st: NativeState, in v: u32) -> void caps(pure) {
 }
 
 impl fn em_i32_le(inout st: NativeState, in v: i32) -> void caps(pure) {
-    let u: u32 = @as(u32, @as(i64, v) & 4294967295);
-    em_u32_le(st, u);
+    em_u32_le(st, @as(u32, @as(i64, v) & 4294967295));
 }
 
 impl fn em_u64_le(inout st: NativeState, in v: u64) -> void caps(pure) {
@@ -171,7 +233,6 @@ impl fn patch_rel32_to(inout st: NativeState, in patch_pos: usize, in target_off
     patch_i32_at(st, patch_pos, @as(i32, disp));
 }
 
-// Emit `call rel32` to known code offset
 impl fn em_call_off(inout st: NativeState, in target_off: usize) -> void caps(pure) {
     em1(st, 0xE8);
     let p: usize = st.code_len;
@@ -179,7 +240,6 @@ impl fn em_call_off(inout st: NativeState, in target_off: usize) -> void caps(pu
     patch_rel32_to(st, p, target_off);
 }
 
-// Emit `call qword ptr [rip + disp32]` to Win64 IAT slot (0=GetStdHandle, 1=WriteFile, 2=ExitProcess)
 impl fn em_call_iat(inout st: NativeState, in slot: u8) -> void caps(pure) {
     em2(st, 0xFF, 0x15);
     if (st.iat_reloc_cnt < MAX_IAT_RELOCS) {
@@ -190,7 +250,6 @@ impl fn em_call_iat(inout st: NativeState, in slot: u8) -> void caps(pure) {
     em_i32_le(st, 0);
 }
 
-// Emit `lea rax, [rip + disp32]` to rodata offset
 impl fn em_lea_rax_rodata(inout st: NativeState, in ro_off: usize) -> void caps(pure) {
     em3(st, 0x48, 0x8D, 0x05);
     if (st.str_reloc_cnt < MAX_STR_RELOCS) {
@@ -201,45 +260,76 @@ impl fn em_lea_rax_rodata(inout st: NativeState, in ro_off: usize) -> void caps(
     em_i32_le(st, 0);
 }
 
-// Emit `mov rax, imm64`
 impl fn em_mov_rax_imm64(inout st: NativeState, in val: i64) -> void caps(pure) {
     if (val >= 0 && val <= 2147483647) {
-        // mov eax, imm32 (zero-extends to rax)
-        em1(st, 0xB8);
-        em_u32_le(st, @as(u32, val));
+        em1(st, 0xB8); em_u32_le(st, @as(u32, val));
     } else if (val >= -2147483648 && val < 0) {
-        // mov rax, sign-extended imm32: 48 C7 C0 imm32
-        em3(st, 0x48, 0xC7, 0xC0);
-        em_i32_le(st, @as(i32, val));
+        em3(st, 0x48, 0xC7, 0xC0); em_i32_le(st, @as(i32, val));
     } else {
-        // movabs rax, imm64: 48 B8 imm64
-        em2(st, 0x48, 0xB8);
-        em_u64_le(st, @as(u64, val));
+        em2(st, 0x48, 0xB8); em_u64_le(st, @as(u64, val));
     }
 }
 
-// Emit `mov rax, [rbp - off]` (off > 0)
+// Register-allocator load/store: r12=0, r13=1, r14=2, r15=3
+impl fn em_mov_rax_from_reg(inout st: NativeState, in r: i8) -> void caps(pure) {
+    if (r == 0) { em3(st, 0x4C, 0x89, 0xE0); } // mov rax, r12
+    else if (r == 1) { em3(st, 0x4C, 0x89, 0xE8); } // mov rax, r13
+    else if (r == 2) { em3(st, 0x4C, 0x89, 0xF0); } // mov rax, r14
+    else { em3(st, 0x4C, 0x89, 0xF8); } // mov rax, r15
+}
+
+impl fn em_mov_reg_from_rax(inout st: NativeState, in r: i8) -> void caps(pure) {
+    if (r == 0) { em3(st, 0x49, 0x89, 0xC4); } // mov r12, rax
+    else if (r == 1) { em3(st, 0x49, 0x89, 0xC5); } // mov r13, rax
+    else if (r == 2) { em3(st, 0x49, 0x89, 0xC6); } // mov r14, rax
+    else { em3(st, 0x49, 0x89, 0xC7); } // mov r15, rax
+}
+
 impl fn em_load_rbp(inout st: NativeState, in bp_off: usize) -> void caps(pure) {
-    let disp: i32 = 0 - @as(i32, bp_off);
     em3(st, 0x48, 0x8B, 0x85);
-    em_i32_le(st, disp);
+    em_i32_le(st, 0 - @as(i32, bp_off));
 }
 
-// Emit `mov [rbp - off], rax` (off > 0)
 impl fn em_store_rbp(inout st: NativeState, in bp_off: usize) -> void caps(pure) {
-    let disp: i32 = 0 - @as(i32, bp_off);
     em3(st, 0x48, 0x89, 0x85);
-    em_i32_le(st, disp);
+    em_i32_le(st, 0 - @as(i32, bp_off));
 }
 
-// Emit `lea rdx, [rbp - off]` (off > 0)
 impl fn em_lea_rdx_rbp(inout st: NativeState, in bp_off: usize) -> void caps(pure) {
-    let disp: i32 = 0 - @as(i32, bp_off);
     em3(st, 0x48, 0x8D, 0x95);
-    em_i32_le(st, disp);
+    em_i32_le(st, 0 - @as(i32, bp_off));
 }
 
-// Emit `jmp rel32`, returning patch position
+impl fn em_lea_rax_rbp(inout st: NativeState, in bp_off: usize) -> void caps(pure) {
+    em3(st, 0x48, 0x8D, 0x85);
+    em_i32_le(st, 0 - @as(i32, bp_off));
+}
+
+impl fn em_load_var_scalar(inout st: NativeState, in vi: usize) -> void caps(pure) {
+    let r: i8 = st.var_reg[vi];
+    if (r >= 0) {
+        em_mov_rax_from_reg(st, r);
+    } else if (st.var_is_ref[vi]) {
+        em_load_rbp(st, st.var_bp_offs[vi]); // rax = ptr
+        em3(st, 0x48, 0x8B, 0x00); // mov rax, [rax]
+    } else {
+        em_load_rbp(st, st.var_bp_offs[vi]);
+    }
+}
+
+impl fn em_store_var_scalar(inout st: NativeState, in vi: usize) -> void caps(pure) {
+    let r: i8 = st.var_reg[vi];
+    if (r >= 0) {
+        em_mov_reg_from_rax(st, r);
+    } else if (st.var_is_ref[vi]) {
+        // rax = val; load ptr into rdx; mov [rdx], rax
+        em3(st, 0x48, 0x8B, 0x95); em_i32_le(st, 0 - @as(i32, st.var_bp_offs[vi]));
+        em3(st, 0x48, 0x89, 0x02); // mov [rdx], rax
+    } else {
+        em_store_rbp(st, st.var_bp_offs[vi]);
+    }
+}
+
 impl fn em_jmp_placeholder(inout st: NativeState) -> usize caps(pure) {
     em1(st, 0xE9);
     let p: usize = st.code_len;
@@ -247,7 +337,6 @@ impl fn em_jmp_placeholder(inout st: NativeState) -> usize caps(pure) {
     return p;
 }
 
-// Emit `je rel32` (0F 84), returning patch position
 impl fn em_je_placeholder(inout st: NativeState) -> usize caps(pure) {
     em2(st, 0x0F, 0x84);
     let p: usize = st.code_len;
@@ -255,7 +344,6 @@ impl fn em_je_placeholder(inout st: NativeState) -> usize caps(pure) {
     return p;
 }
 
-// Emit `jne rel32` (0F 85), returning patch position
 impl fn em_jne_placeholder(inout st: NativeState) -> usize caps(pure) {
     em2(st, 0x0F, 0x85);
     let p: usize = st.code_len;
@@ -263,7 +351,12 @@ impl fn em_jne_placeholder(inout st: NativeState) -> usize caps(pure) {
     return p;
 }
 
-// ---- String literal unescaping into rodata ----
+// ---- Rodata helpers (strings & IEEE-754 f64 constants) ----
+
+impl fn if_end_quote(in lex_start: usize, in lex_len: usize) -> usize caps(pure) {
+    if (lex_len >= 2) { return lex_start + lex_len - 1; }
+    return lex_start;
+}
 
 impl fn add_string_literal(inout st: NativeState, in src: []const u8, in lex_start: usize, in lex_len: usize, inout out_len: usize) -> usize caps(pure) {
     let ro_off: usize = st.rodata_len;
@@ -275,10 +368,10 @@ impl fn add_string_literal(inout st: NativeState, in src: []const u8, in lex_sta
         if (b == 92 && i + 1 < end_i) {
             i = i + 1;
             let esc: u8 = src[i];
-            if (esc == 110) { b = 10; } // \n
-            else if (esc == 114) { b = 13; } // \r
-            else if (esc == 116) { b = 9; } // \t
-            else if (esc == 48) { b = 0; } // \0
+            if (esc == 110) { b = 10; }
+            else if (esc == 114) { b = 13; }
+            else if (esc == 116) { b = 9; }
+            else if (esc == 48) { b = 0; }
             else { b = esc; }
         }
         if (st.rodata_len < MAX_RODATA) {
@@ -288,7 +381,6 @@ impl fn add_string_literal(inout st: NativeState, in src: []const u8, in lex_sta
         }
         i = i + 1;
     }
-    // Null terminate for convenience
     if (st.rodata_len < MAX_RODATA) {
         st.rodata[st.rodata_len] = 0;
         st.rodata_len = st.rodata_len + 1;
@@ -297,70 +389,128 @@ impl fn add_string_literal(inout st: NativeState, in src: []const u8, in lex_sta
     return ro_off;
 }
 
-impl fn if_end_quote(in lex_start: usize, in lex_len: usize) -> usize caps(pure) {
-    if (lex_len >= 2) { return lex_start + lex_len - 1; }
-    return lex_start;
+// Pure-integer decimal string -> IEEE-754 f64 bit pattern (zero libc, works in all backends!)
+// Supports standard decimal floats like 3.14159265, 0.5, 100.25, etc.
+impl fn parse_f64_bits(in src: []const u8, in start: usize, in len: usize) -> u64 caps(pure) {
+    var int_p: u64 = 0;
+    var frac_p: u64 = 0;
+    var frac_scale: u64 = 1;
+    var in_frac: bool = false;
+    var i: usize = start;
+    let e: usize = start + len;
+    while (i < e && i < src.len) {
+        let b: u8 = src[i];
+        if (b == 46) { in_frac = true; }
+        else if (b >= 48 && b <= 57) {
+            let d: u64 = @as(u64, b - 48);
+            if (!in_frac) {
+                int_p = int_p * 10 + d;
+            } else if (frac_scale < 1000000000) {
+                frac_p = frac_p * 10 + d;
+                frac_scale = frac_scale * 10;
+            }
+        }
+        i = i + 1;
+    }
+    if (int_p == 0 && frac_p == 0) { return 0; }
+    // Convert (int_p + frac_p / frac_scale) into normalized binary mantissa (53 bits) + exponent
+    var exp: i64 = 0;
+    var m: u64 = 0;
+    if (int_p > 0) {
+        // Find highest bit of int_p
+        var hi: i64 = 63;
+        while (hi > 0 && ((int_p >> @as(u64, hi)) & 1) == 0) { hi = hi - 1; }
+        exp = hi;
+        if (hi >= 52) {
+            m = int_p >> @as(u64, hi - 52);
+        } else {
+            let shift: u64 = @as(u64, 52 - hi);
+            m = int_p << shift;
+            // Extract `shift` fractional bits from frac_p / frac_scale
+            var rem: u64 = frac_p;
+            var k: u64 = shift;
+            while (k > 0) {
+                k = k - 1;
+                rem = rem * 2;
+                if (rem >= frac_scale) {
+                    rem = rem - frac_scale;
+                    m = m | (@as(u64, 1) << k);
+                }
+            }
+            // Round to nearest
+            if (rem * 2 >= frac_scale) { m = m + 1; }
+        }
+    } else {
+        // 0 < value < 1: shift left until >= frac_scale
+        var rem2: u64 = frac_p;
+        exp = 0;
+        while (rem2 < frac_scale && exp > -1022) {
+            rem2 = rem2 * 2;
+            exp = exp - 1;
+        }
+        rem2 = rem2 - frac_scale;
+        m = @as(u64, 1) << 52;
+        var k2: u64 = 52;
+        while (k2 > 0) {
+            k2 = k2 - 1;
+            rem2 = rem2 * 2;
+            if (rem2 >= frac_scale) {
+                rem2 = rem2 - frac_scale;
+                m = m | (@as(u64, 1) << k2);
+            }
+        }
+        if (rem2 * 2 >= frac_scale) { m = m + 1; }
+    }
+    if (m >= (@as(u64, 1) << 53)) {
+        m = m >> 1;
+        exp = exp + 1;
+    }
+    let biased: u64 = @as(u64, exp + 1023);
+    let frac_bits: u64 = m & 4503599627370495; // (1<<52)-1
+    return (biased << 52) | frac_bits;
 }
 
 // ---- Pure x86-64 Built-in Runtime Helpers (ZERO libc / ZERO CRT) ----
 
 impl fn emit_runtime_stubs(inout st: NativeState) -> usize caps(pure) {
-    // 1. Entry point `_start` at code_len == 0
-    // Align stack, call main, exit with main's return code
-    em4(st, 0x48, 0x83, 0xE4, 0xF0); // and rsp, -16
-    if (st.target_win) {
-        em4(st, 0x48, 0x83, 0xEC, 0x20); // sub rsp, 32 (Win64 shadow space)
-    }
-    em1(st, 0xE8); // call main
-    let main_call_patch: usize = st.code_len;
-    em_i32_le(st, 0);
-    if (st.target_win) {
-        em2(st, 0x89, 0xC1); // mov ecx, eax
-        em_call_iat(st, 2);  // call [rip + ExitProcess]
-        em2(st, 0x0F, 0x0B); // ud2
-    } else {
-        em3(st, 0x48, 0x89, 0xC7); // mov rdi, rax
-        em1(st, 0xB8); em_u32_le(st, 231); // mov eax, 231 (SYS_exit_group)
-        em2(st, 0x0F, 0x05); // syscall
-        em2(st, 0x0F, 0x0B); // ud2
+    var main_call_patch: usize = 0;
+    // Only emit `_start` entry point for standalone executables (not ET_REL .o!)
+    if (!st.emit_obj) {
+        em4(st, 0x48, 0x83, 0xE4, 0xF0); // and rsp, -16
+        if (st.target_win) {
+            em4(st, 0x48, 0x83, 0xEC, 0x20); // sub rsp, 32
+        }
+        em1(st, 0xE8); // call main
+        main_call_patch = st.code_len;
+        em_i32_le(st, 0);
+        if (st.target_win) {
+            em2(st, 0x89, 0xC1); // mov ecx, eax
+            em_call_iat(st, 2);  // ExitProcess
+            em2(st, 0x0F, 0x0B);
+        } else {
+            em3(st, 0x48, 0x89, 0xC7); // mov rdi, rax
+            em1(st, 0xB8); em_u32_le(st, 231); // SYS_exit_group
+            em2(st, 0x0F, 0x05);
+            em2(st, 0x0F, 0x0B);
+        }
     }
 
-    // 2. `__rt_write_bytes`:
-    //    Linux:   rdi = ptr, rsi = len
-    //    Windows: rcx = ptr, rdx = len
+    // 2. `__rt_write_bytes` (Linux: rdi=ptr, rsi=len | Win64: rcx=ptr, rdx=len)
     st.rt_write_off = st.code_len;
     if (st.target_win) {
-        // push rbp; mov rbp, rsp; push r12; push r13; sub rsp, 64
-        em1(st, 0x55);
-        em3(st, 0x48, 0x89, 0xE5);
-        em2(st, 0x41, 0x54);
-        em2(st, 0x41, 0x55);
+        em1(st, 0x55); em3(st, 0x48, 0x89, 0xE5);
+        em2(st, 0x41, 0x54); em2(st, 0x41, 0x55);
         em4(st, 0x48, 0x83, 0xEC, 0x40);
-        // mov r12, rcx; mov r13, rdx
-        em3(st, 0x49, 0x89, 0xCC);
-        em3(st, 0x49, 0x89, 0xD5);
-        // mov ecx, -11 (STD_OUTPUT_HANDLE)
+        em3(st, 0x49, 0x89, 0xCC); em3(st, 0x49, 0x89, 0xD5);
         em1(st, 0xB9); em_i32_le(st, -11);
-        // call [rip + GetStdHandle]
-        em_call_iat(st, 0);
-        // mov rcx, rax; mov rdx, r12; mov r8, r13
-        em3(st, 0x48, 0x89, 0xC1);
-        em3(st, 0x4C, 0x89, 0xE2);
-        em3(st, 0x4D, 0x89, 0xE8);
-        // lea r9, [rsp + 48] (&written)
+        em_call_iat(st, 0); // GetStdHandle
+        em3(st, 0x48, 0x89, 0xC1); em3(st, 0x4C, 0x89, 0xE2); em3(st, 0x4D, 0x89, 0xE8);
         em4(st, 0x4C, 0x8D, 0x4C, 0x24); em1(st, 48);
-        // mov qword ptr [rsp + 32], 0 (lpOverlapped = NULL)
         em4(st, 0x48, 0xC7, 0x44, 0x24); em1(st, 32); em_i32_le(st, 0);
-        // call [rip + WriteFile]
-        em_call_iat(st, 1);
-        // add rsp, 64; pop r13; pop r12; pop rbp; ret
+        em_call_iat(st, 1); // WriteFile
         em4(st, 0x48, 0x83, 0xC4, 0x40);
-        em2(st, 0x41, 0x5D);
-        em2(st, 0x41, 0x5C);
-        em1(st, 0x5D);
-        em1(st, 0xC3);
+        em2(st, 0x41, 0x5D); em2(st, 0x41, 0x5C); em1(st, 0x5D); em1(st, 0xC3);
     } else {
-        // mov rdx, rsi; mov rsi, rdi; mov eax, 1; mov edi, 1; syscall; ret
         em3(st, 0x48, 0x89, 0xF2);
         em3(st, 0x48, 0x89, 0xFE);
         em1(st, 0xB8); em_u32_le(st, 1);
@@ -369,125 +519,138 @@ impl fn emit_runtime_stubs(inout st: NativeState) -> usize caps(pure) {
         em1(st, 0xC3);
     }
 
-    // 3. `__rt_println_str`:
-    //    Linux:   rdi = ptr, rsi = len
-    //    Windows: rcx = ptr, rdx = len
+    // 3. `__rt_println_str`
     st.rt_println_str_off = st.code_len;
-    em1(st, 0x55); // push rbp
-    em3(st, 0x48, 0x89, 0xE5); // mov rbp, rsp
-    em4(st, 0x48, 0x83, 0xEC, 0x30); // sub rsp, 48 (32 shadow + 16 local)
+    em1(st, 0x55); em3(st, 0x48, 0x89, 0xE5); em4(st, 0x48, 0x83, 0xEC, 0x30);
     em_call_off(st, st.rt_write_off);
-    // Write '\n' from [rbp - 8]
-    em4(st, 0xC6, 0x45, 0xF8, 0x0A); // mov byte ptr [rbp - 8], 10
+    em4(st, 0xC6, 0x45, 0xF8, 0x0A);
     if (st.target_win) {
-        em4(st, 0x48, 0x8D, 0x4D, 0xF8); // lea rcx, [rbp - 8]
-        em1(st, 0xBA); em_u32_le(st, 1); // mov edx, 1
+        em4(st, 0x48, 0x8D, 0x4D, 0xF8); em1(st, 0xBA); em_u32_le(st, 1);
     } else {
-        em4(st, 0x48, 0x8D, 0x7D, 0xF8); // lea rdi, [rbp - 8]
-        em1(st, 0xBE); em_u32_le(st, 1); // mov esi, 1
+        em4(st, 0x48, 0x8D, 0x7D, 0xF8); em1(st, 0xBE); em_u32_le(st, 1);
     }
     em_call_off(st, st.rt_write_off);
-    em4(st, 0x48, 0x83, 0xC4, 0x30); // add rsp, 48
-    em1(st, 0x5D); // pop rbp
-    em1(st, 0xC3); // ret
+    em4(st, 0x48, 0x83, 0xC4, 0x30); em1(st, 0x5D); em1(st, 0xC3);
 
-    // 4. `__rt_print_i64` (arg0 = val, no newline) & `__rt_println_i64` (arg0 = val, with newline)
-    // Shared formatter helper: arg0 in rax, r10 = append_nl (0 or 1)
+    // 4. `__rt_print_i64` & `__rt_println_i64`
     let fmt_core_off: usize = st.code_len;
-    // push rbp; mov rbp, rsp; push rbx; push r12; sub rsp, 64 (aligned!)
-    em1(st, 0x55);
-    em3(st, 0x48, 0x89, 0xE5);
-    em1(st, 0x53);
-    em2(st, 0x41, 0x54);
-    em4(st, 0x48, 0x83, 0xEC, 0x40);
-    // Buffer lives at [rbp - 48 .. rbp - 17] (32 bytes); write pointer r8 = rbp - 17
-    em4(st, 0x4C, 0x8D, 0x45, 0xEF); // lea r8, [rbp - 17]
-    // r9 = end_ptr = r8
-    em3(st, 0x4D, 0x89, 0xC1); // mov r9, r8
-    // if r10 != 0, append '\n' at end
-    em3(st, 0x4D, 0x85, 0xD2); // test r10, r10
+    em1(st, 0x55); em3(st, 0x48, 0x89, 0xE5); em1(st, 0x53); em2(st, 0x41, 0x54); em4(st, 0x48, 0x83, 0xEC, 0x40);
+    em4(st, 0x4C, 0x8D, 0x45, 0xEF); em3(st, 0x4D, 0x89, 0xC1);
+    em3(st, 0x4D, 0x85, 0xD2);
     let j_no_nl: usize = em_je_placeholder(st);
-    em4(st, 0x49, 0x83, 0xE8, 0x01); // sub r8, 1
-    em3(st, 0x41, 0xC6, 0x00); em1(st, 10); // mov byte ptr [r8], 10
+    em4(st, 0x49, 0x83, 0xE8, 0x01); em3(st, 0x41, 0xC6, 0x00); em1(st, 10);
     patch_rel32_to(st, j_no_nl, st.code_len);
 
-    // Track sign in r12 (0 = positive, 1 = negative)
-    em3(st, 0x4D, 0x31, 0xE4); // xor r12, r12
-    em3(st, 0x48, 0x85, 0xC0); // test rax, rax
+    em3(st, 0x4D, 0x31, 0xE4);
+    em3(st, 0x48, 0x85, 0xC0);
     let j_nonneg: usize = st.code_len;
-    em2(st, 0x0F, 0x89); em_i32_le(st, 0); // jns nonneg
-    em3(st, 0x49, 0xC7, 0xC4); em_u32_le(st, 1); // mov r12, 1
-    em3(st, 0x48, 0xF7, 0xD8); // neg rax (handles INT64_MIN as unsigned 2^63!)
+    em2(st, 0x0F, 0x89); em_i32_le(st, 0);
+    em3(st, 0x49, 0xC7, 0xC4); em_u32_le(st, 1);
+    em3(st, 0x48, 0xF7, 0xD8);
     patch_rel32_to(st, j_nonneg + 2, st.code_len);
 
-    // Digit loop: divide unsigned rax by rbx=10
-    em1(st, 0xBB); em_u32_le(st, 10); // mov ebx, 10
+    em1(st, 0xBB); em_u32_le(st, 10);
     let dig_loop: usize = st.code_len;
-    em3(st, 0x48, 0x31, 0xD2); // xor rdx, rdx
-    em3(st, 0x48, 0xF7, 0xF3); // div rbx (unsigned! q in rax, r in rdx)
-    em4(st, 0x48, 0x83, 0xC2, 0x30); // add rdx, '0'
-    em4(st, 0x49, 0x83, 0xE8, 0x01); // sub r8, 1
-    em3(st, 0x41, 0x88, 0x10); // mov byte ptr [r8], dl
-    em3(st, 0x48, 0x85, 0xC0); // test rax, rax
+    em3(st, 0x48, 0x31, 0xD2); em3(st, 0x48, 0xF7, 0xF3);
+    em4(st, 0x48, 0x83, 0xC2, 0x30); em4(st, 0x49, 0x83, 0xE8, 0x01);
+    em3(st, 0x41, 0x88, 0x10); em3(st, 0x48, 0x85, 0xC0);
     let j_more: usize = em_jne_placeholder(st);
     patch_rel32_to(st, j_more, dig_loop);
 
-    // If negative (r12 != 0), prepend '-'
-    em3(st, 0x4D, 0x85, 0xE4); // test r12, r12
+    em3(st, 0x4D, 0x85, 0xE4);
     let j_no_minus: usize = em_je_placeholder(st);
-    em4(st, 0x49, 0x83, 0xE8, 0x01); // sub r8, 1
-    em3(st, 0x41, 0xC6, 0x00); em1(st, 45); // mov byte ptr [r8], '-'
+    em4(st, 0x49, 0x83, 0xE8, 0x01); em3(st, 0x41, 0xC6, 0x00); em1(st, 45);
     patch_rel32_to(st, j_no_minus, st.code_len);
 
-    // len = r9 - r8; call __rt_write_bytes(r8, len)
-    em3(st, 0x4D, 0x29, 0xC1); // sub r9, r8
-    if (st.target_win) {
-        em3(st, 0x4C, 0x89, 0xC1); // mov rcx, r8
-        em3(st, 0x4C, 0x89, 0xCA); // mov rdx, r9
-    } else {
-        em3(st, 0x4C, 0x89, 0xC7); // mov rdi, r8
-        em3(st, 0x4C, 0x89, 0xCE); // mov rsi, r9
-    }
+    em3(st, 0x4D, 0x29, 0xC1);
+    if (st.target_win) { em3(st, 0x4C, 0x89, 0xC1); em3(st, 0x4C, 0x89, 0xCA); }
+    else { em3(st, 0x4C, 0x89, 0xC7); em3(st, 0x4C, 0x89, 0xCE); }
     em_call_off(st, st.rt_write_off);
-    em4(st, 0x48, 0x83, 0xC4, 0x40); // add rsp, 64
-    em2(st, 0x41, 0x5C); // pop r12
-    em1(st, 0x5B); // pop rbx
-    em1(st, 0x5D); // pop rbp
-    em1(st, 0xC3); // ret
+    em4(st, 0x48, 0x83, 0xC4, 0x40); em2(st, 0x41, 0x5C); em1(st, 0x5B); em1(st, 0x5D); em1(st, 0xC3);
 
-    // Entry: __rt_print_i64
     st.rt_print_i64_off = st.code_len;
-    if (st.target_win) { em3(st, 0x48, 0x89, 0xC8); } // mov rax, rcx
-    else { em3(st, 0x48, 0x89, 0xF8); } // mov rax, rdi
-    em3(st, 0x4D, 0x31, 0xD2); // xor r10, r10
+    if (st.target_win) { em3(st, 0x48, 0x89, 0xC8); } else { em3(st, 0x48, 0x89, 0xF8); }
+    em3(st, 0x4D, 0x31, 0xD2);
     let j1: usize = em_jmp_placeholder(st);
     patch_rel32_to(st, j1, fmt_core_off);
 
-    // Entry: __rt_println_i64
     st.rt_println_i64_off = st.code_len;
-    if (st.target_win) { em3(st, 0x48, 0x89, 0xC8); } // mov rax, rcx
-    else { em3(st, 0x48, 0x89, 0xF8); } // mov rax, rdi
-    em3(st, 0x49, 0xC7, 0xC2); em_u32_le(st, 1); // mov r10, 1
+    if (st.target_win) { em3(st, 0x48, 0x89, 0xC8); } else { em3(st, 0x48, 0x89, 0xF8); }
+    em3(st, 0x49, 0xC7, 0xC2); em_u32_le(st, 1);
     let j2: usize = em_jmp_placeholder(st);
     patch_rel32_to(st, j2, fmt_core_off);
+
+    // 5. `__rt_println_f64`: prints f64 (raw IEEE-754 bits in rdi/rcx) with 6 fractional digits
+    //    Algorithm: check sign bit -> print '-' if neg & clear sign bit ->
+    //    scaled = cvttsd2si(val * 1000000.0 + 0.5) -> print int_part = scaled / 1000000 ->
+    //    print '.' + 6 zero-padded digits of (scaled % 1000000) + '\n'
+    st.rt_println_f64_off = st.code_len;
+    em1(st, 0x55); em3(st, 0x48, 0x89, 0xE5); em1(st, 0x53); em2(st, 0x41, 0x54); em4(st, 0x48, 0x83, 0xEC, 0x40);
+    if (st.target_win) { em3(st, 0x48, 0x89, 0xC8); } else { em3(st, 0x48, 0x89, 0xF8); }
+    // Check sign bit (bit 63)
+    em3(st, 0x48, 0x85, 0xC0);
+    let jf_pos: usize = st.code_len;
+    em2(st, 0x0F, 0x89); em_i32_le(st, 0); // jns pos
+    // Negative: clear sign bit in r12, print '-'
+    em2(st, 0x48, 0xBA); em_u64_le(st, 9223372036854775807); // 0x7FFF_FFFF_FFFF_FFFF
+    em3(st, 0x48, 0x21, 0xD0); // and rax, rdx
+    em3(st, 0x49, 0x89, 0xC4); // mov r12, rax
+    em4(st, 0xC6, 0x45, 0xF0, 45); // '-'
+    if (st.target_win) { em4(st, 0x48, 0x8D, 0x4D, 0xF0); em1(st, 0xBA); em_u32_le(st, 1); }
+    else { em4(st, 0x48, 0x8D, 0x7D, 0xF0); em1(st, 0xBE); em_u32_le(st, 1); }
+    em_call_off(st, st.rt_write_off);
+    em3(st, 0x4C, 0x89, 0xE0); // mov rax, r12
+    patch_rel32_to(st, jf_pos + 2, st.code_len);
+
+    // xmm0 = f64(rax); xmm1 = 1000000.0 (0x412E848000000000); xmm0 *= xmm1; xmm0 += 0.5 (0x3FE0000000000000)
+    em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC0); // movq xmm0, rax
+    em2(st, 0x48, 0xB8); em_u64_le(st, 0x412E848000000000);
+    em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC8); // movq xmm1, rax
+    em4(st, 0xF2, 0x0F, 0x59, 0xC1); // mulsd xmm0, xmm1
+    em2(st, 0x48, 0xB8); em_u64_le(st, 0x3FE0000000000000);
+    em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC8); // movq xmm1, rax
+    em4(st, 0xF2, 0x0F, 0x58, 0xC1); // addsd xmm0, xmm1
+    em4(st, 0xF2, 0x48, 0x0F, 0x2C); em1(st, 0xC0); // cvttsd2si rax, xmm0
+    // Divide rax by 1000000: q (int part) in rax, r (frac part) in rdx -> save rdx in r12
+    em1(st, 0xBB); em_u32_le(st, 1000000);
+    em3(st, 0x48, 0x31, 0xD2);
+    em3(st, 0x48, 0xF7, 0xF3); // div rbx
+    em3(st, 0x49, 0x89, 0xD4); // mov r12, rdx (frac 0..999999)
+    // Print integer part without newline
+    if (st.target_win) { em3(st, 0x48, 0x89, 0xC1); } else { em3(st, 0x48, 0x89, 0xC7); }
+    em_call_off(st, st.rt_print_i64_off);
+    // Format ".DDDDDD\n" (8 bytes) at [rbp - 32 .. rbp - 25]
+    em4(st, 0xC6, 0x45, 0xE0, 46); // [rbp-32] = '.'
+    em4(st, 0xC6, 0x45, 0xE7, 10); // [rbp-25] = '\n'
+    em3(st, 0x4C, 0x89, 0xE0); // mov rax, r12
+    em1(st, 0xBB); em_u32_le(st, 10);
+    em4(st, 0x4C, 0x8D, 0x45, 0xE6); // lea r8, [rbp - 26] (last frac digit)
+    em1(st, 0xB9); em_u32_le(st, 6); // ecx = 6 digits
+    let fl_loop: usize = st.code_len;
+    em3(st, 0x48, 0x31, 0xD2); em3(st, 0x48, 0xF7, 0xF3);
+    em4(st, 0x48, 0x83, 0xC2, 0x30);
+    em3(st, 0x41, 0x88, 0x10); // mov [r8], dl
+    em4(st, 0x49, 0x83, 0xE8, 0x01); // sub r8, 1
+    em3(st, 0x48, 0xFF, 0xC9); // dec rcx
+    let jf_more: usize = em_jne_placeholder(st);
+    patch_rel32_to(st, jf_more, fl_loop);
+    if (st.target_win) { em4(st, 0x48, 0x8D, 0x4D, 0xE0); em1(st, 0xBA); em_u32_le(st, 8); }
+    else { em4(st, 0x48, 0x8D, 0x7D, 0xE0); em1(st, 0xBE); em_u32_le(st, 8); }
+    em_call_off(st, st.rt_write_off);
+    em4(st, 0x48, 0x83, 0xC4, 0x40); em2(st, 0x41, 0x5C); em1(st, 0x5B); em1(st, 0x5D); em1(st, 0xC3);
 
     return main_call_patch;
 }
 
-// ---- Lexer & Symbol Helpers ----
+// ---- Lexer & Symbol Table Helpers ----
 
 impl fn nx_peek(in st: NativeState, in src: []const u8) -> lex.Token caps(pure) {
     var lx: lex.Lexer = lex.lexer_init();
     lx.idx = st.lx_idx;
-    if (lx.idx >= st.end_b) {
-        lx.idx = src.len;
-        return lex.lexer_next(lx, src);
-    }
+    if (lx.idx >= st.end_b) { lx.idx = src.len; return lex.lexer_next(lx, src); }
     let tk: lex.Token = lex.lexer_next(lx, src);
     if (tk.span.byte_start >= st.end_b) {
-        var lx2: lex.Lexer = lex.lexer_init();
-        lx2.idx = src.len;
-        return lex.lexer_next(lx2, src);
+        var lx2: lex.Lexer = lex.lexer_init(); lx2.idx = src.len; return lex.lexer_next(lx2, src);
     }
     return tk;
 }
@@ -495,25 +658,69 @@ impl fn nx_peek(in st: NativeState, in src: []const u8) -> lex.Token caps(pure) 
 impl fn nx_next(inout st: NativeState, in src: []const u8) -> lex.Token caps(pure) {
     var lx: lex.Lexer = lex.lexer_init();
     lx.idx = st.lx_idx;
-    if (lx.idx >= st.end_b) {
-        lx.idx = src.len;
-        return lex.lexer_next(lx, src);
-    }
+    if (lx.idx >= st.end_b) { lx.idx = src.len; return lex.lexer_next(lx, src); }
     let tk: lex.Token = lex.lexer_next(lx, src);
     if (tk.span.byte_start >= st.end_b) {
         st.lx_idx = st.end_b;
-        var lx2: lex.Lexer = lex.lexer_init();
-        lx2.idx = src.len;
-        return lex.lexer_next(lx2, src);
+        var lx2: lex.Lexer = lex.lexer_init(); lx2.idx = src.len; return lex.lexer_next(lx2, src);
     }
     st.lx_idx = lx.idx;
     return tk;
 }
 
+impl fn find_struct(in st: NativeState, in src: []const u8, in ns: usize, in nl: usize) -> i32 caps(pure) {
+    var i: usize = 0;
+    while (i < st.st_cnt) {
+        if (st.st_name_lens[i] == nl && diag.slices_equal(src[st.st_name_starts[i]..st.st_name_starts[i] + nl], src[ns..ns + nl])) {
+            return @as(i32, i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+impl fn find_struct_field(in st: NativeState, in src: []const u8, in sid: i32, in fs: usize, in fl: usize) -> i32 caps(pure) {
+    if (sid < 0) { return -1; }
+    let usid: usize = @as(usize, sid);
+    let base: usize = st.st_field_base[usid];
+    let cnt: usize = st.st_field_cnt[usid];
+    var i: usize = 0;
+    while (i < cnt) {
+        let idx: usize = base + i;
+        if (st.fld_name_lens[idx] == fl && diag.slices_equal(src[st.fld_name_starts[idx]..st.fld_name_starts[idx] + fl], src[fs..fs + fl])) {
+            return @as(i32, i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+impl fn find_fn_idx(in st: NativeState, in src: []const u8, in ns: usize, in nl: usize) -> i32 caps(pure) {
+    var i: usize = 0;
+    while (i < st.fn_cnt) {
+        if (st.fn_name_lens[i] == nl && diag.slices_equal(src[st.fn_name_starts[i]..st.fn_name_starts[i] + nl], src[ns..ns + nl])) {
+            return @as(i32, i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+impl fn find_ext_idx(in st: NativeState, in src: []const u8, in ns: usize, in nl: usize) -> i32 caps(pure) {
+    var i: usize = 0;
+    while (i < st.ext_cnt) {
+        if (st.ext_name_lens[i] == nl && diag.slices_equal(src[st.ext_name_starts[i]..st.ext_name_starts[i] + nl], src[ns..ns + nl])) {
+            return @as(i32, i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
 impl fn nx_find_var(in st: NativeState, in src: []const u8, in n_start: usize, in n_len: usize) -> i64 caps(pure) {
     var i: usize = 0;
     while (i < st.var_cnt) {
-        if (st.var_lens[i] == n_len && diag.slices_equal(src[st.var_starts[i]..st.var_starts[i] + st.var_lens[i]], src[n_start..n_start + n_len])) {
+        if (st.var_lens[i] == n_len && diag.slices_equal(src[st.var_starts[i]..st.var_starts[i] + n_len], src[n_start..n_start + n_len])) {
             return @as(i64, i);
         }
         i = i + 1;
@@ -521,25 +728,59 @@ impl fn nx_find_var(in st: NativeState, in src: []const u8, in n_start: usize, i
     return -1;
 }
 
-impl fn nx_add_var(inout st: NativeState, in src: []const u8, in n_start: usize, in n_len: usize, in is_arr: bool, in arr_len: usize) -> usize caps(pure) {
+impl fn nx_add_var(
+    inout st: NativeState,
+    in src: []const u8,
+    in n_start: usize,
+    in n_len: usize,
+    in kind: u8,
+    in struct_id: i32,
+    in arr_len: usize,
+    in is_ref: bool,
+    in allow_reg: bool
+) -> usize caps(pure) {
     let ex: i64 = nx_find_var(st, src, n_start, n_len);
     if (ex >= 0) { return @as(usize, ex); }
     if (st.var_cnt >= 64) { return 0; }
     let idx: usize = st.var_cnt;
-    let slots: usize = if_arr_slots(is_arr, arr_len);
-    st.frame_bytes = st.frame_bytes + slots * 8;
+    var slots: usize = 1;
+    if (!is_ref) {
+        if (kind == VK_ARR_I64 && arr_len > 0) { slots = arr_len; }
+        else if (kind == VK_ARR_U8 && arr_len > 0) { slots = (arr_len + 7) / 8; }
+        else if (kind == VK_SLICE_U8 || kind == VK_SLICE_I64) { slots = 2; }
+        else if (kind == VK_STRUCT && struct_id >= 0) {
+            let fc: usize = st.st_field_cnt[@as(usize, struct_id)];
+            if (fc > 0) { slots = fc; }
+        } else if (kind == VK_OPT_SCALAR) {
+            slots = 2;
+        } else if (kind == VK_OPT_STRUCT) {
+            var fc2: usize = 1;
+            if (struct_id >= 0 && st.st_field_cnt[@as(usize, struct_id)] > 0) {
+                fc2 = st.st_field_cnt[@as(usize, struct_id)];
+            }
+            slots = 1 + fc2;
+        } else if (kind == VK_ARENA) {
+            slots = 7;
+        }
+    }
+    // Callee-saved register allocation (r12..r15) for non-address-taken scalar integer locals
+    var assigned_reg: i8 = -1;
+    if (allow_reg && !is_ref && (kind == VK_INT || kind == VK_HANDLE) && st.used_regs < 4) {
+        assigned_reg = @as(i8, st.used_regs);
+        st.used_regs = st.used_regs + 1;
+    } else {
+        st.frame_bytes = st.frame_bytes + slots * 8;
+    }
     st.var_starts[idx] = n_start;
     st.var_lens[idx] = n_len;
-    st.var_bp_offs[idx] = st.frame_bytes; // lowest address of var/array is [rbp - var_bp_offs[idx]]
-    st.var_is_arr[idx] = is_arr;
+    st.var_bp_offs[idx] = st.frame_bytes;
+    st.var_kind[idx] = kind;
+    st.var_struct_id[idx] = struct_id;
     st.var_arr_len[idx] = arr_len;
+    st.var_is_ref[idx] = is_ref;
+    st.var_reg[idx] = assigned_reg;
     st.var_cnt = st.var_cnt + 1;
     return idx;
-}
-
-impl fn if_arr_slots(in is_arr: bool, in arr_len: usize) -> usize caps(pure) {
-    if (is_arr && arr_len > 0) { return arr_len; }
-    return 1;
 }
 
 impl fn parse_u64_lit(in src: []const u8, in start: usize, in len: usize) -> i64 caps(pure) {
@@ -563,15 +804,11 @@ impl fn parse_u64_lit(in src: []const u8, in start: usize, in len: usize) -> i64
     while (i < e && i < src.len) {
         let b: u8 = src[i];
         if (b == 95) { i = i + 1; continue; }
-        if (b >= 48 && b <= 57) {
-            v = v * 10 + @as(u64, b - 48);
-        }
+        if (b >= 48 && b <= 57) { v = v * 10 + @as(u64, b - 48); }
         i = i + 1;
     }
     return @as(i64, v);
 }
-
-struct BodySpan { start: usize, len: usize }
 
 impl fn find_body_span(in src: []const u8, in from_b: usize) -> BodySpan caps(pure) {
     var lx: lex.Lexer = lex.lexer_init();
@@ -596,24 +833,152 @@ impl fn find_body_span(in src: []const u8, in from_b: usize) -> BodySpan caps(pu
     return BodySpan { .start = 0, .len = 0 };
 }
 
-// ---- Recursive-Descent Expression Codegen (result in RAX) ----
-
-impl fn nx_emit_aligned_call_off(inout st: NativeState, in target_off: usize) -> void caps(pure) {
-    // Save rbx, align rsp to 16 bytes, reserve 32B shadow space, call, restore rsp & rbx
-    em1(st, 0x53); // push rbx
-    em3(st, 0x48, 0x89, 0xE3); // mov rbx, rsp
-    em4(st, 0x48, 0x83, 0xE4, 0xF0); // and rsp, -16
-    em4(st, 0x48, 0x83, 0xEC, 0x20); // sub rsp, 32
-    em_call_off(st, target_off);
-    em3(st, 0x48, 0x89, 0xDC); // mov rsp, rbx
-    em1(st, 0x5B); // pop rbx
+// Parse type annotation starting right after `:` in source (used for params, struct fields, locals)
+impl fn parse_type_hint(
+    in st: NativeState,
+    in src: []const u8,
+    inout lx: lex.Lexer,
+    inout out_kind: u8,
+    inout out_sid: i32,
+    inout out_arr_len: usize
+) -> void caps(pure) {
+    out_kind = VK_INT;
+    out_sid = -1;
+    out_arr_len = 0;
+    var t0: lex.Token = lex.lexer_next(lx, src);
+    if (t0.kind == TK_QUESTION) {
+        var ik: u8 = VK_INT;
+        var isid: i32 = -1;
+        var ialen: usize = 0;
+        parse_type_hint(st, src, lx, ik, isid, ialen);
+        if (ik == VK_STRUCT) {
+            out_kind = VK_OPT_STRUCT;
+            out_sid = isid;
+        } else {
+            out_kind = VK_OPT_SCALAR;
+            out_sid = isid;
+        }
+        return;
+    }
+    if (t0.kind == TK_LBRACKET) {
+        let t1: lex.Token = lex.lexer_next(lx, src);
+        if (t1.kind == TK_RBRACKET) {
+            // Slice: `[]const u8` or `[]u8` or `[]i64`
+            var te: lex.Token = lex.lexer_next(lx, src);
+            let w0: []const u8 = src[te.lexeme.start..te.lexeme.start + te.lexeme.len];
+            if (diag.slices_equal(w0, "const")) {
+                te = lex.lexer_next(lx, src);
+            }
+            let we: []const u8 = src[te.lexeme.start..te.lexeme.start + te.lexeme.len];
+            if (diag.slices_equal(we, "u8")) { out_kind = VK_SLICE_U8; }
+            else { out_kind = VK_SLICE_I64; }
+            return;
+        }
+        if (t1.kind == TK_INT_LIT) {
+            out_arr_len = @as(usize, parse_u64_lit(src, t1.lexeme.start, t1.lexeme.len));
+            let _rb: lex.Token = lex.lexer_next(lx, src);
+            let te2: lex.Token = lex.lexer_next(lx, src);
+            let we2: []const u8 = src[te2.lexeme.start..te2.lexeme.start + te2.lexeme.len];
+            if (diag.slices_equal(we2, "u8")) { out_kind = VK_ARR_U8; }
+            else { out_kind = VK_ARR_I64; }
+            return;
+        }
+        return;
+    }
+    let w: []const u8 = src[t0.lexeme.start..t0.lexeme.start + t0.lexeme.len];
+    if (diag.slices_equal(w, "f64") || diag.slices_equal(w, "f32")) {
+        out_kind = VK_F64;
+        return;
+    }
+    if (diag.slices_equal(w, "Arena")) {
+        out_kind = VK_ARENA;
+        let saved_a: usize = lx.idx;
+        let lp_a: lex.Token = lex.lexer_next(lx, src);
+        if (lp_a.kind == TK_LPAREN) {
+            var ek: u8 = VK_INT;
+            var esid: i32 = -1;
+            var ealen: usize = 0;
+            parse_type_hint(st, src, lx, ek, esid, ealen);
+            out_sid = esid;
+            let _rp_a: lex.Token = lex.lexer_next(lx, src);
+        } else {
+            lx.idx = saved_a;
+        }
+        return;
+    }
+    if (diag.slices_equal(w, "Handle")) {
+        out_kind = VK_HANDLE;
+        let saved_h: usize = lx.idx;
+        let lp_h: lex.Token = lex.lexer_next(lx, src);
+        if (lp_h.kind == TK_LPAREN) {
+            var hd: usize = 1;
+            while (hd > 0) {
+                let th: lex.Token = lex.lexer_next(lx, src);
+                if (th.kind == TK_EOF) { break; }
+                if (th.kind == TK_LPAREN) { hd = hd + 1; }
+                else if (th.kind == TK_RPAREN) { hd = hd - 1; }
+            }
+        } else {
+            lx.idx = saved_h;
+        }
+        return;
+    }
+    let saved_dot: usize = lx.idx;
+    let maybe_dot: lex.Token = lex.lexer_next(lx, src);
+    if (maybe_dot.kind == TK_DOT) {
+        let t_sub: lex.Token = lex.lexer_next(lx, src);
+        let sid2: i32 = find_struct(st, src, t_sub.lexeme.start, t_sub.lexeme.len);
+        if (sid2 >= 0) {
+            out_kind = VK_STRUCT;
+            out_sid = sid2;
+            return;
+        }
+    } else {
+        lx.idx = saved_dot;
+    }
+    let sid: i32 = find_struct(st, src, t0.lexeme.start, t0.lexeme.len);
+    if (sid >= 0) {
+        out_kind = VK_STRUCT;
+        out_sid = sid;
+    }
 }
 
-impl fn nx_emit_aligned_call_named(inout st: NativeState, in name_start: usize, in name_len: usize) -> void caps(pure) {
-    em1(st, 0x53); // push rbx
-    em3(st, 0x48, 0x89, 0xE3); // mov rbx, rsp
-    em4(st, 0x48, 0x83, 0xE4, 0xF0); // and rsp, -16
-    em4(st, 0x48, 0x83, 0xEC, 0x20); // sub rsp, 32
+// ---- Call Emission Helpers ----
+
+impl fn nx_emit_aligned_call_off(inout st: NativeState, in target_off: usize) -> void caps(pure) {
+    em1(st, 0x53); em3(st, 0x48, 0x89, 0xE3);
+    em4(st, 0x48, 0x83, 0xE4, 0xF0); em4(st, 0x48, 0x83, 0xEC, 0x20);
+    em_call_off(st, target_off);
+    em3(st, 0x48, 0x89, 0xDC); em1(st, 0x5B);
+}
+
+impl fn nx_emit_aligned_call_ext_idx(inout st: NativeState, in sym_idx: usize) -> void caps(pure) {
+    em1(st, 0x53); em3(st, 0x48, 0x89, 0xE3);
+    em4(st, 0x48, 0x83, 0xE4, 0xF0); em4(st, 0x48, 0x83, 0xEC, 0x20);
+    em1(st, 0xE8);
+    if (st.ext_reloc_cnt < MAX_EXT_RELOCS) {
+        st.ext_patch_pos[st.ext_reloc_cnt] = st.code_len;
+        st.ext_patch_sym[st.ext_reloc_cnt] = sym_idx;
+        st.ext_reloc_cnt = st.ext_reloc_cnt + 1;
+    }
+    em_i32_le(st, 0);
+    em3(st, 0x48, 0x89, 0xDC); em1(st, 0x5B);
+}
+
+impl fn nx_emit_aligned_call_ext_name(inout st: NativeState, in sym_name: []const u8) -> void caps(pure) {
+    let idx: usize = nm2.m2_get_or_add_ext(st.m2, sym_name);
+    nx_emit_aligned_call_ext_idx(st, idx);
+}
+
+impl fn nx_emit_aligned_call_named(inout st: NativeState, in src: []const u8, in name_start: usize, in name_len: usize) -> void caps(pure) {
+    let ext_i: i32 = find_ext_idx(st, src, name_start, name_len);
+    if (ext_i >= 0) {
+        let idx: usize = nm2.m2_get_or_add_ext(st.m2, src[name_start..name_start + name_len]);
+        nx_emit_aligned_call_ext_idx(st, idx);
+        return;
+    }
+    em1(st, 0x53); em3(st, 0x48, 0x89, 0xE3);
+    em4(st, 0x48, 0x83, 0xE4, 0xF0); em4(st, 0x48, 0x83, 0xEC, 0x20);
     em1(st, 0xE8);
     if (st.call_reloc_cnt < MAX_CALL_RELOCS) {
         st.call_patch_pos[st.call_reloc_cnt] = st.code_len;
@@ -622,23 +987,50 @@ impl fn nx_emit_aligned_call_named(inout st: NativeState, in name_start: usize, 
         st.call_reloc_cnt = st.call_reloc_cnt + 1;
     }
     em_i32_le(st, 0);
-    em3(st, 0x48, 0x89, 0xDC); // mov rsp, rbx
-    em1(st, 0x5B); // pop rbx
+    em3(st, 0x48, 0x89, 0xDC); em1(st, 0x5B);
 }
+
+// ---- Recursive-Descent Expression Codegen (result in RAX; st.last_is_f64 tracks f64 vs int) ----
 
 impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     let tk: lex.Token = nx_next(st, src);
+    st.last_is_f64 = false;
     if (tk.kind == TK_INT_LIT) {
-        let v: i64 = parse_u64_lit(src, tk.lexeme.start, tk.lexeme.len);
-        em_mov_rax_imm64(st, v);
+        em_mov_rax_imm64(st, parse_u64_lit(src, tk.lexeme.start, tk.lexeme.len));
         return;
     }
-    if (tk.kind == TK_KW_TRUE) {
-        em_mov_rax_imm64(st, 1);
+    if (tk.kind == TK_FLOAT_LIT) {
+        let bits: u64 = parse_f64_bits(src, tk.lexeme.start, tk.lexeme.len);
+        em_mov_rax_imm64(st, @as(i64, bits));
+        st.last_is_f64 = true;
         return;
     }
-    if (tk.kind == TK_KW_FALSE) {
+    if (tk.kind == TK_KW_TRUE) { em_mov_rax_imm64(st, 1); return; }
+    if (tk.kind == TK_KW_FALSE) { em_mov_rax_imm64(st, 0); return; }
+    if (tk.kind == TK_KW_NULL) {
         em_mov_rax_imm64(st, 0);
+        em2(st, 0x31, 0xD2);
+        return;
+    }
+    if (tk.kind == TK_KW_ERROR) {
+        var tag_h: i64 = 1;
+        if (nx_peek(st, src).kind == TK_DOT) {
+            let _de: lex.Token = nx_next(st, src);
+            let et: lex.Token = nx_next(st, src);
+            tag_h = nm2.m2_hash_error_tag(src[et.lexeme.start..et.lexeme.start + et.lexeme.len]);
+        }
+        em_mov_rax_imm64(st, tag_h);
+        em3(st, 0x48, 0x89, 0xC2);
+        em_mov_rax_imm64(st, 0);
+        return;
+    }
+    if (tk.kind == TK_KW_TRY) {
+        nx_expr(st, src);
+        em3(st, 0x48, 0x85, 0xD2);
+        let j_ok: usize = em_je_placeholder(st);
+        em_mov_rax_imm64(st, 0);
+        nx_emit_epilogue(st);
+        patch_rel32_to(st, j_ok, st.code_len);
         return;
     }
     if (tk.kind == TK_LPAREN) {
@@ -647,9 +1039,12 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
         return;
     }
     if (tk.kind == TK_BUILTIN) {
-        // @as(Type, expr) -> skip type, evaluate expr
+        // @as(Type, expr) — supports f64 <-> i64 SSE2 conversion!
         let lp: lex.Token = nx_next(st, src);
         if (lp.kind == TK_LPAREN) {
+            let ty_tk: lex.Token = nx_peek(st, src);
+            let ty_w: []const u8 = src[ty_tk.lexeme.start..ty_tk.lexeme.start + ty_tk.lexeme.len];
+            let target_f64: bool = diag.slices_equal(ty_w, "f64") || diag.slices_equal(ty_w, "f32");
             var depth: usize = 0;
             while (true) {
                 let t2: lex.Token = nx_next(st, src);
@@ -658,12 +1053,21 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                 else if (t2.kind == TK_RPAREN || t2.kind == TK_RBRACKET) {
                     if (depth == 0) { return; }
                     depth = depth - 1;
-                } else if (t2.kind == TK_COMMA && depth == 0) {
-                    break;
-                }
+                } else if (t2.kind == TK_COMMA && depth == 0) { break; }
             }
             nx_expr(st, src);
             let _rp2: lex.Token = nx_next(st, src);
+            if (target_f64 && !st.last_is_f64) {
+                // i64 -> f64: cvtsi2sd xmm0, rax; movq rax, xmm0
+                em4(st, 0xF2, 0x48, 0x0F, 0x2A); em1(st, 0xC0);
+                em4(st, 0x66, 0x48, 0x0F, 0x7E); em1(st, 0xC0);
+                st.last_is_f64 = true;
+            } else if (!target_f64 && st.last_is_f64) {
+                // f64 -> i64: movq xmm0, rax; cvttsd2si rax, xmm0
+                em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC0);
+                em4(st, 0xF2, 0x48, 0x0F, 0x2C); em1(st, 0xC0);
+                st.last_is_f64 = false;
+            }
         }
         return;
     }
@@ -673,20 +1077,44 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
         // Function call
         if (pk.kind == TK_LPAREN) {
             let _lp: lex.Token = nx_next(st, src);
-            // Built-in I/O calls
             if (diag.slices_equal(nm, "println_str") || diag.slices_equal(nm, "print_str")) {
                 let is_ln: bool = diag.slices_equal(nm, "println_str");
-                let st_tk: lex.Token = nx_next(st, src);
-                var slen: usize = 0;
-                let ro_off: usize = add_string_literal(st, src, st_tk.lexeme.start, st_tk.lexeme.len, slen);
-                let _rp: lex.Token = nx_next(st, src);
-                em_lea_rax_rodata(st, ro_off);
-                if (st.target_win) {
-                    em3(st, 0x48, 0x89, 0xC1); // mov rcx, rax
-                    em1(st, 0xBA); em_u32_le(st, @as(u32, slen)); // mov edx, slen
+                let arg_pk: lex.Token = nx_peek(st, src);
+                if (arg_pk.kind == TK_STRING_LIT) {
+                    let st_tk: lex.Token = nx_next(st, src);
+                    var slen: usize = 0;
+                    let ro_off: usize = add_string_literal(st, src, st_tk.lexeme.start, st_tk.lexeme.len, slen);
+                    let _rp: lex.Token = nx_next(st, src);
+                    em_lea_rax_rodata(st, ro_off);
+                    if (st.target_win) { em3(st, 0x48, 0x89, 0xC1); em1(st, 0xBA); em_u32_le(st, @as(u32, slen)); }
+                    else { em3(st, 0x48, 0x89, 0xC7); em1(st, 0xBE); em_u32_le(st, @as(u32, slen)); }
                 } else {
-                    em3(st, 0x48, 0x89, 0xC7); // mov rdi, rax
-                    em1(st, 0xBE); em_u32_le(st, @as(u32, slen)); // mov esi, slen
+                    // Slice variable `println_str(s)`!
+                    let id_s: lex.Token = nx_next(st, src);
+                    let _rp_s: lex.Token = nx_next(st, src);
+                    let vi_s: i64 = nx_find_var(st, src, id_s.lexeme.start, id_s.lexeme.len);
+                    if (vi_s >= 0) {
+                        let uvis: usize = @as(usize, vi_s);
+                        if (st.var_is_ref[uvis]) {
+                            em_load_rbp(st, st.var_bp_offs[uvis]); // rax = &slice
+                            if (st.target_win) {
+                                em3(st, 0x48, 0x8B, 0x08); // mov rcx, [rax]
+                                em4(st, 0x48, 0x8B, 0x50, 8); // mov rdx, [rax+8]
+                            } else {
+                                em3(st, 0x48, 0x8B, 0x38); // mov rdi, [rax]
+                                em4(st, 0x48, 0x8B, 0x70, 8); // mov rsi, [rax+8]
+                            }
+                        } else {
+                            let bo: usize = st.var_bp_offs[uvis];
+                            if (st.target_win) {
+                                em3(st, 0x48, 0x8B, 0x8D); em_i32_le(st, 0 - @as(i32, bo)); // mov rcx, [rbp-bo]
+                                em3(st, 0x48, 0x8B, 0x95); em_i32_le(st, 0 - @as(i32, bo - 8)); // mov rdx, [rbp-bo+8]
+                            } else {
+                                em3(st, 0x48, 0x8B, 0xBD); em_i32_le(st, 0 - @as(i32, bo)); // mov rdi, [rbp-bo]
+                                em3(st, 0x48, 0x8B, 0xB5); em_i32_le(st, 0 - @as(i32, bo - 8)); // mov rsi, [rbp-bo+8]
+                            }
+                        }
+                    }
                 }
                 if (is_ln) { nx_emit_aligned_call_off(st, st.rt_println_str_off); }
                 else { nx_emit_aligned_call_off(st, st.rt_write_off); }
@@ -697,53 +1125,344 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                 let is_ln2: bool = diag.slices_equal(nm, "println_i64");
                 nx_expr(st, src);
                 let _rp2: lex.Token = nx_next(st, src);
-                if (st.target_win) { em3(st, 0x48, 0x89, 0xC1); } // mov rcx, rax
-                else { em3(st, 0x48, 0x89, 0xC7); } // mov rdi, rax
+                if (st.target_win) { em3(st, 0x48, 0x89, 0xC1); } else { em3(st, 0x48, 0x89, 0xC7); }
                 if (is_ln2) { nx_emit_aligned_call_off(st, st.rt_println_i64_off); }
                 else { nx_emit_aligned_call_off(st, st.rt_print_i64_off); }
                 em_mov_rax_imm64(st, 0);
                 return;
             }
-            // User function call (up to 4 args on Win64 / 6 args on Linux)
+            if (diag.slices_equal(nm, "println_f64")) {
+                nx_expr(st, src);
+                let _rpf: lex.Token = nx_next(st, src);
+                if (st.target_win) { em3(st, 0x48, 0x89, 0xC1); } else { em3(st, 0x48, 0x89, 0xC7); }
+                nx_emit_aligned_call_off(st, st.rt_println_f64_off);
+                em_mov_rax_imm64(st, 0);
+                return;
+            }
+            // User or extern function call
+            let fidx: i32 = find_fn_idx(st, src, tk.lexeme.start, tk.lexeme.len);
             var argc: usize = 0;
             if (nx_peek(st, src).kind != TK_RPAREN) {
                 while (true) {
-                    nx_expr(st, src);
+                    var is_inout_arg: bool = false;
+                    if (fidx >= 0 && argc < 8) {
+                        is_inout_arg = st.fn_param_inout[@as(usize, fidx) * 8 + argc];
+                    }
+                    let apk: lex.Token = nx_peek(st, src);
+                    if (is_inout_arg && apk.kind == TK_IDENT) {
+                        let aid: lex.Token = nx_next(st, src);
+                        let avi: i64 = nx_find_var(st, src, aid.lexeme.start, aid.lexeme.len);
+                        if (avi >= 0) {
+                            let uavi: usize = @as(usize, avi);
+                            if (st.var_is_ref[uavi]) {
+                                em_load_rbp(st, st.var_bp_offs[uavi]); // forward pointer
+                            } else {
+                                em_lea_rax_rbp(st, st.var_bp_offs[uavi]); // pass address
+                            }
+                        } else {
+                            em_mov_rax_imm64(st, 0);
+                        }
+                    } else if (apk.kind == TK_IDENT) {
+                        // If passing a local struct/slice by value to a function taking pointer or extern fn
+                        let save_a: usize = st.lx_idx;
+                        let aid2: lex.Token = nx_next(st, src);
+                        let after2: lex.Token = nx_peek(st, src);
+                        let avi2: i64 = nx_find_var(st, src, aid2.lexeme.start, aid2.lexeme.len);
+                        if (avi2 >= 0 && (after2.kind == TK_COMMA || after2.kind == TK_RPAREN) &&
+                            (st.var_kind[@as(usize, avi2)] == VK_STRUCT || st.var_kind[@as(usize, avi2)] == VK_SLICE_U8 || st.var_kind[@as(usize, avi2)] == VK_SLICE_I64)) {
+                            let uavi2: usize = @as(usize, avi2);
+                            if (st.var_is_ref[uavi2]) { em_load_rbp(st, st.var_bp_offs[uavi2]); }
+                            else { em_lea_rax_rbp(st, st.var_bp_offs[uavi2]); }
+                        } else {
+                            st.lx_idx = save_a;
+                            nx_expr(st, src);
+                        }
+                    } else {
+                        nx_expr(st, src);
+                    }
                     em1(st, 0x50); // push rax
                     argc = argc + 1;
-                    let sep: lex.Token = nx_peek(st, src);
-                    if (sep.kind == TK_COMMA) {
-                        let _cm: lex.Token = nx_next(st, src);
-                    } else {
-                        break;
-                    }
+                    if (nx_peek(st, src).kind == TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
+                    else { break; }
                 }
             }
             let _rp3: lex.Token = nx_next(st, src);
-            // Pop args in reverse order into ABI registers
             var ai: usize = argc;
             while (ai > 0) {
                 ai = ai - 1;
                 if (st.target_win) {
-                    if (ai == 0) { em1(st, 0x59); } // pop rcx
-                    else if (ai == 1) { em1(st, 0x5A); } // pop rdx
-                    else if (ai == 2) { em2(st, 0x41, 0x58); } // pop r8
-                    else if (ai == 3) { em2(st, 0x41, 0x59); } // pop r9
+                    if (ai == 0) { em1(st, 0x59); }
+                    else if (ai == 1) { em1(st, 0x5A); }
+                    else if (ai == 2) { em2(st, 0x41, 0x58); }
+                    else if (ai == 3) { em2(st, 0x41, 0x59); }
                     else { em1(st, 0x58); }
                 } else {
-                    if (ai == 0) { em1(st, 0x5F); } // pop rdi
-                    else if (ai == 1) { em1(st, 0x5E); } // pop rsi
-                    else if (ai == 2) { em1(st, 0x5A); } // pop rdx
-                    else if (ai == 3) { em1(st, 0x59); } // pop rcx
-                    else if (ai == 4) { em2(st, 0x41, 0x58); } // pop r8
-                    else if (ai == 5) { em2(st, 0x41, 0x59); } // pop r9
+                    if (ai == 0) { em1(st, 0x5F); }
+                    else if (ai == 1) { em1(st, 0x5E); }
+                    else if (ai == 2) { em1(st, 0x5A); }
+                    else if (ai == 3) { em1(st, 0x59); }
+                    else if (ai == 4) { em2(st, 0x41, 0x58); }
+                    else if (ai == 5) { em2(st, 0x41, 0x59); }
                     else { em1(st, 0x58); }
                 }
             }
-            nx_emit_aligned_call_named(st, tk.lexeme.start, tk.lexeme.len);
+            nx_emit_aligned_call_named(st, src, tk.lexeme.start, tk.lexeme.len);
+            if (fidx >= 0 && st.fn_ret_f64[@as(usize, fidx)]) {
+                st.last_is_f64 = true;
+            }
             return;
         }
-        // Array indexing: arr[idx]
+        // Field access, optional unwrap `x.?`, Arena methods, Enum.Variant, and cross-module `alias.*`
+        if (pk.kind == TK_DOT) {
+            let _dot: lex.Token = nx_next(st, src);
+            let fld_tk: lex.Token = nx_next(st, src);
+            let vi_f: i64 = nx_find_var(st, src, tk.lexeme.start, tk.lexeme.len);
+            if (vi_f >= 0) {
+                let uvif: usize = @as(usize, vi_f);
+                let vk: u8 = st.var_kind[uvif];
+                if (fld_tk.kind == TK_QUESTION && vk == VK_OPT_SCALAR) {
+                    em_load_rbp(st, st.var_bp_offs[uvif]);
+                    em3(st, 0x48, 0x85, 0xC0);
+                    let j_some: usize = em_jne_placeholder(st);
+                    em2(st, 0x0F, 0x0B);
+                    patch_rel32_to(st, j_some, st.code_len);
+                    em_load_rbp(st, st.var_bp_offs[uvif] - 8);
+                    return;
+                }
+                let fw: []const u8 = src[fld_tk.lexeme.start..fld_tk.lexeme.start + fld_tk.lexeme.len];
+                if (vk == VK_ARENA && nx_peek(st, src).kind == TK_LPAREN) {
+                    let _lpa: lex.Token = nx_next(st, src);
+                    var esz: usize = 8;
+                    if (st.var_struct_id[uvif] >= 0) {
+                        let fc_a: usize = st.st_field_cnt[@as(usize, st.var_struct_id[uvif])];
+                        if (fc_a > 0) { esz = fc_a * 8; }
+                    }
+                    if (diag.slices_equal(fw, "alloc")) {
+                        let apk_a: lex.Token = nx_peek(st, src);
+                        var pushed_tmp: usize = 0;
+                        if (apk_a.kind == TK_IDENT && st.var_struct_id[uvif] >= 0) {
+                            let save_aa: usize = st.lx_idx;
+                            let id_a: lex.Token = nx_next(st, src);
+                            let nx_a: lex.Token = nx_peek(st, src);
+                            let v_a: i64 = nx_find_var(st, src, id_a.lexeme.start, id_a.lexeme.len);
+                            if (v_a >= 0 && st.var_kind[@as(usize, v_a)] == VK_STRUCT && nx_a.kind == TK_RPAREN) {
+                                if (st.var_is_ref[@as(usize, v_a)]) { em_load_rbp(st, st.var_bp_offs[@as(usize, v_a)]); }
+                                else { em_lea_rax_rbp(st, st.var_bp_offs[@as(usize, v_a)]); }
+                                em3(st, 0x48, 0x89, 0xC2);
+                            } else if (nx_a.kind == TK_LBRACE) {
+                                em3(st, 0x48, 0x81, 0xEC); em_u32_le(st, @as(u32, esz));
+                                pushed_tmp = esz;
+                                let _lba: lex.Token = nx_next(st, src);
+                                while (nx_peek(st, src).kind != TK_RBRACE && nx_peek(st, src).kind != TK_EOF) {
+                                    if (nx_peek(st, src).kind == TK_DOT) { let _da: lex.Token = nx_next(st, src); }
+                                    let fna: lex.Token = nx_next(st, src);
+                                    if (nx_peek(st, src).kind == TK_EQ) { let _ea: lex.Token = nx_next(st, src); }
+                                    nx_expr(st, src);
+                                    let fia: i32 = find_struct_field(st, src, st.var_struct_id[uvif], fna.lexeme.start, fna.lexeme.len);
+                                    if (fia >= 0) {
+                                        em4(st, 0x48, 0x89, 0x84, 0x24); em_i32_le(st, @as(i32, @as(usize, fia) * 8));
+                                    }
+                                    if (nx_peek(st, src).kind == TK_COMMA) { let _ca: lex.Token = nx_next(st, src); }
+                                }
+                                if (nx_peek(st, src).kind == TK_RBRACE) { let _rba: lex.Token = nx_next(st, src); }
+                                em3(st, 0x48, 0x89, 0xE2);
+                            } else {
+                                st.lx_idx = save_aa;
+                                nx_expr(st, src);
+                                em1(st, 0x50); pushed_tmp = 8;
+                                em3(st, 0x48, 0x89, 0xE2);
+                            }
+                        } else {
+                            nx_expr(st, src);
+                            em1(st, 0x50); pushed_tmp = 8;
+                            em3(st, 0x48, 0x89, 0xE2);
+                        }
+                        if (nx_peek(st, src).kind == TK_RPAREN) { let _rpa: lex.Token = nx_next(st, src); }
+                        if (st.var_is_ref[uvif]) { em_load_rbp(st, st.var_bp_offs[uvif]); }
+                        else { em_lea_rax_rbp(st, st.var_bp_offs[uvif]); }
+                        em3(st, 0x48, 0x89, 0xC7);
+                        em_mov_rax_imm64(st, @as(i64, esz));
+                        em3(st, 0x48, 0x89, 0xC6);
+                        nx_emit_aligned_call_ext_name(st, "jig_l3_arena_alloc");
+                        if (pushed_tmp > 0) {
+                            em3(st, 0x48, 0x81, 0xC4); em_u32_le(st, @as(u32, pushed_tmp));
+                        }
+                        em2(st, 0x31, 0xD2);
+                        em3(st, 0x48, 0x85, 0xC0);
+                        let j_ok_a: usize = em_jne_placeholder(st);
+                        em1(st, 0xBA); em_u32_le(st, 1);
+                        patch_rel32_to(st, j_ok_a, st.code_len);
+                        return;
+                    }
+                    if (diag.slices_equal(fw, "set")) {
+                        nx_expr(st, src);
+                        em1(st, 0x50);
+                        if (nx_peek(st, src).kind == TK_COMMA) { let _cs: lex.Token = nx_next(st, src); }
+                        var pushed_s: usize = 0;
+                        let apk_s: lex.Token = nx_peek(st, src);
+                        if (apk_s.kind == TK_IDENT && st.var_struct_id[uvif] >= 0) {
+                            let save_as: usize = st.lx_idx;
+                            let id_s: lex.Token = nx_next(st, src);
+                            let v_s: i64 = nx_find_var(st, src, id_s.lexeme.start, id_s.lexeme.len);
+                            if (v_s >= 0 && st.var_kind[@as(usize, v_s)] == VK_STRUCT && nx_peek(st, src).kind == TK_RPAREN) {
+                                if (st.var_is_ref[@as(usize, v_s)]) { em_load_rbp(st, st.var_bp_offs[@as(usize, v_s)]); }
+                                else { em_lea_rax_rbp(st, st.var_bp_offs[@as(usize, v_s)]); }
+                                em3(st, 0x48, 0x89, 0xC1);
+                            } else {
+                                st.lx_idx = save_as;
+                                nx_expr(st, src);
+                                em1(st, 0x50); pushed_s = 8;
+                                em3(st, 0x48, 0x89, 0xE1);
+                            }
+                        } else {
+                            nx_expr(st, src);
+                            em1(st, 0x50); pushed_s = 8;
+                            em3(st, 0x48, 0x89, 0xE1);
+                        }
+                        if (nx_peek(st, src).kind == TK_RPAREN) { let _rps: lex.Token = nx_next(st, src); }
+                        if (pushed_s > 0) {
+                            em4(st, 0x48, 0x8B, 0x54, 0x24); em1(st, @as(u8, pushed_s));
+                        } else {
+                            em1(st, 0x5A);
+                        }
+                        if (st.var_is_ref[uvif]) { em_load_rbp(st, st.var_bp_offs[uvif]); }
+                        else { em_lea_rax_rbp(st, st.var_bp_offs[uvif]); }
+                        em3(st, 0x48, 0x89, 0xC7);
+                        em_mov_rax_imm64(st, @as(i64, esz));
+                        em3(st, 0x48, 0x89, 0xC6);
+                        nx_emit_aligned_call_ext_name(st, "jig_l3_arena_set");
+                        if (pushed_s > 0) {
+                            em3(st, 0x48, 0x81, 0xC4); em_u32_le(st, @as(u32, pushed_s + 8));
+                        }
+                        return;
+                    }
+                    if (diag.slices_equal(fw, "remove")) {
+                        nx_expr(st, src);
+                        em3(st, 0x48, 0x89, 0xC2);
+                        if (nx_peek(st, src).kind == TK_RPAREN) { let _rpr: lex.Token = nx_next(st, src); }
+                        if (st.var_is_ref[uvif]) { em_load_rbp(st, st.var_bp_offs[uvif]); }
+                        else { em_lea_rax_rbp(st, st.var_bp_offs[uvif]); }
+                        em3(st, 0x48, 0x89, 0xC7);
+                        em_mov_rax_imm64(st, @as(i64, esz));
+                        em3(st, 0x48, 0x89, 0xC6);
+                        nx_emit_aligned_call_ext_name(st, "jig_l3_arena_remove");
+                        return;
+                    }
+                    if (diag.slices_equal(fw, "deinit")) {
+                        if (nx_peek(st, src).kind == TK_RPAREN) { let _rpd: lex.Token = nx_next(st, src); }
+                        if (st.var_is_ref[uvif]) { em_load_rbp(st, st.var_bp_offs[uvif]); }
+                        else { em_lea_rax_rbp(st, st.var_bp_offs[uvif]); }
+                        em3(st, 0x48, 0x89, 0xC7);
+                        nx_emit_aligned_call_ext_name(st, "jig_l3_arena_deinit");
+                        em_mov_rax_imm64(st, 0);
+                        return;
+                    }
+                }
+                if ((vk == VK_SLICE_U8 || vk == VK_SLICE_I64) && diag.slices_equal(fw, "len")) {
+                    if (st.var_is_ref[uvif]) {
+                        em_load_rbp(st, st.var_bp_offs[uvif]);
+                        em4(st, 0x48, 0x8B, 0x40, 8);
+                    } else {
+                        em_load_rbp(st, st.var_bp_offs[uvif] - 8);
+                    }
+                    return;
+                }
+                if (vk == VK_STRUCT) {
+                    let fi: i32 = find_struct_field(st, src, st.var_struct_id[uvif], fld_tk.lexeme.start, fld_tk.lexeme.len);
+                    if (fi >= 0) {
+                        let foff: usize = @as(usize, fi) * 8;
+                        if (st.var_is_ref[uvif]) {
+                            em_load_rbp(st, st.var_bp_offs[uvif]);
+                            em3(st, 0x48, 0x8B, 0x80); em_i32_le(st, @as(i32, foff));
+                        } else {
+                            em_load_rbp(st, st.var_bp_offs[uvif] - foff);
+                        }
+                        let gidx: usize = st.st_field_base[@as(usize, st.var_struct_id[uvif])] + @as(usize, fi);
+                        st.last_is_f64 = (st.fld_kind[gidx] == VK_F64);
+                        return;
+                    }
+                }
+            }
+            let lhs_w: []const u8 = src[tk.lexeme.start..tk.lexeme.start + tk.lexeme.len];
+            let rhs_w: []const u8 = src[fld_tk.lexeme.start..fld_tk.lexeme.start + fld_tk.lexeme.len];
+            let ev_i: i32 = nm2.m2_find_enum_variant(st.m2, lhs_w, rhs_w);
+            if (ev_i >= 0) {
+                em_mov_rax_imm64(st, st.m2.ev_val[@as(usize, ev_i)]);
+                return;
+            }
+            let imp_i: i32 = nm2.m2_find_import(st.m2, lhs_w);
+            if (imp_i >= 0) {
+                if (nx_peek(st, src).kind == TK_DOT) {
+                    let _d2: lex.Token = nx_next(st, src);
+                    let v_tk: lex.Token = nx_next(st, src);
+                    let vw: []const u8 = src[v_tk.lexeme.start..v_tk.lexeme.start + v_tk.lexeme.len];
+                    let ev_i2: i32 = nm2.m2_find_enum_variant(st.m2, rhs_w, vw);
+                    if (ev_i2 >= 0) {
+                        em_mov_rax_imm64(st, st.m2.ev_val[@as(usize, ev_i2)]);
+                        return;
+                    }
+                }
+                if (nx_peek(st, src).kind == TK_LPAREN) {
+                    let _lpm: lex.Token = nx_next(st, src);
+                    var margc: usize = 0;
+                    if (nx_peek(st, src).kind != TK_RPAREN) {
+                        while (true) {
+                            let mapk: lex.Token = nx_peek(st, src);
+                            if (mapk.kind == TK_IDENT) {
+                                let save_ma: usize = st.lx_idx;
+                                let maid: lex.Token = nx_next(st, src);
+                                let maft: lex.Token = nx_peek(st, src);
+                                let mavi: i64 = nx_find_var(st, src, maid.lexeme.start, maid.lexeme.len);
+                                if (mavi >= 0 && (maft.kind == TK_COMMA || maft.kind == TK_RPAREN) &&
+                                    (st.var_kind[@as(usize, mavi)] == VK_STRUCT || st.var_kind[@as(usize, mavi)] == VK_SLICE_U8 || st.var_kind[@as(usize, mavi)] == VK_SLICE_I64 || st.var_kind[@as(usize, mavi)] == VK_ARENA)) {
+                                    let umavi: usize = @as(usize, mavi);
+                                    if (st.var_is_ref[umavi]) { em_load_rbp(st, st.var_bp_offs[umavi]); }
+                                    else { em_lea_rax_rbp(st, st.var_bp_offs[umavi]); }
+                                } else {
+                                    st.lx_idx = save_ma;
+                                    nx_expr(st, src);
+                                }
+                            } else {
+                                nx_expr(st, src);
+                            }
+                            em1(st, 0x50);
+                            margc = margc + 1;
+                            if (nx_peek(st, src).kind == TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
+                            else { break; }
+                        }
+                    }
+                    let _rpm: lex.Token = nx_next(st, src);
+                    var mai: usize = margc;
+                    while (mai > 0) {
+                        mai = mai - 1;
+                        if (mai == 0) { em1(st, 0x5F); }
+                        else if (mai == 1) { em1(st, 0x5E); }
+                        else if (mai == 2) { em1(st, 0x5A); }
+                        else if (mai == 3) { em1(st, 0x59); }
+                        else if (mai == 4) { em2(st, 0x41, 0x58); }
+                        else if (mai == 5) { em2(st, 0x41, 0x59); }
+                        else { em1(st, 0x58); }
+                    }
+                    let ui: usize = @as(usize, imp_i);
+                    let ps: usize = st.m2.imp_pfx_st[ui];
+                    let pl: usize = st.m2.imp_pfx_ln[ui];
+                    var pbuf: [64]u8 = [0; 64];
+                    var pi_c: usize = 0;
+                    while (pi_c < pl && pi_c < 64) { pbuf[pi_c] = st.m2.sym_pool[ps + pi_c]; pi_c = pi_c + 1; }
+                    let ext_idx_m: usize = nm2.m2_get_or_add_ext_pair(st.m2, pbuf[0..pl], rhs_w);
+                    nx_emit_aligned_call_ext_idx(st, ext_idx_m);
+                    return;
+                }
+                let ci_q: i32 = nm2.m2_find_const_qualified(st.m2, lhs_w, rhs_w);
+                if (ci_q >= 0) {
+                    em_mov_rax_imm64(st, st.m2.cn_val[@as(usize, ci_q)]);
+                    return;
+                }
+            }
+            em_mov_rax_imm64(st, 0);
+            return;
+        }
+        // Array / slice indexing: `a[idx]`
         if (pk.kind == TK_LBRACKET) {
             let _lb: lex.Token = nx_next(st, src);
             let vi: i64 = nx_find_var(st, src, tk.lexeme.start, tk.lexeme.len);
@@ -751,20 +1470,47 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
             let _rb: lex.Token = nx_next(st, src);
             if (vi >= 0) {
                 let uvi: usize = @as(usize, vi);
-                em_lea_rdx_rbp(st, st.var_bp_offs[uvi]); // rdx = &arr[0]
-                // mov rax, [rdx + rax*8]: 48 8B 04 C2
-                em4(st, 0x48, 0x8B, 0x04, 0xC2);
+                let vk2: u8 = st.var_kind[uvi];
+                if (vk2 == VK_SLICE_U8 || vk2 == VK_SLICE_I64) {
+                    // Load slice.ptr into rdx
+                    if (st.var_is_ref[uvi]) {
+                        em3(st, 0x48, 0x8B, 0x95); em_i32_le(st, 0 - @as(i32, st.var_bp_offs[uvi]));
+                        em3(st, 0x48, 0x8B, 0x12); // mov rdx, [rdx]
+                    } else {
+                        em3(st, 0x48, 0x8B, 0x95); em_i32_le(st, 0 - @as(i32, st.var_bp_offs[uvi]));
+                    }
+                    if (vk2 == VK_SLICE_U8) {
+                        // movzx eax, byte ptr [rdx + rax]: 0F B6 04 02
+                        em4(st, 0x0F, 0xB6, 0x04, 0x02);
+                    } else {
+                        em4(st, 0x48, 0x8B, 0x04, 0xC2); // mov rax, [rdx + rax*8]
+                    }
+                } else if (vk2 == VK_ARR_U8) {
+                    em_lea_rdx_rbp(st, st.var_bp_offs[uvi]);
+                    em4(st, 0x0F, 0xB6, 0x04, 0x02);
+                } else {
+                    em_lea_rdx_rbp(st, st.var_bp_offs[uvi]);
+                    em4(st, 0x48, 0x8B, 0x04, 0xC2);
+                }
             } else {
                 em_mov_rax_imm64(st, 0);
             }
             return;
         }
-        // Scalar local variable
+        // Scalar local variable (or optional is_some tag for == null / != null, or module CONST)
         let vi2: i64 = nx_find_var(st, src, tk.lexeme.start, tk.lexeme.len);
         if (vi2 >= 0) {
-            em_load_rbp(st, st.var_bp_offs[@as(usize, vi2)]);
+            let uvi2: usize = @as(usize, vi2);
+            em_load_var_scalar(st, uvi2);
+            st.last_is_f64 = (st.var_kind[uvi2] == VK_F64);
         } else {
-            em_mov_rax_imm64(st, 0);
+            let cw: []const u8 = src[tk.lexeme.start..tk.lexeme.start + tk.lexeme.len];
+            let ci_l: i32 = nm2.m2_find_const(st.m2, cw);
+            if (ci_l >= 0) {
+                em_mov_rax_imm64(st, st.m2.cn_val[@as(usize, ci_l)]);
+            } else {
+                em_mov_rax_imm64(st, 0);
+            }
         }
         return;
     }
@@ -776,21 +1522,29 @@ impl fn nx_unary(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     if (pk.kind == TK_MINUS) {
         let _op: lex.Token = nx_next(st, src);
         nx_unary(st, src);
-        em3(st, 0x48, 0xF7, 0xD8); // neg rax
+        if (st.last_is_f64) {
+            // Flip IEEE-754 sign bit (bit 63)
+            em2(st, 0x48, 0xB9); em_u64_le(st, 0x8000000000000000);
+            em3(st, 0x48, 0x31, 0xC8); // xor rax, rcx
+        } else {
+            em3(st, 0x48, 0xF7, 0xD8); // neg rax
+        }
         return;
     }
     if (pk.kind == TK_BANG) {
         let _op: lex.Token = nx_next(st, src);
         nx_unary(st, src);
-        em3(st, 0x48, 0x85, 0xC0); // test rax, rax
-        em3(st, 0x0F, 0x94, 0xC0); // sete al
-        em4(st, 0x48, 0x0F, 0xB6, 0xC0); // movzx rax, al
+        em3(st, 0x48, 0x85, 0xC0);
+        em3(st, 0x0F, 0x94, 0xC0);
+        em4(st, 0x48, 0x0F, 0xB6, 0xC0);
+        st.last_is_f64 = false;
         return;
     }
     if (pk.kind == TK_TILDE) {
         let _op: lex.Token = nx_next(st, src);
         nx_unary(st, src);
-        em3(st, 0x48, 0xF7, 0xD0); // not rax
+        em3(st, 0x48, 0xF7, 0xD0);
+        st.last_is_f64 = false;
         return;
     }
     nx_primary(st, src);
@@ -801,24 +1555,28 @@ impl fn nx_mul(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     while (true) {
         let pk: lex.Token = nx_peek(st, src);
         if (pk.kind == TK_STAR || pk.kind == TK_STAR_PCT || pk.kind == TK_SLASH || pk.kind == TK_PERCENT) {
+            let lhs_f: bool = st.last_is_f64;
             let _op: lex.Token = nx_next(st, src);
-            em1(st, 0x50); // push rax
+            em1(st, 0x50);
             nx_unary(st, src);
-            em3(st, 0x48, 0x89, 0xC1); // mov rcx, rax
-            em1(st, 0x58); // pop rax
-            if (pk.kind == TK_STAR || pk.kind == TK_STAR_PCT) {
-                em4(st, 0x48, 0x0F, 0xAF, 0xC1); // imul rax, rcx
+            let is_f: bool = lhs_f || st.last_is_f64;
+            em3(st, 0x48, 0x89, 0xC1); // mov rcx, rax (rhs)
+            em1(st, 0x58); // pop rax (lhs)
+            if (is_f) {
+                em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC0); // movq xmm0, rax
+                em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC9); // movq xmm1, rcx
+                if (pk.kind == TK_STAR || pk.kind == TK_STAR_PCT) { em4(st, 0xF2, 0x0F, 0x59, 0xC1); } // mulsd
+                else { em4(st, 0xF2, 0x0F, 0x5E, 0xC1); } // divsd
+                em4(st, 0x66, 0x48, 0x0F, 0x7E); em1(st, 0xC0); // movq rax, xmm0
+                st.last_is_f64 = true;
+            } else if (pk.kind == TK_STAR || pk.kind == TK_STAR_PCT) {
+                em4(st, 0x48, 0x0F, 0xAF, 0xC1);
             } else if (pk.kind == TK_SLASH) {
-                em2(st, 0x48, 0x99); // cqo
-                em3(st, 0x48, 0xF7, 0xF9); // idiv rcx
+                em2(st, 0x48, 0x99); em3(st, 0x48, 0xF7, 0xF9);
             } else {
-                em2(st, 0x48, 0x99); // cqo
-                em3(st, 0x48, 0xF7, 0xF9); // idiv rcx
-                em3(st, 0x48, 0x89, 0xD0); // mov rax, rdx
+                em2(st, 0x48, 0x99); em3(st, 0x48, 0xF7, 0xF9); em3(st, 0x48, 0x89, 0xD0);
             }
-        } else {
-            break;
-        }
+        } else { break; }
     }
 }
 
@@ -827,19 +1585,26 @@ impl fn nx_add(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     while (true) {
         let pk: lex.Token = nx_peek(st, src);
         if (pk.kind == TK_PLUS || pk.kind == TK_PLUS_PCT || pk.kind == TK_MINUS || pk.kind == TK_MINUS_PCT) {
+            let lhs_f: bool = st.last_is_f64;
             let _op: lex.Token = nx_next(st, src);
-            em1(st, 0x50); // push rax
+            em1(st, 0x50);
             nx_mul(st, src);
-            em3(st, 0x48, 0x89, 0xC1); // mov rcx, rax
-            em1(st, 0x58); // pop rax
-            if (pk.kind == TK_PLUS || pk.kind == TK_PLUS_PCT) {
-                em3(st, 0x48, 0x01, 0xC8); // add rax, rcx
+            let is_f: bool = lhs_f || st.last_is_f64;
+            em3(st, 0x48, 0x89, 0xC1);
+            em1(st, 0x58);
+            if (is_f) {
+                em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC0);
+                em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC9);
+                if (pk.kind == TK_PLUS || pk.kind == TK_PLUS_PCT) { em4(st, 0xF2, 0x0F, 0x58, 0xC1); } // addsd
+                else { em4(st, 0xF2, 0x0F, 0x5C, 0xC1); } // subsd
+                em4(st, 0x66, 0x48, 0x0F, 0x7E); em1(st, 0xC0);
+                st.last_is_f64 = true;
+            } else if (pk.kind == TK_PLUS || pk.kind == TK_PLUS_PCT) {
+                em3(st, 0x48, 0x01, 0xC8);
             } else {
-                em3(st, 0x48, 0x29, 0xC8); // sub rax, rcx
+                em3(st, 0x48, 0x29, 0xC8);
             }
-        } else {
-            break;
-        }
+        } else { break; }
     }
 }
 
@@ -849,15 +1614,10 @@ impl fn nx_shift(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         let pk: lex.Token = nx_peek(st, src);
         if (pk.kind == TK_LT_LT || pk.kind == TK_GT_GT) {
             let _op: lex.Token = nx_next(st, src);
-            em1(st, 0x50);
-            nx_add(st, src);
-            em3(st, 0x48, 0x89, 0xC1); // mov rcx, rax
-            em1(st, 0x58);
-            if (pk.kind == TK_LT_LT) { em3(st, 0x48, 0xD3, 0xE0); } // shl rax, cl
-            else { em3(st, 0x48, 0xD3, 0xF8); } // sar rax, cl
-        } else {
-            break;
-        }
+            em1(st, 0x50); nx_add(st, src); em3(st, 0x48, 0x89, 0xC1); em1(st, 0x58);
+            if (pk.kind == TK_LT_LT) { em3(st, 0x48, 0xD3, 0xE0); } else { em3(st, 0x48, 0xD3, 0xF8); }
+            st.last_is_f64 = false;
+        } else { break; }
     }
 }
 
@@ -865,11 +1625,8 @@ impl fn nx_bitand(inout st: NativeState, in src: []const u8) -> void caps(pure) 
     nx_shift(st, src);
     while (nx_peek(st, src).kind == TK_AMP) {
         let _op: lex.Token = nx_next(st, src);
-        em1(st, 0x50);
-        nx_shift(st, src);
-        em3(st, 0x48, 0x89, 0xC1);
-        em1(st, 0x58);
-        em3(st, 0x48, 0x21, 0xC8); // and rax, rcx
+        em1(st, 0x50); nx_shift(st, src); em3(st, 0x48, 0x89, 0xC1); em1(st, 0x58);
+        em3(st, 0x48, 0x21, 0xC8); st.last_is_f64 = false;
     }
 }
 
@@ -877,11 +1634,8 @@ impl fn nx_bitxor(inout st: NativeState, in src: []const u8) -> void caps(pure) 
     nx_bitand(st, src);
     while (nx_peek(st, src).kind == TK_CARET) {
         let _op: lex.Token = nx_next(st, src);
-        em1(st, 0x50);
-        nx_bitand(st, src);
-        em3(st, 0x48, 0x89, 0xC1);
-        em1(st, 0x58);
-        em3(st, 0x48, 0x31, 0xC8); // xor rax, rcx
+        em1(st, 0x50); nx_bitand(st, src); em3(st, 0x48, 0x89, 0xC1); em1(st, 0x58);
+        em3(st, 0x48, 0x31, 0xC8); st.last_is_f64 = false;
     }
 }
 
@@ -889,11 +1643,8 @@ impl fn nx_bitor(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     nx_bitxor(st, src);
     while (nx_peek(st, src).kind == TK_PIPE) {
         let _op: lex.Token = nx_next(st, src);
-        em1(st, 0x50);
-        nx_bitxor(st, src);
-        em3(st, 0x48, 0x89, 0xC1);
-        em1(st, 0x58);
-        em3(st, 0x48, 0x09, 0xC8); // or rax, rcx
+        em1(st, 0x50); nx_bitxor(st, src); em3(st, 0x48, 0x89, 0xC1); em1(st, 0x58);
+        em3(st, 0x48, 0x09, 0xC8); st.last_is_f64 = false;
     }
 }
 
@@ -901,19 +1652,34 @@ impl fn nx_cmp(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     nx_bitor(st, src);
     let pk: lex.Token = nx_peek(st, src);
     if (pk.kind == TK_EQ_EQ || pk.kind == TK_BANG_EQ || pk.kind == TK_LT || pk.kind == TK_LT_EQ || pk.kind == TK_GT || pk.kind == TK_GT_EQ) {
+        let lhs_f: bool = st.last_is_f64;
         let _op: lex.Token = nx_next(st, src);
         em1(st, 0x50);
         nx_bitor(st, src);
-        em3(st, 0x48, 0x89, 0xC1); // mov rcx, rax
-        em1(st, 0x58); // pop rax
-        em3(st, 0x48, 0x39, 0xC8); // cmp rax, rcx
-        if (pk.kind == TK_EQ_EQ) { em3(st, 0x0F, 0x94, 0xC0); } // sete al
-        else if (pk.kind == TK_BANG_EQ) { em3(st, 0x0F, 0x95, 0xC0); } // setne al
-        else if (pk.kind == TK_LT) { em3(st, 0x0F, 0x9C, 0xC0); } // setl al
-        else if (pk.kind == TK_LT_EQ) { em3(st, 0x0F, 0x9E, 0xC0); } // setle al
-        else if (pk.kind == TK_GT) { em3(st, 0x0F, 0x9F, 0xC0); } // setg al
-        else { em3(st, 0x0F, 0x9D, 0xC0); } // setge al
-        em4(st, 0x48, 0x0F, 0xB6, 0xC0); // movzx rax, al
+        let is_f: bool = lhs_f || st.last_is_f64;
+        em3(st, 0x48, 0x89, 0xC1);
+        em1(st, 0x58);
+        if (is_f) {
+            em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC0); // xmm0 = lhs
+            em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC9); // xmm1 = rhs
+            em4(st, 0x66, 0x0F, 0x2E, 0xC1); // ucomisd xmm0, xmm1
+            if (pk.kind == TK_EQ_EQ) { em3(st, 0x0F, 0x94, 0xC0); } // sete
+            else if (pk.kind == TK_BANG_EQ) { em3(st, 0x0F, 0x95, 0xC0); } // setne
+            else if (pk.kind == TK_LT) { em3(st, 0x0F, 0x92, 0xC0); } // setb
+            else if (pk.kind == TK_LT_EQ) { em3(st, 0x0F, 0x96, 0xC0); } // setbe
+            else if (pk.kind == TK_GT) { em3(st, 0x0F, 0x97, 0xC0); } // seta
+            else { em3(st, 0x0F, 0x93, 0xC0); } // setae
+        } else {
+            em3(st, 0x48, 0x39, 0xC8);
+            if (pk.kind == TK_EQ_EQ) { em3(st, 0x0F, 0x94, 0xC0); }
+            else if (pk.kind == TK_BANG_EQ) { em3(st, 0x0F, 0x95, 0xC0); }
+            else if (pk.kind == TK_LT) { em3(st, 0x0F, 0x9C, 0xC0); }
+            else if (pk.kind == TK_LT_EQ) { em3(st, 0x0F, 0x9E, 0xC0); }
+            else if (pk.kind == TK_GT) { em3(st, 0x0F, 0x9F, 0xC0); }
+            else { em3(st, 0x0F, 0x9D, 0xC0); }
+        }
+        em4(st, 0x48, 0x0F, 0xB6, 0xC0);
+        st.last_is_f64 = false;
     }
 }
 
@@ -921,16 +1687,15 @@ impl fn nx_logand(inout st: NativeState, in src: []const u8) -> void caps(pure) 
     nx_cmp(st, src);
     while (nx_peek(st, src).kind == TK_AMP_AMP) {
         let _op: lex.Token = nx_next(st, src);
-        em3(st, 0x48, 0x85, 0xC0); // test rax, rax
+        em3(st, 0x48, 0x85, 0xC0);
         let j_false: usize = em_je_placeholder(st);
         nx_cmp(st, src);
-        em3(st, 0x48, 0x85, 0xC0);
-        em3(st, 0x0F, 0x95, 0xC0); // setne al
-        em4(st, 0x48, 0x0F, 0xB6, 0xC0);
+        em3(st, 0x48, 0x85, 0xC0); em3(st, 0x0F, 0x95, 0xC0); em4(st, 0x48, 0x0F, 0xB6, 0xC0);
         let j_done: usize = em_jmp_placeholder(st);
         patch_rel32_to(st, j_false, st.code_len);
         em_mov_rax_imm64(st, 0);
         patch_rel32_to(st, j_done, st.code_len);
+        st.last_is_f64 = false;
     }
 }
 
@@ -941,20 +1706,41 @@ impl fn nx_expr(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         em3(st, 0x48, 0x85, 0xC0);
         let j_true: usize = em_jne_placeholder(st);
         nx_logand(st, src);
-        em3(st, 0x48, 0x85, 0xC0);
-        em3(st, 0x0F, 0x95, 0xC0);
-        em4(st, 0x48, 0x0F, 0xB6, 0xC0);
+        em3(st, 0x48, 0x85, 0xC0); em3(st, 0x0F, 0x95, 0xC0); em4(st, 0x48, 0x0F, 0xB6, 0xC0);
         let j_done: usize = em_jmp_placeholder(st);
         patch_rel32_to(st, j_true, st.code_len);
         em_mov_rax_imm64(st, 1);
         patch_rel32_to(st, j_done, st.code_len);
+        st.last_is_f64 = false;
+    }
+    if (nx_peek(st, src).kind == TK_KW_CATCH) {
+        let _ck: lex.Token = nx_next(st, src);
+        em3(st, 0x48, 0x85, 0xD2);
+        let j_ok_c: usize = em_je_placeholder(st);
+        nx_expr(st, src);
+        em2(st, 0x31, 0xD2);
+        patch_rel32_to(st, j_ok_c, st.code_len);
     }
 }
 
 // ---- Statement & Block Codegen ----
 
 impl fn nx_emit_epilogue(inout st: NativeState) -> void caps(pure) {
-    em3(st, 0x48, 0x89, 0xEC); // mov rsp, rbp
+    // Restore callee-saved registers r15..r12 from [rbp - 8*(k+1)] if allocated
+    // Wait: we push r12..r15 right AFTER `mov rbp, rsp` and BEFORE `sub rsp, frame`,
+    // so they live at [rbp - 8], [rbp - 16], [rbp - 24], [rbp - 32]!
+    // Local variables start below `used_regs * 8`!
+    // Restoring is just `lea rsp, [rbp - used_regs*8]` + pops + `pop rbp; ret`!
+    if (st.used_regs > 0) {
+        let reg_bytes: i32 = 0 - @as(i32, st.used_regs * 8);
+        em3(st, 0x48, 0x8D, 0xA5); em_i32_le(st, reg_bytes); // lea rsp, [rbp - used_regs*8]
+        if (st.used_regs >= 4) { em2(st, 0x41, 0x5F); } // pop r15
+        if (st.used_regs >= 3) { em2(st, 0x41, 0x5E); } // pop r14
+        if (st.used_regs >= 2) { em2(st, 0x41, 0x5D); } // pop r13
+        if (st.used_regs >= 1) { em2(st, 0x41, 0x5C); } // pop r12
+    } else {
+        em3(st, 0x48, 0x89, 0xEC); // mov rsp, rbp
+    }
     em1(st, 0x5D); // pop rbp
     em1(st, 0xC3); // ret
 }
@@ -973,7 +1759,6 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     if (pk.kind == TK_KW_LET || pk.kind == TK_KW_VAR) {
         let _kw: lex.Token = nx_next(st, src);
         let nm: lex.Token = nx_next(st, src);
-        // Optional `: Type`
         if (nx_peek(st, src).kind == TK_COLON) {
             let _col: lex.Token = nx_next(st, src);
             while (true) {
@@ -985,12 +1770,145 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         if (nx_peek(st, src).kind == TK_EQ) {
             let _eq: lex.Token = nx_next(st, src);
             let vi: i64 = nx_find_var(st, src, nm.lexeme.start, nm.lexeme.len);
-            if (nx_peek(st, src).kind == TK_LBRACKET) {
-                // Array literal `[val; N]` or `[a, b, c]`
+            let rpk: lex.Token = nx_peek(st, src);
+            if (vi >= 0 && st.var_kind[@as(usize, vi)] == VK_ARENA) {
+                let bo_a: usize = st.var_bp_offs[@as(usize, vi)];
+                em_mov_rax_imm64(st, 0);
+                var ka: usize = 0;
+                while (ka < 7) { em_store_rbp(st, bo_a - ka * 8); ka = ka + 1; }
+                nx_skip_to_semi(st, src);
+                return;
+            } else if (vi >= 0 && st.var_kind[@as(usize, vi)] == VK_OPT_STRUCT) {
+                let uvi_os: usize = @as(usize, vi);
+                let bo_os: usize = st.var_bp_offs[uvi_os];
+                if (rpk.kind == TK_KW_NULL) {
+                    let _nl: lex.Token = nx_next(st, src);
+                    em_mov_rax_imm64(st, 0);
+                    em_store_rbp(st, bo_os);
+                } else if (rpk.kind == TK_IDENT) {
+                    let ar_tk: lex.Token = nx_next(st, src);
+                    let ar_vi: i64 = nx_find_var(st, src, ar_tk.lexeme.start, ar_tk.lexeme.len);
+                    if (ar_vi >= 0 && st.var_kind[@as(usize, ar_vi)] == VK_ARENA && nx_peek(st, src).kind == TK_DOT) {
+                        let _da: lex.Token = nx_next(st, src);
+                        let _ga: lex.Token = nx_next(st, src);
+                        if (nx_peek(st, src).kind == TK_LPAREN) { let _la: lex.Token = nx_next(st, src); }
+                        nx_expr(st, src);
+                        em3(st, 0x48, 0x89, 0xC2);
+                        if (nx_peek(st, src).kind == TK_RPAREN) { let _ra: lex.Token = nx_next(st, src); }
+                        var esz_g: usize = 8;
+                        if (st.var_struct_id[uvi_os] >= 0 && st.st_field_cnt[@as(usize, st.var_struct_id[uvi_os])] > 0) {
+                            esz_g = st.st_field_cnt[@as(usize, st.var_struct_id[uvi_os])] * 8;
+                        }
+                        if (st.var_is_ref[@as(usize, ar_vi)]) { em_load_rbp(st, st.var_bp_offs[@as(usize, ar_vi)]); }
+                        else { em_lea_rax_rbp(st, st.var_bp_offs[@as(usize, ar_vi)]); }
+                        em3(st, 0x48, 0x89, 0xC7);
+                        em_mov_rax_imm64(st, @as(i64, esz_g));
+                        em3(st, 0x48, 0x89, 0xC6);
+                        em_lea_rax_rbp(st, bo_os - 8);
+                        em3(st, 0x48, 0x89, 0xC1);
+                        nx_emit_aligned_call_ext_name(st, "jig_l3_arena_get");
+                        em_store_rbp(st, bo_os);
+                    } else {
+                        nx_skip_to_semi(st, src);
+                        return;
+                    }
+                }
+            } else if (vi >= 0 && st.var_kind[@as(usize, vi)] == VK_OPT_SCALAR) {
+                let uvi_oc: usize = @as(usize, vi);
+                let bo_oc: usize = st.var_bp_offs[uvi_oc];
+                if (rpk.kind == TK_KW_NULL) {
+                    let _nl2: lex.Token = nx_next(st, src);
+                    em_mov_rax_imm64(st, 0);
+                    em_store_rbp(st, bo_oc);
+                    em_store_rbp(st, bo_oc - 8);
+                } else {
+                    nx_expr(st, src);
+                    em_store_rbp(st, bo_oc - 8);
+                    em_mov_rax_imm64(st, 1);
+                    em_store_rbp(st, bo_oc);
+                }
+            } else if (vi >= 0 && st.var_kind[@as(usize, vi)] == VK_STRUCT && rpk.kind == TK_IDENT) {
+                let uvi_st: usize = @as(usize, vi);
+                let sid: i32 = st.var_struct_id[uvi_st];
+                let _tnm: lex.Token = nx_next(st, src);
+                let src_opt_vi: i64 = nx_find_var(st, src, _tnm.lexeme.start, _tnm.lexeme.len);
+                if (src_opt_vi >= 0 && st.var_kind[@as(usize, src_opt_vi)] == VK_OPT_STRUCT && nx_peek(st, src).kind == TK_DOT) {
+                    let _dq: lex.Token = nx_next(st, src);
+                    let _qq: lex.Token = nx_next(st, src);
+                    let bo_src: usize = st.var_bp_offs[@as(usize, src_opt_vi)];
+                    em_load_rbp(st, bo_src);
+                    em3(st, 0x48, 0x85, 0xC0);
+                    let j_sm: usize = em_jne_placeholder(st);
+                    em2(st, 0x0F, 0x0B);
+                    patch_rel32_to(st, j_sm, st.code_len);
+                    var fc_cp: usize = 1;
+                    if (sid >= 0 && st.st_field_cnt[@as(usize, sid)] > 0) { fc_cp = st.st_field_cnt[@as(usize, sid)]; }
+                    var kcp: usize = 0;
+                    while (kcp < fc_cp) {
+                        em_load_rbp(st, bo_src - 8 - kcp * 8);
+                        em_store_rbp(st, st.var_bp_offs[uvi_st] - kcp * 8);
+                        kcp = kcp + 1;
+                    }
+                } else if (nx_peek(st, src).kind == TK_LBRACE) {
+                    let _lb_s: lex.Token = nx_next(st, src);
+                    while (nx_peek(st, src).kind != TK_RBRACE && nx_peek(st, src).kind != TK_EOF) {
+                        if (nx_peek(st, src).kind == TK_DOT) { let _d: lex.Token = nx_next(st, src); }
+                        let fnm: lex.Token = nx_next(st, src);
+                        if (nx_peek(st, src).kind == TK_EQ) { let _e2: lex.Token = nx_next(st, src); }
+                        nx_expr(st, src);
+                        let fi: i32 = find_struct_field(st, src, sid, fnm.lexeme.start, fnm.lexeme.len);
+                        if (fi >= 0) {
+                            em_store_rbp(st, st.var_bp_offs[uvi_st] - @as(usize, fi) * 8);
+                        }
+                        if (nx_peek(st, src).kind == TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
+                    }
+                    if (nx_peek(st, src).kind == TK_RBRACE) { let _rb_s: lex.Token = nx_next(st, src); }
+                }
+            } else if (vi >= 0 && (st.var_kind[@as(usize, vi)] == VK_SLICE_U8 || st.var_kind[@as(usize, vi)] == VK_SLICE_I64)) {
+                let uvi_sl: usize = @as(usize, vi);
+                let bo_sl: usize = st.var_bp_offs[uvi_sl];
+                if (rpk.kind == TK_STRING_LIT) {
+                    let st_tk: lex.Token = nx_next(st, src);
+                    var slen: usize = 0;
+                    let ro_off: usize = add_string_literal(st, src, st_tk.lexeme.start, st_tk.lexeme.len, slen);
+                    em_lea_rax_rodata(st, ro_off);
+                    em_store_rbp(st, bo_sl); // slice.ptr
+                    em_mov_rax_imm64(st, @as(i64, slen));
+                    em_store_rbp(st, bo_sl - 8); // slice.len
+                } else if (rpk.kind == TK_IDENT) {
+                    // Subslice `arr[lo..hi]` or `s[lo..hi]`
+                    let src_id: lex.Token = nx_next(st, src);
+                    let svi: i64 = nx_find_var(st, src, src_id.lexeme.start, src_id.lexeme.len);
+                    if (nx_peek(st, src).kind == TK_LBRACKET && svi >= 0) {
+                        let usvi: usize = @as(usize, svi);
+                        let _lb2: lex.Token = nx_next(st, src);
+                        nx_expr(st, src); // lo in rax
+                        em1(st, 0x50); // push lo
+                        if (nx_peek(st, src).kind == TK_DOT_DOT) { let _dd: lex.Token = nx_next(st, src); }
+                        nx_expr(st, src); // hi in rax
+                        em1(st, 0x59); // pop rcx (lo)
+                        // len = hi - lo -> store at slice.len
+                        em3(st, 0x48, 0x29, 0xC8); // sub rax, rcx
+                        em_store_rbp(st, bo_sl - 8);
+                        // ptr = base + lo * elem_size -> store at slice.ptr
+                        let svk: u8 = st.var_kind[usvi];
+                        if (svk == VK_SLICE_U8 || svk == VK_SLICE_I64) {
+                            em_load_rbp(st, st.var_bp_offs[usvi]); // rax = base ptr
+                        } else {
+                            em_lea_rax_rbp(st, st.var_bp_offs[usvi]); // rax = &arr[0]
+                        }
+                        if (svk == VK_ARR_I64 || svk == VK_SLICE_I64) {
+                            em4(st, 0x48, 0xC1, 0xE1, 3); // shl rcx, 3
+                        }
+                        em3(st, 0x48, 0x01, 0xC8); // add rax, rcx
+                        em_store_rbp(st, bo_sl);
+                        if (nx_peek(st, src).kind == TK_RBRACKET) { let _rb2: lex.Token = nx_next(st, src); }
+                    }
+                }
+            } else if (rpk.kind == TK_LBRACKET) {
                 let _lb: lex.Token = nx_next(st, src);
                 nx_expr(st, src);
-                let sep: lex.Token = nx_peek(st, src);
-                if (sep.kind == TK_SEMICOLON) {
+                if (nx_peek(st, src).kind == TK_SEMICOLON) {
                     let _sc: lex.Token = nx_next(st, src);
                     let cnt_tk: lex.Token = nx_next(st, src);
                     let cnt: usize = @as(usize, parse_u64_lit(src, cnt_tk.lexeme.start, cnt_tk.lexeme.len));
@@ -998,10 +1916,15 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     if (vi >= 0) {
                         let uvi: usize = @as(usize, vi);
                         let base_off: usize = st.var_bp_offs[uvi];
-                        var k: usize = 0;
-                        while (k < cnt) {
-                            em_store_rbp(st, base_off - k * 8);
-                            k = k + 1;
+                        var qcnt: usize = cnt;
+                        if (st.var_kind[uvi] == VK_ARR_U8) { qcnt = (cnt + 7) / 8; }
+                        if (qcnt > 0) {
+                            // lea rdi, [rbp - base_off]; mov ecx, qcnt; cld; rep stosq
+                            em3(st, 0x48, 0x8D, 0xBD);
+                            em_i32_le(st, 0 - @as(i32, base_off));
+                            em1(st, 0xB9);
+                            em_u32_le(st, @as(u32, qcnt));
+                            em4(st, 0xFC, 0xF3, 0x48, 0xAB);
                         }
                     }
                 } else {
@@ -1023,7 +1946,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
             } else {
                 nx_expr(st, src);
                 if (vi >= 0) {
-                    em_store_rbp(st, st.var_bp_offs[@as(usize, vi)]);
+                    em_store_var_scalar(st, @as(usize, vi));
                 }
             }
         }
@@ -1031,15 +1954,67 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         return;
     }
 
+    if (pk.kind == TK_KW_UNSAFE) {
+        let _uk: lex.Token = nx_next(st, src);
+        if (nx_peek(st, src).kind == TK_LBRACE) { nx_block(st, src); }
+        return;
+    }
+
     if (pk.kind == TK_KW_RETURN) {
         let _kw: lex.Token = nx_next(st, src);
-        if (nx_peek(st, src).kind != TK_SEMICOLON) {
+        let rpk2: lex.Token = nx_peek(st, src);
+        if (rpk2.kind == TK_KW_ERROR) {
             nx_expr(st, src);
+        } else if (rpk2.kind != TK_SEMICOLON) {
+            nx_expr(st, src);
+            if (st.m2.cur_fn_is_err) { em2(st, 0x31, 0xD2); }
         } else {
             em_mov_rax_imm64(st, 0);
+            if (st.m2.cur_fn_is_err) { em2(st, 0x31, 0xD2); }
         }
         if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
         nx_emit_epilogue(st);
+        return;
+    }
+
+    if (pk.kind == TK_KW_MATCH) {
+        let _mkw: lex.Token = nx_next(st, src);
+        if (nx_peek(st, src).kind == TK_LPAREN) { let _lp: lex.Token = nx_next(st, src); }
+        nx_expr(st, src);
+        if (nx_peek(st, src).kind == TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
+        em1(st, 0x50);
+        var end_jumps: [32]usize = [0; 32];
+        var end_jcnt: usize = 0;
+        if (nx_peek(st, src).kind == TK_LBRACE) {
+            let _lb: lex.Token = nx_next(st, src);
+            while (nx_peek(st, src).kind != TK_RBRACE && nx_peek(st, src).kind != TK_EOF) {
+                let arm_tk: lex.Token = nx_peek(st, src);
+                let arm_w: []const u8 = src[arm_tk.lexeme.start..arm_tk.lexeme.start + arm_tk.lexeme.len];
+                var j_next_arm: usize = 0;
+                var has_cond: bool = false;
+                if (arm_tk.kind == TK_IDENT && diag.slices_equal(arm_w, "_")) {
+                    let _wc: lex.Token = nx_next(st, src);
+                } else {
+                    nx_expr(st, src);
+                    em4(st, 0x48, 0x39, 0x04, 0x24);
+                    j_next_arm = em_jne_placeholder(st);
+                    has_cond = true;
+                }
+                if (nx_peek(st, src).kind == TK_FAT_ARROW) { let _fa: lex.Token = nx_next(st, src); }
+                if (nx_peek(st, src).kind == TK_LBRACE) { nx_block(st, src); }
+                else { nx_stmt(st, src); }
+                if (end_jcnt < 32) {
+                    end_jumps[end_jcnt] = em_jmp_placeholder(st);
+                    end_jcnt = end_jcnt + 1;
+                }
+                if (has_cond) { patch_rel32_to(st, j_next_arm, st.code_len); }
+                if (nx_peek(st, src).kind == TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
+            }
+            if (nx_peek(st, src).kind == TK_RBRACE) { let _rb: lex.Token = nx_next(st, src); }
+        }
+        var ej: usize = 0;
+        while (ej < end_jcnt) { patch_rel32_to(st, end_jumps[ej], st.code_len); ej = ej + 1; }
+        em4(st, 0x48, 0x83, 0xC4, 8);
         return;
     }
 
@@ -1048,18 +2023,15 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         if (nx_peek(st, src).kind == TK_LPAREN) { let _lp: lex.Token = nx_next(st, src); }
         nx_expr(st, src);
         if (nx_peek(st, src).kind == TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
-        em3(st, 0x48, 0x85, 0xC0); // test rax, rax
+        em3(st, 0x48, 0x85, 0xC0);
         let j_else: usize = em_je_placeholder(st);
         nx_block(st, src);
         if (nx_peek(st, src).kind == TK_KW_ELSE) {
             let _el: lex.Token = nx_next(st, src);
             let j_end: usize = em_jmp_placeholder(st);
             patch_rel32_to(st, j_else, st.code_len);
-            if (nx_peek(st, src).kind == TK_KW_IF) {
-                nx_stmt(st, src);
-            } else {
-                nx_block(st, src);
-            }
+            if (nx_peek(st, src).kind == TK_KW_IF) { nx_stmt(st, src); }
+            else { nx_block(st, src); }
             patch_rel32_to(st, j_end, st.code_len);
         } else {
             patch_rel32_to(st, j_else, st.code_len);
@@ -1079,11 +2051,8 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         if (nx_peek(st, src).kind == TK_LPAREN) { let _lp: lex.Token = nx_next(st, src); }
         nx_expr(st, src);
         if (nx_peek(st, src).kind == TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
-        // Skip optional `invariant ...;`
-        while (nx_peek(st, src).kind == TK_KW_INVARIANT) {
-            nx_skip_to_semi(st, src);
-        }
-        em3(st, 0x48, 0x85, 0xC0); // test rax, rax
+        while (nx_peek(st, src).kind == TK_KW_INVARIANT) { nx_skip_to_semi(st, src); }
+        em3(st, 0x48, 0x85, 0xC0);
         let j_exit: usize = em_je_placeholder(st);
         nx_block(st, src);
         let j_back: usize = em_jmp_placeholder(st);
@@ -1106,10 +2075,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         let _kw: lex.Token = nx_next(st, src);
         if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
         let jp: usize = em_jmp_placeholder(st);
-        if (st.break_cnt < MAX_BREAKS) {
-            st.break_patches[st.break_cnt] = jp;
-            st.break_cnt = st.break_cnt + 1;
-        }
+        if (st.break_cnt < MAX_BREAKS) { st.break_patches[st.break_cnt] = jp; st.break_cnt = st.break_cnt + 1; }
         return;
     }
 
@@ -1127,14 +2093,14 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         nx_expr(st, src);
         if (nx_peek(st, src).kind == TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
         if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
-        em3(st, 0x48, 0x85, 0xC0); // test rax, rax
+        em3(st, 0x48, 0x85, 0xC0);
         let j_ok: usize = em_jne_placeholder(st);
-        em2(st, 0x0F, 0x0B); // ud2 trap!
+        em2(st, 0x0F, 0x0B);
         patch_rel32_to(st, j_ok, st.code_len);
         return;
     }
 
-    // Assignment `x = expr;` or `arr[idx] = expr;` or expression statement
+    // Assignments: `x = expr;`, `p.f = expr;`, `a[i] = expr;`
     if (pk.kind == TK_IDENT) {
         let save_idx: usize = st.lx_idx;
         let id_tk: lex.Token = nx_next(st, src);
@@ -1143,15 +2109,36 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
             let _eq: lex.Token = nx_next(st, src);
             nx_expr(st, src);
             let vi: i64 = nx_find_var(st, src, id_tk.lexeme.start, id_tk.lexeme.len);
-            if (vi >= 0) {
-                em_store_rbp(st, st.var_bp_offs[@as(usize, vi)]);
-            }
+            if (vi >= 0) { em_store_var_scalar(st, @as(usize, vi)); }
             if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
             return;
         }
+        if (after.kind == TK_DOT) {
+            let _dot: lex.Token = nx_next(st, src);
+            let ftk: lex.Token = nx_next(st, src);
+            if (nx_peek(st, src).kind == TK_EQ) {
+                let _eqf: lex.Token = nx_next(st, src);
+                nx_expr(st, src); // val in rax
+                let vif: i64 = nx_find_var(st, src, id_tk.lexeme.start, id_tk.lexeme.len);
+                if (vif >= 0) {
+                    let uvif: usize = @as(usize, vif);
+                    let fi: i32 = find_struct_field(st, src, st.var_struct_id[uvif], ftk.lexeme.start, ftk.lexeme.len);
+                    if (fi >= 0) {
+                        let foff: usize = @as(usize, fi) * 8;
+                        if (st.var_is_ref[uvif]) {
+                            em3(st, 0x48, 0x8B, 0x95); em_i32_le(st, 0 - @as(i32, st.var_bp_offs[uvif])); // rdx = ptr
+                            em3(st, 0x48, 0x89, 0x82); em_i32_le(st, @as(i32, foff)); // mov [rdx + foff], rax
+                        } else {
+                            em_store_rbp(st, st.var_bp_offs[uvif] - foff);
+                        }
+                    }
+                }
+                if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
+                return;
+            }
+        }
         if (after.kind == TK_LBRACKET) {
             let _lb: lex.Token = nx_next(st, src);
-            // Evaluate index, check if followed by `] =`
             nx_expr(st, src);
             let _rb: lex.Token = nx_next(st, src);
             if (nx_peek(st, src).kind == TK_EQ) {
@@ -1161,9 +2148,24 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 em1(st, 0x59); // pop rcx (idx)
                 let vi2: i64 = nx_find_var(st, src, id_tk.lexeme.start, id_tk.lexeme.len);
                 if (vi2 >= 0) {
-                    em_lea_rdx_rbp(st, st.var_bp_offs[@as(usize, vi2)]);
-                    // mov [rdx + rcx*8], rax: 48 89 04 CA
-                    em4(st, 0x48, 0x89, 0x04, 0xCA);
+                    let uvi2: usize = @as(usize, vi2);
+                    let vk2: u8 = st.var_kind[uvi2];
+                    if (vk2 == VK_SLICE_U8 || vk2 == VK_SLICE_I64) {
+                        if (st.var_is_ref[uvi2]) {
+                            em3(st, 0x48, 0x8B, 0x95); em_i32_le(st, 0 - @as(i32, st.var_bp_offs[uvi2]));
+                            em3(st, 0x48, 0x8B, 0x12);
+                        } else {
+                            em3(st, 0x48, 0x8B, 0x95); em_i32_le(st, 0 - @as(i32, st.var_bp_offs[uvi2]));
+                        }
+                        if (vk2 == VK_SLICE_U8) { em3(st, 0x88, 0x04, 0x0A); } // mov byte ptr [rdx+rcx], al
+                        else { em4(st, 0x48, 0x89, 0x04, 0xCA); } // mov [rdx+rcx*8], rax
+                    } else if (vk2 == VK_ARR_U8) {
+                        em_lea_rdx_rbp(st, st.var_bp_offs[uvi2]);
+                        em3(st, 0x88, 0x04, 0x0A);
+                    } else {
+                        em_lea_rdx_rbp(st, st.var_bp_offs[uvi2]);
+                        em4(st, 0x48, 0x89, 0x04, 0xCA);
+                    }
                 }
                 if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
                 return;
@@ -1184,247 +2186,12 @@ impl fn nx_block(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         if (pk.kind == TK_EOF || pk.kind == TK_RBRACE) { break; }
         let before: usize = st.lx_idx;
         nx_stmt(st, src);
-        if (st.lx_idx == before) {
-            let _adv: lex.Token = nx_next(st, src);
-        }
+        if (st.lx_idx == before) { let _adv: lex.Token = nx_next(st, src); }
     }
     if (nx_peek(st, src).kind == TK_RBRACE) { let _rb: lex.Token = nx_next(st, src); }
 }
 
-// ---- ELF64 & PE32+ Container Writers ----
-
-impl fn wr_u16(inout out: []u8, in off: usize, in v: u16) -> void caps(pure) {
-    if (off + 2 <= out.len) {
-        out[off] = @as(u8, v & 255);
-        out[off + 1] = @as(u8, (v >> 8) & 255);
-    }
-}
-
-impl fn wr_u32(inout out: []u8, in off: usize, in v: u32) -> void caps(pure) {
-    if (off + 4 <= out.len) {
-        out[off] = @as(u8, v & 255);
-        out[off + 1] = @as(u8, (v >> 8) & 255);
-        out[off + 2] = @as(u8, (v >> 16) & 255);
-        out[off + 3] = @as(u8, (v >> 24) & 255);
-    }
-}
-
-impl fn wr_u64(inout out: []u8, in off: usize, in v: u64) -> void caps(pure) {
-    wr_u32(out, off, @as(u32, v & 4294967295));
-    wr_u32(out, off + 4, @as(u32, (v >> 32) & 4294967295));
-}
-
-impl fn wr_bytes(inout out: []u8, in off: usize, in data: []const u8) -> void caps(pure) {
-    var i: usize = 0;
-    while (i < data.len && off + i < out.len) {
-        out[off + i] = data[i];
-        i = i + 1;
-    }
-}
-
-impl fn align_up(in v: usize, in a: usize) -> usize caps(pure) {
-    return ((v + a - 1) / a) * a;
-}
-
-impl fn build_elf64(inout st: NativeState, inout out: []u8) -> usize caps(pure) {
-    let hdr_size: usize = 120; // 64B Ehdr + 56B Phdr
-    let code_voff: usize = hdr_size;
-    let ro_voff: usize = align_up(code_voff + st.code_len, 16);
-    let total_len: usize = ro_voff + st.rodata_len;
-    if (total_len > out.len) { return 0; }
-
-    // Patch all string RIP-relative displacements (code starts at code_voff, rodata at ro_voff)
-    var si: usize = 0;
-    while (si < st.str_reloc_cnt) {
-        let ppos: usize = st.str_patch_pos[si];
-        let target_voff: usize = ro_voff + st.str_ro_offs[si];
-        let next_rip_voff: usize = code_voff + ppos + 4;
-        let disp: i64 = @as(i64, target_voff) - @as(i64, next_rip_voff);
-        patch_i32_at(st, ppos, @as(i32, disp));
-        si = si + 1;
-    }
-
-    // Zero header & padding
-    var zi: usize = 0;
-    while (zi < total_len) { out[zi] = 0; zi = zi + 1; }
-
-    let vbase: u64 = 0x400000;
-    // Elf64_Ehdr (64 bytes)
-    out[0] = 0x7F; out[1] = 69; out[2] = 76; out[3] = 70; // \x7fELF
-    out[4] = 2; // ELFCLASS64
-    out[5] = 1; // ELFDATA2LSB
-    out[6] = 1; // EV_CURRENT
-    wr_u16(out, 16, 2); // ET_EXEC
-    wr_u16(out, 18, 62); // EM_X86_64
-    wr_u32(out, 20, 1); // EV_CURRENT
-    wr_u64(out, 24, vbase + @as(u64, code_voff)); // e_entry
-    wr_u64(out, 32, 64); // e_phoff
-    wr_u16(out, 52, 64); // e_ehsize
-    wr_u16(out, 54, 56); // e_phentsize
-    wr_u16(out, 56, 1);  // e_phnum
-
-    // Elf64_Phdr (56 bytes at offset 64)
-    wr_u32(out, 64, 1); // PT_LOAD
-    wr_u32(out, 68, 7); // PF_R | PF_W | PF_X
-    wr_u64(out, 72, 0); // p_offset
-    wr_u64(out, 80, vbase); // p_vaddr
-    wr_u64(out, 88, vbase); // p_paddr
-    wr_u64(out, 96, @as(u64, total_len)); // p_filesz
-    wr_u64(out, 104, @as(u64, total_len)); // p_memsz
-    wr_u64(out, 112, 0x1000); // p_align
-
-    // Copy .text & .rodata
-    var ci: usize = 0;
-    while (ci < st.code_len) { out[code_voff + ci] = st.code[ci]; ci = ci + 1; }
-    var ri: usize = 0;
-    while (ri < st.rodata_len) { out[ro_voff + ri] = st.rodata[ri]; ri = ri + 1; }
-    return total_len;
-}
-
-impl fn build_pe64(inout st: NativeState, inout out: []u8) -> usize caps(pure) {
-    let hdr_raw: usize = 0x200; // 512 bytes
-    let text_rva: usize = 0x1000;
-    let text_raw_size: usize = align_up(st.code_len, 0x200);
-    let text_vsize: usize = st.code_len;
-    let rdata_rva: usize = text_rva + align_up(text_vsize, 0x1000);
-    let rdata_file_off: usize = hdr_raw + text_raw_size;
-
-    // Layout inside .rdata (offsets relative to rdata_rva):
-    //   0x000..0x028: Import Directory Table (2 * 20 bytes: kernel32 + null)
-    //   0x028..0x048: ILT (4 * 8 bytes: 3 funcs + null)
-    //   0x048..0x068: IAT (4 * 8 bytes: 3 funcs + null) -> slot 0=0x48, 1=0x50, 2=0x58
-    //   0x068..0x078: "kernel32.dll\0"
-    //   0x078..0x088: Hint(0) + "GetStdHandle\0" (15 bytes -> pad to 16)
-    //   0x088..0x098: Hint(0) + "WriteFile\0"    (12 bytes -> pad to 16)
-    //   0x098..0x0A8: Hint(0) + "ExitProcess\0"  (14 bytes -> pad to 16)
-    //   0x0B0..     : Program string literals (.rodata)
-    let idt_off: usize = 0x00;
-    let ilt_off: usize = 0x28;
-    let iat_off: usize = 0x48;
-    let dll_off: usize = 0x68;
-    let hn0_off: usize = 0x78;
-    let hn1_off: usize = 0x88;
-    let hn2_off: usize = 0x98;
-    let str_base_off: usize = 0xB0;
-
-    let rdata_vsize: usize = str_base_off + st.rodata_len;
-    let rdata_raw_size: usize = align_up(rdata_vsize, 0x200);
-    let total_file_size: usize = rdata_file_off + rdata_raw_size;
-    let image_size: usize = rdata_rva + align_up(rdata_vsize, 0x1000);
-    if (total_file_size > out.len) { return 0; }
-
-    // Patch all IAT RIP-relative calls: call qword ptr [rip + disp32]
-    var ii: usize = 0;
-    while (ii < st.iat_reloc_cnt) {
-        let ppos: usize = st.iat_patch_pos[ii];
-        let slot: usize = @as(usize, st.iat_slot[ii]);
-        let target_rva: usize = rdata_rva + iat_off + slot * 8;
-        let next_rip_rva: usize = text_rva + ppos + 4;
-        let disp: i64 = @as(i64, target_rva) - @as(i64, next_rip_rva);
-        patch_i32_at(st, ppos, @as(i32, disp));
-        ii = ii + 1;
-    }
-
-    // Patch all string RIP-relative loads: lea rax, [rip + disp32]
-    var si: usize = 0;
-    while (si < st.str_reloc_cnt) {
-        let ppos: usize = st.str_patch_pos[si];
-        let target_rva: usize = rdata_rva + str_base_off + st.str_ro_offs[si];
-        let next_rip_rva: usize = text_rva + ppos + 4;
-        let disp: i64 = @as(i64, target_rva) - @as(i64, next_rip_rva);
-        patch_i32_at(st, ppos, @as(i32, disp));
-        si = si + 1;
-    }
-
-    // Zero entire PE file buffer
-    var zi: usize = 0;
-    while (zi < total_file_size) { out[zi] = 0; zi = zi + 1; }
-
-    // 1. DOS Header (0x00..0x80)
-    out[0] = 77; out[1] = 90; // "MZ"
-    wr_u32(out, 0x3C, 0x80);  // e_lfanew = 0x80
-
-    // 2. PE Signature & COFF File Header (0x80..0x98)
-    out[0x80] = 80; out[0x81] = 69; // "PE\0\0"
-    wr_u16(out, 0x84, 0x8664); // Machine = AMD64
-    wr_u16(out, 0x86, 2);      // NumberOfSections = 2 (.text, .rdata)
-    wr_u16(out, 0x94, 240);    // SizeOfOptionalHeader = 240 (PE32+)
-    wr_u16(out, 0x96, 0x0022); // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
-
-    // 3. PE32+ Optional Header (0x98..0x188, 240 bytes)
-    let opt: usize = 0x98;
-    wr_u16(out, opt + 0, 0x020B);  // Magic = PE32+
-    wr_u32(out, opt + 4, @as(u32, text_raw_size)); // SizeOfCode
-    wr_u32(out, opt + 8, @as(u32, rdata_raw_size)); // SizeOfInitializedData
-    wr_u32(out, opt + 16, @as(u32, text_rva)); // AddressOfEntryPoint
-    wr_u32(out, opt + 20, @as(u32, text_rva)); // BaseOfCode
-    wr_u64(out, opt + 24, 0x140000000); // ImageBase
-    wr_u32(out, opt + 32, 0x1000); // SectionAlignment
-    wr_u32(out, opt + 36, 0x200);  // FileAlignment
-    wr_u16(out, opt + 40, 6);      // MajorOperatingSystemVersion
-    wr_u16(out, opt + 48, 6);      // MajorSubsystemVersion
-    wr_u32(out, opt + 56, @as(u32, image_size)); // SizeOfImage
-    wr_u32(out, opt + 60, @as(u32, hdr_raw));    // SizeOfHeaders
-    wr_u16(out, opt + 68, 3);      // Subsystem = IMAGE_SUBSYSTEM_WINDOWS_CUI (Console)
-    wr_u16(out, opt + 70, 0x0100); // DllCharacteristics = NX_COMPAT (no DYNAMIC_BASE)
-    wr_u64(out, opt + 72, 0x100000); // SizeOfStackReserve
-    wr_u64(out, opt + 80, 0x1000);   // SizeOfStackCommit
-    wr_u64(out, opt + 88, 0x100000); // SizeOfHeapReserve
-    wr_u64(out, opt + 96, 0x1000);   // SizeOfHeapCommit
-    wr_u32(out, opt + 108, 16);      // NumberOfRvaAndSizes
-    // DataDirectory[1]: Import Table
-    wr_u32(out, opt + 112 + 8, @as(u32, rdata_rva + idt_off));
-    wr_u32(out, opt + 112 + 12, 40);
-    // DataDirectory[12]: IAT
-    wr_u32(out, opt + 112 + 96, @as(u32, rdata_rva + iat_off));
-    wr_u32(out, opt + 112 + 100, 32);
-
-    // 4. Section Headers (0x188: .text, 0x1B0: .rdata)
-    let sh0: usize = 0x188;
-    wr_bytes(out, sh0, ".text");
-    wr_u32(out, sh0 + 8, @as(u32, text_vsize));
-    wr_u32(out, sh0 + 12, @as(u32, text_rva));
-    wr_u32(out, sh0 + 16, @as(u32, text_raw_size));
-    wr_u32(out, sh0 + 20, @as(u32, hdr_raw));
-    wr_u32(out, sh0 + 36, 0x60000020); // CODE | EXECUTE | READ
-
-    let sh1: usize = 0x1B0;
-    wr_bytes(out, sh1, ".rdata");
-    wr_u32(out, sh1 + 8, @as(u32, rdata_vsize));
-    wr_u32(out, sh1 + 12, @as(u32, rdata_rva));
-    wr_u32(out, sh1 + 16, @as(u32, rdata_raw_size));
-    wr_u32(out, sh1 + 20, @as(u32, rdata_file_off));
-    wr_u32(out, sh1 + 36, 0xC0000040); // INITIALIZED_DATA | READ | WRITE (writable IAT)
-
-    // 5. Copy .text machine code
-    var ci: usize = 0;
-    while (ci < st.code_len) { out[hdr_raw + ci] = st.code[ci]; ci = ci + 1; }
-
-    // 6. Populate .rdata Import Directory Table + ILT + IAT + DLL/Function Names
-    let rb: usize = rdata_file_off;
-    wr_u32(out, rb + idt_off + 0, @as(u32, rdata_rva + ilt_off));  // OriginalFirstThunk (ILT)
-    wr_u32(out, rb + idt_off + 12, @as(u32, rdata_rva + dll_off)); // Name ("kernel32.dll")
-    wr_u32(out, rb + idt_off + 16, @as(u32, rdata_rva + iat_off)); // FirstThunk (IAT)
-
-    wr_u64(out, rb + ilt_off + 0, @as(u64, rdata_rva + hn0_off));
-    wr_u64(out, rb + ilt_off + 8, @as(u64, rdata_rva + hn1_off));
-    wr_u64(out, rb + ilt_off + 16, @as(u64, rdata_rva + hn2_off));
-    wr_u64(out, rb + iat_off + 0, @as(u64, rdata_rva + hn0_off));
-    wr_u64(out, rb + iat_off + 8, @as(u64, rdata_rva + hn1_off));
-    wr_u64(out, rb + iat_off + 16, @as(u64, rdata_rva + hn2_off));
-
-    wr_bytes(out, rb + dll_off, "kernel32.dll");
-    wr_bytes(out, rb + hn0_off + 2, "GetStdHandle");
-    wr_bytes(out, rb + hn1_off + 2, "WriteFile");
-    wr_bytes(out, rb + hn2_off + 2, "ExitProcess");
-
-    // Copy string literals into .rdata
-    var ri: usize = 0;
-    while (ri < st.rodata_len) { out[rb + str_base_off + ri] = st.rodata[ri]; ri = ri + 1; }
-    return total_file_size;
-}
-
-// ---- Public Entry Point: Compile Jig Module -> Native ELF64 or PE32+ Binary ----
+// ---- Public Entry Point: Compile Jig Module -> Native ELF64 Exec / PE32+ Exec / ELF64 .o ----
 
 pub spec fn emit_native_x64_executable(
     in head: ?Handle(ast.DeclNode),
@@ -1443,22 +2210,60 @@ pub impl fn emit_native_x64_executable(
     in target_win: bool,
     inout out: []u8
 ) -> usize caps(pure) {
+    return emit_native_x64_full(head, src, decl_arena, param_arena, target_win, false, out);
+}
+
+pub spec fn emit_native_x64_full(
+    in head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in target_win: bool,
+    in emit_obj: bool,
+    inout out: []u8
+) -> usize caps(pure);
+
+pub impl fn emit_native_x64_full(
+    in head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in target_win: bool,
+    in emit_obj: bool,
+    inout out: []u8
+) -> usize caps(pure) {
     var st: NativeState = NativeState {
         .target_win = target_win,
-        .code = [0; 65536],
+        .emit_obj = emit_obj,
+        .code = [0; 262144],
         .code_len = 0,
-        .rodata = [0; 16384],
+        .rodata = [0; 65536],
         .rodata_len = 0,
         .rt_write_off = 0,
         .rt_println_str_off = 0,
         .rt_print_i64_off = 0,
         .rt_println_i64_off = 0,
+        .rt_println_f64_off = 0,
+        .st_name_starts = [0; 32],
+        .st_name_lens = [0; 32],
+        .st_field_base = [0; 32],
+        .st_field_cnt = [0; 32],
+        .st_cnt = 0,
+        .fld_name_starts = [0; 256],
+        .fld_name_lens = [0; 256],
+        .fld_kind = [0; 256],
+        .fld_total = 0,
         .fn_name_starts = [0; 128],
         .fn_name_lens = [0; 128],
         .fn_offs = [0; 128],
+        .fn_param_inout = [false; 1024],
+        .fn_ret_f64 = [false; 128],
         .fn_cnt = 0,
         .main_off = 0,
         .has_main = false,
+        .ext_name_starts = [0; 64],
+        .ext_name_lens = [0; 64],
+        .ext_cnt = 0,
         .call_patch_pos = [0; 512],
         .call_name_starts = [0; 512],
         .call_name_lens = [0; 512],
@@ -1466,6 +2271,9 @@ pub impl fn emit_native_x64_executable(
         .str_patch_pos = [0; 256],
         .str_ro_offs = [0; 256],
         .str_reloc_cnt = 0,
+        .ext_patch_pos = [0; 256],
+        .ext_patch_sym = [0; 256],
+        .ext_reloc_cnt = 0,
         .iat_patch_pos = [0; 64],
         .iat_slot = [0; 64],
         .iat_reloc_cnt = 0,
@@ -1474,10 +2282,15 @@ pub impl fn emit_native_x64_executable(
         .var_starts = [0; 64],
         .var_lens = [0; 64],
         .var_bp_offs = [0; 64],
-        .var_is_arr = [false; 64],
+        .var_kind = [0; 64],
+        .var_struct_id = [0; 64],
         .var_arr_len = [0; 64],
+        .var_is_ref = [false; 64],
+        .var_reg = [0; 64],
         .var_cnt = 0,
+        .used_regs = 0,
         .frame_bytes = 0,
+        .last_is_f64 = false,
         .loop_hdr_off = 0,
         .break_patches = [0; 64],
         .break_cnt = 0,
@@ -1485,8 +2298,139 @@ pub impl fn emit_native_x64_executable(
         .ok = true,
     };
 
+    // Pass 0: Collect all structs, extern fns, and function signatures (inout params + f64 return)
+    var cur0: ?Handle(ast.DeclNode) = head;
+    while (cur0 != null) {
+        let do0: ?ast.DeclNode = decl_arena.get(cur0.?);
+        if (do0 == null) { break; }
+        let d0: ast.DeclNode = do0.?;
+        if (d0.kind == DECL_STRUCT && st.st_cnt < MAX_STRUCTS) {
+            let sid: usize = st.st_cnt;
+            st.st_name_starts[sid] = d0.name.start;
+            st.st_name_lens[sid] = d0.name.len;
+            st.st_field_base[sid] = st.fld_total;
+            var fcnt: usize = 0;
+            let sbsp: BodySpan = find_body_span(src, d0.span.byte_start);
+            if (sbsp.len >= 2) {
+                var lxf: lex.Lexer = lex.lexer_init();
+                lxf.idx = sbsp.start + 1;
+                let fend: usize = sbsp.start + sbsp.len - 1;
+                while (lxf.idx < fend && st.fld_total < MAX_FIELDS) {
+                    var ft: lex.Token = lex.lexer_next(lxf, src);
+                    if (ft.kind == TK_EOF || ft.span.byte_start >= fend) { break; }
+                    let fw: []const u8 = src[ft.lexeme.start..ft.lexeme.start + ft.lexeme.len];
+                    if (diag.slices_equal(fw, "pub")) { ft = lex.lexer_next(lxf, src); }
+                    if (ft.kind == TK_IDENT) {
+                        let col_t: lex.Token = lex.lexer_next(lxf, src);
+                        if (col_t.kind == TK_COLON) {
+                            var fk: u8 = VK_INT;
+                            var fsid: i32 = -1;
+                            var falen: usize = 0;
+                            parse_type_hint(st, src, lxf, fk, fsid, falen);
+                            st.fld_name_starts[st.fld_total] = ft.lexeme.start;
+                            st.fld_name_lens[st.fld_total] = ft.lexeme.len;
+                            st.fld_kind[st.fld_total] = fk;
+                            st.fld_total = st.fld_total + 1;
+                            fcnt = fcnt + 1;
+                        }
+                    }
+                    // Skip to comma
+                    while (lxf.idx < fend) {
+                        let sk: lex.Token = lex.lexer_next(lxf, src);
+                        if (sk.kind == TK_COMMA || sk.kind == TK_EOF || sk.span.byte_start >= fend) { break; }
+                    }
+                }
+            }
+            st.st_field_cnt[sid] = fcnt;
+            st.st_cnt = st.st_cnt + 1;
+        } else if (d0.kind == DECL_ENUM) {
+            let enm: []const u8 = src[d0.name.start..d0.name.start + d0.name.len];
+            let eid_e: i32 = nm2.m2_begin_enum(st.m2, enm);
+            let ebsp: BodySpan = find_body_span(src, d0.span.byte_start);
+            if (ebsp.len >= 2) {
+                var lxe: lex.Lexer = lex.lexer_init();
+                lxe.idx = ebsp.start + 1;
+                let eend: usize = ebsp.start + ebsp.len - 1;
+                var eval_n: i64 = 0;
+                while (lxe.idx < eend) {
+                    let vt: lex.Token = lex.lexer_next(lxe, src);
+                    if (vt.kind == TK_EOF || vt.span.byte_start >= eend) { break; }
+                    if (vt.kind == TK_IDENT) {
+                        let vn: []const u8 = src[vt.lexeme.start..vt.lexeme.start + vt.lexeme.len];
+                        nm2.m2_add_variant(st.m2, eid_e, vn, eval_n);
+                        eval_n = eval_n + 1;
+                    }
+                }
+            }
+        } else if (d0.kind == DECL_CONST) {
+            let cnm: []const u8 = src[d0.name.start..d0.name.start + d0.name.len];
+            var lxc: lex.Lexer = lex.lexer_init();
+            lxc.idx = d0.name.start + d0.name.len;
+            while (lxc.idx < src.len) {
+                let tc: lex.Token = lex.lexer_next(lxc, src);
+                if (tc.kind == TK_EOF || tc.kind == TK_SEMICOLON) { break; }
+                if (tc.kind == TK_EQ) {
+                    let tv: lex.Token = lex.lexer_next(lxc, src);
+                    var cval: i64 = 0;
+                    if (tv.kind == TK_MINUS) {
+                        let tv2: lex.Token = lex.lexer_next(lxc, src);
+                        cval = 0 - parse_u64_lit(src, tv2.lexeme.start, tv2.lexeme.len);
+                    } else if (tv.kind == TK_INT_LIT) {
+                        cval = parse_u64_lit(src, tv.lexeme.start, tv.lexeme.len);
+                    }
+                    nm2.m2_add_const(st.m2, cnm, cval);
+                    break;
+                }
+            }
+        } else if (d0.kind == DECL_EXTERN_FN && st.ext_cnt < MAX_EXTS) {
+            st.ext_name_starts[st.ext_cnt] = d0.name.start;
+            st.ext_name_lens[st.ext_cnt] = d0.name.len;
+            st.ext_cnt = st.ext_cnt + 1;
+            let _ei2: usize = nm2.m2_get_or_add_ext(st.m2, src[d0.name.start..d0.name.start + d0.name.len]);
+        } else if (d0.kind == DECL_IMPL_FN && st.fn_cnt < MAX_FNS) {
+            let fi0: usize = st.fn_cnt;
+            st.fn_name_starts[fi0] = d0.name.start;
+            st.fn_name_lens[fi0] = d0.name.len;
+            var pc0: ?Handle(ast.ParamNode) = d0.params;
+            var pi0: usize = 0;
+            while (pc0 != null && pi0 < 8) {
+                let po0: ?ast.ParamNode = param_arena.get(pc0.?);
+                if (po0 == null) { break; }
+                let pm0: ast.ParamNode = po0.?;
+                if (pm0.mode == PASS_INOUT) {
+                    st.fn_param_inout[fi0 * 8 + pi0] = true;
+                }
+                pi0 = pi0 + 1;
+                pc0 = pm0.next;
+            }
+            // Check return type for f64 by scanning between `)` and `{`
+            let bsp0: BodySpan = find_body_span(src, d0.span.byte_start);
+            if (bsp0.start > d0.span.byte_start) {
+                var lxr: lex.Lexer = lex.lexer_init();
+                lxr.idx = d0.span.byte_start;
+                while (lxr.idx < bsp0.start) {
+                    let tr: lex.Token = lex.lexer_next(lxr, src);
+                    if (tr.kind == TK_EOF || tr.span.byte_start >= bsp0.start) { break; }
+                    let rw: []const u8 = src[tr.lexeme.start..tr.lexeme.start + tr.lexeme.len];
+                    if (tr.kind == TK_BANG && tr.span.byte_start > d0.name.start + d0.name.len) {
+                        st.m2.fn_ret_err[fi0] = true;
+                    }
+                    if (diag.slices_equal(rw, "f64")) {
+                        if (tr.span.byte_start > d0.name.start + d0.name.len) {
+                            st.fn_ret_f64[fi0] = true;
+                        }
+                    }
+                }
+            }
+            st.fn_cnt = st.fn_cnt + 1;
+        }
+        cur0 = d0.next;
+    }
+
     let main_call_patch: usize = emit_runtime_stubs(st);
 
+    // Pass 1: Emit all `impl fn` bodies
+    var fn_cursor: usize = 0;
     var cur: ?Handle(ast.DeclNode) = head;
     while (cur != null) {
         let do_n: ?ast.DeclNode = decl_arena.get(cur.?);
@@ -1494,37 +2438,48 @@ pub impl fn emit_native_x64_executable(
         let d: ast.DeclNode = do_n.?;
         if (d.kind == DECL_IMPL_FN) {
             let fn_off: usize = st.code_len;
-            if (st.fn_cnt < MAX_FNS) {
-                st.fn_name_starts[st.fn_cnt] = d.name.start;
-                st.fn_name_lens[st.fn_cnt] = d.name.len;
-                st.fn_offs[st.fn_cnt] = fn_off;
-                st.fn_cnt = st.fn_cnt + 1;
+            if (fn_cursor < st.fn_cnt) {
+                st.fn_offs[fn_cursor] = fn_off;
             }
             let fn_nm: []const u8 = src[d.name.start..d.name.start + d.name.len];
+            nm2.m2_add_def(st.m2, fn_nm, fn_off);
+            st.m2.cur_fn_is_err = (fn_cursor < st.fn_cnt && st.m2.fn_ret_err[fn_cursor]);
             if (diag.slices_equal(fn_nm, "main")) {
                 st.main_off = fn_off;
                 st.has_main = true;
             }
 
-            // Reset per-function local table
+            // Reset per-function state; reserve 32 bytes at [rbp-8..rbp-32] for callee-saved r12..r15!
             st.var_cnt = 0;
-            st.frame_bytes = 0;
+            st.used_regs = 0;
+            st.frame_bytes = 32; // [rbp-8..-32] reserved for r12..r15 saves
             st.break_cnt = 0;
             st.in_loop = false;
 
-            // Register parameters first
+            // Scan header for parameter types
             var pc: ?Handle(ast.ParamNode) = d.params;
             var param_cnt: usize = 0;
             while (pc != null) {
                 let po_n: ?ast.ParamNode = param_arena.get(pc.?);
                 if (po_n == null) { break; }
                 let pm: ast.ParamNode = po_n.?;
-                let _vi: usize = nx_add_var(st, src, pm.name.start, pm.name.len, false, 0);
+                var pk_ty: u8 = VK_INT;
+                var psid: i32 = -1;
+                var palen: usize = 0;
+                // Find `: Type` right after pm.name
+                var lxp: lex.Lexer = lex.lexer_init();
+                lxp.idx = pm.name.start + pm.name.len;
+                let t_colp: lex.Token = lex.lexer_next(lxp, src);
+                if (t_colp.kind == TK_COLON) {
+                    parse_type_hint(st, src, lxp, pk_ty, psid, palen);
+                }
+                let is_ref_p: bool = (pm.mode == PASS_INOUT) || (pk_ty == VK_STRUCT) || (pk_ty == VK_SLICE_U8) || (pk_ty == VK_SLICE_I64);
+                let _vi: usize = nx_add_var(st, src, pm.name.start, pm.name.len, pk_ty, psid, palen, is_ref_p, !is_ref_p && pk_ty == VK_INT);
                 param_cnt = param_cnt + 1;
                 pc = pm.next;
             }
 
-            // Pre-scan function body for all `let`/`var` locals (including `[N]T` arrays!)
+            // Pre-scan body for `let`/`var` locals AND mark any var passed to an `inout` param as non-register!
             let bsp: BodySpan = find_body_span(src, d.span.byte_start);
             if (bsp.len >= 2) {
                 var lxs: lex.Lexer = lex.lexer_init();
@@ -1536,72 +2491,83 @@ pub impl fn emit_native_x64_executable(
                     if (ts.kind == TK_KW_LET || ts.kind == TK_KW_VAR) {
                         let ns: lex.Token = lex.lexer_next(lxs, src);
                         if (ns.kind == TK_IDENT) {
-                            var is_arr: bool = false;
-                            var arr_len: usize = 0;
+                            var lk: u8 = VK_INT;
+                            var lsid: i32 = -1;
+                            var lalen: usize = 0;
                             let saved_lxs: usize = lxs.idx;
                             let t_col: lex.Token = lex.lexer_next(lxs, src);
                             if (t_col.kind == TK_COLON) {
-                                let t_lb: lex.Token = lex.lexer_next(lxs, src);
-                                if (t_lb.kind == TK_LBRACKET) {
-                                    let t_n: lex.Token = lex.lexer_next(lxs, src);
-                                    if (t_n.kind == TK_INT_LIT) {
-                                        is_arr = true;
-                                        arr_len = @as(usize, parse_u64_lit(src, t_n.lexeme.start, t_n.lexeme.len));
-                                    }
-                                }
+                                parse_type_hint(st, src, lxs, lk, lsid, lalen);
                             }
                             lxs.idx = saved_lxs;
-                            let _vi2: usize = nx_add_var(st, src, ns.lexeme.start, ns.lexeme.len, is_arr, arr_len);
+                            // Allocate local in register only if scalar int and not mutated via inout call
+                            // (conservative safe check: allow_reg = (lk == VK_INT && ts.kind == TK_KW_VAR) or let int)
+                            // Note: if any function in module has inout int param, keep stack for locals whose address might be taken
+                            var any_inout_fn: bool = false;
+                            var chk_i: usize = 0;
+                            while (chk_i < st.fn_cnt * 8) {
+                                if (st.fn_param_inout[chk_i]) { any_inout_fn = true; break; }
+                                chk_i = chk_i + 1;
+                            }
+                            let _vi2: usize = nx_add_var(st, src, ns.lexeme.start, ns.lexeme.len, lk, lsid, lalen, false, (lk == VK_INT) && !any_inout_fn);
                         }
                     }
                 }
             }
 
-            // Function prologue: push rbp; mov rbp, rsp; sub rsp, aligned_frame
-            let aligned_frame: usize = align_up(st.frame_bytes + 16, 16);
-            em1(st, 0x55); // push rbp
-            em3(st, 0x48, 0x89, 0xE5); // mov rbp, rsp
-            em3(st, 0x48, 0x81, 0xEC); // sub rsp, imm32
-            em_u32_le(st, @as(u32, aligned_frame));
+            // Function prologue: push rbp; mov rbp, rsp; push used r12..r15; sub rsp, aligned_frame
+            em1(st, 0x55);
+            em3(st, 0x48, 0x89, 0xE5);
+            if (st.used_regs >= 1) { em2(st, 0x41, 0x54); } // push r12 -> [rbp-8]
+            if (st.used_regs >= 2) { em2(st, 0x41, 0x55); } // push r13 -> [rbp-16]
+            if (st.used_regs >= 3) { em2(st, 0x41, 0x56); } // push r14 -> [rbp-24]
+            if (st.used_regs >= 4) { em2(st, 0x41, 0x57); } // push r15 -> [rbp-32]
+            let sub_bytes: usize = nobj.align_up(st.frame_bytes - st.used_regs * 8 + 16, 16);
+            em3(st, 0x48, 0x81, 0xEC); em_u32_le(st, @as(u32, sub_bytes));
 
-            // Spill ABI argument registers into parameter stack slots
+            // Spill ABI arg registers into parameter slots (or directly into r12..r15!)
             var pi: usize = 0;
             while (pi < param_cnt) {
-                let disp: i32 = 0 - @as(i32, st.var_bp_offs[pi]);
+                // Move ABI arg pi into rax, then store to param slot/reg
                 if (target_win) {
-                    if (pi == 0) { em3(st, 0x48, 0x89, 0x8D); em_i32_le(st, disp); } // mov [rbp-d], rcx
-                    else if (pi == 1) { em3(st, 0x48, 0x89, 0x95); em_i32_le(st, disp); } // mov [rbp-d], rdx
-                    else if (pi == 2) { em3(st, 0x4C, 0x89, 0x85); em_i32_le(st, disp); } // mov [rbp-d], r8
-                    else if (pi == 3) { em3(st, 0x4C, 0x89, 0x8D); em_i32_le(st, disp); } // mov [rbp-d], r9
+                    if (pi == 0) { em3(st, 0x48, 0x89, 0xC8); }      // mov rax, rcx
+                    else if (pi == 1) { em3(st, 0x48, 0x89, 0xD0); } // mov rax, rdx
+                    else if (pi == 2) { em3(st, 0x4C, 0x89, 0xC0); } // mov rax, r8
+                    else if (pi == 3) { em3(st, 0x4C, 0x89, 0xC8); } // mov rax, r9
                 } else {
-                    if (pi == 0) { em3(st, 0x48, 0x89, 0xBD); em_i32_le(st, disp); } // mov [rbp-d], rdi
-                    else if (pi == 1) { em3(st, 0x48, 0x89, 0xB5); em_i32_le(st, disp); } // mov [rbp-d], rsi
-                    else if (pi == 2) { em3(st, 0x48, 0x89, 0x95); em_i32_le(st, disp); } // mov [rbp-d], rdx
-                    else if (pi == 3) { em3(st, 0x48, 0x89, 0x8D); em_i32_le(st, disp); } // mov [rbp-d], rcx
-                    else if (pi == 4) { em3(st, 0x4C, 0x89, 0x85); em_i32_le(st, disp); } // mov [rbp-d], r8
-                    else if (pi == 5) { em3(st, 0x4C, 0x89, 0x8D); em_i32_le(st, disp); } // mov [rbp-d], r9
+                    if (pi == 0) { em3(st, 0x48, 0x89, 0xF8); }      // mov rax, rdi
+                    else if (pi == 1) { em3(st, 0x48, 0x89, 0xF0); } // mov rax, rsi
+                    else if (pi == 2) { em3(st, 0x48, 0x89, 0xD0); } // mov rax, rdx
+                    else if (pi == 3) { em3(st, 0x48, 0x89, 0xC8); } // mov rax, rcx
+                    else if (pi == 4) { em3(st, 0x4C, 0x89, 0xC0); } // mov rax, r8
+                    else if (pi == 5) { em3(st, 0x4C, 0x89, 0xC8); } // mov rax, r9
+                }
+                if (st.var_reg[pi] >= 0) {
+                    em_mov_reg_from_rax(st, st.var_reg[pi]);
+                } else {
+                    em_store_rbp(st, st.var_bp_offs[pi]);
                 }
                 pi = pi + 1;
             }
 
-            // Compile function body
             if (bsp.len >= 2) {
                 st.lx_idx = bsp.start;
                 st.end_b = bsp.start + bsp.len;
                 nx_block(st, src);
             }
 
-            // Fallback return 0 epilogue
             em_mov_rax_imm64(st, 0);
             nx_emit_epilogue(st);
+            fn_cursor = fn_cursor + 1;
         }
         cur = d.next;
     }
 
-    if (!st.has_main || !st.ok) { return 0; }
+    if ((!st.emit_obj && !st.has_main) || !st.ok) { return 0; }
 
-    // Patch `_start -> main` call
-    patch_rel32_to(st, main_call_patch, st.main_off);
+    if (!emit_obj) {
+        patch_rel32_to(st, main_call_patch, st.main_off);
+    }
 
     // Patch all internal user function calls
     var ci: usize = 0;
@@ -1622,8 +2588,322 @@ pub impl fn emit_native_x64_executable(
         ci = ci + 1;
     }
 
-    if (target_win) {
-        return build_pe64(st, out);
+    var code_s: []u8 = st.code[0..st.code_len];
+    let code_cs: []const u8 = st.code[0..st.code_len];
+    let ro_s: []const u8 = st.rodata[0..st.rodata_len];
+    let sp_pos: []const usize = st.str_patch_pos[0..st.str_reloc_cnt];
+    let sp_ro: []const usize = st.str_ro_offs[0..st.str_reloc_cnt];
+    if (emit_obj) {
+        let pool_s: []const u8 = st.m2.sym_pool[0..st.m2.sym_len];
+        let d_st: []const usize = st.m2.def_starts[0..st.m2.def_cnt];
+        let d_ln: []const usize = st.m2.def_lens[0..st.m2.def_cnt];
+        let d_of: []const usize = st.m2.def_offs[0..st.m2.def_cnt];
+        let ex_st: []const usize = st.m2.ext_starts[0..st.m2.ext_cnt];
+        let ex_ln: []const usize = st.m2.ext_lens[0..st.m2.ext_cnt];
+        let ex_pp: []const usize = st.ext_patch_pos[0..st.ext_reloc_cnt];
+        let ex_ps: []const usize = st.ext_patch_sym[0..st.ext_reloc_cnt];
+        return nobj.build_elf64_obj_multi(code_cs, st.code_len, ro_s, st.rodata_len, pool_s, d_st, d_ln, d_of, st.m2.def_cnt, sp_pos, sp_ro, st.str_reloc_cnt, ex_st, ex_ln, st.m2.ext_cnt, ex_pp, ex_ps, st.ext_reloc_cnt, out);
     }
-    return build_elf64(st, out);
+    if (target_win) {
+        let iat_p: []const usize = st.iat_patch_pos[0..st.iat_reloc_cnt];
+        let iat_s: []const u8 = st.iat_slot[0..st.iat_reloc_cnt];
+        return nobj.build_pe64_exec(code_s, st.code_len, ro_s, st.rodata_len, sp_pos, sp_ro, st.str_reloc_cnt, iat_p, iat_s, st.iat_reloc_cnt, out);
+    }
+    return nobj.build_elf64_exec(code_s, st.code_len, ro_s, st.rodata_len, sp_pos, sp_ro, st.str_reloc_cnt, out);
+}
+
+pub spec fn emit_native_x64_mod_obj(
+    in head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in mod_pfx: []const u8,
+    in is_entry_mod: bool,
+    in m2_pre: nm2.M2Meta,
+    inout out: []u8
+) -> usize caps(pure);
+
+pub impl fn emit_native_x64_mod_obj(
+    in head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    in mod_pfx: []const u8,
+    in is_entry_mod: bool,
+    in m2_pre: nm2.M2Meta,
+    inout out: []u8
+) -> usize caps(pure) {
+    var st: NativeState = NativeState {
+        .target_win = false, .emit_obj = true,
+        .code = [0; 262144], .code_len = 0,
+        .rodata = [0; 65536], .rodata_len = 0,
+        .rt_write_off = 0, .rt_println_str_off = 0,
+        .rt_print_i64_off = 0, .rt_println_i64_off = 0, .rt_println_f64_off = 0,
+        .st_name_starts = [0; 32], .st_name_lens = [0; 32],
+        .st_field_base = [0; 32], .st_field_cnt = [0; 32], .st_cnt = 0,
+        .fld_name_starts = [0; 256], .fld_name_lens = [0; 256], .fld_kind = [0; 256], .fld_total = 0,
+        .fn_name_starts = [0; 128], .fn_name_lens = [0; 128], .fn_offs = [0; 128],
+        .fn_param_inout = [false; 1024], .fn_ret_f64 = [false; 128], .fn_cnt = 0,
+        .main_off = 0, .has_main = false,
+        .ext_name_starts = [0; 64], .ext_name_lens = [0; 64], .ext_cnt = 0,
+        .call_patch_pos = [0; 1024], .call_name_starts = [0; 1024], .call_name_lens = [0; 1024], .call_reloc_cnt = 0,
+        .str_patch_pos = [0; 1024], .str_ro_offs = [0; 1024], .str_reloc_cnt = 0,
+        .ext_patch_pos = [0; 1024], .ext_patch_sym = [0; 1024], .ext_reloc_cnt = 0,
+        .iat_patch_pos = [0; 64], .iat_slot = [0; 64], .iat_reloc_cnt = 0,
+        .lx_idx = 0, .end_b = 0,
+        .var_starts = [0; 64], .var_lens = [0; 64], .var_bp_offs = [0; 64],
+        .var_kind = [0; 64], .var_struct_id = [0; 64], .var_arr_len = [0; 64],
+        .var_is_ref = [false; 64], .var_reg = [0; 64], .var_cnt = 0,
+        .used_regs = 0, .frame_bytes = 0, .last_is_f64 = false,
+        .loop_hdr_off = 0, .break_patches = [0; 64], .break_cnt = 0,
+        .in_loop = false, .ok = true,
+        .m2 = m2_pre,
+    };
+    var mpi: usize = 0;
+    while (mpi < mod_pfx.len && mpi < 64) { st.m2.mod_pfx[mpi] = mod_pfx[mpi]; mpi = mpi + 1; }
+    st.m2.mod_pfx_len = mpi;
+    st.m2.is_entry_mod = is_entry_mod;
+
+    var cur0: ?Handle(ast.DeclNode) = head;
+    while (cur0 != null) {
+        let do0: ?ast.DeclNode = decl_arena.get(cur0.?);
+        if (do0 == null) { break; }
+        let d0: ast.DeclNode = do0.?;
+        if (d0.kind == DECL_STRUCT && st.st_cnt < MAX_STRUCTS) {
+            let sid: usize = st.st_cnt;
+            st.st_name_starts[sid] = d0.name.start;
+            st.st_name_lens[sid] = d0.name.len;
+            st.st_field_base[sid] = st.fld_total;
+            var fcnt: usize = 0;
+            let sbsp: BodySpan = find_body_span(src, d0.span.byte_start);
+            if (sbsp.len >= 2) {
+                var lxf: lex.Lexer = lex.lexer_init();
+                lxf.idx = sbsp.start + 1;
+                let fend: usize = sbsp.start + sbsp.len - 1;
+                while (lxf.idx < fend && st.fld_total < MAX_FIELDS) {
+                    var ft: lex.Token = lex.lexer_next(lxf, src);
+                    if (ft.kind == TK_EOF || ft.span.byte_start >= fend) { break; }
+                    let fw: []const u8 = src[ft.lexeme.start..ft.lexeme.start + ft.lexeme.len];
+                    if (diag.slices_equal(fw, "pub")) { ft = lex.lexer_next(lxf, src); }
+                    if (ft.kind == TK_IDENT) {
+                        let col_t: lex.Token = lex.lexer_next(lxf, src);
+                        if (col_t.kind == TK_COLON) {
+                            var fk: u8 = VK_INT;
+                            var fsid: i32 = -1;
+                            var falen: usize = 0;
+                            parse_type_hint(st, src, lxf, fk, fsid, falen);
+                            st.fld_name_starts[st.fld_total] = ft.lexeme.start;
+                            st.fld_name_lens[st.fld_total] = ft.lexeme.len;
+                            st.fld_kind[st.fld_total] = fk;
+                            st.fld_total = st.fld_total + 1;
+                            fcnt = fcnt + 1;
+                        }
+                    }
+                    while (lxf.idx < fend) {
+                        let sk: lex.Token = lex.lexer_next(lxf, src);
+                        if (sk.kind == TK_COMMA || sk.kind == TK_EOF || sk.span.byte_start >= fend) { break; }
+                    }
+                }
+            }
+            st.st_field_cnt[sid] = fcnt;
+            st.st_cnt = st.st_cnt + 1;
+        } else if (d0.kind == DECL_ENUM) {
+            let enm: []const u8 = src[d0.name.start..d0.name.start + d0.name.len];
+            let eid_e: i32 = nm2.m2_begin_enum(st.m2, enm);
+            let ebsp: BodySpan = find_body_span(src, d0.span.byte_start);
+            if (ebsp.len >= 2) {
+                var lxe: lex.Lexer = lex.lexer_init();
+                lxe.idx = ebsp.start + 1;
+                let eend: usize = ebsp.start + ebsp.len - 1;
+                var eval_n: i64 = 0;
+                while (lxe.idx < eend) {
+                    let vt: lex.Token = lex.lexer_next(lxe, src);
+                    if (vt.kind == TK_EOF || vt.span.byte_start >= eend) { break; }
+                    if (vt.kind == TK_IDENT) {
+                        let vn: []const u8 = src[vt.lexeme.start..vt.lexeme.start + vt.lexeme.len];
+                        nm2.m2_add_variant(st.m2, eid_e, vn, eval_n);
+                        eval_n = eval_n + 1;
+                    }
+                }
+            }
+        } else if (d0.kind == DECL_CONST) {
+            let cnm: []const u8 = src[d0.name.start..d0.name.start + d0.name.len];
+            var lxc: lex.Lexer = lex.lexer_init();
+            lxc.idx = d0.name.start + d0.name.len;
+            while (lxc.idx < src.len) {
+                let tc: lex.Token = lex.lexer_next(lxc, src);
+                if (tc.kind == TK_EOF || tc.kind == TK_SEMICOLON) { break; }
+                if (tc.kind == TK_EQ) {
+                    let tv: lex.Token = lex.lexer_next(lxc, src);
+                    var cval: i64 = 0;
+                    if (tv.kind == TK_MINUS) {
+                        let tv2: lex.Token = lex.lexer_next(lxc, src);
+                        cval = 0 - parse_u64_lit(src, tv2.lexeme.start, tv2.lexeme.len);
+                    } else if (tv.kind == TK_INT_LIT) {
+                        cval = parse_u64_lit(src, tv.lexeme.start, tv.lexeme.len);
+                    }
+                    nm2.m2_add_const(st.m2, cnm, cval);
+                    break;
+                }
+            }
+        } else if (d0.kind == DECL_EXTERN_FN && st.ext_cnt < MAX_EXTS) {
+            st.ext_name_starts[st.ext_cnt] = d0.name.start;
+            st.ext_name_lens[st.ext_cnt] = d0.name.len;
+            st.ext_cnt = st.ext_cnt + 1;
+            let _ei2: usize = nm2.m2_get_or_add_ext(st.m2, src[d0.name.start..d0.name.start + d0.name.len]);
+        } else if (d0.kind == DECL_IMPL_FN && st.fn_cnt < MAX_FNS) {
+            let fi0: usize = st.fn_cnt;
+            st.fn_name_starts[fi0] = d0.name.start;
+            st.fn_name_lens[fi0] = d0.name.len;
+            var pc0: ?Handle(ast.ParamNode) = d0.params;
+            var pi0: usize = 0;
+            while (pc0 != null && pi0 < 8) {
+                let po0: ?ast.ParamNode = param_arena.get(pc0.?);
+                if (po0 == null) { break; }
+                let pm0: ast.ParamNode = po0.?;
+                if (pm0.mode == PASS_INOUT) { st.fn_param_inout[fi0 * 8 + pi0] = true; }
+                pi0 = pi0 + 1;
+                pc0 = pm0.next;
+            }
+            let bsp0: BodySpan = find_body_span(src, d0.span.byte_start);
+            if (bsp0.start > d0.span.byte_start) {
+                var lxr: lex.Lexer = lex.lexer_init();
+                lxr.idx = d0.span.byte_start;
+                while (lxr.idx < bsp0.start) {
+                    let tr: lex.Token = lex.lexer_next(lxr, src);
+                    if (tr.kind == TK_EOF || tr.span.byte_start >= bsp0.start) { break; }
+                    if (tr.kind == TK_BANG && tr.span.byte_start > d0.name.start + d0.name.len) {
+                        st.m2.fn_ret_err[fi0] = true;
+                    }
+                    let rw: []const u8 = src[tr.lexeme.start..tr.lexeme.start + tr.lexeme.len];
+                    if (diag.slices_equal(rw, "f64") && tr.span.byte_start > d0.name.start + d0.name.len) {
+                        st.fn_ret_f64[fi0] = true;
+                    }
+                }
+            }
+            st.fn_cnt = st.fn_cnt + 1;
+        }
+        cur0 = d0.next;
+    }
+
+    let _mcp: usize = emit_runtime_stubs(st);
+
+    var fn_cursor: usize = 0;
+    var cur: ?Handle(ast.DeclNode) = head;
+    while (cur != null) {
+        let do_n: ?ast.DeclNode = decl_arena.get(cur.?);
+        if (do_n == null) { break; }
+        let d: ast.DeclNode = do_n.?;
+        if (d.kind == DECL_IMPL_FN) {
+            let fn_off: usize = st.code_len;
+            if (fn_cursor < st.fn_cnt) { st.fn_offs[fn_cursor] = fn_off; }
+            let fn_nm: []const u8 = src[d.name.start..d.name.start + d.name.len];
+            nm2.m2_add_def(st.m2, fn_nm, fn_off);
+            st.m2.cur_fn_is_err = (fn_cursor < st.fn_cnt && st.m2.fn_ret_err[fn_cursor]);
+            if (diag.slices_equal(fn_nm, "main")) { st.main_off = fn_off; st.has_main = true; }
+            st.var_cnt = 0; st.used_regs = 0; st.frame_bytes = 32; st.break_cnt = 0; st.in_loop = false;
+            var pc: ?Handle(ast.ParamNode) = d.params;
+            var param_cnt: usize = 0;
+            while (pc != null) {
+                let po_n: ?ast.ParamNode = param_arena.get(pc.?);
+                if (po_n == null) { break; }
+                let pm: ast.ParamNode = po_n.?;
+                var pk_ty: u8 = VK_INT; var psid: i32 = -1; var palen: usize = 0;
+                var lxp: lex.Lexer = lex.lexer_init();
+                lxp.idx = pm.name.start + pm.name.len;
+                let t_colp: lex.Token = lex.lexer_next(lxp, src);
+                if (t_colp.kind == TK_COLON) { parse_type_hint(st, src, lxp, pk_ty, psid, palen); }
+                let is_ref_p: bool = (pm.mode == PASS_INOUT) || (pk_ty == VK_STRUCT) || (pk_ty == VK_SLICE_U8) || (pk_ty == VK_SLICE_I64) || (pk_ty == VK_ARENA);
+                let _vi: usize = nx_add_var(st, src, pm.name.start, pm.name.len, pk_ty, psid, palen, is_ref_p, !is_ref_p && (pk_ty == VK_INT || pk_ty == VK_HANDLE));
+                param_cnt = param_cnt + 1;
+                pc = pm.next;
+            }
+            let bsp: BodySpan = find_body_span(src, d.span.byte_start);
+            if (bsp.len >= 2) {
+                var lxs: lex.Lexer = lex.lexer_init();
+                lxs.idx = bsp.start;
+                let end_s: usize = bsp.start + bsp.len;
+                while (lxs.idx < end_s) {
+                    let ts: lex.Token = lex.lexer_next(lxs, src);
+                    if (ts.kind == TK_EOF || ts.span.byte_start >= end_s) { break; }
+                    if (ts.kind == TK_KW_LET || ts.kind == TK_KW_VAR) {
+                        let ns: lex.Token = lex.lexer_next(lxs, src);
+                        if (ns.kind == TK_IDENT) {
+                            var lk: u8 = VK_INT; var lsid: i32 = -1; var lalen: usize = 0;
+                            let saved_lxs: usize = lxs.idx;
+                            let t_col: lex.Token = lex.lexer_next(lxs, src);
+                            if (t_col.kind == TK_COLON) { parse_type_hint(st, src, lxs, lk, lsid, lalen); }
+                            lxs.idx = saved_lxs;
+                            var any_inout_fn: bool = false;
+                            var chk_i: usize = 0;
+                            while (chk_i < st.fn_cnt * 8) { if (st.fn_param_inout[chk_i]) { any_inout_fn = true; break; } chk_i = chk_i + 1; }
+                            let _vi2: usize = nx_add_var(st, src, ns.lexeme.start, ns.lexeme.len, lk, lsid, lalen, false, (lk == VK_INT || lk == VK_HANDLE) && !any_inout_fn);
+                        }
+                    }
+                }
+            }
+            em1(st, 0x55); em3(st, 0x48, 0x89, 0xE5);
+            if (st.used_regs >= 1) { em2(st, 0x41, 0x54); }
+            if (st.used_regs >= 2) { em2(st, 0x41, 0x55); }
+            if (st.used_regs >= 3) { em2(st, 0x41, 0x56); }
+            if (st.used_regs >= 4) { em2(st, 0x41, 0x57); }
+            let sub_bytes: usize = nobj.align_up(st.frame_bytes - st.used_regs * 8 + 16, 16);
+            em3(st, 0x48, 0x81, 0xEC); em_u32_le(st, @as(u32, sub_bytes));
+            if (st.m2.is_entry_mod && diag.slices_equal(fn_nm, "main")) {
+                let sa_idx: usize = nm2.m2_get_or_add_ext(st.m2, "jig_os_set_args");
+                nx_emit_aligned_call_ext_idx(st, sa_idx);
+            }
+            var pi: usize = 0;
+            while (pi < param_cnt && pi < 6) {
+                if (pi == 0) { em3(st, 0x48, 0x89, 0xF8); }
+                else if (pi == 1) { em3(st, 0x48, 0x89, 0xF0); }
+                else if (pi == 2) { em3(st, 0x48, 0x89, 0xD0); }
+                else if (pi == 3) { em3(st, 0x48, 0x89, 0xC8); }
+                else if (pi == 4) { em3(st, 0x4C, 0x89, 0xC0); }
+                else if (pi == 5) { em3(st, 0x4C, 0x89, 0xC8); }
+                if (st.var_reg[pi] >= 0) { em_mov_reg_from_rax(st, st.var_reg[pi]); }
+                else { em_store_rbp(st, st.var_bp_offs[pi]); }
+                pi = pi + 1;
+            }
+            if (bsp.len >= 2) { st.lx_idx = bsp.start; st.end_b = bsp.start + bsp.len; nx_block(st, src); }
+            em_mov_rax_imm64(st, 0);
+            if (st.m2.cur_fn_is_err) { em2(st, 0x31, 0xD2); }
+            nx_emit_epilogue(st);
+            fn_cursor = fn_cursor + 1;
+        }
+        cur = d.next;
+    }
+
+    if (!st.ok) { return 0; }
+    var ci: usize = 0;
+    while (ci < st.call_reloc_cnt) {
+        let cs: usize = st.call_name_starts[ci];
+        let cl: usize = st.call_name_lens[ci];
+        let cname: []const u8 = src[cs..cs + cl];
+        var fi: usize = 0;
+        while (fi < st.fn_cnt) {
+            let fs_i: usize = st.fn_name_starts[fi];
+            let fl_i: usize = st.fn_name_lens[fi];
+            if (fl_i == cl && diag.slices_equal(src[fs_i..fs_i + fl_i], cname)) {
+                patch_rel32_to(st, st.call_patch_pos[ci], st.fn_offs[fi]);
+                break;
+            }
+            fi = fi + 1;
+        }
+        ci = ci + 1;
+    }
+
+    let code_cs: []const u8 = st.code[0..st.code_len];
+    let ro_s: []const u8 = st.rodata[0..st.rodata_len];
+    let sp_pos: []const usize = st.str_patch_pos[0..st.str_reloc_cnt];
+    let sp_ro: []const usize = st.str_ro_offs[0..st.str_reloc_cnt];
+    let pool_s: []const u8 = st.m2.sym_pool[0..st.m2.sym_len];
+    let d_st: []const usize = st.m2.def_starts[0..st.m2.def_cnt];
+    let d_ln: []const usize = st.m2.def_lens[0..st.m2.def_cnt];
+    let d_of: []const usize = st.m2.def_offs[0..st.m2.def_cnt];
+    let ex_st: []const usize = st.m2.ext_starts[0..st.m2.ext_cnt];
+    let ex_ln: []const usize = st.m2.ext_lens[0..st.m2.ext_cnt];
+    let ex_pp: []const usize = st.ext_patch_pos[0..st.ext_reloc_cnt];
+    let ex_ps: []const usize = st.ext_patch_sym[0..st.ext_reloc_cnt];
+    return nobj.build_elf64_obj_multi(code_cs, st.code_len, ro_s, st.rodata_len, pool_s, d_st, d_ln, d_of, st.m2.def_cnt, sp_pos, sp_ro, st.str_reloc_cnt, ex_st, ex_ln, st.m2.ext_cnt, ex_pp, ex_ps, st.ext_reloc_cnt, out);
 }

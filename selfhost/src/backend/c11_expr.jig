@@ -85,7 +85,7 @@ const CT_NULL: u8 = 10;
 const MAX_FNS: usize = 512;
 const MAX_FN_PARAMS: usize = 2048;
 const MAX_FIELDS: usize = 1024;
-const MAX_CONSTS: usize = 1024;
+const MAX_CONSTS: usize = 2048;
 
 
 pub struct ExprVal {

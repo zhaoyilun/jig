@@ -1557,6 +1557,7 @@ pub impl fn analyze_module(
                 if (t.kind == TK_KW_MATCH) {
                     var mlx: lex.Lexer = lx;
                     var saw_wild: bool = false;
+                    var wild_arm_done: bool = false;
                     var arm_count: usize = 0;
                     while (mlx.idx < body_end) {
                         let mt: lex.Token = lex.lexer_next(mlx, src);
@@ -1569,9 +1570,10 @@ pub impl fn analyze_module(
                         if (mt2.kind == TK_LBRACE) { md = md + 1; }
                         else if (mt2.kind == TK_RBRACE) { md = md - 1; }
                         else if (md == 1 && mt2.kind == TK_FAT_ARROW) {
-                            if (saw_wild) {
+                            if (wild_arm_done) {
                                 return sema_err(DIAG_UNREACHABLE_MATCH_ARM, mt2.span, decl_count);
                             }
+                            if (saw_wild) { wild_arm_done = true; }
                             arm_count = arm_count + 1;
                         } else if (md == 1 && mt2.kind == TK_IDENT && diag.slices_equal(src[mt2.lexeme.start..(mt2.lexeme.start + mt2.lexeme.len)], "_")) {
                             saw_wild = true;

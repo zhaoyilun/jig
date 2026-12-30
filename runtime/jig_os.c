@@ -565,10 +565,15 @@ uint64_t jig_bit_ctz(uint64_t x, uint64_t bits) {
     return (uint64_t)__builtin_ctzll(v);
 }
 
+static inline uint64_t jig_swar_popcnt64(uint64_t x) {
+    x = x - ((x >> 1) & 0x5555555555555555ULL);
+    x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
+    return (((x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL) * 0x0101010101010101ULL) >> 56;
+}
 uint64_t jig_bit_popcount(uint64_t x, uint64_t bits) {
     uint64_t mask = (bits >= 64) ? ~0ULL : ((1ULL << bits) - 1ULL);
     uint64_t v = x & mask;
-    return (uint64_t)__builtin_popcountll(v);
+    return jig_swar_popcnt64(v);
 }
 
 /* ==================== M39: Streaming FS, Subprocess & Args/Env ==================== */
@@ -4094,7 +4099,7 @@ static size_t jig_simd_count_byte_avx2(const uint8_t* s, size_t slen, uint8_t ne
     while (i + 32 <= slen) {
         __m256i v = _mm256_loadu_si256((const __m256i*)(s + i));
         uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, vneedle));
-        cnt += (size_t)__builtin_popcount(mask);
+        cnt += (size_t)jig_swar_popcnt64((uint64_t)mask);
         i += 32;
     }
     while (i < slen) {
@@ -4151,7 +4156,7 @@ size_t jig_simd_mem_count_byte(const uint8_t* s, size_t slen, uint8_t needle) {
     while (i + 16 <= slen) {
         __m128i v = _mm_loadu_si128((const __m128i*)(s + i));
         uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, vneedle));
-        cnt += (size_t)__builtin_popcount(mask);
+        cnt += (size_t)jig_swar_popcnt64((uint64_t)mask);
         i += 16;
     }
     while (i < slen) {
@@ -4536,4 +4541,130 @@ void jig_simd_sha256_compress(uint32_t h[8], const uint8_t* block, size_t blen) 
     }
     h[0] += a; h[1] += b; h[2] += c; h[3] += d;
     h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+
+
+/* === L3 Native x86-64 Generational Arena Runtime === */
+typedef struct {
+    uint8_t* slots;
+    uint32_t* free_list;
+    size_t len;
+    size_t cap;
+    size_t free_len;
+    size_t free_cap;
+    size_t live;
+} JigL3Arena;
+
+uint64_t jig_l3_arena_alloc(JigL3Arena* a, size_t elem_size, const void* val_ptr) {
+    if (!a || elem_size == 0) return 0;
+    size_t stride = 8 + elem_size;
+    uint32_t idx = 0;
+    if (a->free_len > 0) {
+        idx = a->free_list[--a->free_len];
+        uint8_t* s = a->slots + (size_t)idx * stride;
+        uint32_t gen = 0;
+        memcpy(&gen, s, 4);
+        gen++;
+        if (gen == 0) gen = 1;
+        uint32_t alive = 1;
+        memcpy(s, &gen, 4);
+        memcpy(s + 4, &alive, 4);
+        if (val_ptr) memcpy(s + 8, val_ptr, elem_size);
+        else memset(s + 8, 0, elem_size);
+        a->live++;
+        return (((uint64_t)gen) << 32) | (uint64_t)idx;
+    }
+    if (a->len == a->cap) {
+        size_t nc = a->cap ? a->cap * 2 : 16;
+        uint8_t* ns = (uint8_t*)realloc(a->slots, nc * stride);
+        if (!ns) return 0;
+        a->slots = ns;
+        a->cap = nc;
+    }
+    idx = (uint32_t)a->len++;
+    uint8_t* s = a->slots + (size_t)idx * stride;
+    uint32_t gen = 1;
+    uint32_t alive = 1;
+    memcpy(s, &gen, 4);
+    memcpy(s + 4, &alive, 4);
+    if (val_ptr) memcpy(s + 8, val_ptr, elem_size);
+    else memset(s + 8, 0, elem_size);
+    a->live++;
+    return (((uint64_t)gen) << 32) | (uint64_t)idx;
+}
+
+int64_t jig_l3_arena_get(const JigL3Arena* a, size_t elem_size, uint64_t handle, void* out_ptr) {
+    if (!a || handle == 0 || elem_size == 0) {
+        if (out_ptr && elem_size > 0) memset(out_ptr, 0, elem_size);
+        return 0;
+    }
+    uint32_t idx = (uint32_t)(handle & 0xFFFFFFFFULL);
+    uint32_t gen = (uint32_t)(handle >> 32);
+    if ((size_t)idx < a->len) {
+        size_t stride = 8 + elem_size;
+        const uint8_t* s = a->slots + (size_t)idx * stride;
+        uint32_t sgen = 0, alive = 0;
+        memcpy(&sgen, s, 4);
+        memcpy(&alive, s + 4, 4);
+        if (alive && sgen == gen) {
+            if (out_ptr) memcpy(out_ptr, s + 8, elem_size);
+            return 1;
+        }
+    }
+    if (out_ptr) memset(out_ptr, 0, elem_size);
+    return 0;
+}
+
+int64_t jig_l3_arena_set(JigL3Arena* a, size_t elem_size, uint64_t handle, const void* val_ptr) {
+    if (!a || handle == 0 || elem_size == 0) return 0;
+    uint32_t idx = (uint32_t)(handle & 0xFFFFFFFFULL);
+    uint32_t gen = (uint32_t)(handle >> 32);
+    if ((size_t)idx < a->len) {
+        size_t stride = 8 + elem_size;
+        uint8_t* s = a->slots + (size_t)idx * stride;
+        uint32_t sgen = 0, alive = 0;
+        memcpy(&sgen, s, 4);
+        memcpy(&alive, s + 4, 4);
+        if (alive && sgen == gen) {
+            if (val_ptr) memcpy(s + 8, val_ptr, elem_size);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int64_t jig_l3_arena_remove(JigL3Arena* a, size_t elem_size, uint64_t handle) {
+    if (!a || handle == 0 || elem_size == 0) return 0;
+    uint32_t idx = (uint32_t)(handle & 0xFFFFFFFFULL);
+    uint32_t gen = (uint32_t)(handle >> 32);
+    if ((size_t)idx < a->len) {
+        size_t stride = 8 + elem_size;
+        uint8_t* s = a->slots + (size_t)idx * stride;
+        uint32_t sgen = 0, alive = 0;
+        memcpy(&sgen, s, 4);
+        memcpy(&alive, s + 4, 4);
+        if (alive && sgen == gen) {
+            alive = 0;
+            sgen++;
+            if (sgen == 0) sgen = 1;
+            memcpy(s, &sgen, 4);
+            memcpy(s + 4, &alive, 4);
+            if (a->free_len == a->free_cap) {
+                size_t nfc = a->free_cap ? a->free_cap * 2 : 16;
+                uint32_t* nf = (uint32_t*)realloc(a->free_list, nfc * sizeof(uint32_t));
+                if (nf) { a->free_list = nf; a->free_cap = nfc; }
+            }
+            if (a->free_len < a->free_cap) a->free_list[a->free_len++] = idx;
+            if (a->live > 0) a->live--;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void jig_l3_arena_deinit(JigL3Arena* a) {
+    if (!a) return;
+    free(a->slots);
+    free(a->free_list);
+    memset(a, 0, sizeof(JigL3Arena));
 }

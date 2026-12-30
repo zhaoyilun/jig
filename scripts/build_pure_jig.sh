@@ -7,6 +7,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
 mkdir -p build
+rm -f build/jig-stage2 build/jig-stage3 build/jig-stage2.c build/jig-stage3.c
 CC="${CC:-cc}"
 
 echo "[pure-jig] Stage 0 (seed) -> Stage 1 (ZERO Zig): compiling bootstrap/jig-seed.c ..."

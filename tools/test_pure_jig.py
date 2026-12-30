@@ -159,39 +159,74 @@ def main():
             assert r_run.stdout.strip().splitlines() == expected
             print(f"  [PASS L2-A] Pure Jig + QBE + as + ld compiled & executed with ZERO Zig and ZERO C compiler!")
 
-            # Gate L3: Pure Jig Native x86-64 Machine Code Backend (EMPTY PATH: ZERO Zig, ZERO CC, ZERO QBE, ZERO as, ZERO ld!)
-            print("=== [Gate L3] Pure Jig Native x86-64 Backend (EMPTY PATH: ZERO external tools!) ===")
-            l3_src = os.path.join(td, "l3_test.jig")
-            l3_elf = os.path.join(td, "l3_bin")
-            l3_exe = os.path.join(td, "l3_win64.exe")
+            # Gate L3: Pure Jig Native x86-64 Machine Code Backend v2 (EMPTY PATH: ZERO Zig, ZERO CC, ZERO QBE, ZERO as, ZERO ld!)
+            print("=== [Gate L3] Pure Jig Native x86-64 Backend v2 (EMPTY PATH: ZERO external tools!) ===")
+            l3_src = os.path.join(td, "l3_v2_test.jig")
+            l3_elf = os.path.join(td, "l3_v2_bin")
+            l3_exe = os.path.join(td, "l3_v2_win64.exe")
             with open(l3_src, "w") as f:
-                f.write("""impl fn fib(in n: i64) -> i64 caps(pure) {
-    if (n <= 1) { return n; }
-    return fib(n - 1) + fib(n - 2);
+                f.write("""struct Vec2 {
+    x: i64,
+    y: i64,
 }
 
-impl fn array_mix(in n: i64) -> i64 caps(pure) {
-    var a: [8]i64 = [0; 8];
-    var i: i64 = 0;
-    while (i < 8) {
-        a[i] = (i + 1) * (i + 1);
+impl fn bump_vec(inout v: Vec2, in dx: i64, in dy: i64) -> void caps(pure) {
+    v.x = v.x + dx;
+    v.y = v.y + dy;
+}
+
+impl fn bump_scalar(inout n: i64, in delta: i64) -> void caps(pure) {
+    n = n + delta;
+}
+
+impl fn sum_bytes(in s: []const u8) -> i64 caps(pure) {
+    var acc: i64 = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        acc = acc + @as(i64, s[i]);
         i = i + 1;
     }
-    var acc: i64 = 0;
-    var j: i64 = 0;
-    while (j < 8) {
-        acc = acc + a[j];
-        j = j + 1;
-    }
-    return acc ^ (n << 3);
+    return acc;
 }
 
-impl fn main() -> i64 caps(io.stdout) {
-    println_str("PURE_JIG_L3_NATIVE_X64_OK");
-    println_i64(fib(15));
-    println_i64(array_mix(7));
-    println_i64(-123456789);
-    return 0;
+impl fn hot_reg_loop(in n: i64) -> i64 caps(pure) {
+    var a: i64 = 0;
+    var b: i64 = 1;
+    var c: i64 = 2;
+    var i: i64 = 0;
+    while (i < n) {
+        a = a + b;
+        b = b + c;
+        c = c + 1;
+        i = i + 1;
+    }
+    return a + b + c;
+}
+
+impl fn main() -> void caps(io.stdout) {
+    println_str("PURE_JIG_L3_V2_OK");
+    var p: Vec2 = Vec2 { .x = 10, .y = 20 };
+    bump_vec(p, 5, -3);
+    println_i64(p.x * 100 + p.y);
+    var sc: i64 = 40;
+    bump_scalar(sc, 2);
+    println_i64(sc);
+    let msg: []const u8 = "HELLO_JIG_SLICE";
+    let sub: []const u8 = msg[6..9];
+    println_str(sub);
+    println_i64(@as(i64, sub.len));
+    println_i64(sum_bytes(sub));
+    println_i64(hot_reg_loop(10));
+    let fa: f64 = 3.5;
+    let fb: f64 = 2.25;
+    let fc: f64 = (fa + fb) * 2.0 - 1.5;
+    let fd: f64 = fc / 2.0;
+    println_f64(fd);
+    if (fd > 4.9 && fd < 5.1) {
+        println_i64(@as(i64, fd * 10.0));
+    } else {
+        println_i64(-1);
+    }
 }
 """)
             empty_env = {"PATH": ""}
@@ -200,14 +235,116 @@ impl fn main() -> i64 caps(io.stdout) {
             assert elf_bytes[:4] == b"\x7fELF", "Invalid ELF64 header"
             r_l3 = run([l3_elf], env=empty_env)
             l3_lines = r_l3.stdout.strip().splitlines()
-            expected_l3 = ["PURE_JIG_L3_NATIVE_X64_OK", "610", "244", "-123456789"]
+            expected_l3 = ["PURE_JIG_L3_V2_OK", "1517", "42", "JIG", "3", "218", "298", "5.000000", "50"]
             assert l3_lines == expected_l3, f"L3 ELF MISMATCH: {l3_lines} vs {expected_l3}"
-            print(f"  [PASS L3-Linux] Pure Jig emitted {len(elf_bytes)} B static ELF64 & executed with ZERO external tools: {l3_lines}")
+            print(f"  [PASS L3-Linux-v2] Pure Jig emitted {len(elf_bytes)} B static ELF64 (structs+slices+inout+f64+r12-r15) with ZERO external tools: {l3_lines}")
 
             run([os.path.join(BUILD, "jig"), "build", "--backend=native", "--target=x86_64-windows", "-o", l3_exe, l3_src], env=empty_env)
             pe_bytes = open(l3_exe, "rb").read()
             assert pe_bytes[:2] == b"MZ" and pe_bytes[0x80:0x84] == b"PE\x00\x00" and b"kernel32.dll" in pe_bytes, "Invalid PE32+ .exe"
-            print(f"  [PASS L3-Win64] Pure Jig emitted {len(pe_bytes)} B native PE32+ .exe with ZERO external tools!")
+            print(f"  [PASS L3-Win64-v2] Pure Jig emitted {len(pe_bytes)} B native PE32+ .exe with ZERO external tools!")
+
+            # Gate L3-Obj-FFI: Standard ELF64 relocatable .o (ET_REL) + direct ld link against libjig_qbe_rt.a (ZERO CC, ZERO as, ZERO QBE!)
+            l3_ffi_src = os.path.join(td, "l3_ffi.jig")
+            l3_ffi_obj = os.path.join(td, "l3_ffi.o")
+            l3_ffi_bin = os.path.join(td, "l3_ffi_bin")
+            with open(l3_ffi_src, "w") as f:
+                f.write("""extern fn jig_os_cpu_count() -> i64 caps(unsafe_ffi);
+extern fn jig_os_clock_monotonic_ns() -> u64 caps(unsafe_ffi);
+
+impl fn main() -> void caps(io.stdout, unsafe_ffi) {
+    println_str("PURE_JIG_L3_OBJ_FFI_OK");
+    var cpus: i64 = 0;
+    var t0: i64 = 0;
+    var t1: i64 = 0;
+    unsafe {
+        cpus = jig_os_cpu_count();
+        t0 = @as(i64, jig_os_clock_monotonic_ns());
+        t1 = @as(i64, jig_os_clock_monotonic_ns());
+    }
+    if (cpus >= 1 && t1 >= t0 && t0 > 0) {
+        println_str("FFI_RT_VERIFIED");
+    } else {
+        println_str("FFI_RT_FAIL");
+    }
+}
+""")
+            run([os.path.join(BUILD, "jig"), "build", "--backend=native", "--emit=obj", "-o", l3_ffi_obj, l3_ffi_src], env=empty_env)
+            obj_bytes = open(l3_ffi_obj, "rb").read()
+            assert obj_bytes[:4] == b"\x7fELF" and obj_bytes[16:18] == b"\x01\x00", "Invalid ELF64 ET_REL .o"
+            import glob
+            def find_crt(name):
+                for pat in [f"/usr/lib/x86_64-linux-gnu/{name}", f"/usr/lib64/{name}", f"/usr/lib/{name}", f"/usr/lib/gcc/x86_64-linux-gnu/*/{name}"]:
+                    m = sorted(glob.glob(pat))
+                    if m:
+                        return m[0]
+                raise RuntimeError(f"missing {name}")
+            crt1 = find_crt("crt1.o")
+            crti = find_crt("crti.o")
+            crtn = find_crt("crtn.o")
+            libgcc_dir = os.path.dirname(find_crt("libgcc.a"))
+            rt_a_l3 = os.path.join(BUILD, "libjig_qbe_rt.a")
+            run(["ld", "-z", "noexecstack", "-dynamic-linker", "/lib64/ld-linux-x86-64.so.2", "-o", l3_ffi_bin, crt1, crti, l3_ffi_obj, rt_a_l3, f"-L{libgcc_dir}", "-lc", "-lm", "-lpthread", "-lgcc", crtn])
+            r_ffi = run([l3_ffi_bin], env=empty_env)
+            ffi_lines = r_ffi.stdout.strip().splitlines()
+            assert ffi_lines == ["PURE_JIG_L3_OBJ_FFI_OK", "FFI_RT_VERIFIED"], f"L3 FFI MISMATCH: {ffi_lines}"
+            print(f"  [PASS L3-Obj-FFI] Pure Jig emitted {len(obj_bytes)} B ELF64 ET_REL .o & linked via ld+libjig_qbe_rt.a (ZERO CC/as/QBE): {ffi_lines}")
+
+            # Gate L3-M2: Multi-module mod_graph + const/enum/match/?T/!T/try/catch/Arena(T) + bare ld link (ZERO CC/as/QBE/Zig!)
+            m2_dir = os.path.join(td, "l3_m2_proj")
+            os.makedirs(m2_dir, exist_ok=True)
+            with open(os.path.join(m2_dir, "diag_m.jig"), "w") as f:
+                f.write("""pub const ERR_DIV_ZERO: i64 = 404;
+pub const BASE_BONUS: i64 = 1000;
+pub enum Severity { Error, Warning, Info }
+pub impl fn severity_weight(in s: i64) -> i64 caps(pure) {
+    var w: i64 = 0;
+    match (s) { 0 => { w = 100; }, 1 => { w = 50; }, _ => { w = 10; }, }
+    return w;
+}
+""")
+            with open(os.path.join(m2_dir, "store_m.jig"), "w") as f:
+                f.write("""import dm = "./diag_m.jig";
+struct Entry { id: i64, score: i64 }
+error StoreErr { ZeroDiv }
+impl fn safe_ratio(in num: i64, in den: i64) -> !i64 caps(pure) {
+    if (den == 0) { return error.ZeroDiv; }
+    return num / den;
+}
+pub impl fn run_store_test(in factor: i64) -> i64 caps(alloc) {
+    var arena: Arena(Entry) = Arena(Entry).init();
+    let h1: Handle(Entry) = arena.alloc(Entry { .id = 1, .score = 42 }) catch 0;
+    let h2: Handle(Entry) = arena.alloc(Entry { .id = 2, .score = 99 }) catch 0;
+    let e1_opt: ?Entry = arena.get(h1);
+    var total: i64 = 0;
+    if (e1_opt != null) { let e1: Entry = e1_opt.?; total = e1.score * factor; }
+    let _rm: bool = arena.remove(h2);
+    let e2_opt: ?Entry = arena.get(h2);
+    if (e2_opt == null) { total = total + dm.BASE_BONUS; }
+    arena.deinit();
+    let r_ok: i64 = safe_ratio(total, 2) catch -1;
+    let r_err: i64 = safe_ratio(total, 0) catch dm.ERR_DIV_ZERO;
+    return r_ok + r_err;
+}
+""")
+            m2_main = os.path.join(m2_dir, "main_m.jig")
+            m2_bin = os.path.join(m2_dir, "app")
+            with open(m2_main, "w") as f:
+                f.write("""import dm = "./diag_m.jig";
+import sm = "./store_m.jig";
+impl fn main() -> void caps(io.stdout, alloc) {
+    println_str("PURE_JIG_L3_M2_MULTI_OK");
+    println_i64(dm.severity_weight(@as(i64, dm.Severity.Warning)));
+    println_i64(dm.ERR_DIV_ZERO);
+    println_i64(sm.run_store_test(3));
+}
+""")
+            l3_ld_env = make_zero_zig_zero_cc_env()
+            run([os.path.join(BUILD, "jig"), "build", "--backend=native", "-o", m2_bin, m2_main], env=l3_ld_env)
+            r_m2 = run([m2_bin], env=empty_env)
+            m2_lines = r_m2.stdout.strip().splitlines()
+            assert m2_lines == ["PURE_JIG_L3_M2_MULTI_OK", "50", "404", "967"], f"L3-M2 MISMATCH: {m2_lines}"
+            print(f"  [PASS L3-M2-Multi] 3-module native project linked via bare ld (ZERO CC/as/QBE/Zig): {m2_lines}")
     finally:
         if jailed and os.path.exists(ZIG_OUT_JAILED):
             os.rename(ZIG_OUT_JAILED, ZIG_OUT)

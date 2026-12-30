@@ -1,0 +1,359 @@
+// Self-Hosted Jig Compiler — L3-M2 Multi-Module Native x86-64 Driver
+// Compiles an entire ModuleGraph into per-module ELF64 ET_REL (.o) files
+// directly via native_x64.jig and links them with `ld` + libjig_qbe_rt.a (ZERO CC/as/QBE/Zig).
+
+import diag = "../diag.jig";
+import lex = "../lexer.jig";
+import ast = "../ast.jig";
+import parser = "../parser.jig";
+import mod_graph = "../mod_graph.jig";
+import nm2 = "./native_m2.jig";
+import be_native = "./native_x64.jig";
+import fs = "std/fs";
+import proc = "std/process";
+
+const TK_EOF: u16 = 0;
+const TK_IDENT: u16 = 2;
+const TK_INT_LIT: u16 = 3;
+const TK_LBRACE: u16 = 102;
+const TK_RBRACE: u16 = 103;
+const TK_COMMA: u16 = 106;
+const TK_SEMI: u16 = 108;
+const TK_EQ: u16 = 114;
+const TK_MINUS: u16 = 124;
+const TK_KW_ENUM: u16 = 22;
+const TK_KW_CONST: u16 = 28;
+
+const MAX_EXP_CONSTS: usize = 512;
+const MAX_EXP_VARS: usize = 256;
+
+struct CrossExports {
+    pool: [32768]u8,
+    pool_len: usize,
+    c_mod: [512]usize,
+    c_st: [512]usize,
+    c_ln: [512]usize,
+    c_val: [512]i64,
+    c_cnt: usize,
+    e_mod: [256]usize,
+    e_est: [256]usize,
+    e_eln: [256]usize,
+    e_vst: [256]usize,
+    e_vln: [256]usize,
+    e_val: [256]i64,
+    e_cnt: usize,
+}
+
+spec fn ce_init() -> CrossExports caps(pure);
+impl fn ce_init() -> CrossExports caps(pure) {
+    return CrossExports {
+        .pool = [0; 32768], .pool_len = 0,
+        .c_mod = [0; 512], .c_st = [0; 512], .c_ln = [0; 512], .c_val = [0; 512], .c_cnt = 0,
+        .e_mod = [0; 256], .e_est = [0; 256], .e_eln = [0; 256],
+        .e_vst = [0; 256], .e_vln = [0; 256], .e_val = [0; 256], .e_cnt = 0,
+    };
+}
+
+spec fn ce_intern(inout ce: CrossExports, in s: []const u8) -> usize caps(pure);
+impl fn ce_intern(inout ce: CrossExports, in s: []const u8) -> usize caps(pure) {
+    let st: usize = ce.pool_len;
+    var i: usize = 0;
+    while (i < s.len && ce.pool_len < 32768) {
+        ce.pool[ce.pool_len] = s[i];
+        ce.pool_len = ce.pool_len + 1;
+        i = i + 1;
+    }
+    return st;
+}
+
+spec fn parse_i64_lit(in s: []const u8) -> i64 caps(pure);
+impl fn parse_i64_lit(in s: []const u8) -> i64 caps(pure) {
+    var uv: u64 = 0;
+    var i: usize = 0;
+    if (s.len >= 2 && s[0] == 48 && (s[1] == 120 || s[1] == 88)) {
+        i = 2;
+        while (i < s.len) {
+            let c: u8 = s[i];
+            if (c >= 48 && c <= 57) { uv = (uv << 4) | @as(u64, c - 48); }
+            else if (c >= 97 && c <= 102) { uv = (uv << 4) | @as(u64, c - 87); }
+            else if (c >= 65 && c <= 70) { uv = (uv << 4) | @as(u64, c - 55); }
+            i = i + 1;
+        }
+        return @as(i64, uv);
+    }
+    while (i < s.len) {
+        let c: u8 = s[i];
+        if (c >= 48 && c <= 57) { uv = uv *% 10 +% @as(u64, c - 48); }
+        i = i + 1;
+    }
+    return @as(i64, uv);
+}
+
+spec fn scan_module_exports(inout ce: CrossExports, in mid: usize, in src: []const u8) -> void caps(pure);
+impl fn scan_module_exports(inout ce: CrossExports, in mid: usize, in src: []const u8) -> void caps(pure) {
+    var lx: lex.Lexer = lex.lexer_init();
+    var depth: usize = 0;
+    while (lx.idx < src.len) {
+        let t: lex.Token = lex.lexer_next(lx, src);
+        if (t.kind == TK_EOF) { break; }
+        if (t.kind == TK_LBRACE) { depth = depth + 1; continue; }
+        if (t.kind == TK_RBRACE) { if (depth > 0) { depth = depth - 1; } continue; }
+        if (depth == 0 && t.kind == TK_KW_CONST) {
+            let nt: lex.Token = lex.lexer_next(lx, src);
+            if (nt.kind == TK_IDENT) {
+                var neg: bool = false;
+                var found_val: bool = false;
+                var cval: i64 = 0;
+                while (lx.idx < src.len) {
+                    let ct: lex.Token = lex.lexer_next(lx, src);
+                    if (ct.kind == TK_EOF || ct.kind == TK_SEMI) { break; }
+                    if (ct.kind == TK_EQ) {
+                        let vt: lex.Token = lex.lexer_next(lx, src);
+                        if (vt.kind == TK_MINUS) {
+                            neg = true;
+                            let vt2: lex.Token = lex.lexer_next(lx, src);
+                            if (vt2.kind == TK_INT_LIT) {
+                                cval = parse_i64_lit(src[vt2.lexeme.start..vt2.lexeme.start + vt2.lexeme.len]);
+                                found_val = true;
+                            }
+                        } else if (vt.kind == TK_INT_LIT) {
+                            cval = parse_i64_lit(src[vt.lexeme.start..vt.lexeme.start + vt.lexeme.len]);
+                            found_val = true;
+                        }
+                    }
+                }
+                if (found_val && ce.c_cnt < MAX_EXP_CONSTS) {
+                    if (neg) { cval = 0 - cval; }
+                    let ci: usize = ce.c_cnt;
+                    let nm: []const u8 = src[nt.lexeme.start..nt.lexeme.start + nt.lexeme.len];
+                    ce.c_mod[ci] = mid;
+                    ce.c_st[ci] = ce_intern(ce, nm);
+                    ce.c_ln[ci] = nm.len;
+                    ce.c_val[ci] = cval;
+                    ce.c_cnt = ci + 1;
+                }
+            }
+        } else if (depth == 0 && t.kind == TK_KW_ENUM) {
+            let et: lex.Token = lex.lexer_next(lx, src);
+            if (et.kind == TK_IDENT) {
+                let enm: []const u8 = src[et.lexeme.start..et.lexeme.start + et.lexeme.len];
+                let est: usize = ce_intern(ce, enm);
+                while (lx.idx < src.len) {
+                    let bt: lex.Token = lex.lexer_next(lx, src);
+                    if (bt.kind == TK_EOF || bt.kind == TK_LBRACE) { break; }
+                }
+                var eval: i64 = 0;
+                while (lx.idx < src.len) {
+                    let vt: lex.Token = lex.lexer_next(lx, src);
+                    if (vt.kind == TK_EOF || vt.kind == TK_RBRACE) { break; }
+                    if (vt.kind == TK_IDENT && ce.e_cnt < MAX_EXP_VARS) {
+                        let vnm: []const u8 = src[vt.lexeme.start..vt.lexeme.start + vt.lexeme.len];
+                        let ei: usize = ce.e_cnt;
+                        ce.e_mod[ei] = mid;
+                        ce.e_est[ei] = est;
+                        ce.e_eln[ei] = enm.len;
+                        ce.e_vst[ei] = ce_intern(ce, vnm);
+                        ce.e_vln[ei] = vnm.len;
+                        ce.e_val[ei] = eval;
+                        ce.e_cnt = ei + 1;
+                        eval = eval + 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+spec fn append_usize_dec(inout buf: []u8, inout pos: usize, in v: usize) -> void caps(pure);
+impl fn append_usize_dec(inout buf: []u8, inout pos: usize, in v: usize) -> void caps(pure) {
+    if (v == 0) {
+        if (pos < buf.len) { buf[pos] = 48; pos = pos + 1; }
+        return;
+    }
+    var tmp: [24]u8 = [0; 24];
+    var ti: usize = 0;
+    var x: usize = v;
+    while (x > 0 && ti < 24) {
+        tmp[ti] = @as(u8, 48 + (x % 10));
+        x = x / 10;
+        ti = ti + 1;
+    }
+    while (ti > 0) {
+        ti = ti - 1;
+        if (pos < buf.len) { buf[pos] = tmp[ti]; pos = pos + 1; }
+    }
+}
+
+pub spec fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi);
+pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi) {
+    var mg: mod_graph.ModuleGraph = mod_graph.graph_init();
+    let ok_g: bool = mod_graph.load_module_graph(mg, entry_path);
+    if (!ok_g || mg.mod_count == 0) {
+        return -1;
+    }
+    if (mg.mod_count == 1) {
+        return 0;
+    }
+
+    var ce: CrossExports = ce_init();
+    var src_buf: [262144]u8 = [0; 262144];
+    var src_s: []u8 = src_buf[0..262144];
+
+    // Pass 1: collect pub const & pub enum exports across all modules
+    var mi0: usize = 0;
+    while (mi0 < mg.mod_count) {
+        let mp0: []const u8 = mg.path_buf[mg.mod_path_st[mi0]..(mg.mod_path_st[mi0] + mg.mod_path_ln[mi0])];
+        let nr0: i64 = fs.fs_read_into(mp0, src_s);
+        if (nr0 > 0) {
+            scan_module_exports(ce, mi0, src_buf[0..@as(usize, nr0)]);
+        }
+        mi0 = mi0 + 1;
+    }
+
+    // Prepare ld command script (ZERO cc, ZERO as, ZERO qbe, ZERO zig!)
+    var ld_cmd: [8192]u8 = [0; 8192];
+    var ld_s: []u8 = ld_cmd[0..8192];
+    var ld_len: usize = 0;
+    let _l0: bool = diag.append_slice(ld_s, ld_len, "CRT1=/usr/lib/x86_64-linux-gnu/crt1.o; [ -f \"$CRT1\" ] || CRT1=/usr/lib64/crt1.o\n");
+    let _l1: bool = diag.append_slice(ld_s, ld_len, "CRTI=/usr/lib/x86_64-linux-gnu/crti.o; [ -f \"$CRTI\" ] || CRTI=/usr/lib64/crti.o\n");
+    let _l2: bool = diag.append_slice(ld_s, ld_len, "CRTN=/usr/lib/x86_64-linux-gnu/crtn.o; [ -f \"$CRTN\" ] || CRTN=/usr/lib64/crtn.o\n");
+    let _l3: bool = diag.append_slice(ld_s, ld_len, "ld -dynamic-linker /lib64/ld-linux-x86-64.so.2 -o \"");
+    let _l4: bool = diag.append_slice(ld_s, ld_len, out_path);
+    let _l5: bool = diag.append_slice(ld_s, ld_len, "\" \"$CRT1\" \"$CRTI\"");
+
+    var obj_buf: [524288]u8 = [0; 524288];
+    var obj_s: []u8 = obj_buf[0..524288];
+
+    var ti: usize = 0;
+    while (ti < mg.topo_count) {
+        let mid: usize = mg.topo_order[ti];
+        let mpath: []const u8 = mg.path_buf[mg.mod_path_st[mid]..(mg.mod_path_st[mid] + mg.mod_path_ln[mid])];
+        let nr: i64 = fs.fs_read_into(mpath, src_s);
+        if (nr <= 0) {
+            return -2;
+        }
+        let msrc: []const u8 = src_buf[0..@as(usize, nr)];
+
+        var decl_arena: Arena(ast.DeclNode) = Arena(ast.DeclNode).init();
+        var types_arena: Arena(ast.TypeNode) = Arena(ast.TypeNode).init();
+        var gp_arena: Arena(ast.GenericParamNode) = Arena(ast.GenericParamNode).init();
+        var param_arena: Arena(ast.ParamNode) = Arena(ast.ParamNode).init();
+        var cap_arena: Arena(ast.CapNode) = Arena(ast.CapNode).init();
+        var contract_arena: Arena(ast.ContractNode) = Arena(ast.ContractNode).init();
+        var field_arena: Arena(ast.FieldNode) = Arena(ast.FieldNode).init();
+        var var_arena: Arena(ast.VariantNode) = Arena(ast.VariantNode).init();
+        var method_arena: Arena(ast.MethodNode) = Arena(ast.MethodNode).init();
+
+        var ps: parser.ParseState = parser.parse_state_init();
+        let head: ?Handle(ast.DeclNode) = try parser.parse_module(
+            ps, msrc, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena,
+        );
+
+        // Build M2Meta with imports + imported consts/enums
+        var m2_pre: nm2.M2Meta = nm2.m2_init();
+        let ist: usize = mg.imp_start[mid];
+        let icnt: usize = mg.imp_count[mid];
+        var ei: usize = 0;
+        while (ei < icnt) {
+            let eidx: usize = ist + ei;
+            let dep_mid: usize = mg.edge_target[eidx];
+            let alias: []const u8 = mg.imp_alias_buf[mg.edge_alias_st[eidx]..(mg.edge_alias_st[eidx] + mg.edge_alias_ln[eidx])];
+            var dpfx_b: [64]u8 = [0; 64];
+            var dpfx_s: []u8 = dpfx_b[0..64];
+            var dpfx_len: usize = 0;
+            let _dp: bool = mod_graph.append_mod_prefix(mg, dep_mid, dpfx_s, dpfx_len);
+            let _dp2: bool = diag.append_slice(dpfx_s, dpfx_len, "_");
+            nm2.m2_add_import(m2_pre, alias, dpfx_b[0..dpfx_len]);
+
+            // Register imported pub consts as alias.CONST
+            var ci: usize = 0;
+            while (ci < ce.c_cnt) {
+                if (ce.c_mod[ci] == dep_mid) {
+                    let cn: []const u8 = ce.pool[ce.c_st[ci]..(ce.c_st[ci] + ce.c_ln[ci])];
+                    nm2.m2_add_const_qualified(m2_pre, alias, cn, ce.c_val[ci]);
+                }
+                ci = ci + 1;
+            }
+            // Register imported pub enums
+            var evi: usize = 0;
+            while (evi < ce.e_cnt) {
+                if (ce.e_mod[evi] == dep_mid) {
+                    let en: []const u8 = ce.pool[ce.e_est[evi]..(ce.e_est[evi] + ce.e_eln[evi])];
+                    let vn: []const u8 = ce.pool[ce.e_vst[evi]..(ce.e_vst[evi] + ce.e_vln[evi])];
+                    let eid: i32 = nm2.m2_begin_enum(m2_pre, en);
+                    nm2.m2_add_variant(m2_pre, eid, vn, ce.e_val[evi]);
+                }
+                evi = evi + 1;
+            }
+            ei = ei + 1;
+        }
+
+        var mpfx_b: [64]u8 = [0; 64];
+        var mpfx_s: []u8 = mpfx_b[0..64];
+        var mpfx_len: usize = 0;
+        let _mp: bool = mod_graph.append_mod_prefix(mg, mid, mpfx_s, mpfx_len);
+        let _mp2: bool = diag.append_slice(mpfx_s, mpfx_len, "_");
+
+        let is_entry: bool = (mid == 0);
+        let olen: usize = be_native.emit_native_x64_mod_obj(
+            head, msrc, decl_arena, param_arena, mpfx_b[0..mpfx_len], is_entry, m2_pre, obj_s,
+        );
+
+        decl_arena.deinit();
+        types_arena.deinit();
+        gp_arena.deinit();
+        param_arena.deinit();
+        cap_arena.deinit();
+        contract_arena.deinit();
+        field_arena.deinit();
+        var_arena.deinit();
+        method_arena.deinit();
+
+        if (olen == 0) {
+            print_str("L3_MOD_FAIL: ");
+            println_str(mpath);
+            return -3;
+        }
+
+        var obj_p: [560]u8 = [0; 560];
+        var obj_ps: []u8 = obj_p[0..560];
+        var obj_pl: usize = 0;
+        let _o1: bool = diag.append_slice(obj_ps, obj_pl, out_path);
+        let _o2: bool = diag.append_slice(obj_ps, obj_pl, "_m");
+        append_usize_dec(obj_ps, obj_pl, mid);
+        let _o3: bool = diag.append_slice(obj_ps, obj_pl, ".o");
+        let _wro: bool = fs.fs_write_file_str(obj_p[0..obj_pl], obj_buf[0..olen]);
+
+        let _l6: bool = diag.append_slice(ld_s, ld_len, " \"");
+        let _l7: bool = diag.append_slice(ld_s, ld_len, obj_p[0..obj_pl]);
+        let _l8: bool = diag.append_slice(ld_s, ld_len, "\"");
+
+        ti = ti + 1;
+    }
+
+    if (emit_obj_only) {
+        return @as(i64, mg.topo_count);
+    }
+
+    let _l9: bool = diag.append_slice(ld_s, ld_len, " build/libjig_qbe_rt.a -lc -lm -lpthread \"$CRTN\"\n");
+    var sh_p: [560]u8 = [0; 560];
+    var sh_ps: []u8 = sh_p[0..560];
+    var sh_pl: usize = 0;
+    let _s1: bool = diag.append_slice(sh_ps, sh_pl, out_path);
+    let _s2: bool = diag.append_slice(sh_ps, sh_pl, ".native.sh");
+    let _wsh: bool = fs.fs_write_file_str(sh_p[0..sh_pl], ld_cmd[0..ld_len]);
+
+    var cp: proc.ChildProcess = try proc.proc_spawn2("/bin/sh", sh_p[0..sh_pl]);
+    proc.proc_close_stdin(cp);
+    var drain: [4096]u8 = [0; 4096];
+    var ds: []u8 = drain[0..4096];
+    while (true) {
+        let nr_e: usize = proc.proc_read_stderr(cp, ds) catch 0;
+        if (nr_e == 0) { break; }
+    }
+    let rc: i32 = try proc.proc_wait(cp);
+    if (rc != 0) {
+        return -6;
+    }
+    return @as(i64, mg.topo_count);
+}
