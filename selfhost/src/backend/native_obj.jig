@@ -565,28 +565,28 @@ pub impl fn build_elf64_obj_multi(
     wr_bytes(shstr_s, shstr_len, ".rela.text"); shstr_len = shstr_len + 11;
 
     // 2. Build .strtab
-    var strtab: [8192]u8 = [0; 8192];
-    var strtab_s: []u8 = strtab[0..8192];
+    var strtab: [32768]u8 = [0; 32768];
+    var strtab_s: []u8 = strtab[0..32768];
     var strtab_len: usize = 1;
-    var def_str_offs: [128]u32 = [0; 128];
+    var def_str_offs: [256]u32 = [0; 256];
     var di: usize = 0;
-    while (di < def_cnt && di < 128) {
+    while (di < def_cnt && di < 256) {
         def_str_offs[di] = @as(u32, strtab_len);
         let ds: usize = def_starts[di];
         let dl: usize = def_lens[di];
-        if (strtab_len + dl + 1 < 8192 && ds + dl <= sym_pool.len) {
+        if (strtab_len + dl + 1 < 32768 && ds + dl <= sym_pool.len) {
             wr_bytes(strtab_s, strtab_len, sym_pool[ds..ds + dl]);
             strtab_len = strtab_len + dl + 1;
         }
         di = di + 1;
     }
-    var ext_str_offs: [128]u32 = [0; 128];
+    var ext_str_offs: [256]u32 = [0; 256];
     var ei: usize = 0;
-    while (ei < ext_cnt && ei < 128) {
+    while (ei < ext_cnt && ei < 256) {
         ext_str_offs[ei] = @as(u32, strtab_len);
         let es: usize = ext_starts[ei];
         let el: usize = ext_lens[ei];
-        if (strtab_len + el + 1 < 8192 && es + el <= sym_pool.len) {
+        if (strtab_len + el + 1 < 32768 && es + el <= sym_pool.len) {
             wr_bytes(strtab_s, strtab_len, sym_pool[es..es + el]);
             strtab_len = strtab_len + el + 1;
         }
@@ -635,7 +635,7 @@ pub impl fn build_elf64_obj_multi(
     out[symtab_off + 48 + 4] = 0x03; wr_u16(out, symtab_off + 48 + 6, 2);
 
     di = 0;
-    while (di < def_cnt && di < 128) {
+    while (di < def_cnt && di < 256) {
         let so: usize = symtab_off + (3 + di) * 24;
         wr_u32(out, so + 0, def_str_offs[di]);
         out[so + 4] = 0x12; // STB_GLOBAL | STT_FUNC
@@ -645,7 +645,7 @@ pub impl fn build_elf64_obj_multi(
     }
 
     ei = 0;
-    while (ei < ext_cnt && ei < 128) {
+    while (ei < ext_cnt && ei < 256) {
         let so2: usize = symtab_off + (3 + def_cnt + ei) * 24;
         wr_u32(out, so2 + 0, ext_str_offs[ei]);
         out[so2 + 4] = 0x10; // STB_GLOBAL | STT_NOTYPE

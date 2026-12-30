@@ -345,6 +345,48 @@ impl fn main() -> void caps(io.stdout, alloc) {
             m2_lines = r_m2.stdout.strip().splitlines()
             assert m2_lines == ["PURE_JIG_L3_M2_MULTI_OK", "50", "404", "967"], f"L3-M2 MISMATCH: {m2_lines}"
             print(f"  [PASS L3-M2-Multi] 3-module native project linked via bare ld (ZERO CC/as/QBE/Zig): {m2_lines}")
+
+            # Gate L3-M3b: Cross-module 48B struct sret (r10) + cross-module inout scalar + string/subslice args + 16-arg ABI
+            m3b_dir = os.path.join(td, "l3_m3b_proj")
+            os.makedirs(m3b_dir, exist_ok=True)
+            with open(os.path.join(m3b_dir, "lib_m3b.jig"), "w") as f:
+                f.write("""pub struct BigToken { kind: i64, start: i64, len: i64, line: i64, col: i64, flags: i64 }
+pub impl fn make_token(in k: i64, in st: i64, in ln: i64, in l: i64, in c: i64, in fl: i64) -> BigToken caps(pure) {
+    return BigToken { .kind = k, .start = st, .len = ln, .line = l, .col = c, .flags = fl };
+}
+pub impl fn copy_token(in t: BigToken) -> BigToken caps(pure) {
+    var out: BigToken = BigToken { .kind = t.kind + 1, .start = t.start, .len = t.len, .line = t.line, .col = t.col, .flags = t.flags * 2 };
+    return out;
+}
+pub impl fn bump_pos(inout pos: usize, in delta: usize) -> void caps(pure) { pos = pos + delta; }
+pub impl fn slice_sum(in s: []const u8) -> i64 caps(pure) {
+    var acc: i64 = 0; var i: usize = 0;
+    while (i < s.len) { acc = acc + @as(i64, s[i]); i = i + 1; }
+    return acc;
+}
+""")
+            m3b_main = os.path.join(m3b_dir, "main_m3b.jig")
+            m3b_bin = os.path.join(m3b_dir, "app_m3b")
+            with open(m3b_main, "w") as f:
+                f.write("""import lm = "./lib_m3b.jig";
+impl fn main() -> void caps(io.stdout) {
+    println_str("PURE_JIG_L3_M3B_OK");
+    let t1: lm.BigToken = lm.make_token(10, 20, 30, 40, 50, 60);
+    let t2: lm.BigToken = lm.copy_token(t1);
+    println_i64(t1.kind + t1.start + t1.len + t1.line + t1.col + t1.flags + t2.kind + t2.flags);
+    var pos: usize = 100;
+    lm.bump_pos(pos, 23);
+    println_i64(@as(i64, pos));
+    println_i64(lm.slice_sum("ABC"));
+    var buf: [8]u8 = [0; 8]; buf[1] = 10; buf[2] = 20; buf[3] = 30;
+    println_i64(lm.slice_sum(buf[1..4]));
+}
+""")
+            run([os.path.join(BUILD, "jig"), "build", "--backend=native", "-o", m3b_bin, m3b_main], env=l3_ld_env)
+            r_m3b = run([m3b_bin], env=empty_env)
+            m3b_lines = r_m3b.stdout.strip().splitlines()
+            assert m3b_lines == ["PURE_JIG_L3_M3B_OK", "341", "123", "198", "60"], f"L3-M3B MISMATCH: {m3b_lines}"
+            print(f"  [PASS L3-M3b-ABI] Cross-module 48B sret + inout + string/subslice ABI (ZERO CC/as/QBE/Zig): {m3b_lines}")
     finally:
         if jailed and os.path.exists(ZIG_OUT_JAILED):
             os.rename(ZIG_OUT_JAILED, ZIG_OUT)

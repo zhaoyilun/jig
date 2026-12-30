@@ -7,25 +7,25 @@
 
 import diag = "../diag.jig";
 
-pub const M2_MAX_POOL: usize = 8192;
-pub const M2_MAX_DEFS: usize = 128;
-pub const M2_MAX_EXTS: usize = 128;
-pub const M2_MAX_CONSTS: usize = 256;
+pub const M2_MAX_POOL: usize = 32768;
+pub const M2_MAX_DEFS: usize = 256;
+pub const M2_MAX_EXTS: usize = 256;
+pub const M2_MAX_CONSTS: usize = 1024;
 pub const M2_MAX_ENUMS: usize = 32;
 pub const M2_MAX_VARIANTS: usize = 128;
 pub const M2_MAX_IMPS: usize = 32;
 
 pub struct M2Meta {
-    sym_pool: [8192]u8,
+    sym_pool: [32768]u8,
     sym_len: usize,
     // Exported global functions for multi-module ELF64 .o
-    def_starts: [128]usize,
-    def_lens: [128]usize,
-    def_offs: [128]usize,
+    def_starts: [256]usize,
+    def_lens: [256]usize,
+    def_offs: [256]usize,
     def_cnt: usize,
     // Undefined external / cross-module symbols for PLT32 relocations
-    ext_starts: [128]usize,
-    ext_lens: [128]usize,
+    ext_starts: [256]usize,
+    ext_lens: [256]usize,
     ext_cnt: usize,
     // Module prefix (e.g. "m1_diag_") when compiling in multi-module mode
     mod_pfx: [64]u8,
@@ -38,9 +38,9 @@ pub struct M2Meta {
     imp_pfx_ln: [32]usize,
     imp_cnt: usize,
     // Integer constants table (local "FOO" and imported "alias.FOO" in sym_pool)
-    cn_st: [256]usize,
-    cn_ln: [256]usize,
-    cn_val: [256]i64,
+    cn_st: [1024]usize,
+    cn_ln: [1024]usize,
+    cn_val: [1024]i64,
     cn_cnt: usize,
     // Enum definitions (names & variants in sym_pool)
     en_st: [32]usize,
@@ -53,22 +53,37 @@ pub struct M2Meta {
     ev_val: [128]i64,
     ev_cnt: usize,
     // Error-union & optional return tracking
-    fn_ret_err: [128]bool,
+    fn_ret_err: [256]bool,
     cur_fn_is_err: bool,
     last_is_opt: bool,
+    // Cross-module struct layouts (alias.StructName -> field base & count)
+    xst_st: [128]usize,
+    xst_ln: [128]usize,
+    xst_base: [128]usize,
+    xst_fcnt: [128]usize,
+    xst_cnt: usize,
+    xfld_st: [1024]usize,
+    xfld_ln: [1024]usize,
+    xfld_kind: [1024]u8,
+    xfld_cnt: usize,
+    // Cross-module function inout param bitmasks (alias.fn -> bitmask)
+    xfn_st: [256]usize,
+    xfn_ln: [256]usize,
+    xfn_inout: [256]u32,
+    xfn_cnt: usize,
 }
 
 pub spec fn m2_init() -> M2Meta caps(pure);
 pub impl fn m2_init() -> M2Meta caps(pure) {
     return M2Meta {
-        .sym_pool = [0; 8192],
+        .sym_pool = [0; 32768],
         .sym_len = 0,
-        .def_starts = [0; 128],
-        .def_lens = [0; 128],
-        .def_offs = [0; 128],
+        .def_starts = [0; 256],
+        .def_lens = [0; 256],
+        .def_offs = [0; 256],
         .def_cnt = 0,
-        .ext_starts = [0; 128],
-        .ext_lens = [0; 128],
+        .ext_starts = [0; 256],
+        .ext_lens = [0; 256],
         .ext_cnt = 0,
         .mod_pfx = [0; 64],
         .mod_pfx_len = 0,
@@ -78,9 +93,9 @@ pub impl fn m2_init() -> M2Meta caps(pure) {
         .imp_pfx_st = [0; 32],
         .imp_pfx_ln = [0; 32],
         .imp_cnt = 0,
-        .cn_st = [0; 256],
-        .cn_ln = [0; 256],
-        .cn_val = [0; 256],
+        .cn_st = [0; 1024],
+        .cn_ln = [0; 1024],
+        .cn_val = [0; 1024],
         .cn_cnt = 0,
         .en_st = [0; 32],
         .en_ln = [0; 32],
@@ -91,9 +106,22 @@ pub impl fn m2_init() -> M2Meta caps(pure) {
         .ev_ln = [0; 128],
         .ev_val = [0; 128],
         .ev_cnt = 0,
-        .fn_ret_err = [false; 128],
+        .fn_ret_err = [false; 256],
         .cur_fn_is_err = false,
         .last_is_opt = false,
+        .xst_st = [0; 128],
+        .xst_ln = [0; 128],
+        .xst_base = [0; 128],
+        .xst_fcnt = [0; 128],
+        .xst_cnt = 0,
+        .xfld_st = [0; 1024],
+        .xfld_ln = [0; 1024],
+        .xfld_kind = [0; 1024],
+        .xfld_cnt = 0,
+        .xfn_st = [0; 256],
+        .xfn_ln = [0; 256],
+        .xfn_inout = [0; 256],
+        .xfn_cnt = 0,
     };
 }
 
@@ -319,4 +347,98 @@ pub impl fn m2_hash_error_tag(in tag: []const u8) -> i64 caps(pure) {
     }
     if (h == 0) { h = 1; }
     return @as(i64, h);
+}
+
+pub spec fn m2_begin_xstruct(inout m: M2Meta, in alias: []const u8, in sname: []const u8) -> i32 caps(pure);
+pub impl fn m2_begin_xstruct(inout m: M2Meta, in alias: []const u8, in sname: []const u8) -> i32 caps(pure) {
+    if (m.xst_cnt >= 128) { return -1; }
+    let idx: usize = m.xst_cnt;
+    m.xst_st[idx] = m2_intern_triple(m, alias, 46, sname);
+    m.xst_ln[idx] = alias.len + 1 + sname.len;
+    m.xst_base[idx] = m.xfld_cnt;
+    m.xst_fcnt[idx] = 0;
+    m.xst_cnt = idx + 1;
+    return @as(i32, idx);
+}
+
+pub spec fn m2_add_xfield(inout m: M2Meta, in xsid: i32, in fname: []const u8, in fkind: u8) -> void caps(pure);
+pub impl fn m2_add_xfield(inout m: M2Meta, in xsid: i32, in fname: []const u8, in fkind: u8) -> void caps(pure) {
+    if (xsid < 0 || @as(usize, xsid) >= m.xst_cnt || m.xfld_cnt >= 1024) { return; }
+    let fi: usize = m.xfld_cnt;
+    m.xfld_st[fi] = m2_intern(m, fname);
+    m.xfld_ln[fi] = fname.len;
+    m.xfld_kind[fi] = fkind;
+    m.xfld_cnt = fi + 1;
+    let us: usize = @as(usize, xsid);
+    m.xst_fcnt[us] = m.xst_fcnt[us] + 1;
+}
+
+pub spec fn m2_find_xstruct(in m: M2Meta, in alias: []const u8, in sname: []const u8) -> i32 caps(pure);
+pub impl fn m2_find_xstruct(in m: M2Meta, in alias: []const u8, in sname: []const u8) -> i32 caps(pure) {
+    var tmp: [128]u8 = [0; 128];
+    var ti: usize = 0;
+    var i: usize = 0;
+    while (i < alias.len && ti < 126) { tmp[ti] = alias[i]; ti = ti + 1; i = i + 1; }
+    tmp[ti] = 46; ti = ti + 1;
+    var j: usize = 0;
+    while (j < sname.len && ti < 127) { tmp[ti] = sname[j]; ti = ti + 1; j = j + 1; }
+    var k: usize = 0;
+    while (k < m.xst_cnt) {
+        let s: usize = m.xst_st[k];
+        let l: usize = m.xst_ln[k];
+        if (l == ti && diag.slices_equal(m.sym_pool[s..s + l], tmp[0..ti])) {
+            return @as(i32, k);
+        }
+        k = k + 1;
+    }
+    return -1;
+}
+
+pub spec fn m2_find_xfield(in m: M2Meta, in xsid: i32, in fname: []const u8) -> i32 caps(pure);
+pub impl fn m2_find_xfield(in m: M2Meta, in xsid: i32, in fname: []const u8) -> i32 caps(pure) {
+    if (xsid < 0 || @as(usize, xsid) >= m.xst_cnt) { return -1; }
+    let us: usize = @as(usize, xsid);
+    let base: usize = m.xst_base[us];
+    let cnt: usize = m.xst_fcnt[us];
+    var i: usize = 0;
+    while (i < cnt) {
+        let s: usize = m.xfld_st[base + i];
+        let l: usize = m.xfld_ln[base + i];
+        if (l == fname.len && diag.slices_equal(m.sym_pool[s..s + l], fname)) {
+            return @as(i32, i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+pub spec fn m2_add_xfn_sig(inout m: M2Meta, in alias: []const u8, in fname: []const u8, in inout_mask: u32) -> void caps(pure);
+pub impl fn m2_add_xfn_sig(inout m: M2Meta, in alias: []const u8, in fname: []const u8, in inout_mask: u32) -> void caps(pure) {
+    if (m.xfn_cnt >= 256) { return; }
+    let idx: usize = m.xfn_cnt;
+    m.xfn_st[idx] = m2_intern_triple(m, alias, 46, fname);
+    m.xfn_ln[idx] = alias.len + 1 + fname.len;
+    m.xfn_inout[idx] = inout_mask;
+    m.xfn_cnt = idx + 1;
+}
+
+pub spec fn m2_get_xfn_inout_mask(in m: M2Meta, in alias: []const u8, in fname: []const u8) -> u32 caps(pure);
+pub impl fn m2_get_xfn_inout_mask(in m: M2Meta, in alias: []const u8, in fname: []const u8) -> u32 caps(pure) {
+    var tmp: [128]u8 = [0; 128];
+    var ti: usize = 0;
+    var i: usize = 0;
+    while (i < alias.len && ti < 126) { tmp[ti] = alias[i]; ti = ti + 1; i = i + 1; }
+    tmp[ti] = 46; ti = ti + 1;
+    var j: usize = 0;
+    while (j < fname.len && ti < 127) { tmp[ti] = fname[j]; ti = ti + 1; j = j + 1; }
+    var k: usize = 0;
+    while (k < m.xfn_cnt) {
+        let s: usize = m.xfn_st[k];
+        let l: usize = m.xfn_ln[k];
+        if (l == ti && diag.slices_equal(m.sym_pool[s..s + l], tmp[0..ti])) {
+            return m.xfn_inout[k];
+        }
+        k = k + 1;
+    }
+    return 0;
 }
