@@ -27,6 +27,7 @@ pub struct FileStat {
 extern fn jig_os_fs_read_file_byte_count(in path: []const u8) -> i64 caps(io.fs, unsafe_ffi);
 extern fn jig_os_fs_read_into(in path: []const u8, in out: []u8) -> i64 caps(io.fs, unsafe_ffi);
 extern fn jig_os_fs_write_file_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi);
+extern fn jig_os_fs_chmod_exec(in path: []const u8) -> void caps(io.fs, unsafe_ffi);
 extern fn jig_os_fs_append_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi);
 
 // M39 T39.1 streaming linear shims
@@ -56,6 +57,11 @@ pub impl fn fs_read_into(in path: []const u8, in out: []u8) -> i64 caps(io.fs, u
 pub spec fn fs_write_file_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi);
 pub impl fn fs_write_file_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi) {
     return jig_os_fs_write_file_str(path, data);
+}
+
+pub spec fn fs_chmod_exec(in path: []const u8) -> void caps(io.fs, unsafe_ffi);
+pub impl fn fs_chmod_exec(in path: []const u8) -> void caps(io.fs, unsafe_ffi) {
+    jig_os_fs_chmod_exec(path);
 }
 
 pub spec fn fs_append_str(in path: []const u8, in data: []const u8) -> bool caps(io.fs, unsafe_ffi);

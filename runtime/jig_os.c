@@ -113,6 +113,16 @@ bool jig_os_fs_write_file_str(const void* path_sl, const void* data_sl) {
     return ok;
 }
 
+void jig_os_fs_chmod_exec(const void* path_sl) {
+#ifndef _WIN32
+    char pbuf[4096];
+    if (!jig_os_copy_cstr(path_sl, pbuf, sizeof(pbuf))) return;
+    (void)chmod(pbuf, 0755);
+#else
+    (void)path_sl;
+#endif
+}
+
 bool jig_os_fs_append_str(const void* path_sl, const void* data_sl) {
     char path[4096];
     if (!jig_os_copy_cstr(path_sl, path, sizeof(path)) || !data_sl) return false;
@@ -2082,6 +2092,11 @@ void jig_os_tls_close(int64_t conn_handle) {
  * Windows Native Runtime (Win32 / Winsock2 / WSAPoll / SRWLOCK / BCrypt / TLS)
  * ========================================================================= */
 #if defined(_WIN32) && !defined(JIG_FREESTANDING)
+#ifndef SECURITY_WIN32
+#define SECURITY_WIN32
+#endif
+#include <security.h>
+#include <schannel.h>
 
 typedef struct {
     const JigConstSliceU8* ptr;
@@ -3518,51 +3533,262 @@ static BOOL CALLBACK jig_wssl_init_cb(PINIT_ONCE once, PVOID param, PVOID* ctx) 
     return TRUE;
 }
 
+/* ---- Native Zero-Dependency Windows SChannel SSPI (TLS 1.2/1.3 via secur32.dll) ---- */
+typedef PSecurityFunctionTableA (SEC_ENTRY *jig_win_init_sec_iface_fn)(void);
+
+static PSecurityFunctionTableA g_wsch_sspi = NULL;
+static INIT_ONCE g_wsch_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK jig_wsch_init_cb(PINIT_ONCE once, PVOID param, PVOID* ctx) {
+    (void)once; (void)param; (void)ctx;
+    HMODULE h = LoadLibraryA("secur32.dll");
+    if (!h) return TRUE;
+    jig_win_init_sec_iface_fn init_fn = (jig_win_init_sec_iface_fn)(void*)GetProcAddress(h, "InitSecurityInterfaceA");
+    if (init_fn) {
+        g_wsch_sspi = init_fn();
+    }
+    return TRUE;
+}
+
+static int jig_wsch_ready(void) {
+    InitOnceExecuteOnce(&g_wsch_once, jig_wsch_init_cb, NULL, NULL);
+    return (g_wsch_sspi &&
+            g_wsch_sspi->AcquireCredentialsHandleA &&
+            g_wsch_sspi->InitializeSecurityContextA &&
+            g_wsch_sspi->DeleteSecurityContext &&
+            g_wsch_sspi->FreeCredentialsHandle &&
+            g_wsch_sspi->FreeContextBuffer &&
+            g_wsch_sspi->QueryContextAttributesA &&
+            g_wsch_sspi->EncryptMessage &&
+            g_wsch_sspi->DecryptMessage) ? 1 : 0;
+}
+
+static int jig_win_send_all(SOCKET s, const uint8_t* data, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        int chunk = (len - sent > 65536) ? 65536 : (int)(len - sent);
+        int n = send(s, (const char*)(data + sent), chunk, 0);
+        if (n <= 0) return -1;
+        sent += (size_t)n;
+    }
+    return 0;
+}
+
 typedef struct {
+    int is_schannel;
+    int32_t fd;
+    /* OpenSSL fallback fields (used for server_ctx / accept when libssl DLL is present) */
     void* ssl;
     void* owned_ctx;
-    int32_t fd;
+    /* Native SChannel SSPI fields */
+    SOCKET sock;
+    CredHandle cred;
+    CtxtHandle ctxt;
+    int has_cred;
+    int has_ctxt;
+    SecPkgContext_StreamSizes sizes;
+    uint8_t* enc_buf;
+    size_t enc_len;
+    size_t enc_cap;
+    uint8_t* dec_buf;
+    size_t dec_off;
+    size_t dec_len;
+    size_t dec_cap;
+    int eof;
 } JigWinTlsConn;
 
+static int jig_wsch_ensure_enc_cap(JigWinTlsConn* c, size_t need) {
+    if (c->enc_cap >= need) return 1;
+    size_t ncap = c->enc_cap ? c->enc_cap : 32768;
+    while (ncap < need) ncap *= 2;
+    if (ncap > 4 * 1024 * 1024) return 0;
+    uint8_t* p = (uint8_t*)realloc(c->enc_buf, ncap);
+    if (!p) return 0;
+    c->enc_buf = p;
+    c->enc_cap = ncap;
+    return 1;
+}
+
+static int jig_wsch_stash_dec(JigWinTlsConn* c, const uint8_t* data, size_t len) {
+    if (len == 0) return 1;
+    if (c->dec_off == c->dec_len) {
+        c->dec_off = 0;
+        c->dec_len = 0;
+    } else if (c->dec_off > 0) {
+        memmove(c->dec_buf, c->dec_buf + c->dec_off, c->dec_len - c->dec_off);
+        c->dec_len -= c->dec_off;
+        c->dec_off = 0;
+    }
+    if (c->dec_len + len > c->dec_cap) {
+        size_t ncap = c->dec_cap ? c->dec_cap : 16384;
+        while (ncap < c->dec_len + len) ncap *= 2;
+        if (ncap > 4 * 1024 * 1024) return 0;
+        uint8_t* p = (uint8_t*)realloc(c->dec_buf, ncap);
+        if (!p) return 0;
+        c->dec_buf = p;
+        c->dec_cap = ncap;
+    }
+    memcpy(c->dec_buf + c->dec_len, data, len);
+    c->dec_len += len;
+    return 1;
+}
+
+static void jig_wsch_free(JigWinTlsConn* c) {
+    if (!c) return;
+    if (c->has_ctxt && g_wsch_sspi) {
+        g_wsch_sspi->DeleteSecurityContext(&c->ctxt);
+        c->has_ctxt = 0;
+    }
+    if (c->has_cred && g_wsch_sspi) {
+        g_wsch_sspi->FreeCredentialsHandle(&c->cred);
+        c->has_cred = 0;
+    }
+    free(c->enc_buf);
+    free(c->dec_buf);
+    if (c->fd >= 0) jig_os_tcp_close(c->fd);
+    free(c);
+}
+
 int32_t jig_os_tls_available(void) {
+    if (jig_wsch_ready()) return 1;
     InitOnceExecuteOnce(&g_wssl_once, jig_wssl_init_cb, NULL, NULL);
     return g_wssl_api.ready;
 }
 
 int64_t jig_os_tls_connect(const void* host_sl, int32_t port, bool verify_peer) {
-    if (!jig_os_tls_available()) return 0;
+    if (!jig_wsch_ready()) return 0;
     char hbuf[512];
     if (!jig_os_copy_cstr(host_sl, hbuf, sizeof(hbuf))) return 0;
     int32_t fd = jig_os_tcp_connect(host_sl, port);
     if (fd < 0) return 0;
     SOCKET s = jig_win_sock_get(fd);
-    void* ctx = g_wssl_api.ctx_new(g_wssl_api.client_method());
-    if (!ctx) { jig_os_tcp_close(fd); return 0; }
+    if (s == INVALID_SOCKET) { jig_os_tcp_close(fd); return 0; }
+
+    JigWinTlsConn* c = (JigWinTlsConn*)calloc(1, sizeof(JigWinTlsConn));
+    if (!c) { jig_os_tcp_close(fd); return 0; }
+    c->is_schannel = 1;
+    c->fd = fd;
+    c->sock = s;
+    if (!jig_wsch_ensure_enc_cap(c, 32768)) { jig_wsch_free(c); return 0; }
+
+    SCHANNEL_CRED sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.dwVersion = SCHANNEL_CRED_VERSION;
+    sc.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
     if (verify_peer) {
-        if (g_wssl_api.ctx_set_default_verify_paths) g_wssl_api.ctx_set_default_verify_paths(ctx);
-        if (g_wssl_api.ctx_set_verify) g_wssl_api.ctx_set_verify(ctx, 1, NULL);
+        sc.dwFlags |= SCH_CRED_AUTO_CRED_VALIDATION;
     } else {
-        if (g_wssl_api.ctx_set_verify) g_wssl_api.ctx_set_verify(ctx, 0, NULL);
+        sc.dwFlags |= SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_IGNORE_NO_REVOCATION_CHECK | SCH_CRED_IGNORE_REVOCATION_OFFLINE;
     }
-    void* ssl = g_wssl_api.ssl_new(ctx);
-    if (!ssl) { g_wssl_api.ctx_free(ctx); jig_os_tcp_close(fd); return 0; }
-    if (g_wssl_api.ssl_ctrl) g_wssl_api.ssl_ctrl(ssl, 55, 0, hbuf);
-    if (verify_peer && g_wssl_api.ssl_set1_host) g_wssl_api.ssl_set1_host(ssl, hbuf);
-    g_wssl_api.ssl_set_fd(ssl, (int)s);
-    if (g_wssl_api.ssl_connect(ssl) != 1) {
-        g_wssl_api.ssl_free(ssl); g_wssl_api.ctx_free(ctx); jig_os_tcp_close(fd); return 0;
+
+    TimeStamp ts;
+    SECURITY_STATUS st = g_wsch_sspi->AcquireCredentialsHandleA(
+        NULL, (SEC_CHAR*)UNISP_NAME_A, SECPKG_CRED_OUTBOUND, NULL, &sc, NULL, NULL, &c->cred, &ts);
+    if (st != SEC_E_OK) { jig_wsch_free(c); return 0; }
+    c->has_cred = 1;
+
+    DWORD req_flags = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT |
+                      ISC_REQ_CONFIDENTIALITY | ISC_REQ_EXTENDED_ERROR |
+                      ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM;
+    if (!verify_peer) req_flags |= ISC_REQ_MANUAL_CRED_VALIDATION;
+    DWORD out_flags = 0;
+
+    /* Initial ClientHello */
+    SecBuffer out_bufs[1];
+    out_bufs[0].pvBuffer = NULL;
+    out_bufs[0].BufferType = SECBUFFER_TOKEN;
+    out_bufs[0].cbBuffer = 0;
+    SecBufferDesc out_desc;
+    out_desc.ulVersion = SECBUFFER_VERSION;
+    out_desc.cBuffers = 1;
+    out_desc.pBuffers = out_bufs;
+
+    st = g_wsch_sspi->InitializeSecurityContextA(
+        &c->cred, NULL, (SEC_CHAR*)hbuf, req_flags, 0, 0, NULL, 0,
+        &c->ctxt, &out_desc, &out_flags, &ts);
+    if (st != SEC_I_CONTINUE_NEEDED) {
+        if (out_bufs[0].pvBuffer) g_wsch_sspi->FreeContextBuffer(out_bufs[0].pvBuffer);
+        jig_wsch_free(c);
+        return 0;
     }
-    JigWinTlsConn* conn = (JigWinTlsConn*)malloc(sizeof(JigWinTlsConn));
-    if (!conn) {
-        g_wssl_api.ssl_shutdown(ssl); g_wssl_api.ssl_free(ssl); g_wssl_api.ctx_free(ctx);
-        jig_os_tcp_close(fd); return 0;
+    c->has_ctxt = 1;
+    if (out_bufs[0].pvBuffer && out_bufs[0].cbBuffer > 0) {
+        int sres = jig_win_send_all(s, (const uint8_t*)out_bufs[0].pvBuffer, out_bufs[0].cbBuffer);
+        g_wsch_sspi->FreeContextBuffer(out_bufs[0].pvBuffer);
+        if (sres != 0) { jig_wsch_free(c); return 0; }
     }
-    conn->ssl = ssl; conn->owned_ctx = ctx; conn->fd = fd;
-    return (int64_t)(uintptr_t)conn;
+
+    /* Handshake loop */
+    while (st == SEC_I_CONTINUE_NEEDED || st == SEC_E_INCOMPLETE_MESSAGE || st == SEC_I_INCOMPLETE_CREDENTIALS) {
+        if (c->enc_len == 0 || st == SEC_E_INCOMPLETE_MESSAGE) {
+            if (c->enc_cap - c->enc_len < 4096) {
+                if (!jig_wsch_ensure_enc_cap(c, c->enc_cap * 2)) { jig_wsch_free(c); return 0; }
+            }
+            int r = recv(s, (char*)(c->enc_buf + c->enc_len), (int)(c->enc_cap - c->enc_len), 0);
+            if (r <= 0) { jig_wsch_free(c); return 0; }
+            c->enc_len += (size_t)r;
+        }
+
+        SecBuffer in_bufs[2];
+        in_bufs[0].pvBuffer = c->enc_buf;
+        in_bufs[0].cbBuffer = (unsigned long)c->enc_len;
+        in_bufs[0].BufferType = SECBUFFER_TOKEN;
+        in_bufs[1].pvBuffer = NULL;
+        in_bufs[1].cbBuffer = 0;
+        in_bufs[1].BufferType = SECBUFFER_EMPTY;
+        SecBufferDesc in_desc;
+        in_desc.ulVersion = SECBUFFER_VERSION;
+        in_desc.cBuffers = 2;
+        in_desc.pBuffers = in_bufs;
+
+        out_bufs[0].pvBuffer = NULL;
+        out_bufs[0].BufferType = SECBUFFER_TOKEN;
+        out_bufs[0].cbBuffer = 0;
+
+        st = g_wsch_sspi->InitializeSecurityContextA(
+            &c->cred, &c->ctxt, (SEC_CHAR*)hbuf, req_flags, 0, 0, &in_desc, 0,
+            NULL, &out_desc, &out_flags, &ts);
+
+        if (st == SEC_E_OK || st == SEC_I_CONTINUE_NEEDED ||
+            (FAILED(st) && (out_flags & ISC_RET_EXTENDED_ERROR))) {
+            if (out_bufs[0].pvBuffer && out_bufs[0].cbBuffer > 0) {
+                int sres = jig_win_send_all(s, (const uint8_t*)out_bufs[0].pvBuffer, out_bufs[0].cbBuffer);
+                g_wsch_sspi->FreeContextBuffer(out_bufs[0].pvBuffer);
+                if (sres != 0) { jig_wsch_free(c); return 0; }
+            }
+        } else if (out_bufs[0].pvBuffer) {
+            g_wsch_sspi->FreeContextBuffer(out_bufs[0].pvBuffer);
+        }
+
+        if (st == SEC_E_INCOMPLETE_MESSAGE) {
+            continue;
+        }
+        if (st != SEC_E_OK && st != SEC_I_CONTINUE_NEEDED && st != SEC_I_INCOMPLETE_CREDENTIALS) {
+            jig_wsch_free(c);
+            return 0;
+        }
+
+        if (in_bufs[1].BufferType == SECBUFFER_EXTRA && in_bufs[1].cbBuffer > 0) {
+            size_t extra = (size_t)in_bufs[1].cbBuffer;
+            memmove(c->enc_buf, c->enc_buf + (c->enc_len - extra), extra);
+            c->enc_len = extra;
+        } else {
+            c->enc_len = 0;
+        }
+
+        if (st == SEC_E_OK) break;
+    }
+
+    if (g_wsch_sspi->QueryContextAttributesA(&c->ctxt, SECPKG_ATTR_STREAM_SIZES, &c->sizes) != SEC_E_OK) {
+        jig_wsch_free(c);
+        return 0;
+    }
+    return (int64_t)(uintptr_t)c;
 }
 
 int64_t jig_os_tls_server_ctx_create(const void* cert_path_sl, const void* key_path_sl) {
-    if (!jig_os_tls_available()) return 0;
+    InitOnceExecuteOnce(&g_wssl_once, jig_wssl_init_cb, NULL, NULL);
+    if (!g_wssl_api.ready) return 0;
     char cbuf[1024], kbuf[1024];
     if (!jig_os_copy_cstr(cert_path_sl, cbuf, sizeof(cbuf))) return 0;
     if (!jig_os_copy_cstr(key_path_sl, kbuf, sizeof(kbuf))) return 0;
@@ -3578,12 +3804,14 @@ int64_t jig_os_tls_server_ctx_create(const void* cert_path_sl, const void* key_p
 }
 
 void jig_os_tls_server_ctx_destroy(int64_t ctx_handle) {
-    if (!ctx_handle || !jig_os_tls_available()) return;
+    InitOnceExecuteOnce(&g_wssl_once, jig_wssl_init_cb, NULL, NULL);
+    if (!ctx_handle || !g_wssl_api.ready) return;
     g_wssl_api.ctx_free((void*)(uintptr_t)ctx_handle);
 }
 
 int64_t jig_os_tls_accept_fd(int64_t ctx_handle, int32_t client_fd) {
-    if (!ctx_handle || client_fd < 0 || !jig_os_tls_available()) {
+    InitOnceExecuteOnce(&g_wssl_once, jig_wssl_init_cb, NULL, NULL);
+    if (!ctx_handle || client_fd < 0 || !g_wssl_api.ready) {
         if (client_fd >= 0) jig_os_tcp_close(client_fd);
         return 0;
     }
@@ -3595,45 +3823,205 @@ int64_t jig_os_tls_accept_fd(int64_t ctx_handle, int32_t client_fd) {
     if (g_wssl_api.ssl_accept(ssl) != 1) {
         g_wssl_api.ssl_free(ssl); jig_os_tcp_close(client_fd); return 0;
     }
-    JigWinTlsConn* conn = (JigWinTlsConn*)malloc(sizeof(JigWinTlsConn));
+    JigWinTlsConn* conn = (JigWinTlsConn*)calloc(1, sizeof(JigWinTlsConn));
     if (!conn) {
         g_wssl_api.ssl_shutdown(ssl); g_wssl_api.ssl_free(ssl);
         jig_os_tcp_close(client_fd); return 0;
     }
-    conn->ssl = ssl; conn->owned_ctx = NULL; conn->fd = client_fd;
+    conn->is_schannel = 0; conn->ssl = ssl; conn->owned_ctx = NULL; conn->fd = client_fd;
     return (int64_t)(uintptr_t)conn;
 }
 
 int64_t jig_os_tls_read(int64_t conn_handle, const void* buf_sl) {
-    if (!conn_handle || !buf_sl || !jig_os_tls_available()) return -1;
-    JigWinTlsConn* conn = (JigWinTlsConn*)(uintptr_t)conn_handle;
+    if (!conn_handle || !buf_sl) return -1;
+    JigWinTlsConn* c = (JigWinTlsConn*)(uintptr_t)conn_handle;
     const JigSliceU8* sl = (const JigSliceU8*)buf_sl;
     if (sl->len == 0) return 0;
-    int cap = sl->len > 1073741824 ? 1073741824 : (int)sl->len;
-    int n = g_wssl_api.ssl_read(conn->ssl, sl->ptr, cap);
-    return n < 0 ? -1 : (int64_t)n;
+
+    if (!c->is_schannel) {
+        if (!g_wssl_api.ready) return -1;
+        int cap = sl->len > 1073741824 ? 1073741824 : (int)sl->len;
+        int n = g_wssl_api.ssl_read(c->ssl, sl->ptr, cap);
+        return n < 0 ? -1 : (int64_t)n;
+    }
+
+    if (c->dec_len > c->dec_off) {
+        size_t avail = c->dec_len - c->dec_off;
+        size_t take = avail < sl->len ? avail : sl->len;
+        memcpy(sl->ptr, c->dec_buf + c->dec_off, take);
+        c->dec_off += take;
+        if (c->dec_off == c->dec_len) { c->dec_off = 0; c->dec_len = 0; }
+        return (int64_t)take;
+    }
+    if (c->eof) return 0;
+
+    for (;;) {
+        if (c->enc_len > 0) {
+            SecBuffer bufs[4];
+            bufs[0].pvBuffer = c->enc_buf;
+            bufs[0].cbBuffer = (unsigned long)c->enc_len;
+            bufs[0].BufferType = SECBUFFER_DATA;
+            bufs[1].pvBuffer = NULL; bufs[1].cbBuffer = 0; bufs[1].BufferType = SECBUFFER_EMPTY;
+            bufs[2].pvBuffer = NULL; bufs[2].cbBuffer = 0; bufs[2].BufferType = SECBUFFER_EMPTY;
+            bufs[3].pvBuffer = NULL; bufs[3].cbBuffer = 0; bufs[3].BufferType = SECBUFFER_EMPTY;
+            SecBufferDesc desc;
+            desc.ulVersion = SECBUFFER_VERSION;
+            desc.cBuffers = 4;
+            desc.pBuffers = bufs;
+
+            SECURITY_STATUS st = g_wsch_sspi->DecryptMessage(&c->ctxt, &desc, 0, NULL);
+            if (st == SEC_E_OK || st == SEC_I_CONTEXT_EXPIRED || st == SEC_I_RENEGOTIATE) {
+                SecBuffer* data_buf = NULL;
+                SecBuffer* extra_buf = NULL;
+                for (int i = 0; i < 4; i++) {
+                    if (bufs[i].BufferType == SECBUFFER_DATA && !data_buf) data_buf = &bufs[i];
+                    else if (bufs[i].BufferType == SECBUFFER_EXTRA && !extra_buf) extra_buf = &bufs[i];
+                }
+                size_t copied = 0;
+                if (data_buf && data_buf->cbBuffer > 0) {
+                    size_t dlen = (size_t)data_buf->cbBuffer;
+                    copied = dlen < sl->len ? dlen : sl->len;
+                    memcpy(sl->ptr, data_buf->pvBuffer, copied);
+                    if (dlen > copied) {
+                        if (!jig_wsch_stash_dec(c, (const uint8_t*)data_buf->pvBuffer + copied, dlen - copied)) {
+                            return -1;
+                        }
+                    }
+                }
+                if (extra_buf && extra_buf->cbBuffer > 0) {
+                    size_t ex = (size_t)extra_buf->cbBuffer;
+                    memmove(c->enc_buf, extra_buf->pvBuffer, ex);
+                    c->enc_len = ex;
+                } else {
+                    c->enc_len = 0;
+                }
+                if (st == SEC_I_CONTEXT_EXPIRED) {
+                    c->eof = 1;
+                    return (int64_t)copied;
+                }
+                if (copied > 0) return (int64_t)copied;
+                continue;
+            }
+            if (st != SEC_E_INCOMPLETE_MESSAGE) {
+                return -1;
+            }
+        }
+
+        if (c->enc_cap - c->enc_len < 4096) {
+            if (!jig_wsch_ensure_enc_cap(c, c->enc_cap * 2)) return -1;
+        }
+        int r = recv(c->sock, (char*)(c->enc_buf + c->enc_len), (int)(c->enc_cap - c->enc_len), 0);
+        if (r == 0) {
+            c->eof = 1;
+            return 0;
+        }
+        if (r < 0) return -1;
+        c->enc_len += (size_t)r;
+    }
 }
 
 int64_t jig_os_tls_write(int64_t conn_handle, const void* buf_sl) {
-    if (!conn_handle || !buf_sl || !jig_os_tls_available()) return -1;
-    JigWinTlsConn* conn = (JigWinTlsConn*)(uintptr_t)conn_handle;
+    if (!conn_handle || !buf_sl) return -1;
+    JigWinTlsConn* c = (JigWinTlsConn*)(uintptr_t)conn_handle;
     const JigConstSliceU8* sl = (const JigConstSliceU8*)buf_sl;
     if (sl->len == 0) return 0;
-    int cap = sl->len > 1073741824 ? 1073741824 : (int)sl->len;
-    int n = g_wssl_api.ssl_write(conn->ssl, sl->ptr, cap);
-    return n < 0 ? -1 : (int64_t)n;
+
+    if (!c->is_schannel) {
+        if (!g_wssl_api.ready) return -1;
+        int cap = sl->len > 1073741824 ? 1073741824 : (int)sl->len;
+        int n = g_wssl_api.ssl_write(c->ssl, sl->ptr, cap);
+        return n < 0 ? -1 : (int64_t)n;
+    }
+
+    size_t max_msg = c->sizes.cbMaximumMessage ? (size_t)c->sizes.cbMaximumMessage : 16384;
+    size_t frame_cap = (size_t)c->sizes.cbHeader + max_msg + (size_t)c->sizes.cbTrailer;
+    uint8_t* frame = (uint8_t*)malloc(frame_cap);
+    if (!frame) return -1;
+
+    size_t total = 0;
+    while (total < sl->len) {
+        size_t chunk = sl->len - total;
+        if (chunk > max_msg) chunk = max_msg;
+        memcpy(frame + c->sizes.cbHeader, sl->ptr + total, chunk);
+
+        SecBuffer bufs[4];
+        bufs[0].pvBuffer = frame;
+        bufs[0].cbBuffer = c->sizes.cbHeader;
+        bufs[0].BufferType = SECBUFFER_STREAM_HEADER;
+        bufs[1].pvBuffer = frame + c->sizes.cbHeader;
+        bufs[1].cbBuffer = (unsigned long)chunk;
+        bufs[1].BufferType = SECBUFFER_DATA;
+        bufs[2].pvBuffer = frame + c->sizes.cbHeader + chunk;
+        bufs[2].cbBuffer = c->sizes.cbTrailer;
+        bufs[2].BufferType = SECBUFFER_STREAM_TRAILER;
+        bufs[3].pvBuffer = NULL;
+        bufs[3].cbBuffer = 0;
+        bufs[3].BufferType = SECBUFFER_EMPTY;
+
+        SecBufferDesc desc;
+        desc.ulVersion = SECBUFFER_VERSION;
+        desc.cBuffers = 4;
+        desc.pBuffers = bufs;
+
+        SECURITY_STATUS st = g_wsch_sspi->EncryptMessage(&c->ctxt, 0, &desc, 0);
+        if (st != SEC_E_OK) { free(frame); return -1; }
+
+        size_t wire_len = (size_t)bufs[0].cbBuffer + (size_t)bufs[1].cbBuffer + (size_t)bufs[2].cbBuffer;
+        if (jig_win_send_all(c->sock, frame, wire_len) != 0) { free(frame); return -1; }
+        total += chunk;
+    }
+    free(frame);
+    return (int64_t)total;
 }
 
 void jig_os_tls_close(int64_t conn_handle) {
-    if (!conn_handle || !jig_os_tls_available()) return;
-    JigWinTlsConn* conn = (JigWinTlsConn*)(uintptr_t)conn_handle;
-    if (conn->ssl) {
-        g_wssl_api.ssl_shutdown(conn->ssl);
-        g_wssl_api.ssl_free(conn->ssl);
+    if (!conn_handle) return;
+    JigWinTlsConn* c = (JigWinTlsConn*)(uintptr_t)conn_handle;
+    if (!c->is_schannel) {
+        if (g_wssl_api.ready && c->ssl) {
+            g_wssl_api.ssl_shutdown(c->ssl);
+            g_wssl_api.ssl_free(c->ssl);
+        }
+        if (g_wssl_api.ready && c->owned_ctx) g_wssl_api.ctx_free(c->owned_ctx);
+        if (c->fd >= 0) jig_os_tcp_close(c->fd);
+        free(c);
+        return;
     }
-    if (conn->owned_ctx) g_wssl_api.ctx_free(conn->owned_ctx);
-    if (conn->fd >= 0) jig_os_tcp_close(conn->fd);
-    free(conn);
+    /* Send TLS close_notify alert via SChannel shutdown token */
+    if (c->has_ctxt && g_wsch_sspi && g_wsch_sspi->ApplyControlToken) {
+        DWORD shutdown_type = SCHANNEL_SHUTDOWN;
+        SecBuffer sbuf;
+        sbuf.pvBuffer = &shutdown_type;
+        sbuf.BufferType = SECBUFFER_TOKEN;
+        sbuf.cbBuffer = sizeof(shutdown_type);
+        SecBufferDesc sdesc;
+        sdesc.ulVersion = SECBUFFER_VERSION;
+        sdesc.cBuffers = 1;
+        sdesc.pBuffers = &sbuf;
+        if (g_wsch_sspi->ApplyControlToken(&c->ctxt, &sdesc) == SEC_E_OK) {
+            SecBuffer obuf;
+            obuf.pvBuffer = NULL;
+            obuf.BufferType = SECBUFFER_TOKEN;
+            obuf.cbBuffer = 0;
+            SecBufferDesc odesc;
+            odesc.ulVersion = SECBUFFER_VERSION;
+            odesc.cBuffers = 1;
+            odesc.pBuffers = &obuf;
+            DWORD oflags = 0;
+            TimeStamp ts;
+            if (g_wsch_sspi->InitializeSecurityContextA(
+                    &c->cred, &c->ctxt, NULL,
+                    ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY |
+                    ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM,
+                    0, 0, NULL, 0, NULL, &odesc, &oflags, &ts) == SEC_E_OK) {
+                if (obuf.pvBuffer && obuf.cbBuffer > 0) {
+                    (void)jig_win_send_all(c->sock, (const uint8_t*)obuf.pvBuffer, obuf.cbBuffer);
+                    g_wsch_sspi->FreeContextBuffer(obuf.pvBuffer);
+                }
+            }
+        }
+    }
+    jig_wsch_free(c);
 }
 
 #endif /* _WIN32 && !JIG_FREESTANDING */

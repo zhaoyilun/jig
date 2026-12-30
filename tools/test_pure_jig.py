@@ -158,6 +158,56 @@ def main():
             r_run = run([os.path.join(BUILD, "jig"), "run", "--backend=qbe", "--no-cc", src_p], env=l2_env)
             assert r_run.stdout.strip().splitlines() == expected
             print(f"  [PASS L2-A] Pure Jig + QBE + as + ld compiled & executed with ZERO Zig and ZERO C compiler!")
+
+            # Gate L3: Pure Jig Native x86-64 Machine Code Backend (EMPTY PATH: ZERO Zig, ZERO CC, ZERO QBE, ZERO as, ZERO ld!)
+            print("=== [Gate L3] Pure Jig Native x86-64 Backend (EMPTY PATH: ZERO external tools!) ===")
+            l3_src = os.path.join(td, "l3_test.jig")
+            l3_elf = os.path.join(td, "l3_bin")
+            l3_exe = os.path.join(td, "l3_win64.exe")
+            with open(l3_src, "w") as f:
+                f.write("""impl fn fib(in n: i64) -> i64 caps(pure) {
+    if (n <= 1) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+impl fn array_mix(in n: i64) -> i64 caps(pure) {
+    var a: [8]i64 = [0; 8];
+    var i: i64 = 0;
+    while (i < 8) {
+        a[i] = (i + 1) * (i + 1);
+        i = i + 1;
+    }
+    var acc: i64 = 0;
+    var j: i64 = 0;
+    while (j < 8) {
+        acc = acc + a[j];
+        j = j + 1;
+    }
+    return acc ^ (n << 3);
+}
+
+impl fn main() -> i64 caps(io.stdout) {
+    println_str("PURE_JIG_L3_NATIVE_X64_OK");
+    println_i64(fib(15));
+    println_i64(array_mix(7));
+    println_i64(-123456789);
+    return 0;
+}
+""")
+            empty_env = {"PATH": ""}
+            run([os.path.join(BUILD, "jig"), "build", "--backend=native", "-o", l3_elf, l3_src], env=empty_env)
+            elf_bytes = open(l3_elf, "rb").read()
+            assert elf_bytes[:4] == b"\x7fELF", "Invalid ELF64 header"
+            r_l3 = run([l3_elf], env=empty_env)
+            l3_lines = r_l3.stdout.strip().splitlines()
+            expected_l3 = ["PURE_JIG_L3_NATIVE_X64_OK", "610", "244", "-123456789"]
+            assert l3_lines == expected_l3, f"L3 ELF MISMATCH: {l3_lines} vs {expected_l3}"
+            print(f"  [PASS L3-Linux] Pure Jig emitted {len(elf_bytes)} B static ELF64 & executed with ZERO external tools: {l3_lines}")
+
+            run([os.path.join(BUILD, "jig"), "build", "--backend=native", "--target=x86_64-windows", "-o", l3_exe, l3_src], env=empty_env)
+            pe_bytes = open(l3_exe, "rb").read()
+            assert pe_bytes[:2] == b"MZ" and pe_bytes[0x80:0x84] == b"PE\x00\x00" and b"kernel32.dll" in pe_bytes, "Invalid PE32+ .exe"
+            print(f"  [PASS L3-Win64] Pure Jig emitted {len(pe_bytes)} B native PE32+ .exe with ZERO external tools!")
     finally:
         if jailed and os.path.exists(ZIG_OUT_JAILED):
             os.rename(ZIG_OUT_JAILED, ZIG_OUT)
@@ -172,7 +222,7 @@ def main():
     expected_simd = ["8822", "1794194", "3308346880", "1271058731", "61591"]
     assert simd_lines == expected_simd, f"SIMD MISMATCH: {simd_lines}"
     print(f"  [PASS L2-B] phase10_simd.jig (AVX2+SHA-NI+CRC32+F32x4) ran with ZERO C compiler: {simd_lines}")
-    print("\nALL L1 + L2 PURE JIG GATES PASSED!")
+    print("\nALL L1 + L2 + L3 PURE JIG GATES PASSED!")
 
 
 if __name__ == "__main__":
