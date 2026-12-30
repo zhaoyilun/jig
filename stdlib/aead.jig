@@ -1,0 +1,535 @@
+// Jig Verified Zero-GC Standard Library — stdlib/aead.jig
+// Full RFC 8439 ChaCha20-Poly1305 AEAD, RFC 5869 HKDF-SHA256, RFC 6070 PBKDF2-HMAC-SHA256,
+// FIPS 180-4 Streaming SHA-512 & RFC 4231 HMAC-SHA512.
+// 100% pure Jig, --forbid-unsafe, caps(pure), zero heap allocation.
+
+import sha = "std/sha256";
+import mem = "std/mem";
+import cr = "std/crypto";
+
+// ============================================================================
+// RFC 8439 ChaCha20 Stream XOR & Poly1305-AEAD
+// ============================================================================
+
+pub spec fn chacha20_xor(in key: []const u8, in counter0: u32, in nonce: []const u8, in input: []const u8, inout out: []u8) -> void caps(pure)
+    requires key.len >= 32 && nonce.len >= 12 && out.len >= input.len;
+;
+pub impl fn chacha20_xor(in key: []const u8, in counter0: u32, in nonce: []const u8, in input: []const u8, inout out: []u8) -> void caps(pure) {
+    var blk: [64]u8 = [0; 64];
+    var ctr: u32 = counter0;
+    var off: usize = 0;
+    while (off < input.len) {
+        cr.chacha20_block(key, ctr, nonce, blk[0..64]);
+        ctr = cr.u32_add_wrap(ctr, 1);
+        var j: usize = 0;
+        while (j < 64 && off + j < input.len) {
+            out[off + j] = cr.u8_xor(input[off + j], blk[j]);
+            j = j + 1;
+        }
+        off = off + 64;
+    }
+}
+
+struct Poly1305State {
+    r0: u64, r1: u64, r2: u64, r3: u64, r4: u64,
+    s1: u64, s2: u64, s3: u64, s4: u64,
+    h0: u64, h1: u64, h2: u64, h3: u64, h4: u64,
+    pad0: u64, pad1: u64, pad2: u64, pad3: u64,
+    buf: [16]u8,
+    buf_len: usize,
+}
+
+impl fn poly1305_init(in key: []const u8) -> Poly1305State caps(pure) {
+    let t0: u64 = @as(u64, mem.read_u32_le(key, 0));
+    let t1: u64 = @as(u64, mem.read_u32_le(key, 4));
+    let t2: u64 = @as(u64, mem.read_u32_le(key, 8));
+    let t3: u64 = @as(u64, mem.read_u32_le(key, 12));
+    // Clamp r per RFC 8439 Section 2.5
+    let r0: u64 = t0 & 0x03ffffff;
+    let r1: u64 = ((t0 >> 26) | (t1 << 6)) & 0x03ffff03;
+    let r2: u64 = ((t1 >> 20) | (t2 << 12)) & 0x03ffc0ff;
+    let r3: u64 = ((t2 >> 14) | (t3 << 18)) & 0x03f03fff;
+    let r4: u64 = (t3 >> 8) & 0x000fffff;
+    return Poly1305State {
+        .r0 = r0, .r1 = r1, .r2 = r2, .r3 = r3, .r4 = r4,
+        .s1 = r1 * 5, .s2 = r2 * 5, .s3 = r3 * 5, .s4 = r4 * 5,
+        .h0 = 0, .h1 = 0, .h2 = 0, .h3 = 0, .h4 = 0,
+        .pad0 = @as(u64, mem.read_u32_le(key, 16)),
+        .pad1 = @as(u64, mem.read_u32_le(key, 20)),
+        .pad2 = @as(u64, mem.read_u32_le(key, 24)),
+        .pad3 = @as(u64, mem.read_u32_le(key, 28)),
+        .buf = [0; 16],
+        .buf_len = 0,
+    };
+}
+
+impl fn poly1305_block(inout st: Poly1305State, in blk: []const u8, in hibit: u64) -> void caps(pure) {
+    let t0: u64 = @as(u64, mem.read_u32_le(blk, 0));
+    let t1: u64 = @as(u64, mem.read_u32_le(blk, 4));
+    let t2: u64 = @as(u64, mem.read_u32_le(blk, 8));
+    let t3: u64 = @as(u64, mem.read_u32_le(blk, 12));
+
+    var h0: u64 = st.h0 + (t0 & 0x03ffffff);
+    var h1: u64 = st.h1 + (((t0 >> 26) | (t1 << 6)) & 0x03ffffff);
+    var h2: u64 = st.h2 + (((t1 >> 20) | (t2 << 12)) & 0x03ffffff);
+    var h3: u64 = st.h3 + (((t2 >> 14) | (t3 << 18)) & 0x03ffffff);
+    var h4: u64 = st.h4 + ((t3 >> 8) | hibit);
+
+    let d0: u64 = h0 * st.r0 + h1 * st.s4 + h2 * st.s3 + h3 * st.s2 + h4 * st.s1;
+    var d1: u64 = h0 * st.r1 + h1 * st.r0 + h2 * st.s4 + h3 * st.s3 + h4 * st.s2;
+    var d2: u64 = h0 * st.r2 + h1 * st.r1 + h2 * st.r0 + h3 * st.s4 + h4 * st.s3;
+    var d3: u64 = h0 * st.r3 + h1 * st.r2 + h2 * st.r1 + h3 * st.r0 + h4 * st.s4;
+    var d4: u64 = h0 * st.r4 + h1 * st.r3 + h2 * st.r2 + h3 * st.r1 + h4 * st.r0;
+
+    var c: u64 = d0 >> 26;
+    h0 = d0 & 0x03ffffff;
+    d1 = d1 + c; c = d1 >> 26; h1 = d1 & 0x03ffffff;
+    d2 = d2 + c; c = d2 >> 26; h2 = d2 & 0x03ffffff;
+    d3 = d3 + c; c = d3 >> 26; h3 = d3 & 0x03ffffff;
+    d4 = d4 + c; c = d4 >> 26; h4 = d4 & 0x03ffffff;
+    h0 = h0 + c * 5;
+    c = h0 >> 26;
+    h0 = h0 & 0x03ffffff;
+    h1 = h1 + c;
+
+    st.h0 = h0; st.h1 = h1; st.h2 = h2; st.h3 = h3; st.h4 = h4;
+}
+
+impl fn poly1305_update(inout st: Poly1305State, in data: []const u8) -> void caps(pure) {
+    var i: usize = 0;
+    while (i < data.len) {
+        st.buf[st.buf_len] = data[i];
+        st.buf_len = st.buf_len + 1;
+        i = i + 1;
+        if (st.buf_len == 16) {
+            var b16: [16]u8 = [0; 16];
+            var k: usize = 0;
+            while (k < 16) { b16[k] = st.buf[k]; k = k + 1; }
+            poly1305_block(st, b16[0..16], 1 << 24);
+            st.buf_len = 0;
+        }
+    }
+}
+
+impl fn poly1305_pad16(inout st: Poly1305State) -> void caps(pure) {
+    if (st.buf_len == 0) { return; }
+    var zeros: [16]u8 = [0; 16];
+    let need: usize = 16 - st.buf_len;
+    poly1305_update(st, zeros[0..need]);
+}
+
+impl fn poly1305_finish(inout st: Poly1305State, inout tag: []u8) -> void caps(pure) {
+    if (st.buf_len > 0) {
+        st.buf[st.buf_len] = 1;
+        var j: usize = st.buf_len + 1;
+        while (j < 16) {
+            st.buf[j] = 0;
+            j = j + 1;
+        }
+        var b16: [16]u8 = [0; 16];
+        var k: usize = 0;
+        while (k < 16) { b16[k] = st.buf[k]; k = k + 1; }
+        poly1305_block(st, b16[0..16], 0);
+        st.buf_len = 0;
+    }
+
+    var h0: u64 = st.h0;
+    var h1: u64 = st.h1;
+    var h2: u64 = st.h2;
+    var h3: u64 = st.h3;
+    var h4: u64 = st.h4;
+
+    var c: u64 = h1 >> 26; h1 = h1 & 0x03ffffff;
+    h2 = h2 + c; c = h2 >> 26; h2 = h2 & 0x03ffffff;
+    h3 = h3 + c; c = h3 >> 26; h3 = h3 & 0x03ffffff;
+    h4 = h4 + c; c = h4 >> 26; h4 = h4 & 0x03ffffff;
+    h0 = h0 + c * 5; c = h0 >> 26; h0 = h0 & 0x03ffffff;
+    h1 = h1 + c;
+
+    // Compute h - p = h + 5 - 2^130
+    var g0: u64 = h0 + 5; c = g0 >> 26; g0 = g0 & 0x03ffffff;
+    var g1: u64 = h1 + c; c = g1 >> 26; g1 = g1 & 0x03ffffff;
+    var g2: u64 = h2 + c; c = g2 >> 26; g2 = g2 & 0x03ffffff;
+    var g3: u64 = h3 + c; c = g3 >> 26; g3 = g3 & 0x03ffffff;
+    let g4_raw: u64 = h4 + c;
+    if (g4_raw >= (@as(u64, 1) << 26)) {
+        h0 = g0; h1 = g1; h2 = g2; h3 = g3; h4 = g4_raw - (@as(u64, 1) << 26);
+    }
+
+    // Pack 5x26-bit limbs into 4x32-bit words and add pad (s)
+    var f0: u64 = ((h0) | (h1 << 26)) & 0xffffffff;
+    var f1: u64 = ((h1 >> 6) | (h2 << 20)) & 0xffffffff;
+    var f2: u64 = ((h2 >> 12) | (h3 << 14)) & 0xffffffff;
+    var f3: u64 = ((h3 >> 18) | (h4 << 8)) & 0xffffffff;
+
+    f0 = f0 + st.pad0;
+    f1 = f1 + st.pad1 + (f0 >> 32);
+    f2 = f2 + st.pad2 + (f1 >> 32);
+    f3 = f3 + st.pad3 + (f2 >> 32);
+
+    mem.write_u32_le(tag, 0, @as(u32, f0 & 0xffffffff));
+    mem.write_u32_le(tag, 4, @as(u32, f1 & 0xffffffff));
+    mem.write_u32_le(tag, 8, @as(u32, f2 & 0xffffffff));
+    mem.write_u32_le(tag, 12, @as(u32, f3 & 0xffffffff));
+}
+
+pub spec fn poly1305_mac(in key: []const u8, in msg: []const u8, inout tag: []u8) -> void caps(pure)
+    requires key.len >= 32 && tag.len >= 16;
+;
+pub impl fn poly1305_mac(in key: []const u8, in msg: []const u8, inout tag: []u8) -> void caps(pure) {
+    var st: Poly1305State = poly1305_init(key);
+    poly1305_update(st, msg);
+    poly1305_finish(st, tag);
+}
+
+pub spec fn aead_chacha20_poly1305_encrypt(
+    in key: []const u8,
+    in nonce: []const u8,
+    in aad: []const u8,
+    in plaintext: []const u8,
+    inout ciphertext: []u8,
+    inout tag: []u8
+) -> bool caps(pure);
+pub impl fn aead_chacha20_poly1305_encrypt(
+    in key: []const u8,
+    in nonce: []const u8,
+    in aad: []const u8,
+    in plaintext: []const u8,
+    inout ciphertext: []u8,
+    inout tag: []u8
+) -> bool caps(pure) {
+    if (key.len < 32 || nonce.len < 12 || ciphertext.len < plaintext.len || tag.len < 16) {
+        return false;
+    }
+    var otk: [64]u8 = [0; 64];
+    cr.chacha20_block(key, 0, nonce, otk[0..64]);
+    chacha20_xor(key, 1, nonce, plaintext, ciphertext);
+
+    var st: Poly1305State = poly1305_init(otk[0..32]);
+    poly1305_update(st, aad);
+    poly1305_pad16(st);
+    poly1305_update(st, ciphertext[0..plaintext.len]);
+    poly1305_pad16(st);
+    var lens: [16]u8 = [0; 16];
+    mem.write_u64_le(lens[0..16], 0, @as(u64, aad.len));
+    mem.write_u64_le(lens[0..16], 8, @as(u64, plaintext.len));
+    poly1305_update(st, lens[0..16]);
+    poly1305_finish(st, tag);
+    return true;
+}
+
+impl fn zero_bytes(inout buf: []u8, in n: usize) -> void caps(pure) {
+    var i: usize = 0;
+    while (i < n && i < buf.len) {
+        buf[i] = 0;
+        i = i + 1;
+    }
+}
+
+pub spec fn aead_chacha20_poly1305_decrypt(
+    in key: []const u8,
+    in nonce: []const u8,
+    in aad: []const u8,
+    in ciphertext: []const u8,
+    in tag: []const u8,
+    inout plaintext: []u8
+) -> bool caps(pure);
+pub impl fn aead_chacha20_poly1305_decrypt(
+    in key: []const u8,
+    in nonce: []const u8,
+    in aad: []const u8,
+    in ciphertext: []const u8,
+    in tag: []const u8,
+    inout plaintext: []u8
+) -> bool caps(pure) {
+    if (key.len < 32 || nonce.len < 12 || tag.len < 16 || plaintext.len < ciphertext.len) {
+        return false;
+    }
+    var otk: [64]u8 = [0; 64];
+    cr.chacha20_block(key, 0, nonce, otk[0..64]);
+
+    var st: Poly1305State = poly1305_init(otk[0..32]);
+    poly1305_update(st, aad);
+    poly1305_pad16(st);
+    poly1305_update(st, ciphertext);
+    poly1305_pad16(st);
+    var lens: [16]u8 = [0; 16];
+    mem.write_u64_le(lens[0..16], 0, @as(u64, aad.len));
+    mem.write_u64_le(lens[0..16], 8, @as(u64, ciphertext.len));
+    poly1305_update(st, lens[0..16]);
+    var expected_tag: [16]u8 = [0; 16];
+    poly1305_finish(st, expected_tag[0..16]);
+
+    var t16: [16]u8 = [0; 16];
+    var ti: usize = 0;
+    while (ti < 16) { t16[ti] = tag[ti]; ti = ti + 1; }
+    if (!cr.timing_safe_eql(expected_tag[0..16], t16[0..16])) {
+        zero_bytes(plaintext, ciphertext.len);
+        return false;
+    }
+    chacha20_xor(key, 1, nonce, ciphertext, plaintext);
+    return true;
+}
+
+// ============================================================================
+// RFC 5869 HKDF-SHA256 & RFC 2898 / 6070 PBKDF2-HMAC-SHA256
+// ============================================================================
+
+pub spec fn hkdf_sha256_extract(in salt: []const u8, in ikm: []const u8) -> sha.Sha256Digest caps(pure);
+pub impl fn hkdf_sha256_extract(in salt: []const u8, in ikm: []const u8) -> sha.Sha256Digest caps(pure) {
+    if (salt.len == 0) {
+        var zeros: [32]u8 = [0; 32];
+        return cr.hmac_sha256(zeros[0..32], ikm);
+    }
+    return cr.hmac_sha256(salt, ikm);
+}
+
+pub spec fn hkdf_sha256_expand(in prk: []const u8, in info: []const u8, inout okm: []u8) -> bool caps(pure);
+pub impl fn hkdf_sha256_expand(in prk: []const u8, in info: []const u8, inout okm: []u8) -> bool caps(pure) {
+    if (prk.len < 32 || okm.len > @as(usize, 8160)) { return false; }
+    if (okm.len == 0) { return true; }
+    var prev: [32]u8 = [0; 32];
+    var prev_len: usize = 0;
+    var out_pos: usize = 0;
+    var counter: u8 = 1;
+    var msg_buf: [512]u8 = [0; 512];
+    if (32 + info.len + 1 > 512) { return false; }
+
+    while (out_pos < okm.len) {
+        var mlen: usize = 0;
+        var i: usize = 0;
+        while (i < prev_len) {
+            msg_buf[mlen] = prev[i];
+            mlen = mlen + 1;
+            i = i + 1;
+        }
+        i = 0;
+        while (i < info.len) {
+            msg_buf[mlen] = info[i];
+            mlen = mlen + 1;
+            i = i + 1;
+        }
+        msg_buf[mlen] = counter;
+        mlen = mlen + 1;
+
+        let t: sha.Sha256Digest = cr.hmac_sha256(prk, msg_buf[0..mlen]);
+        i = 0;
+        while (i < 32) {
+            prev[i] = t.bytes[i];
+            if (out_pos < okm.len) {
+                okm[out_pos] = t.bytes[i];
+                out_pos = out_pos + 1;
+            }
+            i = i + 1;
+        }
+        prev_len = 32;
+        counter = counter + 1;
+    }
+    return true;
+}
+
+pub spec fn pbkdf2_hmac_sha256(in password: []const u8, in salt: []const u8, in iterations: u32, inout dk: []u8) -> bool caps(pure);
+pub impl fn pbkdf2_hmac_sha256(in password: []const u8, in salt: []const u8, in iterations: u32, inout dk: []u8) -> bool caps(pure) {
+    if (iterations == 0 || salt.len + 4 > 512) { return false; }
+    var sbuf: [512]u8 = [0; 512];
+    var i: usize = 0;
+    while (i < salt.len) {
+        sbuf[i] = salt[i];
+        i = i + 1;
+    }
+    var out_pos: usize = 0;
+    var blk_idx: u32 = 1;
+    while (out_pos < dk.len) {
+        mem.write_u32_be(sbuf[0..512], salt.len, blk_idx);
+        var u: sha.Sha256Digest = cr.hmac_sha256(password, sbuf[0..salt.len + 4]);
+        var t: [32]u8 = [0; 32];
+        var j: usize = 0;
+        while (j < 32) { t[j] = u.bytes[j]; j = j + 1; }
+
+        var it: u32 = 1;
+        while (it < iterations) {
+            u = cr.hmac_sha256(password, u.bytes[0..32]);
+            j = 0;
+            while (j < 32) {
+                t[j] = cr.u8_xor(t[j], u.bytes[j]);
+                j = j + 1;
+            }
+            it = it + 1;
+        }
+        j = 0;
+        while (j < 32 && out_pos < dk.len) {
+            dk[out_pos] = t[j];
+            out_pos = out_pos + 1;
+            j = j + 1;
+        }
+        blk_idx = blk_idx + 1;
+    }
+    return true;
+}
+
+// ============================================================================
+// FIPS 180-4 SHA-512 & RFC 4231 HMAC-SHA512
+// ============================================================================
+
+pub struct Sha512Digest {
+    pub bytes: [64]u8,
+}
+
+impl fn rotr_u64(in v: u64, in n: u64) -> u64 caps(pure) {
+    return (v >> n) | (v << (64 - n));
+}
+
+impl fn sha512_compress(inout h: [8]u64, in blk: []const u8) -> void caps(pure) {
+    let k: [80]u64 = [
+        0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+        0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+        0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+        0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+        0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+        0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+        0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+        0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+        0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+        0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+        0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+        0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+        0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+        0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+        0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+        0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+        0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+        0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+        0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+        0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+    ];
+    var w: [80]u64 = [0; 80];
+    var i: usize = 0;
+    while (i < 16) {
+        w[i] = mem.read_u64_be(blk, i * 8);
+        i = i + 1;
+    }
+    while (i < 80) {
+        let s0: u64 = rotr_u64(w[i - 15], 1) ^ rotr_u64(w[i - 15], 8) ^ (w[i - 15] >> 7);
+        let s1: u64 = rotr_u64(w[i - 2], 19) ^ rotr_u64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+        w[i] = w[i - 16] +% s0 +% w[i - 7] +% s1;
+        i = i + 1;
+    }
+    var a: u64 = h[0]; var b: u64 = h[1]; var c: u64 = h[2]; var d: u64 = h[3];
+    var e: u64 = h[4]; var f: u64 = h[5]; var g: u64 = h[6]; var hv: u64 = h[7];
+
+    i = 0;
+    while (i < 80) {
+        let S1: u64 = rotr_u64(e, 14) ^ rotr_u64(e, 18) ^ rotr_u64(e, 41);
+        let ch: u64 = (e & f) ^ ((~e) & g);
+        let temp1: u64 = hv +% S1 +% ch +% k[i] +% w[i];
+        let S0: u64 = rotr_u64(a, 28) ^ rotr_u64(a, 34) ^ rotr_u64(a, 39);
+        let maj: u64 = (a & b) ^ (a & c) ^ (b & c);
+        let temp2: u64 = S0 +% maj;
+
+        hv = g; g = f; f = e; e = d +% temp1;
+        d = c; c = b; b = a; a = temp1 +% temp2;
+        i = i + 1;
+    }
+    h[0] = h[0] +% a; h[1] = h[1] +% b; h[2] = h[2] +% c; h[3] = h[3] +% d;
+    h[4] = h[4] +% e; h[5] = h[5] +% f; h[6] = h[6] +% g; h[7] = h[7] +% hv;
+}
+
+pub struct Sha512Ctx {
+    h: [8]u64,
+    buf: [128]u8,
+    buf_len: usize,
+    total_len: u64,
+}
+
+pub spec fn sha512_init() -> Sha512Ctx caps(pure);
+pub impl fn sha512_init() -> Sha512Ctx caps(pure) {
+    return Sha512Ctx {
+        .h = [
+            0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+            0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+        ],
+        .buf = [0; 128],
+        .buf_len = 0,
+        .total_len = 0,
+    };
+}
+
+pub spec fn sha512_update(inout ctx: Sha512Ctx, in data: []const u8) -> void caps(pure);
+pub impl fn sha512_update(inout ctx: Sha512Ctx, in data: []const u8) -> void caps(pure) {
+    var i: usize = 0;
+    ctx.total_len = ctx.total_len +% @as(u64, data.len);
+    while (i < data.len) {
+        ctx.buf[ctx.buf_len] = data[i];
+        ctx.buf_len = ctx.buf_len + 1;
+        i = i + 1;
+        if (ctx.buf_len == 128) {
+            sha512_compress(ctx.h, ctx.buf[0..128]);
+            ctx.buf_len = 0;
+        }
+    }
+}
+
+pub spec fn sha512_final(inout ctx: Sha512Ctx) -> Sha512Digest caps(pure);
+pub impl fn sha512_final(inout ctx: Sha512Ctx) -> Sha512Digest caps(pure) {
+    ctx.buf[ctx.buf_len] = 0x80;
+    var i: usize = ctx.buf_len + 1;
+    while (i < 128) {
+        ctx.buf[i] = 0;
+        i = i + 1;
+    }
+    if (ctx.buf_len >= 112) {
+        sha512_compress(ctx.h, ctx.buf[0..128]);
+        i = 0;
+        while (i < 128) { ctx.buf[i] = 0; i = i + 1; }
+    }
+    let bit_lo: u64 = ctx.total_len << 3;
+    let bit_hi: u64 = ctx.total_len >> 61;
+    mem.write_u64_be(ctx.buf[0..128], 112, bit_hi);
+    mem.write_u64_be(ctx.buf[0..128], 120, bit_lo);
+    sha512_compress(ctx.h, ctx.buf[0..128]);
+
+    var out: Sha512Digest = Sha512Digest { .bytes = [0; 64] };
+    i = 0;
+    while (i < 8) {
+        mem.write_u64_be(out.bytes[0..64], i * 8, ctx.h[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+pub spec fn sha512_oneshot(in data: []const u8) -> Sha512Digest caps(pure);
+pub impl fn sha512_oneshot(in data: []const u8) -> Sha512Digest caps(pure) {
+    var ctx: Sha512Ctx = sha512_init();
+    sha512_update(ctx, data);
+    return sha512_final(ctx);
+}
+
+pub spec fn hmac_sha512(in key: []const u8, in msg: []const u8) -> Sha512Digest caps(pure);
+pub impl fn hmac_sha512(in key: []const u8, in msg: []const u8) -> Sha512Digest caps(pure) {
+    var kblock: [128]u8 = [0; 128];
+    if (key.len > 128) {
+        let kd: Sha512Digest = sha512_oneshot(key);
+        var j: usize = 0;
+        while (j < 64) { kblock[j] = kd.bytes[j]; j = j + 1; }
+    } else {
+        var j: usize = 0;
+        while (j < key.len && j < 128) { kblock[j] = key[j]; j = j + 1; }
+    }
+    var ipad: [128]u8 = [0; 128];
+    var opad: [128]u8 = [0; 128];
+    var i: usize = 0;
+    while (i < 128) {
+        ipad[i] = cr.u8_xor(kblock[i], 0x36);
+        opad[i] = cr.u8_xor(kblock[i], 0x5c);
+        i = i + 1;
+    }
+    var inner: Sha512Ctx = sha512_init();
+    sha512_update(inner, ipad[0..128]);
+    sha512_update(inner, msg);
+    let inner_dig: Sha512Digest = sha512_final(inner);
+
+    var outer: Sha512Ctx = sha512_init();
+    sha512_update(outer, opad[0..128]);
+    sha512_update(outer, inner_dig.bytes[0..64]);
+    return sha512_final(outer);
+}

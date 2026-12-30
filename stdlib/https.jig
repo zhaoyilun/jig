@@ -2,6 +2,7 @@
 
 import tls = "std/tls";
 import http = "std/http";
+import http_ext = "std/http_ext";
 import uri = "std/uri";
 
 pub error HttpsErr {
@@ -101,4 +102,109 @@ pub impl fn https_get_into(in url: []const u8, in verify_peer: bool, inout out_b
         return https_get_host_port(host, port, target, verify_peer, out_buf);
     }
     return https_get_host_port(host, port, "/", verify_peer, out_buf);
+}
+
+
+// Generic HTTPS/1.1 request (GET/POST/PUT/DELETE/PATCH + custom headers + body + auto chunked decode).
+pub spec fn https_request_host_port(
+    in method: []const u8,
+    in host: []const u8,
+    in port: i32,
+    in target: []const u8,
+    in extra_headers: []const u8,
+    in body: []const u8,
+    in verify_peer: bool,
+    inout out_buf: []u8
+) -> HttpsErr!HttpsResponse caps(io.net, unsafe_ffi);
+pub impl fn https_request_host_port(
+    in method: []const u8,
+    in host: []const u8,
+    in port: i32,
+    in target: []const u8,
+    in extra_headers: []const u8,
+    in body: []const u8,
+    in verify_peer: bool,
+    inout out_buf: []u8
+) -> HttpsErr!HttpsResponse caps(io.net, unsafe_ffi) {
+    var req_buf: [4096]u8 = [0; 4096];
+    let req_len: usize = http_ext.http_build_request(method, host, target, extra_headers, body, req_buf[0..4096]);
+    let stream: tls.TlsStream = tls.tls_connect(host, port, verify_peer) catch {
+        return error.ConnectFailed;
+    };
+    tls.tls_write_all(stream, req_buf[0..req_len]) catch {
+        tls.tls_close(stream);
+        return error.IoFailed;
+    };
+    let cap: usize = out_buf.len;
+    var total: usize = 0;
+    while (total < cap) {
+        let n: usize = tls.tls_read(stream, out_buf[total..cap]) catch {
+            tls.tls_close(stream);
+            return error.IoFailed;
+        };
+        if (n == 0) { break; }
+        total = total + n;
+    }
+    tls.tls_close(stream);
+
+    let line_end: usize = https_find_line_end(out_buf[0..total], total);
+    let rline: http.HttpResponseLine = http.http_parse_response_line(out_buf[0..line_end]);
+    if (!rline.valid) {
+        return error.BadResponse;
+    }
+    let bstart: usize = https_find_body_start(out_buf[0..total], total);
+    var blen: usize = total - bstart;
+    if (http_ext.http_is_chunked(out_buf[0..bstart]) && blen > 0) {
+        var dec_tmp: [4096]u8 = [0; 4096];
+        if (blen <= 4096) {
+            let dn: i64 = http_ext.http_decode_chunked(out_buf[bstart..total], dec_tmp[0..4096]);
+            if (dn >= 0) {
+                let du: usize = @as(usize, dn);
+                var i: usize = 0;
+                while (i < du && bstart + i < out_buf.len) {
+                    out_buf[bstart + i] = dec_tmp[i];
+                    i = i + 1;
+                }
+                blen = du;
+                total = bstart + du;
+            }
+        }
+    }
+    return HttpsResponse {
+        .status = rline.status,
+        .total_len = total,
+        .body_start = bstart,
+        .body_len = blen,
+    };
+}
+
+pub spec fn https_post_into(
+    in url: []const u8,
+    in content_type: []const u8,
+    in body: []const u8,
+    in verify_peer: bool,
+    inout out_buf: []u8
+) -> HttpsErr!HttpsResponse caps(io.net, unsafe_ffi);
+pub impl fn https_post_into(
+    in url: []const u8,
+    in content_type: []const u8,
+    in body: []const u8,
+    in verify_peer: bool,
+    inout out_buf: []u8
+) -> HttpsErr!HttpsResponse caps(io.net, unsafe_ffi) {
+    let u: uri.UriSpan = uri.uri_parse(url);
+    if (u.host_len == 0) { return error.InvalidUrl; }
+    var port: i32 = 443;
+    if (u.port > 0) { port = u.port; }
+    let host: []const u8 = url[u.host_start..(u.host_start + u.host_len)];
+    var hdrs: [256]u8 = [0; 256];
+    var hp: usize = 0;
+    hp = http.http_append_bytes(hdrs[0..256], hp, "Content-Type: ");
+    hp = http.http_append_bytes(hdrs[0..256], hp, content_type);
+    hp = http.http_append_bytes(hdrs[0..256], hp, "\r\n");
+    if (u.path_len > 0) {
+        let target: []const u8 = url[u.path_start..(u.path_start + u.path_len)];
+        return https_request_host_port("POST", host, port, target, hdrs[0..hp], body, verify_peer, out_buf);
+    }
+    return https_request_host_port("POST", host, port, "/", hdrs[0..hp], body, verify_peer, out_buf);
 }

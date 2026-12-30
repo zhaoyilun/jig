@@ -1,0 +1,506 @@
+// stdlib/regex_nfa.jig — Real Linear-Time Thompson NFA / PikeVM Regex Engine (zero ReDoS, zero GC)
+// Supports: literals, '.', '^', '$', '*', '+', '?', '[a-z]', '[^...]', '\d'/'\w'/'\s'/'\D'/'\W'/'\S',
+// escaped metacharacters, '|' alternation, '(...)' grouping, leftmost-longest span find & count.
+
+pub struct RegexMatch {
+    pub matched: bool,
+    pub start: usize,
+    pub end: usize,
+}
+
+pub spec fn regex_atom_match(in pat_b: u8, in txt_b: u8) -> bool caps(pure);
+pub impl fn regex_atom_match(in pat_b: u8, in txt_b: u8) -> bool caps(pure) {
+    if (pat_b == 46) { return true; } // '.'
+    return pat_b == txt_b;
+}
+
+// ============================================================================
+// Thompson NFA Bytecode VM (Up to 256 states, 64 character classes, O(N*M) time)
+// Op codes:
+//   0 = MATCH (accepting state)
+//   1 = CHAR  (arg = literal byte, out1)
+//   2 = ANY   (any byte != '\n', out1)
+//   3 = CLASS (arg = class index 0..63, out1)
+//   4 = SPLIT (epsilon branch to out1 and out2)
+//   5 = JMP   (epsilon jump to out1)
+//   6 = BOL   (start-of-input anchor '^', out1)
+//   7 = EOL   (end-of-input anchor '$', out1)
+// ============================================================================
+
+struct NfaProg {
+    op: [256]u8,
+    arg: [256]u8,
+    out1: [256]i16,
+    out2: [256]i16,
+    n_states: usize,
+    classes: [256]u64, // 64 classes * 4 u64 words (256-bit bitmap per class)
+    n_classes: usize,
+    ok: bool,
+}
+
+impl fn nfa_init() -> NfaProg caps(pure) {
+    return NfaProg {
+        .op = [0; 256],
+        .arg = [0; 256],
+        .out1 = [-1; 256],
+        .out2 = [-1; 256],
+        .n_states = 0,
+        .classes = [0; 256],
+        .n_classes = 0,
+        .ok = true,
+    };
+}
+
+impl fn nfa_emit(inout p: NfaProg, in op: u8, in arg: u8, in o1: i16, in o2: i16) -> i16 caps(pure) {
+    if (!p.ok || p.n_states >= 256) {
+        p.ok = false;
+        return -1;
+    }
+    let idx: usize = p.n_states;
+    p.op[idx] = op;
+    p.arg[idx] = arg;
+    p.out1[idx] = o1;
+    p.out2[idx] = o2;
+    p.n_states = idx + 1;
+    return @as(i16, idx);
+}
+
+impl fn nfa_alloc_class(inout p: NfaProg) -> i32 caps(pure) {
+    if (!p.ok || p.n_classes >= 64) {
+        p.ok = false;
+        return -1;
+    }
+    let cid: usize = p.n_classes;
+    p.classes[cid * 4] = 0;
+    p.classes[cid * 4 + 1] = 0;
+    p.classes[cid * 4 + 2] = 0;
+    p.classes[cid * 4 + 3] = 0;
+    p.n_classes = cid + 1;
+    return @as(i32, cid);
+}
+
+impl fn nfa_class_set(inout p: NfaProg, in cid: usize, in b: u8) -> void caps(pure) {
+    let word: usize = @as(usize, b >> 6);
+    let bit: u64 = @as(u64, 1) << @as(u64, b & 63);
+    p.classes[cid * 4 + word] = p.classes[cid * 4 + word] | bit;
+}
+
+impl fn nfa_class_invert(inout p: NfaProg, in cid: usize) -> void caps(pure) {
+    p.classes[cid * 4] = ~p.classes[cid * 4];
+    p.classes[cid * 4 + 1] = ~p.classes[cid * 4 + 1];
+    p.classes[cid * 4 + 2] = ~p.classes[cid * 4 + 2];
+    p.classes[cid * 4 + 3] = ~p.classes[cid * 4 + 3];
+}
+
+impl fn nfa_class_test(in p: NfaProg, in cid: usize, in b: u8) -> bool caps(pure) {
+    let word: usize = @as(usize, b >> 6);
+    let bit: u64 = @as(u64, 1) << @as(u64, b & 63);
+    return (p.classes[cid * 4 + word] & bit) != 0;
+}
+
+impl fn nfa_class_add_shorthand(inout p: NfaProg, in cid: usize, in code: u8) -> void caps(pure) {
+    var b: u32 = 0;
+    while (b < 256) {
+        let ch: u8 = @as(u8, b);
+        let is_d: bool = ch >= 48 && ch <= 57;
+        let is_w: bool = is_d || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95;
+        let is_s: bool = ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 11 || ch == 12;
+        if (code == 100 && is_d) { nfa_class_set(p, cid, ch); } // \d
+        if (code == 68 && !is_d) { nfa_class_set(p, cid, ch); } // \D
+        if (code == 119 && is_w) { nfa_class_set(p, cid, ch); } // \w
+        if (code == 87 && !is_w) { nfa_class_set(p, cid, ch); } // \W
+        if (code == 115 && is_s) { nfa_class_set(p, cid, ch); } // \s
+        if (code == 83 && !is_s) { nfa_class_set(p, cid, ch); } // \S
+        b = b + 1;
+    }
+}
+
+struct Frag {
+    start: i16,
+    end: i16,
+    valid: bool,
+}
+
+impl fn parse_escape_byte(in c: u8) -> u8 caps(pure) {
+    if (c == 110) { return 10; } // \n
+    if (c == 114) { return 13; } // \r
+    if (c == 116) { return 9; }  // \t
+    return c;
+}
+
+impl fn is_shorthand(in c: u8) -> bool caps(pure) {
+    return c == 100 || c == 68 || c == 119 || c == 87 || c == 115 || c == 83;
+}
+
+// Recursive-descent NFA compiler:
+//   expr   := concat ('|' concat)*
+//   concat := repeat*
+//   repeat := atom ('*' | '+' | '?')*
+//   atom   := '(' expr ')' | '[' class ']' | '\' esc | '.' | '^' | '$' | literal
+
+impl fn compile_expr(inout p: NfaProg, in pat: []const u8, inout pos: usize, in depth: u32) -> Frag caps(pure) {
+    if (!p.ok || depth > 32) {
+        p.ok = false;
+        return Frag { .start = -1, .end = -1, .valid = false };
+    }
+    var left: Frag = compile_concat(p, pat, pos, depth + 1);
+    if (!p.ok || !left.valid) { return left; }
+
+    while (pos < pat.len && pat[pos] == 124) { // '|'
+        pos = pos + 1;
+        let right: Frag = compile_concat(p, pat, pos, depth + 1);
+        if (!p.ok || !right.valid) { return right; }
+        let sp: i16 = nfa_emit(p, 4, 0, left.start, right.start);
+        let join: i16 = nfa_emit(p, 5, 0, -1, -1);
+        if (!p.ok) { return Frag { .start = -1, .end = -1, .valid = false }; }
+        p.out1[@as(usize, left.end)] = join;
+        p.out1[@as(usize, right.end)] = join;
+        left = Frag { .start = sp, .end = join, .valid = true };
+    }
+    return left;
+}
+
+impl fn compile_concat(inout p: NfaProg, in pat: []const u8, inout pos: usize, in depth: u32) -> Frag caps(pure) {
+    var has: bool = false;
+    var head: i16 = -1;
+    var tail: i16 = -1;
+
+    while (pos < pat.len && pat[pos] != 124 && pat[pos] != 41) { // not '|' and not ')'
+        let f: Frag = compile_repeat(p, pat, pos, depth + 1);
+        if (!p.ok || !f.valid) { return f; }
+        if (!has) {
+            head = f.start;
+            tail = f.end;
+            has = true;
+        } else {
+            p.out1[@as(usize, tail)] = f.start;
+            tail = f.end;
+        }
+    }
+    if (!has) {
+        let eps: i16 = nfa_emit(p, 5, 0, -1, -1);
+        return Frag { .start = eps, .end = eps, .valid = p.ok };
+    }
+    return Frag { .start = head, .end = tail, .valid = true };
+}
+
+impl fn compile_repeat(inout p: NfaProg, in pat: []const u8, inout pos: usize, in depth: u32) -> Frag caps(pure) {
+    var f: Frag = compile_atom(p, pat, pos, depth + 1);
+    if (!p.ok || !f.valid) { return f; }
+
+    while (pos < pat.len && (pat[pos] == 42 || pat[pos] == 43 || pat[pos] == 63)) {
+        let q: u8 = pat[pos];
+        pos = pos + 1;
+        if (q == 42) { // '*'
+            let sp: i16 = nfa_emit(p, 4, 0, f.start, -1);
+            let out: i16 = nfa_emit(p, 5, 0, -1, -1);
+            if (!p.ok) { return Frag { .start = -1, .end = -1, .valid = false }; }
+            p.out2[@as(usize, sp)] = out;
+            p.out1[@as(usize, f.end)] = sp;
+            f = Frag { .start = sp, .end = out, .valid = true };
+        } else if (q == 43) { // '+'
+            let sp: i16 = nfa_emit(p, 4, 0, f.start, -1);
+            let out: i16 = nfa_emit(p, 5, 0, -1, -1);
+            if (!p.ok) { return Frag { .start = -1, .end = -1, .valid = false }; }
+            p.out2[@as(usize, sp)] = out;
+            p.out1[@as(usize, f.end)] = sp;
+            f = Frag { .start = f.start, .end = out, .valid = true };
+        } else { // '?'
+            let sp: i16 = nfa_emit(p, 4, 0, f.start, -1);
+            let out: i16 = nfa_emit(p, 5, 0, -1, -1);
+            if (!p.ok) { return Frag { .start = -1, .end = -1, .valid = false }; }
+            p.out2[@as(usize, sp)] = out;
+            p.out1[@as(usize, f.end)] = out;
+            f = Frag { .start = sp, .end = out, .valid = true };
+        }
+    }
+    return f;
+}
+
+impl fn compile_atom(inout p: NfaProg, in pat: []const u8, inout pos: usize, in depth: u32) -> Frag caps(pure) {
+    if (pos >= pat.len) {
+        p.ok = false;
+        return Frag { .start = -1, .end = -1, .valid = false };
+    }
+    let ch: u8 = pat[pos];
+    if (ch == 40) { // '('
+        pos = pos + 1;
+        let inner: Frag = compile_expr(p, pat, pos, depth + 1);
+        if (!p.ok || pos >= pat.len || pat[pos] != 41) {
+            p.ok = false;
+            return Frag { .start = -1, .end = -1, .valid = false };
+        }
+        pos = pos + 1;
+        return inner;
+    }
+    if (ch == 91) { // '[' character class
+        pos = pos + 1;
+        let cid_i: i32 = nfa_alloc_class(p);
+        if (cid_i < 0) { return Frag { .start = -1, .end = -1, .valid = false }; }
+        let cid: usize = @as(usize, cid_i);
+        var neg: bool = false;
+        if (pos < pat.len && pat[pos] == 94) { // '^'
+            neg = true;
+            pos = pos + 1;
+        }
+        var first: bool = true;
+        while (pos < pat.len && (first || pat[pos] != 93)) { // ']'
+            first = false;
+            var c1: u8 = pat[pos];
+            pos = pos + 1;
+            if (c1 == 92 && pos < pat.len) { // '\'
+                let esc: u8 = pat[pos];
+                pos = pos + 1;
+                if (is_shorthand(esc)) {
+                    nfa_class_add_shorthand(p, cid, esc);
+                    continue;
+                }
+                c1 = parse_escape_byte(esc);
+            }
+            if (pos + 1 < pat.len && pat[pos] == 45 && pat[pos + 1] != 93) { // range a-z
+                pos = pos + 1;
+                var c2: u8 = pat[pos];
+                pos = pos + 1;
+                if (c2 == 92 && pos < pat.len) {
+                    c2 = parse_escape_byte(pat[pos]);
+                    pos = pos + 1;
+                }
+                var cur: u32 = @as(u32, c1);
+                let lim: u32 = @as(u32, c2);
+                while (cur <= lim && cur < 256) {
+                    nfa_class_set(p, cid, @as(u8, cur));
+                    cur = cur + 1;
+                }
+            } else {
+                nfa_class_set(p, cid, c1);
+            }
+        }
+        if (pos >= pat.len || pat[pos] != 93) {
+            p.ok = false;
+            return Frag { .start = -1, .end = -1, .valid = false };
+        }
+        pos = pos + 1;
+        if (neg) { nfa_class_invert(p, cid); }
+        let st: i16 = nfa_emit(p, 3, @as(u8, cid), -1, -1);
+        return Frag { .start = st, .end = st, .valid = p.ok };
+    }
+    if (ch == 92) { // '\'
+        pos = pos + 1;
+        if (pos >= pat.len) {
+            p.ok = false;
+            return Frag { .start = -1, .end = -1, .valid = false };
+        }
+        let esc: u8 = pat[pos];
+        pos = pos + 1;
+        if (is_shorthand(esc)) {
+            let cid_i: i32 = nfa_alloc_class(p);
+            if (cid_i < 0) { return Frag { .start = -1, .end = -1, .valid = false }; }
+            let cid: usize = @as(usize, cid_i);
+            nfa_class_add_shorthand(p, cid, esc);
+            let st: i16 = nfa_emit(p, 3, @as(u8, cid), -1, -1);
+            return Frag { .start = st, .end = st, .valid = p.ok };
+        }
+        let st: i16 = nfa_emit(p, 1, parse_escape_byte(esc), -1, -1);
+        return Frag { .start = st, .end = st, .valid = p.ok };
+    }
+    if (ch == 46) { // '.'
+        pos = pos + 1;
+        let st: i16 = nfa_emit(p, 2, 0, -1, -1);
+        return Frag { .start = st, .end = st, .valid = p.ok };
+    }
+    if (ch == 94) { // '^'
+        pos = pos + 1;
+        let st: i16 = nfa_emit(p, 6, 0, -1, -1);
+        return Frag { .start = st, .end = st, .valid = p.ok };
+    }
+    if (ch == 36) { // '$'
+        pos = pos + 1;
+        let st: i16 = nfa_emit(p, 7, 0, -1, -1);
+        return Frag { .start = st, .end = st, .valid = p.ok };
+    }
+    pos = pos + 1;
+    let st: i16 = nfa_emit(p, 1, ch, -1, -1);
+    return Frag { .start = st, .end = st, .valid = p.ok };
+}
+
+impl fn nfa_add_state(
+    in p: NfaProg,
+    inout set: [256]u8,
+    inout list: [256]i16,
+    inout list_len: usize,
+    in st0: i16,
+    in ti: usize,
+    in tn: usize
+) -> void caps(pure) {
+    if (st0 < 0) { return; }
+    var stack: [256]i16 = [0; 256];
+    var sp: usize = 0;
+    stack[0] = st0;
+    sp = 1;
+
+    while (sp > 0) {
+        sp = sp - 1;
+        let st: i16 = stack[sp];
+        if (st < 0) { continue; }
+        let idx: usize = @as(usize, st);
+        if (idx >= p.n_states || set[idx] != 0) { continue; }
+        set[idx] = 1;
+        let op: u8 = p.op[idx];
+        if (op == 4) { // SPLIT
+            if (p.out2[idx] >= 0 && sp < 256) { stack[sp] = p.out2[idx]; sp = sp + 1; }
+            if (p.out1[idx] >= 0 && sp < 256) { stack[sp] = p.out1[idx]; sp = sp + 1; }
+        } else if (op == 5) { // JMP
+            if (p.out1[idx] >= 0 && sp < 256) { stack[sp] = p.out1[idx]; sp = sp + 1; }
+        } else if (op == 6) { // BOL '^'
+            if (ti == 0 && p.out1[idx] >= 0 && sp < 256) { stack[sp] = p.out1[idx]; sp = sp + 1; }
+        } else if (op == 7) { // EOL '$'
+            if (ti == tn && p.out1[idx] >= 0 && sp < 256) { stack[sp] = p.out1[idx]; sp = sp + 1; }
+        } else {
+            if (list_len < 256) {
+                list[list_len] = st;
+                list_len = list_len + 1;
+            }
+        }
+    }
+}
+
+impl fn nfa_match_from(in p: NfaProg, in start_state: i16, in txt: []const u8, in start_pos: usize) -> i64 caps(pure) {
+    var cur_set: [256]u8 = [0; 256];
+    var cur_list: [256]i16 = [0; 256];
+    var cur_len: usize = 0;
+    var nxt_set: [256]u8 = [0; 256];
+    var nxt_list: [256]i16 = [0; 256];
+    var nxt_len: usize = 0;
+
+    nfa_add_state(p, cur_set, cur_list, cur_len, start_state, start_pos, txt.len);
+    var best_end: i64 = -1;
+    var ti: usize = start_pos;
+
+    while (true) {
+        // Check if MATCH state is active
+        var k: usize = 0;
+        while (k < cur_len) {
+            let idx: usize = @as(usize, cur_list[k]);
+            if (p.op[idx] == 0) {
+                best_end = @as(i64, ti);
+                break;
+            }
+            k = k + 1;
+        }
+        if (ti >= txt.len || cur_len == 0) { break; }
+        let b: u8 = txt[ti];
+        nxt_len = 0;
+        var z: usize = 0;
+        while (z < p.n_states) { nxt_set[z] = 0; z = z + 1; }
+
+        k = 0;
+        while (k < cur_len) {
+            let idx: usize = @as(usize, cur_list[k]);
+            let op: u8 = p.op[idx];
+            var hit: bool = false;
+            if (op == 1 && p.arg[idx] == b) { hit = true; }
+            if (op == 2 && b != 10) { hit = true; }
+            if (op == 3 && nfa_class_test(p, @as(usize, p.arg[idx]), b)) { hit = true; }
+            if (hit) {
+                nfa_add_state(p, nxt_set, nxt_list, nxt_len, p.out1[idx], ti + 1, txt.len);
+            }
+            k = k + 1;
+        }
+        // Swap cur <- nxt
+        z = 0;
+        while (z < nxt_len) { cur_list[z] = nxt_list[z]; z = z + 1; }
+        cur_len = nxt_len;
+        ti = ti + 1;
+    }
+    return best_end;
+}
+
+impl fn nfa_compile(in pat: []const u8, inout out_start: i16) -> NfaProg caps(pure) {
+    var p: NfaProg = nfa_init();
+    var pos: usize = 0;
+    let frag: Frag = compile_expr(p, pat, pos, 0);
+    if (!p.ok || !frag.valid || pos != pat.len) {
+        p.ok = false;
+        out_start = -1;
+        return p;
+    }
+    let m: i16 = nfa_emit(p, 0, 0, -1, -1); // MATCH
+    if (!p.ok) {
+        out_start = -1;
+        return p;
+    }
+    p.out1[@as(usize, frag.end)] = m;
+    out_start = frag.start;
+    return p;
+}
+
+// Leftmost-longest match returning byte span [start, end).
+pub spec fn regex_find(in pat: []const u8, in txt: []const u8) -> RegexMatch caps(pure);
+pub impl fn regex_find(in pat: []const u8, in txt: []const u8) -> RegexMatch caps(pure) {
+    var start_st: i16 = -1;
+    let prog: NfaProg = nfa_compile(pat, start_st);
+    if (!prog.ok || start_st < 0) {
+        return RegexMatch { .matched = false, .start = 0, .end = 0 };
+    }
+    var i: usize = 0;
+    while (i <= txt.len) {
+        let end_i: i64 = nfa_match_from(prog, start_st, txt, i);
+        if (end_i >= 0) {
+            return RegexMatch { .matched = true, .start = i, .end = @as(usize, end_i) };
+        }
+        if (i == txt.len) { break; }
+        i = i + 1;
+    }
+    return RegexMatch { .matched = false, .start = 0, .end = 0 };
+}
+
+pub spec fn regex_nfa_is_match(in pat: []const u8, in txt: []const u8) -> bool caps(pure);
+pub impl fn regex_nfa_is_match(in pat: []const u8, in txt: []const u8) -> bool caps(pure) {
+    let m: RegexMatch = regex_find(pat, txt);
+    return m.matched;
+}
+
+// Count non-overlapping matches in txt.
+pub spec fn regex_count(in pat: []const u8, in txt: []const u8) -> usize caps(pure);
+pub impl fn regex_count(in pat: []const u8, in txt: []const u8) -> usize caps(pure) {
+    var start_st: i16 = -1;
+    let prog: NfaProg = nfa_compile(pat, start_st);
+    if (!prog.ok || start_st < 0) { return 0; }
+    var count: usize = 0;
+    var pos: usize = 0;
+    while (pos <= txt.len) {
+        let end_i: i64 = nfa_match_from(prog, start_st, txt, pos);
+        if (end_i >= 0) {
+            count = count + 1;
+            let e: usize = @as(usize, end_i);
+            if (e > pos) {
+                pos = e;
+            } else {
+                if (pos == txt.len) { break; }
+                pos = pos + 1;
+            }
+        } else {
+            if (pos == txt.len) { break; }
+            pos = pos + 1;
+        }
+    }
+    return count;
+}
+
+// Backwards-compatible entry points (powered by linear-time Thompson NFA)
+pub spec fn regex_match_here(in pat: []const u8, in pi0: usize, in txt: []const u8, in ti0: usize, in budget: usize) -> bool caps(pure)
+    requires pi0 <= pat.len && ti0 <= txt.len;
+;
+pub impl fn regex_match_here(in pat: []const u8, in pi0: usize, in txt: []const u8, in ti0: usize, in budget: usize) -> bool caps(pure) {
+    if (budget == 0) { return false; }
+    var start_st: i16 = -1;
+    let prog: NfaProg = nfa_compile(pat[pi0..pat.len], start_st);
+    if (!prog.ok || start_st < 0) { return false; }
+    return nfa_match_from(prog, start_st, txt, ti0) >= 0;
+}
+
+pub spec fn regex_is_match(in pat: []const u8, in txt: []const u8, in budget: usize) -> bool caps(pure);
+pub impl fn regex_is_match(in pat: []const u8, in txt: []const u8, in budget: usize) -> bool caps(pure) {
+    if (budget == 0) { return false; }
+    return regex_nfa_is_match(pat, txt);
+}

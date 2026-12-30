@@ -1,0 +1,686 @@
+// Jig Verified Zero-GC Standard Library — stdlib/deflate.jig
+// Full RFC 1951 DEFLATE (LZ77 + Fixed/Dynamic Huffman), RFC 1950 Zlib, and RFC 1952 Gzip.
+// 100% pure Jig, --forbid-unsafe, caps(pure), zero heap allocation.
+
+import cr = "std/crypto";
+import mem = "std/mem";
+
+impl fn u16_bit_not(in v: u16) -> u16 caps(pure) { return ~v; }
+
+// ============================================================================
+// RFC 1951 DEFLATE Bit Reader / Writer & Canonical Huffman Tables
+// ============================================================================
+
+struct BitReader {
+    pos: usize,
+    bit_buf: u64,
+    bit_cnt: u32,
+}
+
+impl fn br_ensure(inout br: BitReader, in src: []const u8, in need: u32) -> bool caps(pure) {
+    while (br.bit_cnt < need) {
+        if (br.pos >= src.len) { return false; }
+        let b: u64 = @as(u64, src[br.pos]);
+        br.bit_buf = br.bit_buf | (b << @as(u64, br.bit_cnt));
+        br.bit_cnt = br.bit_cnt + 8;
+        br.pos = br.pos + 1;
+    }
+    return true;
+}
+
+impl fn br_read_bits(inout br: BitReader, in src: []const u8, in n: u32) -> i32 caps(pure) {
+    if (n == 0) { return 0; }
+    if (!br_ensure(br, src, n)) { return -1; }
+    let mask: u64 = (@as(u64, 1) << @as(u64, n)) - 1;
+    let val: i32 = @as(i32, br.bit_buf & mask);
+    br.bit_buf = br.bit_buf >> @as(u64, n);
+    br.bit_cnt = br.bit_cnt - n;
+    return val;
+}
+
+impl fn br_align_byte(inout br: BitReader) -> void caps(pure) {
+    let rem: u32 = br.bit_cnt & 7;
+    if (rem > 0) {
+        br.bit_buf = br.bit_buf >> @as(u64, rem);
+        br.bit_cnt = br.bit_cnt - rem;
+    }
+}
+
+impl fn br_read_u8_aligned(inout br: BitReader, in src: []const u8) -> i32 caps(pure) {
+    if (br.bit_cnt >= 8) {
+        let v: i32 = @as(i32, br.bit_buf & 0xFF);
+        br.bit_buf = br.bit_buf >> 8;
+        br.bit_cnt = br.bit_cnt - 8;
+        return v;
+    }
+    if (br.pos >= src.len) { return -1; }
+    let v: i32 = @as(i32, src[br.pos]);
+    br.pos = br.pos + 1;
+    return v;
+}
+
+struct HuffTable {
+    counts: [16]u16,
+    symbols: [320]u16,
+}
+
+impl fn huff_build(inout t: HuffTable, in lengths: []const u8, in num_syms: usize) -> bool caps(pure) {
+    var i: usize = 0;
+    while (i < 16) {
+        t.counts[i] = 0;
+        i = i + 1;
+    }
+    var s: usize = 0;
+    while (s < num_syms && s < lengths.len) {
+        let l: usize = @as(usize, lengths[s]);
+        if (l > 15) { return false; }
+        t.counts[l] = t.counts[l] + 1;
+        s = s + 1;
+    }
+    if (t.counts[0] == @as(u16, num_syms)) {
+        return true;
+    }
+    // Check over-subscribed tree
+    var left: i32 = 1;
+    var bits: usize = 1;
+    while (bits <= 15) {
+        left = left * 2 - @as(i32, t.counts[bits]);
+        if (left < 0) { return false; }
+        bits = bits + 1;
+    }
+    var offs: [16]u16 = [0; 16];
+    var b: usize = 1;
+    while (b < 15) {
+        offs[b + 1] = offs[b] + t.counts[b];
+        b = b + 1;
+    }
+    s = 0;
+    while (s < num_syms && s < lengths.len) {
+        let l: usize = @as(usize, lengths[s]);
+        if (l != 0) {
+            let idx: usize = @as(usize, offs[l]);
+            if (idx < 320) {
+                t.symbols[idx] = @as(u16, s);
+            }
+            offs[l] = offs[l] + 1;
+        }
+        s = s + 1;
+    }
+    return true;
+}
+
+impl fn huff_decode(inout br: BitReader, in src: []const u8, in t: HuffTable) -> i32 caps(pure) {
+    var code: i32 = 0;
+    var first: i32 = 0;
+    var index: i32 = 0;
+    var len: usize = 1;
+    while (len <= 15) {
+        let bit: i32 = br_read_bits(br, src, 1);
+        if (bit < 0) { return -1; }
+        code = code | bit;
+        let count: i32 = @as(i32, t.counts[len]);
+        if (code - count < first) {
+            let sym_idx: usize = @as(usize, index + (code - first));
+            if (sym_idx >= 320) { return -1; }
+            return @as(i32, t.symbols[sym_idx]);
+        }
+        index = index + count;
+        first = (first + count) * 2;
+        code = code * 2;
+        len = len + 1;
+    }
+    return -1;
+}
+
+impl fn len_base(in sym: i32) -> usize caps(pure) {
+    if (sym == 257) { return 3; }
+    if (sym == 258) { return 4; }
+    if (sym == 259) { return 5; }
+    if (sym == 260) { return 6; }
+    if (sym == 261) { return 7; }
+    if (sym == 262) { return 8; }
+    if (sym == 263) { return 9; }
+    if (sym == 264) { return 10; }
+    if (sym == 265) { return 11; }
+    if (sym == 266) { return 13; }
+    if (sym == 267) { return 15; }
+    if (sym == 268) { return 17; }
+    if (sym == 269) { return 19; }
+    if (sym == 270) { return 23; }
+    if (sym == 271) { return 27; }
+    if (sym == 272) { return 31; }
+    if (sym == 273) { return 35; }
+    if (sym == 274) { return 43; }
+    if (sym == 275) { return 51; }
+    if (sym == 276) { return 59; }
+    if (sym == 277) { return 67; }
+    if (sym == 278) { return 83; }
+    if (sym == 279) { return 99; }
+    if (sym == 280) { return 115; }
+    if (sym == 281) { return 131; }
+    if (sym == 282) { return 163; }
+    if (sym == 283) { return 195; }
+    if (sym == 284) { return 227; }
+    return 258;
+}
+
+impl fn len_extra(in sym: i32) -> u32 caps(pure) {
+    if (sym <= 264 || sym == 285) { return 0; }
+    if (sym <= 268) { return 1; }
+    if (sym <= 272) { return 2; }
+    if (sym <= 276) { return 3; }
+    if (sym <= 280) { return 4; }
+    return 5;
+}
+
+impl fn dist_base(in sym: i32) -> usize caps(pure) {
+    if (sym == 0) { return 1; }
+    if (sym == 1) { return 2; }
+    if (sym == 2) { return 3; }
+    if (sym == 3) { return 4; }
+    if (sym == 4) { return 5; }
+    if (sym == 5) { return 7; }
+    if (sym == 6) { return 9; }
+    if (sym == 7) { return 13; }
+    if (sym == 8) { return 17; }
+    if (sym == 9) { return 25; }
+    if (sym == 10) { return 33; }
+    if (sym == 11) { return 49; }
+    if (sym == 12) { return 65; }
+    if (sym == 13) { return 97; }
+    if (sym == 14) { return 129; }
+    if (sym == 15) { return 193; }
+    if (sym == 16) { return 257; }
+    if (sym == 17) { return 385; }
+    if (sym == 18) { return 513; }
+    if (sym == 19) { return 769; }
+    if (sym == 20) { return 1025; }
+    if (sym == 21) { return 1537; }
+    if (sym == 22) { return 2049; }
+    if (sym == 23) { return 3073; }
+    if (sym == 24) { return 4097; }
+    if (sym == 25) { return 6145; }
+    if (sym == 26) { return 8193; }
+    if (sym == 27) { return 12289; }
+    if (sym == 28) { return 16385; }
+    return 24577;
+}
+
+impl fn dist_extra(in sym: i32) -> u32 caps(pure) {
+    if (sym <= 3) { return 0; }
+    return @as(u32, (sym - 2) / 2);
+}
+
+impl fn cl_order(in idx: usize) -> usize caps(pure) {
+    if (idx == 0) { return 16; }
+    if (idx == 1) { return 17; }
+    if (idx == 2) { return 18; }
+    if (idx == 3) { return 0; }
+    if (idx == 4) { return 8; }
+    if (idx == 5) { return 7; }
+    if (idx == 6) { return 9; }
+    if (idx == 7) { return 6; }
+    if (idx == 8) { return 10; }
+    if (idx == 9) { return 5; }
+    if (idx == 10) { return 11; }
+    if (idx == 11) { return 4; }
+    if (idx == 12) { return 12; }
+    if (idx == 13) { return 3; }
+    if (idx == 14) { return 13; }
+    if (idx == 15) { return 2; }
+    if (idx == 16) { return 14; }
+    if (idx == 17) { return 1; }
+    return 15;
+}
+
+impl fn inflate_huff_block(
+    inout br: BitReader,
+    in src: []const u8,
+    in litlen: HuffTable,
+    in dist_t: HuffTable,
+    inout dst: []u8,
+    inout out_pos: usize
+) -> bool caps(pure) {
+    while (true) {
+        let sym: i32 = huff_decode(br, src, litlen);
+        if (sym < 0) { return false; }
+        if (sym < 256) {
+            if (out_pos >= dst.len) { return false; }
+            dst[out_pos] = @as(u8, sym);
+            out_pos = out_pos + 1;
+        } else if (sym == 256) {
+            return true;
+        } else {
+            if (sym > 285) { return false; }
+            let eb: u32 = len_extra(sym);
+            let ex: i32 = br_read_bits(br, src, eb);
+            if (ex < 0) { return false; }
+            let match_len: usize = len_base(sym) + @as(usize, ex);
+
+            let dsym: i32 = huff_decode(br, src, dist_t);
+            if (dsym < 0 || dsym > 29) { return false; }
+            let deb: u32 = dist_extra(dsym);
+            let dex: i32 = br_read_bits(br, src, deb);
+            if (dex < 0) { return false; }
+            let dist: usize = dist_base(dsym) + @as(usize, dex);
+
+            if (dist == 0 || dist > out_pos) { return false; }
+            if (out_pos + match_len > dst.len) { return false; }
+            var k: usize = 0;
+            while (k < match_len) {
+                dst[out_pos] = dst[out_pos - dist];
+                out_pos = out_pos + 1;
+                k = k + 1;
+            }
+        }
+    }
+    return false;
+}
+
+// Full RFC 1951 DEFLATE decompressor (stored + fixed Huffman + dynamic Huffman).
+// Returns decoded byte count, or -1 on malformed stream / output buffer too small.
+pub spec fn deflate_decompress(in src: []const u8, inout dst: []u8) -> i64 caps(pure);
+pub impl fn deflate_decompress(in src: []const u8, inout dst: []u8) -> i64 caps(pure) {
+    var br: BitReader = BitReader { .pos = 0, .bit_buf = 0, .bit_cnt = 0 };
+    var out_pos: usize = 0;
+    var is_final: i32 = 0;
+
+    while (is_final == 0) {
+        is_final = br_read_bits(br, src, 1);
+        if (is_final < 0) { return -1; }
+        let btype: i32 = br_read_bits(br, src, 2);
+        if (btype < 0) { return -1; }
+
+        if (btype == 0) {
+            // Stored block
+            br_align_byte(br);
+            let b0: i32 = br_read_u8_aligned(br, src);
+            let b1: i32 = br_read_u8_aligned(br, src);
+            let b2: i32 = br_read_u8_aligned(br, src);
+            let b3: i32 = br_read_u8_aligned(br, src);
+            if (b0 < 0 || b1 < 0 || b2 < 0 || b3 < 0) { return -1; }
+            let len16: u16 = @as(u16, b0) | (@as(u16, b1) << 8);
+            let nlen16: u16 = @as(u16, b2) | (@as(u16, b3) << 8);
+            if (nlen16 != u16_bit_not(len16)) { return -1; }
+            let blen: usize = @as(usize, len16);
+            if (out_pos + blen > dst.len) { return -1; }
+            var i: usize = 0;
+            while (i < blen) {
+                let bv: i32 = br_read_u8_aligned(br, src);
+                if (bv < 0) { return -1; }
+                dst[out_pos] = @as(u8, bv);
+                out_pos = out_pos + 1;
+                i = i + 1;
+            }
+        } else if (btype == 1) {
+            // Fixed Huffman
+            var lit_lens: [288]u8 = [0; 288];
+            var i: usize = 0;
+            while (i < 144) { lit_lens[i] = 8; i = i + 1; }
+            while (i < 256) { lit_lens[i] = 9; i = i + 1; }
+            while (i < 280) { lit_lens[i] = 7; i = i + 1; }
+            while (i < 288) { lit_lens[i] = 8; i = i + 1; }
+            var dist_lens: [32]u8 = [5; 32];
+            var lt: HuffTable = HuffTable { .counts = [0; 16], .symbols = [0; 320] };
+            var dt: HuffTable = HuffTable { .counts = [0; 16], .symbols = [0; 320] };
+            if (!huff_build(lt, lit_lens[0..288], 288)) { return -1; }
+            if (!huff_build(dt, dist_lens[0..32], 32)) { return -1; }
+            if (!inflate_huff_block(br, src, lt, dt, dst, out_pos)) { return -1; }
+        } else if (btype == 2) {
+            // Dynamic Huffman
+            let hlit_r: i32 = br_read_bits(br, src, 5);
+            let hdist_r: i32 = br_read_bits(br, src, 5);
+            let hclen_r: i32 = br_read_bits(br, src, 4);
+            if (hlit_r < 0 || hdist_r < 0 || hclen_r < 0) { return -1; }
+            let hlit: usize = @as(usize, hlit_r) + 257;
+            let hdist: usize = @as(usize, hdist_r) + 1;
+            let hclen: usize = @as(usize, hclen_r) + 4;
+            if (hlit > 286 || hdist > 30) { return -1; }
+
+            var cl_lens: [19]u8 = [0; 19];
+            var i: usize = 0;
+            while (i < hclen) {
+                let v: i32 = br_read_bits(br, src, 3);
+                if (v < 0) { return -1; }
+                cl_lens[cl_order(i)] = @as(u8, v);
+                i = i + 1;
+            }
+            var cl_t: HuffTable = HuffTable { .counts = [0; 16], .symbols = [0; 320] };
+            if (!huff_build(cl_t, cl_lens[0..19], 19)) { return -1; }
+
+            var all_lens: [320]u8 = [0; 320];
+            let total: usize = hlit + hdist;
+            var idx: usize = 0;
+            while (idx < total) {
+                let sym: i32 = huff_decode(br, src, cl_t);
+                if (sym < 0) { return -1; }
+                if (sym < 16) {
+                    all_lens[idx] = @as(u8, sym);
+                    idx = idx + 1;
+                } else {
+                    var rep_len: usize = 0;
+                    var rep_val: u8 = 0;
+                    if (sym == 16) {
+                        if (idx == 0) { return -1; }
+                        let ex: i32 = br_read_bits(br, src, 2);
+                        if (ex < 0) { return -1; }
+                        rep_val = all_lens[idx - 1];
+                        rep_len = 3 + @as(usize, ex);
+                    } else if (sym == 17) {
+                        let ex: i32 = br_read_bits(br, src, 3);
+                        if (ex < 0) { return -1; }
+                        rep_val = 0;
+                        rep_len = 3 + @as(usize, ex);
+                    } else if (sym == 18) {
+                        let ex: i32 = br_read_bits(br, src, 7);
+                        if (ex < 0) { return -1; }
+                        rep_val = 0;
+                        rep_len = 11 + @as(usize, ex);
+                    } else {
+                        return -1;
+                    }
+                    if (idx + rep_len > total) { return -1; }
+                    var r: usize = 0;
+                    while (r < rep_len) {
+                        all_lens[idx] = rep_val;
+                        idx = idx + 1;
+                        r = r + 1;
+                    }
+                }
+            }
+            var lt: HuffTable = HuffTable { .counts = [0; 16], .symbols = [0; 320] };
+            var dt: HuffTable = HuffTable { .counts = [0; 16], .symbols = [0; 320] };
+            if (!huff_build(lt, all_lens[0..hlit], hlit)) { return -1; }
+            if (!huff_build(dt, all_lens[hlit..total], hdist)) { return -1; }
+            if (!inflate_huff_block(br, src, lt, dt, dst, out_pos)) { return -1; }
+        } else {
+            return -1;
+        }
+    }
+    return @as(i64, out_pos);
+}
+
+// ============================================================================
+// RFC 1951 DEFLATE Compressor (LZ77 Hash-Chain + Fixed Huffman)
+// ============================================================================
+
+struct BitWriter {
+    pos: usize,
+    bit_buf: u64,
+    bit_cnt: u32,
+    overflow: bool,
+}
+
+impl fn bw_put_bits(inout bw: BitWriter, inout dst: []u8, in val: u32, in n: u32) -> void caps(pure) {
+    if (bw.overflow) { return; }
+    bw.bit_buf = bw.bit_buf | (@as(u64, val) << @as(u64, bw.bit_cnt));
+    bw.bit_cnt = bw.bit_cnt + n;
+    while (bw.bit_cnt >= 8) {
+        if (bw.pos >= dst.len) {
+            bw.overflow = true;
+            return;
+        }
+        dst[bw.pos] = @as(u8, bw.bit_buf & 0xFF);
+        bw.pos = bw.pos + 1;
+        bw.bit_buf = bw.bit_buf >> 8;
+        bw.bit_cnt = bw.bit_cnt - 8;
+    }
+}
+
+impl fn bw_flush(inout bw: BitWriter, inout dst: []u8) -> void caps(pure) {
+    if (bw.overflow) { return; }
+    if (bw.bit_cnt > 0) {
+        if (bw.pos >= dst.len) {
+            bw.overflow = true;
+            return;
+        }
+        dst[bw.pos] = @as(u8, bw.bit_buf & 0xFF);
+        bw.pos = bw.pos + 1;
+        bw.bit_buf = 0;
+        bw.bit_cnt = 0;
+    }
+}
+
+impl fn bit_reverse(in code: u32, in bits: u32) -> u32 caps(pure) {
+    var r: u32 = 0;
+    var c: u32 = code;
+    var i: u32 = 0;
+    while (i < bits) {
+        r = (r << 1) | (c & 1);
+        c = c >> 1;
+        i = i + 1;
+    }
+    return r;
+}
+
+impl fn bw_put_fixed_litlen(inout bw: BitWriter, inout dst: []u8, in sym: u32) -> void caps(pure) {
+    if (sym <= 143) {
+        bw_put_bits(bw, dst, bit_reverse(0x30 + sym, 8), 8);
+    } else if (sym <= 255) {
+        bw_put_bits(bw, dst, bit_reverse(0x190 + (sym - 144), 9), 9);
+    } else if (sym <= 279) {
+        bw_put_bits(bw, dst, bit_reverse(sym - 256, 7), 7);
+    } else {
+        bw_put_bits(bw, dst, bit_reverse(0xC0 + (sym - 280), 8), 8);
+    }
+}
+
+impl fn bw_put_len_sym(inout bw: BitWriter, inout dst: []u8, in mlen: usize) -> void caps(pure) {
+    if (mlen == 258) {
+        bw_put_fixed_litlen(bw, dst, 285);
+        return;
+    }
+    var sym: i32 = 257;
+    while (sym < 285) {
+        let base: usize = len_base(sym);
+        let next_base: usize = len_base(sym + 1);
+        if (mlen >= base && mlen < next_base) {
+            bw_put_fixed_litlen(bw, dst, @as(u32, sym));
+            let eb: u32 = len_extra(sym);
+            if (eb > 0) {
+                bw_put_bits(bw, dst, @as(u32, mlen - base), eb);
+            }
+            return;
+        }
+        sym = sym + 1;
+    }
+    bw_put_fixed_litlen(bw, dst, 285);
+}
+
+impl fn bw_put_dist_sym(inout bw: BitWriter, inout dst: []u8, in dist: usize) -> void caps(pure) {
+    var sym: i32 = 0;
+    while (sym < 29) {
+        let base: usize = dist_base(sym);
+        let next_base: usize = dist_base(sym + 1);
+        if (dist >= base && dist < next_base) {
+            bw_put_bits(bw, dst, bit_reverse(@as(u32, sym), 5), 5);
+            let eb: u32 = dist_extra(sym);
+            if (eb > 0) {
+                bw_put_bits(bw, dst, @as(u32, dist - base), eb);
+            }
+            return;
+        }
+        sym = sym + 1;
+    }
+    bw_put_bits(bw, dst, bit_reverse(29, 5), 5);
+    bw_put_bits(bw, dst, @as(u32, dist - 24577), 13);
+}
+
+impl fn lz77_hash3(in b0: u8, in b1: u8, in b2: u8) -> usize caps(pure) {
+    let v: u32 = (@as(u32, b0) << 16) | (@as(u32, b1) << 8) | @as(u32, b2);
+    return @as(usize, ((v *% 2654435761) >> 20) & 0xFFF);
+}
+
+// Full RFC 1951 DEFLATE compressor (LZ77 hash matcher + Fixed Huffman, with stored fallback).
+// Returns compressed byte count, or -1 if dst is too small.
+pub spec fn deflate_compress(in src: []const u8, inout dst: []u8) -> i64 caps(pure);
+pub impl fn deflate_compress(in src: []const u8, inout dst: []u8) -> i64 caps(pure) {
+    var bw: BitWriter = BitWriter { .pos = 0, .bit_buf = 0, .bit_cnt = 0, .overflow = false };
+    // BFINAL=1, BTYPE=01 (Fixed Huffman)
+    bw_put_bits(bw, dst, 1, 1);
+    bw_put_bits(bw, dst, 1, 2);
+
+    var head: [4096]i32 = [-1; 4096];
+    var pos: usize = 0;
+    while (pos < src.len && !bw.overflow) {
+        var best_len: usize = 0;
+        var best_dist: usize = 0;
+        if (pos + 2 < src.len) {
+            let h: usize = lz77_hash3(src[pos], src[pos + 1], src[pos + 2]);
+            let prev: i32 = head[h];
+            head[h] = @as(i32, pos);
+            if (prev >= 0) {
+                let p_idx: usize = @as(usize, prev);
+                let dist: usize = pos - p_idx;
+                if (dist > 0 && dist <= 32768) {
+                    var mlen: usize = 0;
+                    var max_m: usize = src.len - pos;
+                    if (max_m > 258) { max_m = 258; }
+                    while (mlen < max_m && src[p_idx + mlen] == src[pos + mlen]) {
+                        mlen = mlen + 1;
+                    }
+                    if (mlen >= 3) {
+                        best_len = mlen;
+                        best_dist = dist;
+                    }
+                }
+            }
+        }
+        if (best_len >= 3) {
+            bw_put_len_sym(bw, dst, best_len);
+            bw_put_dist_sym(bw, dst, best_dist);
+            // Update hash for intermediate bytes (up to 8 to stay fast)
+            var step: usize = 1;
+            while (step < best_len && step < 8 && pos + step + 2 < src.len) {
+                let sh: usize = lz77_hash3(src[pos + step], src[pos + step + 1], src[pos + step + 2]);
+                head[sh] = @as(i32, pos + step);
+                step = step + 1;
+            }
+            pos = pos + best_len;
+        } else {
+            bw_put_fixed_litlen(bw, dst, @as(u32, src[pos]));
+            pos = pos + 1;
+        }
+    }
+    // End of block (256)
+    bw_put_fixed_litlen(bw, dst, 256);
+    bw_flush(bw, dst);
+
+    if (!bw.overflow && (src.len > 65535 || bw.pos <= src.len + 5)) {
+        return @as(i64, bw.pos);
+    }
+    // Fallback to stored block if Fixed Huffman expanded incompressible data (len <= 65535)
+    if (src.len <= 65535 && dst.len >= src.len + 5) {
+        dst[0] = 0x01;
+        let n16: u16 = @as(u16, src.len);
+        mem.write_u16_le(dst, 1, n16);
+        mem.write_u16_le(dst, 3, u16_bit_not(n16));
+        var i: usize = 0;
+        while (i < src.len) {
+            dst[5 + i] = src[i];
+            i = i + 1;
+        }
+        return @as(i64, src.len + 5);
+    }
+    if (bw.overflow) { return -1; }
+    return @as(i64, bw.pos);
+}
+
+// ============================================================================
+// RFC 1950 Zlib Compress / Decompress
+// ============================================================================
+
+pub spec fn zlib_compress(in src: []const u8, inout dst: []u8) -> i64 caps(pure);
+pub impl fn zlib_compress(in src: []const u8, inout dst: []u8) -> i64 caps(pure) {
+    if (dst.len < 6) { return -1; }
+    // CMF=0x78 (DEFLATE, 32K), FLG=0x9C (default compression, FCHECK valid: 0x789C % 31 == 0)
+    dst[0] = 0x78;
+    dst[1] = 0x9C;
+    let body_cap: usize = dst.len - 6;
+    let n: i64 = deflate_compress(src, dst[2..2 + body_cap]);
+    if (n < 0) { return -1; }
+    let dlen: usize = @as(usize, n);
+    let chk: u32 = cr.adler32(src);
+    mem.write_u32_be(dst, 2 + dlen, chk);
+    return @as(i64, 6 + dlen);
+}
+
+pub spec fn zlib_decompress(in src: []const u8, inout dst: []u8) -> i64 caps(pure);
+pub impl fn zlib_decompress(in src: []const u8, inout dst: []u8) -> i64 caps(pure) {
+    if (src.len < 6) { return -1; }
+    let cmf: u32 = @as(u32, src[0]);
+    let flg: u32 = @as(u32, src[1]);
+    if ((cmf & 0x0F) != 8) { return -1; }
+    if (((cmf << 8) | flg) % 31 != 0) { return -1; }
+    if ((flg & 0x20) != 0) { return -1; } // FDICT unsupported
+    let body_end: usize = src.len - 4;
+    let dec_n: i64 = deflate_decompress(src[2..body_end], dst);
+    if (dec_n < 0) { return -1; }
+    let out_len: usize = @as(usize, dec_n);
+    let exp_chk: u32 = mem.read_u32_be(src, body_end);
+    let got_chk: u32 = cr.adler32(dst[0..out_len]);
+    if (exp_chk != got_chk) { return -1; }
+    return dec_n;
+}
+
+// ============================================================================
+// RFC 1952 Gzip Compress / Decompress
+// ============================================================================
+
+pub spec fn gzip_compress(in src: []const u8, inout dst: []u8) -> i64 caps(pure);
+pub impl fn gzip_compress(in src: []const u8, inout dst: []u8) -> i64 caps(pure) {
+    if (dst.len < 18) { return -1; }
+    dst[0] = 0x1F;
+    dst[1] = 0x8B;
+    dst[2] = 0x08; // DEFLATE
+    dst[3] = 0x00; // FLG
+    dst[4] = 0x00; dst[5] = 0x00; dst[6] = 0x00; dst[7] = 0x00; // MTIME
+    dst[8] = 0x00; // XFL
+    dst[9] = 0xFF; // OS = unknown
+    let body_cap: usize = dst.len - 18;
+    let n: i64 = deflate_compress(src, dst[10..10 + body_cap]);
+    if (n < 0) { return -1; }
+    let dlen: usize = @as(usize, n);
+    let crc: u32 = cr.crc32_ieee(src);
+    let gz_isize: u32 = @as(u32, src.len & 0xFFFFFFFF);
+    mem.write_u32_le(dst, 10 + dlen, crc);
+    mem.write_u32_le(dst, 14 + dlen, gz_isize);
+    return @as(i64, 18 + dlen);
+}
+
+pub spec fn gzip_decompress(in src: []const u8, inout dst: []u8) -> i64 caps(pure);
+pub impl fn gzip_decompress(in src: []const u8, inout dst: []u8) -> i64 caps(pure) {
+    if (src.len < 18) { return -1; }
+    if (src[0] != 0x1F || src[1] != 0x8B || src[2] != 0x08) { return -1; }
+    let flg: u8 = src[3];
+    var pos: usize = 10;
+    if ((flg & 0x04) != 0) { // FEXTRA
+        if (pos + 2 > src.len - 8) { return -1; }
+        let xlen: usize = @as(usize, mem.read_u16_le(src, pos));
+        pos = pos + 2 + xlen;
+    }
+    if ((flg & 0x08) != 0) { // FNAME
+        while (pos < src.len - 8 && src[pos] != 0) { pos = pos + 1; }
+        if (pos >= src.len - 8) { return -1; }
+        pos = pos + 1;
+    }
+    if ((flg & 0x10) != 0) { // FCOMMENT
+        while (pos < src.len - 8 && src[pos] != 0) { pos = pos + 1; }
+        if (pos >= src.len - 8) { return -1; }
+        pos = pos + 1;
+    }
+    if ((flg & 0x02) != 0) { // FHCRC
+        pos = pos + 2;
+    }
+    if (pos >= src.len - 8) { return -1; }
+    let trailer_pos: usize = src.len - 8;
+    let dec_n: i64 = deflate_decompress(src[pos..trailer_pos], dst);
+    if (dec_n < 0) { return -1; }
+    let out_len: usize = @as(usize, dec_n);
+    let exp_crc: u32 = mem.read_u32_le(src, trailer_pos);
+    let exp_isize: u32 = mem.read_u32_le(src, trailer_pos + 4);
+    let got_crc: u32 = cr.crc32_ieee(dst[0..out_len]);
+    let got_isize: u32 = @as(u32, out_len & 0xFFFFFFFF);
+    if (exp_crc != got_crc || exp_isize != got_isize) { return -1; }
+    return dec_n;
+}

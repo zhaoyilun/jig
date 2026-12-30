@@ -1652,33 +1652,33 @@ int64_t jig_os_getcwd_into(const void* out_sl) {
 
 int32_t jig_os_chdir(const void* path_sl) {
     char pbuf[4096];
-    if (jig_os_copy_cstr(path_sl, pbuf, sizeof(pbuf)) < 0) return -1;
+    if (!jig_os_copy_cstr(path_sl, pbuf, sizeof(pbuf))) return -1;
     return chdir(pbuf) == 0 ? 0 : -1;
 }
 
 int32_t jig_os_setenv(const void* key_sl, const void* val_sl) {
     char kbuf[512], vbuf[4096];
-    if (jig_os_copy_cstr(key_sl, kbuf, sizeof(kbuf)) < 0) return -1;
-    if (jig_os_copy_cstr(val_sl, vbuf, sizeof(vbuf)) < 0) return -1;
+    if (!jig_os_copy_cstr(key_sl, kbuf, sizeof(kbuf))) return -1;
+    if (!jig_os_copy_cstr(val_sl, vbuf, sizeof(vbuf))) return -1;
     return setenv(kbuf, vbuf, 1) == 0 ? 0 : -1;
 }
 
 int32_t jig_os_unsetenv(const void* key_sl) {
     char kbuf[512];
-    if (jig_os_copy_cstr(key_sl, kbuf, sizeof(kbuf)) < 0) return -1;
+    if (!jig_os_copy_cstr(key_sl, kbuf, sizeof(kbuf))) return -1;
     return unsetenv(kbuf) == 0 ? 0 : -1;
 }
 
 int32_t jig_os_fs_rename(const void* old_sl, const void* new_sl) {
     char obuf[4096], nbuf[4096];
-    if (jig_os_copy_cstr(old_sl, obuf, sizeof(obuf)) < 0) return -1;
-    if (jig_os_copy_cstr(new_sl, nbuf, sizeof(nbuf)) < 0) return -1;
+    if (!jig_os_copy_cstr(old_sl, obuf, sizeof(obuf))) return -1;
+    if (!jig_os_copy_cstr(new_sl, nbuf, sizeof(nbuf))) return -1;
     return rename(obuf, nbuf) == 0 ? 0 : -1;
 }
 
 int32_t jig_os_fs_rmdir(const void* path_sl) {
     char pbuf[4096];
-    if (jig_os_copy_cstr(path_sl, pbuf, sizeof(pbuf)) < 0) return -1;
+    if (!jig_os_copy_cstr(path_sl, pbuf, sizeof(pbuf))) return -1;
     return rmdir(pbuf) == 0 ? 0 : -1;
 }
 
@@ -1734,7 +1734,7 @@ void jig_os_rwlock_destroy(uint64_t handle) {
 
 int32_t jig_os_tcp_connect(const void* host_sl, int32_t port) {
     char hbuf[512];
-    if (jig_os_copy_cstr(host_sl, hbuf, sizeof(hbuf)) < 0) return -1;
+    if (!jig_os_copy_cstr(host_sl, hbuf, sizeof(hbuf))) return -1;
     char pbuf[16];
     snprintf(pbuf, sizeof(pbuf), "%d", port);
     struct addrinfo hints, *res = NULL, *p = NULL;
@@ -1756,7 +1756,7 @@ int32_t jig_os_tcp_connect(const void* host_sl, int32_t port) {
 
 int64_t jig_os_dns_resolve_v4(const void* host_sl) {
     char hbuf[512];
-    if (jig_os_copy_cstr(host_sl, hbuf, sizeof(hbuf)) < 0) return -1;
+    if (!jig_os_copy_cstr(host_sl, hbuf, sizeof(hbuf))) return -1;
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
@@ -1802,7 +1802,7 @@ int64_t jig_os_fd_write_nb(int32_t fd, const void* buf_sl) {
 
 int32_t jig_os_tcp_connect_nb(const void* host_sl, int32_t port) {
     char hbuf[512];
-    if (jig_os_copy_cstr(host_sl, hbuf, sizeof(hbuf)) < 0) return -1;
+    if (!jig_os_copy_cstr(host_sl, hbuf, sizeof(hbuf))) return -1;
     char pbuf[16];
     snprintf(pbuf, sizeof(pbuf), "%d", port);
     struct addrinfo hints, *res = NULL, *p = NULL;
@@ -1953,7 +1953,7 @@ int32_t jig_os_tls_available(void) {
 int64_t jig_os_tls_connect(const void* host_sl, int32_t port, bool verify_peer) {
     if (!jig_os_tls_available()) return 0;
     char hbuf[512];
-    if (jig_os_copy_cstr(host_sl, hbuf, sizeof(hbuf)) < 0) return 0;
+    if (!jig_os_copy_cstr(host_sl, hbuf, sizeof(hbuf))) return 0;
     int fd = jig_os_tcp_connect(host_sl, port);
     if (fd < 0) return 0;
     void* ctx = g_ssl_api.ctx_new(g_ssl_api.client_method());
@@ -1993,8 +1993,8 @@ int64_t jig_os_tls_connect(const void* host_sl, int32_t port, bool verify_peer) 
 int64_t jig_os_tls_server_ctx_create(const void* cert_path_sl, const void* key_path_sl) {
     if (!jig_os_tls_available()) return 0;
     char cbuf[1024], kbuf[1024];
-    if (jig_os_copy_cstr(cert_path_sl, cbuf, sizeof(cbuf)) < 0) return 0;
-    if (jig_os_copy_cstr(key_path_sl, kbuf, sizeof(kbuf)) < 0) return 0;
+    if (!jig_os_copy_cstr(cert_path_sl, cbuf, sizeof(cbuf))) return 0;
+    if (!jig_os_copy_cstr(key_path_sl, kbuf, sizeof(kbuf))) return 0;
     void* ctx = g_ssl_api.ctx_new(g_ssl_api.server_method());
     if (!ctx) return 0;
     /* SSL_FILETYPE_PEM = 1 */
@@ -3138,8 +3138,40 @@ int64_t jig_os_net_udp_recv_from(int32_t fd, const void* buf_sl, const void* out
     return (int64_t)n;
 }
 
-int32_t jig_os_net_unix_listen(const void* path_sl) { (void)path_sl; return -1; }
-int32_t jig_os_net_unix_connect(const void* path_sl) { (void)path_sl; return -1; }
+typedef struct {
+    ADDRESS_FAMILY sun_family;
+    char sun_path[108];
+} JigWinSockAddrUn;
+
+int32_t jig_os_net_unix_listen(const void* path_sl) {
+    char pbuf[108];
+    if (!jig_os_copy_cstr(path_sl, pbuf, sizeof(pbuf))) return -1;
+    (void)_unlink(pbuf);
+    jig_win_wsa_init();
+    SOCKET s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s == INVALID_SOCKET) return -1;
+    JigWinSockAddrUn addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, pbuf, sizeof(addr.sun_path) - 1);
+    if (bind(s, (struct sockaddr*)&addr, (int)sizeof(addr)) != 0) { closesocket(s); return -1; }
+    if (listen(s, 512) != 0) { closesocket(s); return -1; }
+    return jig_win_sock_alloc(s);
+}
+
+int32_t jig_os_net_unix_connect(const void* path_sl) {
+    char pbuf[108];
+    if (!jig_os_copy_cstr(path_sl, pbuf, sizeof(pbuf))) return -1;
+    jig_win_wsa_init();
+    SOCKET s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s == INVALID_SOCKET) return -1;
+    JigWinSockAddrUn addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, pbuf, sizeof(addr.sun_path) - 1);
+    if (connect(s, (struct sockaddr*)&addr, (int)sizeof(addr)) != 0) { closesocket(s); return -1; }
+    return jig_win_sock_alloc(s);
+}
 
 int32_t jig_os_tcp_connect(const void* host_sl, int32_t port) {
     char hbuf[512];

@@ -1,0 +1,241 @@
+// stdlib/http_ext.jig — RFC 9112 Full HTTP/1.1 Header Parser, Chunked Decoder & Request/Response Builders
+// 100% pure Jig, --forbid-unsafe, caps(pure), zero heap allocation.
+
+import http = "std/http";
+
+// ============================================================================
+// RFC 9112 Full HTTP/1.1 Header Parser, Chunked Decoder & Request/Response Builders
+// ============================================================================
+
+pub struct HttpHeaderSpan {
+    pub found: bool,
+    pub val_start: usize,
+    pub val_len: usize,
+}
+
+impl fn http_ascii_lower(in b: u8) -> u8 caps(pure) {
+    if (b >= 65 && b <= 90) { return b + 32; }
+    return b;
+}
+
+pub spec fn http_eq_ignore_case(in a: []const u8, in b: []const u8) -> bool caps(pure);
+pub impl fn http_eq_ignore_case(in a: []const u8, in b: []const u8) -> bool caps(pure) {
+    if (a.len != b.len) { return false; }
+    var i: usize = 0;
+    while (i < a.len) {
+        if (http_ascii_lower(a[i]) != http_ascii_lower(b[i])) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+pub spec fn http_find_header(in raw: []const u8, in header_name: []const u8) -> HttpHeaderSpan caps(pure);
+pub impl fn http_find_header(in raw: []const u8, in header_name: []const u8) -> HttpHeaderSpan caps(pure) {
+    let n: usize = raw.len;
+    // Skip start line (first CRLF or LF)
+    var pos: usize = 0;
+    while (pos < n && raw[pos] != 10) { pos = pos + 1; }
+    if (pos >= n) {
+        return HttpHeaderSpan { .found = false, .val_start = 0, .val_len = 0 };
+    }
+    pos = pos + 1;
+
+    while (pos < n) {
+        // Empty line ends headers
+        if (raw[pos] == 10) { break; }
+        if (raw[pos] == 13 && pos + 1 < n && raw[pos + 1] == 10) { break; }
+
+        let line_start: usize = pos;
+        var line_end: usize = pos;
+        while (line_end < n && raw[line_end] != 10) { line_end = line_end + 1; }
+        var next_pos: usize = n;
+        if (line_end < n) { next_pos = line_end + 1; }
+        var clean_end: usize = line_end;
+        if (clean_end > line_start && raw[clean_end - 1] == 13) { clean_end = clean_end - 1; }
+
+        // Find ':'
+        var colon: usize = line_start;
+        while (colon < clean_end && raw[colon] != 58) { colon = colon + 1; }
+        if (colon < clean_end) {
+            if (http_eq_ignore_case(raw[line_start..colon], header_name)) {
+                var vs: usize = colon + 1;
+                while (vs < clean_end && (raw[vs] == 32 || raw[vs] == 9)) { vs = vs + 1; }
+                var ve: usize = clean_end;
+                while (ve > vs && (raw[ve - 1] == 32 || raw[ve - 1] == 9)) { ve = ve - 1; }
+                return HttpHeaderSpan { .found = true, .val_start = vs, .val_len = ve - vs };
+            }
+        }
+        pos = next_pos;
+    }
+    return HttpHeaderSpan { .found = false, .val_start = 0, .val_len = 0 };
+}
+
+pub spec fn http_parse_content_length(in raw: []const u8) -> i64 caps(pure);
+pub impl fn http_parse_content_length(in raw: []const u8) -> i64 caps(pure) {
+    let sp: HttpHeaderSpan = http_find_header(raw, "Content-Length");
+    if (!sp.found || sp.val_len == 0) { return -1; }
+    var v: i64 = 0;
+    var i: usize = 0;
+    while (i < sp.val_len) {
+        let ch: u8 = raw[sp.val_start + i];
+        if (ch < 48 || ch > 57) { return -1; }
+        v = v * 10 + @as(i64, ch - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+pub spec fn http_is_chunked(in raw: []const u8) -> bool caps(pure);
+pub impl fn http_is_chunked(in raw: []const u8) -> bool caps(pure) {
+    let sp: HttpHeaderSpan = http_find_header(raw, "Transfer-Encoding");
+    if (!sp.found || sp.val_len < 7) { return false; }
+    let needle: [7]u8 = [99, 104, 117, 110, 107, 101, 100]; // "chunked"
+    var i: usize = 0;
+    while (i + 7 <= sp.val_len) {
+        if (http_eq_ignore_case(raw[sp.val_start + i..sp.val_start + i + 7], needle[0..7])) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+impl fn hex_digit_val(in ch: u8) -> i32 caps(pure) {
+    if (ch >= 48 && ch <= 57) { return @as(i32, ch - 48); }
+    if (ch >= 65 && ch <= 70) { return @as(i32, ch - 55); }
+    if (ch >= 97 && ch <= 102) { return @as(i32, ch - 87); }
+    return -1;
+}
+
+// RFC 9112 Section 7.1 Chunked Transfer-Encoding Decoder.
+// Returns decoded byte length, or -1 on malformed input or dst overflow.
+pub spec fn http_decode_chunked(in src: []const u8, inout dst: []u8) -> i64 caps(pure);
+pub impl fn http_decode_chunked(in src: []const u8, inout dst: []u8) -> i64 caps(pure) {
+    var pos: usize = 0;
+    var out_pos: usize = 0;
+    while (pos < src.len) {
+        // Parse hex chunk-size
+        var csize: usize = 0;
+        var digits: usize = 0;
+        while (pos < src.len) {
+            let dv: i32 = hex_digit_val(src[pos]);
+            if (dv < 0) { break; }
+            csize = csize * 16 + @as(usize, dv);
+            digits = digits + 1;
+            pos = pos + 1;
+        }
+        if (digits == 0) { return -1; }
+        // Skip optional chunk extensions (";...") until CRLF
+        while (pos < src.len && src[pos] != 10) { pos = pos + 1; }
+        if (pos >= src.len) { return -1; }
+        pos = pos + 1; // skip '\n'
+
+        if (csize == 0) {
+            return @as(i64, out_pos);
+        }
+        if (pos + csize > src.len || out_pos + csize > dst.len) { return -1; }
+        var k: usize = 0;
+        while (k < csize) {
+            dst[out_pos] = src[pos + k];
+            out_pos = out_pos + 1;
+            k = k + 1;
+        }
+        pos = pos + csize;
+        // Consume trailing CRLF after chunk-data
+        if (pos < src.len && src[pos] == 13) { pos = pos + 1; }
+        if (pos >= src.len || src[pos] != 10) { return -1; }
+        pos = pos + 1;
+    }
+    return -1;
+}
+
+impl fn http_append_u64(inout out: []u8, in pos: usize, in val: u64) -> usize caps(pure) {
+    var digits: [24]u8 = [0; 24];
+    var n: usize = 0;
+    var v: u64 = val;
+    if (v == 0) {
+        digits[0] = 48;
+        n = 1;
+    } else {
+        while (v > 0 && n < 24) {
+            digits[n] = @as(u8, 48 + (v % 10));
+            v = v / 10;
+            n = n + 1;
+        }
+    }
+    var p: usize = pos;
+    while (n > 0 && p < out.len) {
+        n = n - 1;
+        out[p] = digits[n];
+        p = p + 1;
+    }
+    return p;
+}
+
+// Generic HTTP/1.1 request builder (GET, POST, PUT, DELETE, PATCH, HEAD + custom headers + body).
+pub spec fn http_build_request(
+    in method: []const u8,
+    in host: []const u8,
+    in target: []const u8,
+    in extra_headers: []const u8,
+    in body: []const u8,
+    inout out: []u8
+) -> usize caps(pure);
+pub impl fn http_build_request(
+    in method: []const u8,
+    in host: []const u8,
+    in target: []const u8,
+    in extra_headers: []const u8,
+    in body: []const u8,
+    inout out: []u8
+) -> usize caps(pure) {
+    var p: usize = 0;
+    p = http.http_append_bytes(out, p, method);
+    p = http.http_append_bytes(out, p, " ");
+    p = http.http_append_bytes(out, p, target);
+    p = http.http_append_bytes(out, p, " HTTP/1.1\r\nHost: ");
+    p = http.http_append_bytes(out, p, host);
+    p = http.http_append_bytes(out, p, "\r\n");
+    if (extra_headers.len > 0) {
+        p = http.http_append_bytes(out, p, extra_headers);
+    }
+    if (body.len > 0) {
+        p = http.http_append_bytes(out, p, "Content-Length: ");
+        p = http_append_u64(out, p, @as(u64, body.len));
+        p = http.http_append_bytes(out, p, "\r\n");
+    }
+    p = http.http_append_bytes(out, p, "Connection: close\r\n\r\n");
+    if (body.len > 0) {
+        p = http.http_append_bytes(out, p, body);
+    }
+    return p;
+}
+
+// HTTP/1.1 server response builder.
+pub spec fn http_build_response(
+    in status: i32,
+    in reason: []const u8,
+    in content_type: []const u8,
+    in body: []const u8,
+    inout out: []u8
+) -> usize caps(pure);
+pub impl fn http_build_response(
+    in status: i32,
+    in reason: []const u8,
+    in content_type: []const u8,
+    in body: []const u8,
+    inout out: []u8
+) -> usize caps(pure) {
+    var p: usize = 0;
+    p = http.http_append_bytes(out, p, "HTTP/1.1 ");
+    p = http_append_u64(out, p, @as(u64, status));
+    p = http.http_append_bytes(out, p, " ");
+    p = http.http_append_bytes(out, p, reason);
+    p = http.http_append_bytes(out, p, "\r\nContent-Type: ");
+    p = http.http_append_bytes(out, p, content_type);
+    p = http.http_append_bytes(out, p, "\r\nContent-Length: ");
+    p = http_append_u64(out, p, @as(u64, body.len));
+    p = http.http_append_bytes(out, p, "\r\nConnection: close\r\n\r\n");
+    p = http.http_append_bytes(out, p, body);
+    return p;
+}

@@ -79,3 +79,200 @@ pub impl fn epoch_days_to_date(in z0: i64) -> CivilDate caps(pure) {
         .day = @as(u32, d),
     };
 }
+
+
+// ============================================================================
+// Full DateTime, Civil <-> Epoch Days, Weekday, Day-of-Year, RFC 3339 Codec
+// ============================================================================
+
+pub struct DateTime {
+    pub year: i64,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    pub valid: bool,
+}
+
+// Howard Hinnant's days_from_civil: UTC date -> days since 1970-01-01 (supports pre-1970).
+pub spec fn date_to_epoch_days(in year: i64, in month: u32, in day: u32) -> i64 caps(pure)
+    requires month >= 1 && month <= 12 && day >= 1 && day <= 31;
+;
+pub impl fn date_to_epoch_days(in year: i64, in month: u32, in day: u32) -> i64 caps(pure) {
+    var y: i64 = year;
+    if (month <= 2) { y = y - 1; }
+    var era: i64 = y / 400;
+    if (y < 0 && (y % 400) != 0) { era = era - 1; }
+    let yoe: i64 = y - era * 400;
+    let m: i64 = @as(i64, month);
+    var mp: i64 = m - 3;
+    if (m <= 2) { mp = m + 9; }
+    let doy: i64 = (153 * mp + 2) / 5 + @as(i64, day) - 1;
+    let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+// 0 = Sunday, 1 = Monday, ..., 6 = Saturday (1970-01-01 was Thursday = 4).
+pub spec fn weekday(in epoch_days: i64) -> u32 caps(pure);
+pub impl fn weekday(in epoch_days: i64) -> u32 caps(pure) {
+    var rem: i64 = (epoch_days + 4) % 7;
+    if (rem < 0) { rem = rem + 7; }
+    return @as(u32, rem);
+}
+
+pub spec fn day_of_year(in year: i64, in month: u32, in day: u32) -> u32 caps(pure)
+    requires month >= 1 && month <= 12 && day >= 1 && day <= 31;
+;
+pub impl fn day_of_year(in year: i64, in month: u32, in day: u32) -> u32 caps(pure) {
+    var total: u32 = day;
+    var m: u32 = 1;
+    while (m < month) {
+        total = total + days_in_month(year, m);
+        m = m + 1;
+    }
+    return total;
+}
+
+impl fn epoch_days_to_date_any(in z0: i64) -> CivilDate caps(pure) {
+    let z: i64 = z0 + 719468;
+    var era: i64 = z / 146097;
+    if (z < 0 && (z % 146097) != 0) { era = era - 1; }
+    let doe: i64 = z - era * 146097;
+    let yoe: i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y0: i64 = yoe + era * 400;
+    let doy: i64 = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp: i64 = (5 * doy + 2) / 153;
+    let d: i64 = doy - (153 * mp + 2) / 5 + 1;
+    var m: i64 = mp + 3;
+    if (mp >= 10) { m = mp - 9; }
+    var y: i64 = y0;
+    if (m <= 2) { y = y + 1; }
+    return CivilDate { .year = y, .month = @as(u32, m), .day = @as(u32, d) };
+}
+
+pub spec fn unix_sec_to_datetime(in unix_sec: i64) -> DateTime caps(pure);
+pub impl fn unix_sec_to_datetime(in unix_sec: i64) -> DateTime caps(pure) {
+    var days: i64 = unix_sec / 86400;
+    var rem: i64 = unix_sec % 86400;
+    if (rem < 0) {
+        rem = rem + 86400;
+        days = days - 1;
+    }
+    let cd: CivilDate = epoch_days_to_date_any(days);
+    let hour: u32 = @as(u32, rem / 3600);
+    let rem2: i64 = rem % 3600;
+    let minute: u32 = @as(u32, rem2 / 60);
+    let second: u32 = @as(u32, rem2 % 60);
+    return DateTime {
+        .year = cd.year,
+        .month = cd.month,
+        .day = cd.day,
+        .hour = hour,
+        .minute = minute,
+        .second = second,
+        .valid = true,
+    };
+}
+
+pub spec fn datetime_to_unix_sec(in dt: DateTime) -> i64 caps(pure);
+pub impl fn datetime_to_unix_sec(in dt: DateTime) -> i64 caps(pure) {
+    let days: i64 = date_to_epoch_days(dt.year, dt.month, dt.day);
+    return days * 86400 + @as(i64, dt.hour) * 3600 + @as(i64, dt.minute) * 60 + @as(i64, dt.second);
+}
+
+impl fn write_2d(inout out: []u8, in pos: usize, in v: u32) -> void caps(pure) {
+    out[pos] = @as(u8, 48 + (v / 10) % 10);
+    out[pos + 1] = @as(u8, 48 + (v % 10));
+}
+
+// Formats UTC Unix timestamp as RFC 3339 "YYYY-MM-DDTHH:MM:SSZ" (20 bytes).
+pub spec fn format_rfc3339_into(in unix_sec: i64, inout out: []u8) -> usize caps(pure);
+pub impl fn format_rfc3339_into(in unix_sec: i64, inout out: []u8) -> usize caps(pure) {
+    if (out.len < 20) { return 0; }
+    let dt: DateTime = unix_sec_to_datetime(unix_sec);
+    if (dt.year < 0 || dt.year > 9999) { return 0; }
+    let y: u32 = @as(u32, dt.year);
+    out[0] = @as(u8, 48 + (y / 1000) % 10);
+    out[1] = @as(u8, 48 + (y / 100) % 10);
+    out[2] = @as(u8, 48 + (y / 10) % 10);
+    out[3] = @as(u8, 48 + (y % 10));
+    out[4] = 45; // '-'
+    write_2d(out, 5, dt.month);
+    out[7] = 45; // '-'
+    write_2d(out, 8, dt.day);
+    out[10] = 84; // 'T'
+    write_2d(out, 11, dt.hour);
+    out[13] = 58; // ':'
+    write_2d(out, 14, dt.minute);
+    out[16] = 58; // ':'
+    write_2d(out, 17, dt.second);
+    out[19] = 90; // 'Z'
+    return 20;
+}
+
+impl fn parse_ndigits(in s: []const u8, in pos: usize, in n: usize) -> i64 caps(pure) {
+    if (pos + n > s.len) { return -1; }
+    var v: i64 = 0;
+    var i: usize = 0;
+    while (i < n) {
+        let c: u8 = s[pos + i];
+        if (c < 48 || c > 57) { return -1; }
+        v = v * 10 + @as(i64, c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+// Parses RFC 3339 "YYYY-MM-DDTHH:MM:SS[.frac](Z|+HH:MM|-HH:MM)" into UTC Unix seconds.
+pub spec fn parse_rfc3339_checked(in s: []const u8, inout out_sec: []i64) -> bool caps(pure);
+pub impl fn parse_rfc3339_checked(in s: []const u8, inout out_sec: []i64) -> bool caps(pure) {
+    if (s.len < 20 || out_sec.len < 1) { return false; }
+    if (s[4] != 45 || s[7] != 45 || (s[10] != 84 && s[10] != 116 && s[10] != 32) || s[13] != 58 || s[16] != 58) {
+        return false;
+    }
+    let y: i64 = parse_ndigits(s, 0, 4);
+    let mo: i64 = parse_ndigits(s, 5, 2);
+    let d: i64 = parse_ndigits(s, 8, 2);
+    let h: i64 = parse_ndigits(s, 11, 2);
+    let mi: i64 = parse_ndigits(s, 14, 2);
+    let se: i64 = parse_ndigits(s, 17, 2);
+    if (y < 0 || mo < 1 || mo > 12 || d < 1 || h < 0 || h > 23 || mi < 0 || mi > 59 || se < 0 || se > 60) {
+        return false;
+    }
+    let dim: u32 = days_in_month(y, @as(u32, mo));
+    if (@as(u32, d) > dim) { return false; }
+
+    var pos: usize = 19;
+    if (pos < s.len && s[pos] == 46) { // optional .frac
+        pos = pos + 1;
+        var fdigs: usize = 0;
+        while (pos < s.len && s[pos] >= 48 && s[pos] <= 57) {
+            pos = pos + 1;
+            fdigs = fdigs + 1;
+        }
+        if (fdigs == 0) { return false; }
+    }
+    if (pos >= s.len) { return false; }
+    var tz_offset_sec: i64 = 0;
+    let tz: u8 = s[pos];
+    if (tz == 90 || tz == 122) { // 'Z' or 'z'
+        if (pos + 1 != s.len) { return false; }
+    } else if (tz == 43 || tz == 45) { // '+' or '-'
+        if (pos + 6 != s.len || s[pos + 3] != 58) { return false; }
+        let tzh: i64 = parse_ndigits(s, pos + 1, 2);
+        let tzm: i64 = parse_ndigits(s, pos + 4, 2);
+        if (tzh < 0 || tzh > 23 || tzm < 0 || tzm > 59) { return false; }
+        tz_offset_sec = tzh * 3600 + tzm * 60;
+        if (tz == 45) { tz_offset_sec = -tz_offset_sec; }
+    } else {
+        return false;
+    }
+    let dt: DateTime = DateTime {
+        .year = y, .month = @as(u32, mo), .day = @as(u32, d),
+        .hour = @as(u32, h), .minute = @as(u32, mi), .second = @as(u32, se),
+        .valid = true,
+    };
+    out_sec[0] = datetime_to_unix_sec(dt) - tz_offset_sec;
+    return true;
+}

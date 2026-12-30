@@ -1,0 +1,197 @@
+// Phase 11 Gap-Closure Comprehensive Verification Suite
+// Tests: RFC 1951/1950/1952 DEFLATE/Zlib/Gzip, RFC 8439 AEAD, RFC 5869 HKDF, RFC 6070 PBKDF2,
+//        FIPS 180-4 SHA-512/HMAC-SHA512, Thompson NFA Regex, RFC 9112 HTTP/1.1, RFC 3339 Time,
+//        Strict RFC 3629 UTF-8 / UTF-16 Codec & Unicode Classification.
+
+import comp = "std/deflate";
+import cr = "std/aead";
+import cr0 = "std/crypto";
+import sha = "std/sha256";
+import rx = "std/regex_nfa";
+import http = "std/http_ext";
+import http0 = "std/http";
+import tm = "std/time";
+import uni = "std/unicode_ext";
+
+impl fn test_compress() -> bool caps(pure) {
+    let orig: []const u8 = "Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! Jig zero-GC verified language! The quick brown fox jumps over the lazy dog. 0123456789! The quick brown fox jumps over the lazy dog. 0123456789! The quick brown fox jumps over the lazy dog. 0123456789! The quick brown fox jumps over the lazy dog. 0123456789! The quick brown fox jumps over the lazy dog. 0123456789! The quick brown fox jumps over the lazy dog. 0123456789! The quick brown fox jumps over the lazy dog. 0123456789! The quick brown fox jumps over the lazy dog. 0123456789! The quick brown fox jumps over the lazy dog. 0123456789! The quick brown fox jumps over the lazy dog. 0123456789! ";
+    var zbuf: [4096]u8 = [0; 4096];
+    let zn: i64 = comp.zlib_compress(orig, zbuf[0..4096]);
+    var gbuf: [4096]u8 = [0; 4096];
+    let gn: i64 = comp.gzip_compress(orig, gbuf[0..4096]);
+    if (zn <= 0 || gn <= 0 || zn >= 300 || gn >= 300) { return false; }
+
+    var out1: [4096]u8 = [0; 4096];
+    if (comp.zlib_decompress(zbuf[0..@as(usize, zn)], out1[0..4096]) != @as(i64, orig.len)) { return false; }
+    var out2: [4096]u8 = [0; 4096];
+    if (comp.gzip_decompress(gbuf[0..@as(usize, gn)], out2[0..4096]) != @as(i64, orig.len)) { return false; }
+
+    // Python level-9 Dynamic Huffman streams
+    let py_z: [106]u8 = [120, 218, 243, 202, 76, 87, 168, 74, 45, 202, 215, 117, 119, 86, 40, 75, 45, 202, 76, 203, 76, 77, 81, 200, 73, 204, 75, 47, 77, 76, 79, 85, 84, 240, 26, 149, 30, 149, 30, 149, 30, 72, 233, 144, 140, 84, 133, 194, 210, 204, 228, 108, 133, 164, 162, 252, 242, 60, 133, 180, 252, 10, 133, 172, 210, 220, 130, 98, 133, 124, 160, 106, 133, 18, 160, 116, 78, 98, 85, 165, 66, 74, 126, 186, 158, 130, 129, 161, 145, 177, 137, 169, 153, 185, 133, 229, 168, 198, 17, 175, 17, 0, 225, 101, 251, 154];
+    let py_g: [118]u8 = [31, 139, 8, 0, 32, 216, 51, 107, 2, 255, 243, 202, 76, 87, 168, 74, 45, 202, 215, 117, 119, 86, 40, 75, 45, 202, 76, 203, 76, 77, 81, 200, 73, 204, 75, 47, 77, 76, 79, 85, 84, 240, 26, 149, 30, 149, 30, 149, 30, 72, 233, 144, 140, 84, 133, 194, 210, 204, 228, 108, 133, 164, 162, 252, 242, 60, 133, 180, 252, 10, 133, 172, 210, 220, 130, 98, 133, 124, 160, 106, 133, 18, 160, 116, 78, 98, 85, 165, 66, 74, 126, 186, 158, 130, 129, 161, 145, 177, 137, 169, 153, 185, 133, 229, 168, 198, 17, 175, 17, 0, 79, 87, 74, 107, 220, 5, 0, 0];
+    var out3: [4096]u8 = [0; 4096];
+    if (comp.zlib_decompress(py_z[0..106], out3[0..4096]) != @as(i64, orig.len)) { return false; }
+    var out4: [4096]u8 = [0; 4096];
+    if (comp.gzip_decompress(py_g[0..118], out4[0..4096]) != @as(i64, orig.len)) { return false; }
+
+    if (!cr0.timing_safe_eql(out1[0..orig.len], orig)) { return false; }
+    if (!cr0.timing_safe_eql(out2[0..orig.len], orig)) { return false; }
+    if (!cr0.timing_safe_eql(out3[0..orig.len], orig)) { return false; }
+    if (!cr0.timing_safe_eql(out4[0..orig.len], orig)) { return false; }
+
+    // Tampered checksum must fail
+    zbuf[@as(usize, zn) - 1] = cr0.u8_xor(zbuf[@as(usize, zn) - 1], 1);
+    if (comp.zlib_decompress(zbuf[0..@as(usize, zn)], out1[0..4096]) != -1) { return false; }
+    return true;
+}
+
+impl fn test_crypto() -> bool caps(pure) {
+    let key: [32]u8 = [128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159];
+    let nonce: [12]u8 = [7, 0, 0, 0, 64, 65, 66, 67, 68, 69, 70, 71];
+    let aad: [12]u8 = [80, 81, 82, 83, 192, 193, 194, 195, 196, 197, 198, 199];
+    let pt: [114]u8 = [76, 97, 100, 105, 101, 115, 32, 97, 110, 100, 32, 71, 101, 110, 116, 108, 101, 109, 101, 110, 32, 111, 102, 32, 116, 104, 101, 32, 99, 108, 97, 115, 115, 32, 111, 102, 32, 39, 57, 57, 58, 32, 73, 102, 32, 73, 32, 99, 111, 117, 108, 100, 32, 111, 102, 102, 101, 114, 32, 121, 111, 117, 32, 111, 110, 108, 121, 32, 111, 110, 101, 32, 116, 105, 112, 32, 102, 111, 114, 32, 116, 104, 101, 32, 102, 117, 116, 117, 114, 101, 44, 32, 115, 117, 110, 115, 99, 114, 101, 101, 110, 32, 119, 111, 117, 108, 100, 32, 98, 101, 32, 105, 116, 46];
+    let exp_ct: [114]u8 = [211, 26, 141, 52, 100, 142, 96, 219, 123, 134, 175, 188, 83, 239, 126, 194, 164, 173, 237, 81, 41, 110, 8, 254, 169, 226, 181, 167, 54, 238, 98, 214, 61, 190, 164, 94, 140, 169, 103, 18, 130, 250, 251, 105, 218, 146, 114, 139, 26, 113, 222, 10, 158, 6, 11, 41, 5, 214, 165, 182, 126, 205, 59, 54, 146, 221, 189, 127, 45, 119, 139, 140, 152, 3, 174, 227, 40, 9, 27, 88, 250, 179, 36, 228, 250, 214, 117, 148, 85, 133, 128, 139, 72, 49, 215, 188, 63, 244, 222, 240, 142, 75, 122, 157, 229, 118, 210, 101, 134, 206, 198, 75, 97, 22];
+    let exp_tag: [16]u8 = [26, 225, 11, 89, 79, 9, 226, 106, 126, 144, 46, 203, 208, 96, 6, 145];
+    var ct: [114]u8 = [0; 114];
+    var tag: [16]u8 = [0; 16];
+    if (!cr.aead_chacha20_poly1305_encrypt(key[0..32], nonce[0..12], aad[0..12], pt[0..114], ct[0..114], tag[0..16])) { return false; }
+    if (!cr0.timing_safe_eql(ct[0..114], exp_ct[0..114])) { return false; }
+    if (!cr0.timing_safe_eql(tag[0..16], exp_tag[0..16])) { return false; }
+
+    var dec: [114]u8 = [0; 114];
+    if (!cr.aead_chacha20_poly1305_decrypt(key[0..32], nonce[0..12], aad[0..12], ct[0..114], tag[0..16], dec[0..114])) { return false; }
+    if (!cr0.timing_safe_eql(dec[0..114], pt[0..114])) { return false; }
+
+    tag[0] = cr0.u8_xor(tag[0], 1);
+    if (cr.aead_chacha20_poly1305_decrypt(key[0..32], nonce[0..12], aad[0..12], ct[0..114], tag[0..16], dec[0..114])) { return false; }
+    if (dec[0] != 0) { return false; }
+
+    // HKDF-SHA256
+    let ikm: [22]u8 = [11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11];
+    let salt: [13]u8 = [0,1,2,3,4,5,6,7,8,9,10,11,12];
+    let info: [10]u8 = [0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,0xf8,0xf9];
+    let prk: sha.Sha256Digest = cr.hkdf_sha256_extract(salt[0..13], ikm[0..22]);
+    var okm: [42]u8 = [0; 42];
+    let exp_okm: [42]u8 = [60, 178, 95, 37, 250, 172, 213, 122, 144, 67, 79, 100, 208, 54, 47, 42, 45, 45, 10, 144, 207, 26, 90, 76, 93, 176, 45, 86, 236, 196, 197, 191, 52, 0, 114, 8, 213, 184, 135, 24, 88, 101];
+    if (!cr.hkdf_sha256_expand(prk.bytes[0..32], info[0..10], okm[0..42])) { return false; }
+    if (!cr0.timing_safe_eql(okm[0..42], exp_okm[0..42])) { return false; }
+
+    // PBKDF2-HMAC-SHA256
+    var dk: [32]u8 = [0; 32];
+    let exp_dk: [32]u8 = [174, 77, 12, 149, 175, 107, 70, 211, 45, 10, 223, 249, 40, 240, 109, 208, 42, 48, 63, 142, 243, 194, 81, 223, 214, 226, 216, 90, 149, 71, 76, 67];
+    if (!cr.pbkdf2_hmac_sha256("password", "salt", 2, dk[0..32])) { return false; }
+    if (!cr0.timing_safe_eql(dk[0..32], exp_dk[0..32])) { return false; }
+
+    // SHA-512 & HMAC-SHA512
+    let d512: cr.Sha512Digest = cr.sha512_oneshot("abc");
+    let exp_512: [64]u8 = [221, 175, 53, 161, 147, 97, 122, 186, 204, 65, 115, 73, 174, 32, 65, 49, 18, 230, 250, 78, 137, 169, 126, 162, 10, 158, 238, 230, 75, 85, 211, 154, 33, 146, 153, 42, 39, 79, 193, 168, 54, 186, 60, 35, 163, 254, 235, 189, 69, 77, 68, 35, 100, 60, 232, 14, 42, 154, 201, 79, 165, 76, 164, 159];
+    if (!cr0.timing_safe_eql(d512.bytes[0..64], exp_512[0..64])) { return false; }
+    let hm512: cr.Sha512Digest = cr.hmac_sha512("key", "The quick brown fox jumps over the lazy dog");
+    let exp_hm512: [64]u8 = [180, 42, 240, 144, 87, 186, 193, 226, 212, 23, 8, 228, 138, 144, 46, 9, 181, 255, 127, 18, 171, 66, 138, 79, 232, 102, 83, 199, 61, 210, 72, 251, 130, 249, 72, 165, 73, 247, 183, 145, 165, 180, 25, 21, 238, 77, 30, 195, 147, 83, 87, 228, 226, 49, 114, 80, 208, 55, 42, 250, 46, 190, 235, 58];
+    if (!cr0.timing_safe_eql(hm512.bytes[0..64], exp_hm512[0..64])) { return false; }
+    return true;
+}
+
+impl fn test_regex() -> bool caps(pure) {
+    if (!rx.regex_nfa_is_match("^[a-z]+-[0-9]+$", "jig-2026")) { return false; }
+    if (rx.regex_nfa_is_match("^[a-z]+-[0-9]+$", "JIG-2026")) { return false; }
+    let m1: rx.RegexMatch = rx.regex_find("(foo|bar)+-[0-9]+", "xx foobarfoo-991 yy");
+    if (!m1.matched || m1.start != 3 || m1.end != 16) { return false; }
+    let m2: rx.RegexMatch = rx.regex_find("[^@\\s]+@[a-z]+\\.[a-z]+", "mail: bob@jig.dev!");
+    if (!m2.matched || m2.start != 6 || m2.end != 17) { return false; }
+    if (rx.regex_count("\\d+", "a12 b345 c6789 d0") != 4) { return false; }
+    if (!rx.regex_nfa_is_match("a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?aaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaa")) { return false; }
+    if (rx.regex_nfa_is_match("^(a+)+$", "aaaaaaaaaaaaaaaaaaaaaaaa!")) { return false; }
+    return true;
+}
+
+impl fn test_http() -> bool caps(pure) {
+    var req: [512]u8 = [0; 512];
+    let rlen: usize = http.http_build_request("POST", "api.jig.dev", "/v1/run", "Content-Type: application/json\r\nX-Trace: abc\r\n", "{\"ok\":true}", req[0..512]);
+    let rl: http0.HttpRequestLine = http0.http_parse_request_line(req[0..rlen]);
+    if (!rl.valid || rl.method_len != 4 || rl.target_len != 7) { return false; }
+    let cl: i64 = http.http_parse_content_length(req[0..rlen]);
+    if (cl != 11) { return false; }
+    let tr: http.HttpHeaderSpan = http.http_find_header(req[0..rlen], "x-trace");
+    if (!tr.found || tr.val_len != 3 || req[tr.val_start] != 97) { return false; }
+
+    var resp: [512]u8 = [0; 512];
+    let slen: usize = http.http_build_response(201, "Created", "text/plain", "hello", resp[0..512]);
+    let rsl: http0.HttpResponseLine = http0.http_parse_response_line(resp[0..slen]);
+    if (!rsl.valid || rsl.status != 201 || http.http_parse_content_length(resp[0..slen]) != 5) { return false; }
+
+    let chunked_hdr: []const u8 = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, Chunked\r\n\r\n";
+    if (!http.http_is_chunked(chunked_hdr)) { return false; }
+    let chunked_body: []const u8 = "5;ext=1\r\nHello\r\n7\r\n, World\r\n0\r\n\r\n";
+    var dec: [64]u8 = [0; 64];
+    let dn: i64 = http.http_decode_chunked(chunked_body, dec[0..64]);
+    if (dn != 12 || !cr0.timing_safe_eql(dec[0..12], "Hello, World")) { return false; }
+    return true;
+}
+
+impl fn test_time() -> bool caps(pure) {
+    if (tm.date_to_epoch_days(1970, 1, 1) != 0) { return false; }
+    if (tm.weekday(0) != 4) { return false; } // 1970-01-01 Thursday
+    if (tm.date_to_epoch_days(1969, 12, 31) != -1) { return false; }
+    if (tm.day_of_year(2024, 3, 1) != 61) { return false; } // leap year
+    if (tm.day_of_year(2025, 3, 1) != 60) { return false; }
+
+    var out_ts: [1]i64 = [0; 1];
+    if (!tm.parse_rfc3339_checked("2026-12-29T15:30:45Z", out_ts[0..1])) { return false; }
+    var fbuf: [32]u8 = [0; 32];
+    let fn_len: usize = tm.format_rfc3339_into(out_ts[0], fbuf[0..32]);
+    if (fn_len != 20 || !cr0.timing_safe_eql(fbuf[0..20], "2026-12-29T15:30:45Z")) { return false; }
+
+    // Timezone offset +08:00 must match UTC - 8h
+    var out_tz: [1]i64 = [0; 1];
+    if (!tm.parse_rfc3339_checked("2026-12-29T23:30:45.123+08:00", out_tz[0..1])) { return false; }
+    if (out_tz[0] != out_ts[0]) { return false; }
+
+    // Invalid non-leap Feb 29 must be rejected
+    if (tm.parse_rfc3339_checked("2025-02-29T00:00:00Z", out_tz[0..1])) { return false; }
+    return true;
+}
+
+impl fn test_unicode() -> bool caps(pure) {
+    // "A" (1B) + "é" (2B: C3 A9) + "中" (3B: E4 B8 AD) + "🚀" (4B: F0 9F 9A 80)
+    let sample: [10]u8 = [0x41, 0xC3, 0xA9, 0xE4, 0xB8, 0xAD, 0xF0, 0x9F, 0x9A, 0x80];
+    if (!uni.utf8_validate(sample[0..10])) { return false; }
+    if (uni.utf8_count_codepoints(sample[0..10]) != 4) { return false; }
+
+    // Reject overlong & surrogate & >0x10FFFF
+    let overlong: [2]u8 = [0xC0, 0xAF];
+    let surr: [3]u8 = [0xED, 0xA0, 0x80];
+    let oob: [4]u8 = [0xF4, 0x90, 0x80, 0x80];
+    if (uni.utf8_validate(overlong[0..2]) || uni.utf8_validate(surr[0..3]) || uni.utf8_validate(oob[0..4])) { return false; }
+
+    // UTF-8 <-> UTF-16 round-trip (4 codepoints -> 5 UTF-16 units because 🚀 is surrogate pair!)
+    var u16buf: [16]u16 = [0; 16];
+    let u16n: i64 = uni.utf8_to_utf16(sample[0..10], u16buf[0..16]);
+    if (u16n != 5 || u16buf[0] != 0x0041 || u16buf[2] != 0x4E2D || u16buf[3] != 0xD83D || u16buf[4] != 0xDE80) { return false; }
+    var back: [16]u8 = [0; 16];
+    let u8n: i64 = uni.utf16_to_utf8(u16buf[0..5], back[0..16]);
+    if (u8n != 10 || !cr0.timing_safe_eql(back[0..10], sample[0..10])) { return false; }
+
+    // Lone surrogate rejection
+    let lone: [1]u16 = [0xD800];
+    if (uni.utf16_to_utf8(lone[0..1], back[0..16]) != -1) { return false; }
+
+    // Classification & case mapping
+    if (!uni.unicode_is_whitespace(0x3000) || !uni.unicode_is_alphabetic(0x4E2D) || !uni.unicode_is_numeric(0xFF15)) { return false; }
+    if (uni.unicode_to_lower(0x0391) != 0x03B1 || uni.unicode_to_upper(0x00E9) != 0x00C9) { return false; }
+    return true;
+}
+
+impl fn main() -> i32 caps(io.stdout) {
+    var passed: i64 = 0;
+    if (test_compress()) { passed = passed + 1; }
+    if (test_crypto()) { passed = passed + 1; }
+    if (test_regex()) { passed = passed + 1; }
+    if (test_http()) { passed = passed + 1; }
+    if (test_time()) { passed = passed + 1; }
+    if (test_unicode()) { passed = passed + 1; }
+    println_str("PHASE11_GAP_CLOSURE");
+    println_i64(passed);
+    if (passed == 6) { return 0; }
+    return 1;
+}

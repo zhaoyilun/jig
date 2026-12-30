@@ -53,6 +53,11 @@ extern fn jig_os_wakeup_create() -> i32 caps(unsafe_ffi);
 extern fn jig_os_wakeup_signal(in wfd: i32) -> i32 caps(unsafe_ffi);
 extern fn jig_os_wakeup_drain(in wfd: i32) -> i32 caps(unsafe_ffi);
 extern fn jig_os_wakeup_close(in wfd: i32) -> void caps(unsafe_ffi);
+extern fn jig_os_net_unix_listen(in path: []const u8) -> i32 caps(unsafe_ffi);
+extern fn jig_os_net_unix_connect(in path: []const u8) -> i32 caps(unsafe_ffi);
+extern fn jig_os_net_tcp_accept_nb(in listen_fd: i32) -> i32 caps(unsafe_ffi);
+extern fn jig_os_net_tcp_write_nb(in fd: i32, in data: []const u8) -> i64 caps(unsafe_ffi);
+extern fn jig_os_net_tcp_read_nb(in fd: i32, inout buf: []u8) -> i64 caps(unsafe_ffi);
 extern fn jig_os_proc_spawn2(in prog: []const u8, in arg1: []const u8, inout out_fds: []i32) -> i32 caps(unsafe_ffi);
 extern fn jig_os_proc_read_fd(in fd: i32, inout buf: []u8) -> i64 caps(unsafe_ffi);
 extern fn jig_os_proc_wait(in pid: i32, in in_fd: i32, in out_fd: i32, in err_fd: i32) -> i32 caps(unsafe_ffi);
@@ -186,9 +191,43 @@ impl fn main() -> i32 caps(io.stdout, unsafe_ffi) {
         ok_count = ok_count + 1;
     }
 
+
+    // 7. Native AF_UNIX stream socket (Windows 10+ afunix.h / POSIX sys/un.h)
+    let upath: []const u8 = "jig_win32_afunix_test.sock";
+    let _ = jig_os_fs_unlink(upath);
+    let ul: i32 = jig_os_net_unix_listen(upath);
+    var u_ok: bool = false;
+    if (ul >= 0) {
+        let uc: i32 = jig_os_net_unix_connect(upath);
+        if (uc >= 0) {
+            let ua: i32 = jig_os_net_tcp_accept_nb(ul);
+            if (ua >= 0) {
+                let uw: i64 = jig_os_net_tcp_write_nb(uc, "UNIX_OK");
+                var ubuf2: [16]u8 = [0; 16];
+                var ur: i64 = -2;
+                var tries: i32 = 0;
+                while (ur == -2 && tries < 50) {
+                    ur = jig_os_net_tcp_read_nb(ua, ubuf2[0..16]);
+                    if (ur == -2) { jig_os_sleep_ms(1); }
+                    tries = tries + 1;
+                }
+                if (uw == 7 && ur == 7 && ubuf2[0] == 85 && ubuf2[6] == 75) {
+                    u_ok = true;
+                }
+                jig_os_tcp_close(ua);
+            }
+            jig_os_tcp_close(uc);
+        }
+        jig_os_tcp_close(ul);
+    }
+    let _ = jig_os_fs_unlink(upath);
+    if (u_ok) {
+        ok_count = ok_count + 1;
+    }
+
     println_str("WIN32_NATIVE_E2E_PASS");
     println_i64(ok_count);
-    if (ok_count == 8) {
+    if (ok_count == 9) {
         return 0;
     }
     return 1;

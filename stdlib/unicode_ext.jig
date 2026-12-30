@@ -1,0 +1,191 @@
+// stdlib/unicode_ext.jig — Strict RFC 3629 UTF-8 Decoder/Validator, UTF-8 <-> UTF-16 Codec & Classification
+// 100% pure Jig, --forbid-unsafe, caps(pure), zero heap allocation.
+
+import uni = "std/unicode";
+
+pub struct Utf8DecodeResult {
+    pub cp: u32,
+    pub len: usize,
+    pub valid: bool,
+}
+
+// ============================================================================
+// Strict RFC 3629 UTF-8 Decoder/Validator, UTF-8 <-> UTF-16 Codec & Classification
+// ============================================================================
+
+pub spec fn utf8_decode(in data: []const u8) -> Utf8DecodeResult caps(pure)
+    ensures result.len <= 4 && (!result.valid || (result.len >= 1 && result.len <= data.len));
+;
+pub impl fn utf8_decode(in data: []const u8) -> Utf8DecodeResult caps(pure) {
+    if (data.len == 0) {
+        return Utf8DecodeResult { .cp = 0, .len = 0, .valid = false };
+    }
+    let b0: u8 = data[0];
+    if (b0 < 0x80) {
+        return Utf8DecodeResult { .cp = @as(u32, b0), .len = 1, .valid = true };
+    }
+    if (b0 >= 0xC2 && b0 <= 0xDF) {
+        if (data.len < 2) { return Utf8DecodeResult { .cp = 0, .len = 0, .valid = false }; }
+        let b1: u8 = data[1];
+        if (b1 < 0x80 || b1 > 0xBF) { return Utf8DecodeResult { .cp = 0, .len = 0, .valid = false }; }
+        let cp: u32 = @as(u32, b0 - 0xC0) * 64 + @as(u32, b1 - 0x80);
+        return Utf8DecodeResult { .cp = cp, .len = 2, .valid = true };
+    }
+    if (b0 >= 0xE0 && b0 <= 0xEF) {
+        if (data.len < 3) { return Utf8DecodeResult { .cp = 0, .len = 0, .valid = false }; }
+        let b1: u8 = data[1];
+        let b2: u8 = data[2];
+        if (b1 < 0x80 || b1 > 0xBF || b2 < 0x80 || b2 > 0xBF) {
+            return Utf8DecodeResult { .cp = 0, .len = 0, .valid = false };
+        }
+        let cp: u32 = @as(u32, b0 - 0xE0) * 4096 + @as(u32, b1 - 0x80) * 64 + @as(u32, b2 - 0x80);
+        if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            return Utf8DecodeResult { .cp = 0, .len = 0, .valid = false };
+        }
+        return Utf8DecodeResult { .cp = cp, .len = 3, .valid = true };
+    }
+    if (b0 >= 0xF0 && b0 <= 0xF4) {
+        if (data.len < 4) { return Utf8DecodeResult { .cp = 0, .len = 0, .valid = false }; }
+        let b1: u8 = data[1];
+        let b2: u8 = data[2];
+        let b3: u8 = data[3];
+        if (b1 < 0x80 || b1 > 0xBF || b2 < 0x80 || b2 > 0xBF || b3 < 0x80 || b3 > 0xBF) {
+            return Utf8DecodeResult { .cp = 0, .len = 0, .valid = false };
+        }
+        let cp: u32 = @as(u32, b0 - 0xF0) * 262144 + @as(u32, b1 - 0x80) * 4096 + @as(u32, b2 - 0x80) * 64 + @as(u32, b3 - 0x80);
+        if (cp < 0x10000 || cp > 0x10FFFF) {
+            return Utf8DecodeResult { .cp = 0, .len = 0, .valid = false };
+        }
+        return Utf8DecodeResult { .cp = cp, .len = 4, .valid = true };
+    }
+    return Utf8DecodeResult { .cp = 0, .len = 0, .valid = false };
+}
+
+pub spec fn utf8_count_codepoints(in data: []const u8) -> i64 caps(pure);
+pub impl fn utf8_count_codepoints(in data: []const u8) -> i64 caps(pure) {
+    if (data.len > 1073741824) { return -1; }
+    var pos: usize = 0;
+    var count: i64 = 0;
+    while (pos < data.len)
+        invariant pos <= data.len && data.len <= 1073741824 && count >= 0 && count <= @as(i64, pos);
+    {
+        let r: Utf8DecodeResult = utf8_decode(data[pos..data.len]);
+        if (!r.valid || r.len == 0 || r.len > data.len - pos) { return -1; }
+        pos = pos + r.len;
+        count = count + 1;
+    }
+    return count;
+}
+
+pub spec fn utf8_validate(in data: []const u8) -> bool caps(pure);
+pub impl fn utf8_validate(in data: []const u8) -> bool caps(pure) {
+    return utf8_count_codepoints(data) >= 0;
+}
+
+pub spec fn utf8_to_utf16(in src: []const u8, inout dst: []u16) -> i64 caps(pure);
+pub impl fn utf8_to_utf16(in src: []const u8, inout dst: []u16) -> i64 caps(pure) {
+    if (src.len > 1073741824 || dst.len > 1073741824) { return -1; }
+    var pos: usize = 0;
+    var out_pos: usize = 0;
+    while (pos < src.len)
+        invariant pos <= src.len && src.len <= 1073741824 && out_pos <= dst.len && dst.len == old(dst.len) && dst.len <= 1073741824;
+    {
+        let r: Utf8DecodeResult = utf8_decode(src[pos..src.len]);
+        if (!r.valid || r.len == 0 || r.len > src.len - pos) { return -1; }
+        pos = pos + r.len;
+        if (r.cp <= 0xFFFF) {
+            if (out_pos >= dst.len) { return -1; }
+            dst[out_pos] = @as(u16, r.cp);
+            out_pos = out_pos + 1;
+        } else {
+            if (r.cp > 0x10FFFF || dst.len - out_pos < 2) { return -1; }
+            let adj: u32 = r.cp - 0x10000;
+            let hi_off: u32 = adj / 1024;
+            let lo_off: u32 = adj % 1024;
+            dst[out_pos] = @as(u16, 0xD800 + hi_off);
+            dst[out_pos + 1] = @as(u16, 0xDC00 + lo_off);
+            out_pos = out_pos + 2;
+        }
+    }
+    return @as(i64, out_pos);
+}
+
+pub spec fn utf16_to_utf8(in src: []const u16, inout dst: []u8) -> i64 caps(pure);
+pub impl fn utf16_to_utf8(in src: []const u16, inout dst: []u8) -> i64 caps(pure) {
+    if (src.len > 1073741824 || dst.len > 1073741824) { return -1; }
+    var pos: usize = 0;
+    var out_pos: usize = 0;
+    var tmp: [4]u8 = [0; 4];
+    while (pos < src.len)
+        invariant pos <= src.len && src.len <= 1073741824 && out_pos <= dst.len && dst.len == old(dst.len) && dst.len <= 1073741824;
+    {
+        let u: u16 = src[pos];
+        var cp: u32 = 0;
+        if (u >= 0xD800 && u <= 0xDBFF) {
+            if (src.len - pos < 2) { return -1; }
+            let lo: u16 = src[pos + 1];
+            if (lo < 0xDC00 || lo > 0xDFFF) { return -1; }
+            cp = uni.utf16_decode_surrogate_pair(u, lo);
+            pos = pos + 2;
+        } else if (u >= 0xDC00 && u <= 0xDFFF) {
+            return -1;
+        } else {
+            cp = @as(u32, u);
+            pos = pos + 1;
+        }
+        let n: usize = uni.utf8_encode(cp, tmp[0..4]);
+        if (n == 0 || n > 4 || n > dst.len - out_pos) { return -1; }
+        var j: usize = 0;
+        while (j < n)
+            invariant j <= n && n <= 4 && out_pos <= dst.len && dst.len == old(dst.len) && n - j <= dst.len - out_pos && dst.len <= 1073741824;
+        {
+            dst[out_pos] = tmp[j];
+            out_pos = out_pos + 1;
+            j = j + 1;
+        }
+    }
+    return @as(i64, out_pos);
+}
+
+pub spec fn unicode_is_whitespace(in cp: u32) -> bool caps(pure);
+pub impl fn unicode_is_whitespace(in cp: u32) -> bool caps(pure) {
+    if (cp == 0x20 || (cp >= 0x09 && cp <= 0x0D) || cp == 0x85 || cp == 0xA0) { return true; }
+    if (cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A)) { return true; }
+    if (cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000) { return true; }
+    return false;
+}
+
+pub spec fn unicode_is_alphabetic(in cp: u32) -> bool caps(pure);
+pub impl fn unicode_is_alphabetic(in cp: u32) -> bool caps(pure) {
+    if ((cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A)) { return true; }
+    if ((cp >= 0xC0 && cp <= 0xD6) || (cp >= 0xD8 && cp <= 0xF6) || (cp >= 0xF8 && cp <= 0xFF)) { return true; }
+    if ((cp >= 0x0391 && cp <= 0x03A1) || (cp >= 0x03A3 && cp <= 0x03C9)) { return true; }
+    if (cp >= 0x0410 && cp <= 0x044F) { return true; }
+    if (cp >= 0x4E00 && cp <= 0x9FFF) { return true; }
+    return false;
+}
+
+pub spec fn unicode_is_numeric(in cp: u32) -> bool caps(pure);
+pub impl fn unicode_is_numeric(in cp: u32) -> bool caps(pure) {
+    if (cp >= 0x30 && cp <= 0x39) { return true; }
+    if (cp >= 0xFF10 && cp <= 0xFF19) { return true; }
+    return false;
+}
+
+pub spec fn unicode_to_lower(in cp: u32) -> u32 caps(pure);
+pub impl fn unicode_to_lower(in cp: u32) -> u32 caps(pure) {
+    if (cp >= 0x41 && cp <= 0x5A) { return cp + 32; }
+    if ((cp >= 0xC0 && cp <= 0xD6) || (cp >= 0xD8 && cp <= 0xDE)) { return cp + 32; }
+    if ((cp >= 0x0391 && cp <= 0x03A1) || (cp >= 0x03A3 && cp <= 0x03AB)) { return cp + 32; }
+    if (cp >= 0x0410 && cp <= 0x042F) { return cp + 32; }
+    return cp;
+}
+
+pub spec fn unicode_to_upper(in cp: u32) -> u32 caps(pure);
+pub impl fn unicode_to_upper(in cp: u32) -> u32 caps(pure) {
+    if (cp >= 0x61 && cp <= 0x7A) { return cp - 32; }
+    if ((cp >= 0xE0 && cp <= 0xF6) || (cp >= 0xF8 && cp <= 0xFE)) { return cp - 32; }
+    if ((cp >= 0x03B1 && cp <= 0x03C1) || (cp >= 0x03C3 && cp <= 0x03CB)) { return cp - 32; }
+    if (cp >= 0x0430 && cp <= 0x044F) { return cp - 32; }
+    return cp;
+}

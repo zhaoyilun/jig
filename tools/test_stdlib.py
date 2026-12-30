@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phased Jig Standard Library Verification & Multi-Backend Gate Runner (Waves 21-30)."""
+"""Phased Jig Standard Library Verification & Multi-Backend Gate Runner (Waves 21-29)."""
 
 import argparse
 import os
@@ -159,6 +159,20 @@ PHASES = {
         ],
         "tls_e2e_test": ("tests/stdlib/phase9_tls_https.jig", ["c11", "qbe"]),
     },
+    11: {
+        "name": "Phase 11 (Wave 31): Gap Closure (DEFLATE/Gzip, AEAD/HKDF/PBKDF2/SHA-512, Thompson NFA, HTTP/1.1, RFC 3339, Strict UTF-8/16)",
+        "verify_pure": [],
+        "check_only": [
+            "stdlib/deflate.jig",
+            "stdlib/aead.jig",
+            "stdlib/regex_nfa.jig",
+            "stdlib/http_ext.jig",
+            "stdlib/unicode_ext.jig",
+        ],
+        "tests": [
+            ("tests/stdlib/phase11_gap_closure.jig", "PHASE11_GAP_CLOSURE\n6\n", "", ["c11", "qbe"]),
+        ],
+    },
 }
 
 
@@ -289,7 +303,7 @@ def run_phase(phase_id):
 
 def main():
     parser = argparse.ArgumentParser(description="Run phased Jig stdlib test gates.")
-    parser.add_argument("--phase", default="0", help="Phase number (0..9) or 'all'")
+    parser.add_argument("--phase", default="0", help="Phase number (0..8) or 'all'")
     args = parser.parse_args()
     if args.phase == "all":
         rc = 0
