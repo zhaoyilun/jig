@@ -1827,11 +1827,96 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     var nm_b: [256]u8 = [0; 256];
     var nm_s: []u8 = nm_b[0..256];
 
-    // Pass 1: Scan all .obj files, assign merged .text / .rdata offsets, collect global symbols
+    // Phase D #11: Call-graph dead module elimination (keep only modules reachable from main)
+    var mod_alive: [128]bool = [false; 128];
+    var mod_scanned: [128]bool = [false; 128];
+    if (mod_count <= 1) {
+        mod_alive[0] = true;
+    } else {
+        var ti0: usize = 0;
+        while (ti0 < mod_count && ti0 < MAX_LINK_MODS) {
+            let mid0: usize = topo_order[ti0];
+            let pl0: usize = build_obj_path(base_path, mid0, true, path_s);
+            let nr0: i64 = fs.fs_read_into(path_b[0..pl0], obj_s);
+            if (nr0 <= 100) { return -10; }
+            let ob0: []const u8 = obj_buf[0..@as(usize, nr0)];
+            let symtab_off0: usize = @as(usize, rd_u32(ob0, 8));
+            let total_syms0: usize = @as(usize, rd_u32(ob0, 12));
+            let strtab_off0: usize = symtab_off0 + total_syms0 * 18;
+            var si0: usize = 0;
+            while (si0 < total_syms0) {
+                let so0: usize = symtab_off0 + si0 * 18;
+                if (rd_u16(ob0, so0 + 12) == 1 && ob0[so0 + 16] == 2) {
+                    let nl0: usize = coff_sym_name(ob0, so0, strtab_off0, nm_s);
+                    ls_add_sym(ls, nm_b[0..nl0], ti0);
+                    if (nl0 == 4 && nm_b[0] == 109 && nm_b[1] == 97 && nm_b[2] == 105 && nm_b[3] == 110) {
+                        mod_alive[ti0] = true;
+                    }
+                }
+                si0 = si0 + 1;
+            }
+            ti0 = ti0 + 1;
+        }
+        var changed_cg: bool = true;
+        while (changed_cg) {
+            changed_cg = false;
+            var rti: usize = mod_count;
+            while (rti > 0) {
+                rti = rti - 1;
+                if (mod_alive[rti] && !mod_scanned[rti]) {
+                    mod_scanned[rti] = true;
+                    let mid_r: usize = topo_order[rti];
+                    let pl_r: usize = build_obj_path(base_path, mid_r, true, path_s);
+                    let nr_r: i64 = fs.fs_read_into(path_b[0..pl_r], obj_s);
+                    if (nr_r > 100) {
+                        let ob_r: []const u8 = obj_buf[0..@as(usize, nr_r)];
+                        let symtab_r: usize = @as(usize, rd_u32(ob_r, 8));
+                        let total_r: usize = @as(usize, rd_u32(ob_r, 12));
+                        let strtab_r: usize = symtab_r + total_r * 18;
+                        let reloc_r: usize = @as(usize, rd_u32(ob_r, 20 + 24));
+                        let nrel_r: usize = @as(usize, rd_u16(ob_r, 20 + 32));
+                        var rl_r: usize = 0;
+                        while (rl_r < nrel_r) {
+                            let sym_i_r: usize = @as(usize, rd_u32(ob_r, reloc_r + rl_r * 10 + 4));
+                            if (sym_i_r != 1 && sym_i_r < total_r) {
+                                let nl_r: usize = coff_sym_name(ob_r, symtab_r + sym_i_r * 18, strtab_r, nm_s);
+                                let owner_t: i64 = ls_find_sym(ls, nm_b[0..nl_r]);
+                                if (owner_t >= 0 && @as(usize, owner_t) < MAX_LINK_MODS) {
+                                    let ot: usize = @as(usize, owner_t);
+                                    if (!mod_alive[ot]) {
+                                        mod_alive[ot] = true;
+                                        changed_cg = true;
+                                    }
+                                }
+                            }
+                            rl_r = rl_r + 1;
+                        }
+                    }
+                }
+            }
+        }
+        // Reset symbol table for Pass 1 real layout offsets
+        ls.sym_cnt = 0;
+        ls.sym_pool_len = 0;
+        var hclr: usize = 0;
+        while (hclr < 8192) { ls.sym_ht[hclr] = 0; hclr = hclr + 1; }
+    }
+
+    // Phase D #16: Track per-function [begin_off, end_off] for PE32+ .pdata/.xdata SEH unwind tables
+    var fn_beg: [4096]u32 = [0; 4096];
+    var fn_end: [4096]u32 = [0; 4096];
+    var fn_cnt: usize = 0;
+    var mod_f_offs: [256]usize = [0; 256];
+
+    // Pass 1: Scan alive .obj files, assign merged .text / .rdata offsets, collect global symbols
     var cur_text: usize = 0;
     var cur_rdata: usize = 0;
     var ti: usize = 0;
     while (ti < mod_count && ti < MAX_LINK_MODS) {
+        if (!mod_alive[ti]) {
+            ti = ti + 1;
+            continue;
+        }
         let mid: usize = topo_order[ti];
         let pl: usize = build_obj_path(base_path, mid, true, path_s);
         let nr: i64 = fs.fs_read_into(path_b[0..pl], obj_s);
@@ -1848,6 +1933,7 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
         ls.mod_rdata_off[ti] = cur_rdata;
         ls.mod_rdata_len[ti] = rdata_sz;
 
+        var mf_cnt: usize = 0;
         var si: usize = 0;
         while (si < total_syms) {
             let so: usize = symtab_off + si * 18;
@@ -1857,8 +1943,29 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
                 let nl: usize = coff_sym_name(ob, so, strtab_off, nm_s);
                 let val: usize = @as(usize, rd_u32(ob, so + 8));
                 ls_add_sym(ls, nm_b[0..nl], cur_text + val);
+                if (mf_cnt < 256 && val < code_len) {
+                    var ins: usize = mf_cnt;
+                    while (ins > 0 && mod_f_offs[ins - 1] > val) {
+                        mod_f_offs[ins] = mod_f_offs[ins - 1];
+                        ins = ins - 1;
+                    }
+                    mod_f_offs[ins] = val;
+                    mf_cnt = mf_cnt + 1;
+                }
             }
             si = si + 1;
+        }
+        var fi: usize = 0;
+        while (fi < mf_cnt && fn_cnt < 4096) {
+            let fb: usize = cur_text + mod_f_offs[fi];
+            var fe: usize = cur_text + code_len;
+            if (fi + 1 < mf_cnt) { fe = cur_text + mod_f_offs[fi + 1]; }
+            if (fe > fb) {
+                fn_beg[fn_cnt] = @as(u32, fb);
+                fn_end[fn_cnt] = @as(u32, fe);
+                fn_cnt = fn_cnt + 1;
+            }
+            fi = fi + 1;
         }
         cur_text = nobj.align_up(cur_text + code_len, 16);
         cur_rdata = nobj.align_up(cur_rdata + rdata_sz, 8);
@@ -1888,7 +1995,7 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     //   0x0C0..0x148: IAT (17 * 8 = 136B)
     //   0x150..0x160: "kernel32.dll\0"
     //   0x160..0x300: 16 Hint/Name entries (24B each = 384B -> ends at 0x2E0)
-    //   0x300..     : merged module .rdata
+    //   0x400..     : merged module .rdata + SEH .xdata (8B) + .pdata (12B * fn_cnt)
     let idt_off: usize = 0x000;
     let ilt_off: usize = 0x030;
     let iat_off: usize = 0x0F0;
@@ -1896,7 +2003,10 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     let hn_base: usize = 0x1C0;
     let str_base_off: usize = 0x400;
 
-    let rdata_vsize: usize = str_base_off + cur_rdata;
+    let xdata_off: usize = nobj.align_up(str_base_off + cur_rdata, 4);
+    let pdata_off: usize = xdata_off + 8;
+    let pdata_size: usize = fn_cnt * 12;
+    let rdata_vsize: usize = pdata_off + pdata_size;
     let rdata_raw_size: usize = nobj.align_up(rdata_vsize, 0x200);
     let data_rva: usize = rdata_rva + nobj.align_up(rdata_vsize, 0x1000);
     let total_file_size: usize = rdata_file_off + rdata_raw_size;
@@ -1934,9 +2044,13 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
         di = di + 1;
     }
 
-    // Pass 2: Copy each module's .text and .rdata and apply all IMAGE_REL_AMD64_REL32 relocations
+    // Pass 2: Copy each alive module's .text and .rdata and apply all IMAGE_REL_AMD64_REL32 relocations
     ti = 0;
     while (ti < mod_count && ti < MAX_LINK_MODS) {
+        if (!mod_alive[ti]) {
+            ti = ti + 1;
+            continue;
+        }
         let mid: usize = topo_order[ti];
         let pl: usize = build_obj_path(base_path, mid, true, path_s);
         let nr: i64 = fs.fs_read_into(path_b[0..pl], obj_s);
@@ -1981,6 +2095,26 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
         ti = ti + 1;
     }
 
+    // Write SEH .xdata (RBP frame UNWIND_INFO) and .pdata (RUNTIME_FUNCTION array) inside .rdata
+    let x_pos: usize = rdata_file_off + xdata_off;
+    out_buf[x_pos + 0] = 0x01; // Version=1, Flags=0
+    out_buf[x_pos + 1] = 0x04; // SizeOfProlog=4 (push rbp; mov rbp, rsp)
+    out_buf[x_pos + 2] = 0x02; // CountOfCodes=2
+    out_buf[x_pos + 3] = 0x05; // FrameRegister=RBP(5), FrameOffset=0
+    out_buf[x_pos + 4] = 0x04; // CodeOffset=4
+    out_buf[x_pos + 5] = 0x03; // UWOP_SET_FPREG
+    out_buf[x_pos + 6] = 0x01; // CodeOffset=1
+    out_buf[x_pos + 7] = 0x50; // UWOP_PUSH_NONVOL RBP(5)
+    let xdata_rva: u32 = @as(u32, rdata_rva + xdata_off);
+    var pfi: usize = 0;
+    while (pfi < fn_cnt) {
+        let pe_pos: usize = rdata_file_off + pdata_off + pfi * 12;
+        nobj.wr_u32(out_s, pe_pos + 0, @as(u32, text_rva) + fn_beg[pfi]);
+        nobj.wr_u32(out_s, pe_pos + 4, @as(u32, text_rva) + fn_end[pfi]);
+        nobj.wr_u32(out_s, pe_pos + 8, xdata_rva);
+        pfi = pfi + 1;
+    }
+
     // Write PE32+ Headers
     out_buf[0] = 77; out_buf[1] = 90; // MZ
     nobj.wr_u32(out_s, 0x3C, 0x80);
@@ -2012,6 +2146,10 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     nobj.wr_u32(out_s, opt + 108, 16);
     nobj.wr_u32(out_s, opt + 112 + 8, @as(u32, rdata_rva + idt_off));
     nobj.wr_u32(out_s, opt + 112 + 12, 40);
+    if (pdata_size > 0) {
+        nobj.wr_u32(out_s, opt + 112 + 24, @as(u32, rdata_rva + pdata_off));
+        nobj.wr_u32(out_s, opt + 112 + 28, @as(u32, pdata_size));
+    }
     nobj.wr_u32(out_s, opt + 112 + 96, @as(u32, rdata_rva + iat_off));
     nobj.wr_u32(out_s, opt + 112 + 100, @as(u32, (IAT_COUNT + 1) * 8));
 

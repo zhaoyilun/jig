@@ -146,6 +146,10 @@ struct NativeState {
     pk_next: usize,
     pk_end: usize,
     pk_tok: lex.Token,
+    str_dedup_off: [512]usize,
+    str_dedup_len: [512]usize,
+    str_dedup_hash: [512]u32,
+    str_dedup_cnt: usize,
     ok: bool,
     m2: nm2.M2Meta,
 }
@@ -196,6 +200,19 @@ impl fn patch_rel32_to(inout st: NativeState, in patch_pos: usize, in target_off
     let next_rip: i64 = @as(i64, patch_pos + 4);
     let disp: i64 = @as(i64, target_off) - next_rip;
     patch_i32_at(st, patch_pos, @as(i32, disp));
+}
+
+impl fn em_jmp_back(inout st: NativeState, in target_off: usize) -> void caps(pure) {
+    if (target_off > st.last_label_pos) { st.last_label_pos = target_off; }
+    let disp8: i64 = @as(i64, target_off) - @as(i64, st.code_len + 2);
+    if (disp8 >= -128 && disp8 <= 127) {
+        em1(st, 0xEB);
+        em1(st, @as(u8, disp8 & 255));
+        return;
+    }
+    em1(st, 0xE9);
+    let disp32: i64 = @as(i64, target_off) - @as(i64, st.code_len + 4);
+    em_i32_le(st, @as(i32, disp32));
 }
 
 impl fn em_call_off(inout st: NativeState, in target_off: usize) -> void caps(pure) {
@@ -366,6 +383,7 @@ impl fn add_string_literal(inout st: NativeState, in src: []const u8, in lex_sta
     var i: usize = lex_start + 1;
     let end_i: usize = if_end_quote(lex_start, lex_len);
     var written: usize = 0;
+    var h: u32 = 2166136261;
     while (i < end_i && i < src.len) {
         var b: u8 = src[i];
         if (b == 92 && i + 1 < end_i) {
@@ -377,12 +395,38 @@ impl fn add_string_literal(inout st: NativeState, in src: []const u8, in lex_sta
             else if (esc == 48) { b = 0; }
             else { b = esc; }
         }
+        h = (h ^ @as(u32, b)) * 16777619;
         if (st.rodata_len < MAX_RODATA) {
             st.rodata[st.rodata_len] = b;
             st.rodata_len = st.rodata_len + 1;
             written = written + 1;
         }
         i = i + 1;
+    }
+    // Phase D #13: Deduplicate identical string literals within .rodata
+    var di: usize = 0;
+    while (di < st.str_dedup_cnt) {
+        if (st.str_dedup_hash[di] == h && st.str_dedup_len[di] == written) {
+            let cand_off: usize = st.str_dedup_off[di];
+            var eq: bool = true;
+            var k: usize = 0;
+            while (k < written) {
+                if (st.rodata[cand_off + k] != st.rodata[ro_off + k]) { eq = false; break; }
+                k = k + 1;
+            }
+            if (eq) {
+                st.rodata_len = ro_off;
+                out_len = written;
+                return cand_off;
+            }
+        }
+        di = di + 1;
+    }
+    if (st.str_dedup_cnt < 512) {
+        st.str_dedup_off[st.str_dedup_cnt] = ro_off;
+        st.str_dedup_len[st.str_dedup_cnt] = written;
+        st.str_dedup_hash[st.str_dedup_cnt] = h;
+        st.str_dedup_cnt = st.str_dedup_cnt + 1;
     }
     if (st.rodata_len < MAX_RODATA) {
         st.rodata[st.rodata_len] = 0;
@@ -3234,9 +3278,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                         em1(st, 0x58); // pop rax
                         if (pi_t < st.cur_fn_tco_params) { em_store_var_scalar(st, pi_t); }
                     }
-                    em1(st, 0xE9);
-                    let rel_tco: i32 = @as(i32, @as(i64, st.cur_fn_body_pos) - @as(i64, st.code_len + 4));
-                    em_i32_le(st, rel_tco);
+                    em_jmp_back(st, st.cur_fn_body_pos);
                     return;
                 }
                 st.lx_idx = save_ret;
@@ -3352,8 +3394,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         if (nx_peek(st, src).kind == lex.TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
         while (nx_peek(st, src).kind == lex.TK_KW_INVARIANT) { nx_skip_to_semi(st, src); }
         nx_block(st, src);
-        let j_back: usize = em_jmp_placeholder(st);
-        patch_rel32_to(st, j_back, hdr_off);
+        em_jmp_back(st, hdr_off);
 
         let exit_off: usize = st.code_len;
         patch_rel32_to(st, j_exit, exit_off);
@@ -3379,8 +3420,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     if (pk.kind == lex.TK_KW_CONTINUE) {
         let _kw: lex.Token = nx_next(st, src);
         if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
-        let jp: usize = em_jmp_placeholder(st);
-        patch_rel32_to(st, jp, st.loop_hdr_off);
+        em_jmp_back(st, st.loop_hdr_off);
         return;
     }
 
@@ -4050,6 +4090,10 @@ pub impl fn emit_native_x64_full(
         .pk_next = 0,
         .pk_end = 0,
         .pk_tok = empty_tk0,
+        .str_dedup_off = [0; 512],
+        .str_dedup_len = [0; 512],
+        .str_dedup_hash = [0; 512],
+        .str_dedup_cnt = 0,
         .ok = true,
     };
 
@@ -4563,7 +4607,7 @@ pub impl fn emit_native_x64_mod_obj(
         .var_is_ref = [false; 512], .var_reg = [0; 512], .var_cnt = 0,
         .used_regs = 0, .frame_bytes = 0, .last_is_f64 = false, .cur_fn_ret_sbytes = 0,
         .loop_hdr_off = 0, .break_patches = [0; 64], .break_cnt = 0,
-        .in_loop = false, .last_label_pos = 0, .max_regs = 5, .cur_fn_name_start = 0, .cur_fn_name_len = 0, .cur_fn_body_pos = 0, .cur_fn_tco_params = 999, .pk_valid = false, .pk_at = 0, .pk_next = 0, .pk_end = 0, .pk_tok = empty_tk1, .ok = true,
+        .in_loop = false, .last_label_pos = 0, .max_regs = 5, .cur_fn_name_start = 0, .cur_fn_name_len = 0, .cur_fn_body_pos = 0, .cur_fn_tco_params = 999, .pk_valid = false, .pk_at = 0, .pk_next = 0, .pk_end = 0, .pk_tok = empty_tk1, .str_dedup_off = [0; 512], .str_dedup_len = [0; 512], .str_dedup_hash = [0; 512], .str_dedup_cnt = 0, .ok = true,
         .m2 = m2_pre,
     };
     var mpi: usize = 0;
