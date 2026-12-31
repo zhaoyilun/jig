@@ -136,6 +136,11 @@ struct NativeState {
     break_cnt: usize,
     in_loop: bool,
     last_label_pos: usize,
+    max_regs: usize,
+    cur_fn_name_start: usize,
+    cur_fn_name_len: usize,
+    cur_fn_body_pos: usize,
+    cur_fn_tco_params: usize,
     ok: bool,
     m2: nm2.M2Meta,
 }
@@ -231,7 +236,7 @@ impl fn em_mov_rax_imm64(inout st: NativeState, in val: i64) -> void caps(pure) 
     }
 }
 
-// Register-allocator load/store: r12=0, r13=1, r14=2, r15=3, rbx=4 (with sound peephole elimination)
+// Register-allocator load/store: r12=0, r13=1, r14=2, r15=3, rbx=4, rsi=5, rdi=6 (with sound peephole elimination)
 impl fn em_mov_rax_from_reg(inout st: NativeState, in r: i8) -> void caps(pure) {
     if (x64e.peep_matches_mov_reg_from_rax(st.code[0..st.code_len], st.code_len, st.last_label_pos, r)) {
         return;
@@ -240,7 +245,9 @@ impl fn em_mov_rax_from_reg(inout st: NativeState, in r: i8) -> void caps(pure) 
     else if (r == 1) { em3(st, 0x4C, 0x89, 0xE8); } // mov rax, r13
     else if (r == 2) { em3(st, 0x4C, 0x89, 0xF0); } // mov rax, r14
     else if (r == 3) { em3(st, 0x4C, 0x89, 0xF8); } // mov rax, r15
-    else { em3(st, 0x48, 0x89, 0xD8); } // mov rax, rbx
+    else if (r == 4) { em3(st, 0x48, 0x89, 0xD8); } // mov rax, rbx
+    else if (r == 5) { em3(st, 0x48, 0x89, 0xF0); } // mov rax, rsi
+    else { em3(st, 0x48, 0x89, 0xF8); } // mov rax, rdi
 }
 
 impl fn em_mov_reg_from_rax(inout st: NativeState, in r: i8) -> void caps(pure) {
@@ -248,7 +255,9 @@ impl fn em_mov_reg_from_rax(inout st: NativeState, in r: i8) -> void caps(pure) 
     else if (r == 1) { em3(st, 0x49, 0x89, 0xC5); } // mov r13, rax
     else if (r == 2) { em3(st, 0x49, 0x89, 0xC6); } // mov r14, rax
     else if (r == 3) { em3(st, 0x49, 0x89, 0xC7); } // mov r15, rax
-    else { em3(st, 0x48, 0x89, 0xC3); } // mov rbx, rax
+    else if (r == 4) { em3(st, 0x48, 0x89, 0xC3); } // mov rbx, rax
+    else if (r == 5) { em3(st, 0x48, 0x89, 0xC6); } // mov rsi, rax
+    else { em3(st, 0x48, 0x89, 0xC7); } // mov rdi, rax
 }
 
 impl fn em_load_rbp(inout st: NativeState, in bp_off: usize) -> void caps(pure) {
@@ -817,7 +826,7 @@ impl fn nx_add_var(
     }
     // Callee-saved register allocation (r12..r15) for non-address-taken scalar integer locals
     var assigned_reg: i8 = -1;
-    if (allow_reg && !is_ref && (kind == VK_INT || kind == VK_HANDLE) && st.used_regs < 5) {
+    if (allow_reg && !is_ref && (kind == VK_INT || kind == VK_HANDLE) && st.used_regs < st.max_regs) {
         assigned_reg = @as(i8, st.used_regs);
         st.used_regs = st.used_regs + 1;
     } else {
@@ -1945,13 +1954,19 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                             if (ivi >= 0) {
                                                 let uivi: usize = @as(usize, ivi);
                                                 let ir: i8 = st.var_reg[uivi];
-                                                if (ir >= 0 && ir <= 3 && !st.var_is_ref[uivi] && (st.var_kind[uivi] == VK_INT || st.var_kind[uivi] == VK_HANDLE)) {
+                                                if (ir >= 0 && ir <= 6 && !st.var_is_ref[uivi] && (st.var_kind[uivi] == VK_INT || st.var_kind[uivi] == VK_HANDLE)) {
                                                     let _crb2: lex.Token = nx_next(st, src);
                                                     if (cur_k == VK_ARR_U8 || cur_k == VK_SLICE_U8) {
-                                                        em3(st, 0x4C, 0x01, @as(u8, 0xE0 + @as(u8, ir) * 8)); // add rax, r12..r15
+                                                        if (ir <= 3) { em3(st, 0x4C, 0x01, @as(u8, 0xE0 + @as(u8, ir) * 8)); }
+                                                        else if (ir == 4) { em3(st, 0x48, 0x01, 0xD8); }
+                                                        else if (ir == 5) { em3(st, 0x48, 0x01, 0xF0); }
+                                                        else { em3(st, 0x48, 0x01, 0xF8); }
                                                         cur_k = 200;
                                                     } else {
-                                                        em4(st, 0x4A, 0x8D, 0x04, @as(u8, 0xE0 + @as(u8, ir) * 8)); // lea rax, [rax + r12..r15*8]
+                                                        if (ir <= 3) { em4(st, 0x4A, 0x8D, 0x04, @as(u8, 0xE0 + @as(u8, ir) * 8)); }
+                                                        else if (ir == 4) { em4(st, 0x48, 0x8D, 0x04, 0xD8); }
+                                                        else if (ir == 5) { em4(st, 0x48, 0x8D, 0x04, 0xF0); }
+                                                        else { em4(st, 0x48, 0x8D, 0x04, 0xF8); }
                                                         if (cur_sub == -2) { cur_k = VK_F64; } else { cur_k = VK_INT; }
                                                     }
                                                     did_fast_idx = true;
@@ -1976,8 +1991,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                         cur_k = VK_STRUCT;
                                         cur_sid = cur_sub;
                                     } else {
-                                        em4(st, 0x48, 0xC1, 0xE0, 3); // shl rax, 3
-                                        em3(st, 0x48, 0x01, 0xD0); // add rax, rdx
+                                        em4(st, 0x48, 0x8D, 0x04, 0xC2); // lea rax, [rdx + rax*8]
                                         if (cur_sub == -2) { cur_k = VK_F64; } else { cur_k = VK_INT; }
                                     }
                                 }
@@ -2350,7 +2364,14 @@ impl fn em_load_rcx_rbp(inout st: NativeState, in bp_off: usize) -> void caps(pu
     }
 }
 
-// Returns: 0=complex, 1=i32 imm in out_imm, 2=callee-saved reg (0..3=r12..r15, 4=rbx) in out_reg, 3=stack [rbp-out_imm]
+impl fn em_alu_rax_reg(inout st: NativeState, in op: u8, in r: i8) -> void caps(pure) {
+    if (r <= 3) { em3(st, 0x4C, op, @as(u8, 0xE0 + @as(u8, r) * 8)); }
+    else if (r == 4) { em3(st, 0x48, op, 0xD8); }
+    else if (r == 5) { em3(st, 0x48, op, 0xF0); }
+    else { em3(st, 0x48, op, 0xF8); }
+}
+
+// Returns: 0=complex, 1=i32 imm in out_imm, 2=callee-saved reg (0..3=r12..r15, 4=rbx, 5=rsi, 6=rdi) in out_reg, 3=stack [rbp-out_imm]
 impl fn nx_try_simple_rhs(inout st: NativeState, in src: []const u8, in prec: u8, inout out_imm: i64, inout out_reg: i8) -> u8 caps(pure) {
     let sv: usize = st.lx_idx;
     let t1: lex.Token = nx_next(st, src);
@@ -2371,7 +2392,7 @@ impl fn nx_try_simple_rhs(inout st: NativeState, in src: []const u8, in prec: u8
             let uvi: usize = @as(usize, vi);
             if (!st.var_is_ref[uvi] && (st.var_kind[uvi] == VK_INT || st.var_kind[uvi] == VK_HANDLE)) {
                 let r: i8 = st.var_reg[uvi];
-                if (r >= 0 && r <= 4) {
+                if (r >= 0 && r <= 6) {
                     out_reg = r;
                     return 2;
                 }
@@ -2415,7 +2436,9 @@ impl fn nx_mul(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     continue;
                 } else if (sk == 2) {
                     if (rreg <= 3) { em4(st, 0x49, 0x0F, 0xAF, @as(u8, 0xC4 + @as(u8, rreg))); }
-                    else { em4(st, 0x48, 0x0F, 0xAF, 0xC3); }
+                    else if (rreg == 4) { em4(st, 0x48, 0x0F, 0xAF, 0xC3); }
+                    else if (rreg == 5) { em4(st, 0x48, 0x0F, 0xAF, 0xC6); }
+                    else { em4(st, 0x48, 0x0F, 0xAF, 0xC7); }
                     continue;
                 } else if (sk == 3) {
                     em_imul_rax_rbp(st, @as(usize, rimm));
@@ -2504,14 +2527,8 @@ impl fn nx_add(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     }
                     continue;
                 } else if (sk == 2) {
-                    if (rreg <= 3) {
-                        let mrm: u8 = @as(u8, 0xE0 + @as(u8, rreg) * 8);
-                        if (pk.kind == lex.TK_PLUS || pk.kind == lex.TK_PLUS_PCT) { em3(st, 0x4C, 0x01, mrm); }
-                        else { em3(st, 0x4C, 0x29, mrm); }
-                    } else {
-                        if (pk.kind == lex.TK_PLUS || pk.kind == lex.TK_PLUS_PCT) { em3(st, 0x48, 0x01, 0xD8); }
-                        else { em3(st, 0x48, 0x29, 0xD8); }
-                    }
+                    if (pk.kind == lex.TK_PLUS || pk.kind == lex.TK_PLUS_PCT) { em_alu_rax_reg(st, 0x01, rreg); }
+                    else { em_alu_rax_reg(st, 0x29, rreg); }
                     continue;
                 } else if (sk == 3) {
                     if (pk.kind == lex.TK_PLUS || pk.kind == lex.TK_PLUS_PCT) { em_alu_rax_rbp(st, 0x03, @as(usize, rimm)); }
@@ -2565,7 +2582,9 @@ impl fn nx_shift(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 st.lx_idx = sv_sh;
             } else if (sk == 2) {
                 if (rreg <= 3) { em3(st, 0x4C, 0x89, @as(u8, 0xE1 + @as(u8, rreg) * 8)); }
-                else { em3(st, 0x48, 0x89, 0xD9); }
+                else if (rreg == 4) { em3(st, 0x48, 0x89, 0xD9); }
+                else if (rreg == 5) { em3(st, 0x48, 0x89, 0xF1); }
+                else { em3(st, 0x48, 0x89, 0xF9); }
                 if (pk.kind == lex.TK_LT_LT) { em3(st, 0x48, 0xD3, 0xE0); } else { em3(st, 0x48, 0xD3, 0xF8); }
                 st.last_is_f64 = false;
                 continue;
@@ -2595,8 +2614,7 @@ impl fn nx_bitand(inout st: NativeState, in src: []const u8) -> void caps(pure) 
             st.last_is_f64 = false;
             continue;
         } else if (sk == 2) {
-            if (rreg <= 3) { em3(st, 0x4C, 0x21, @as(u8, 0xE0 + @as(u8, rreg) * 8)); }
-            else { em3(st, 0x48, 0x21, 0xD8); }
+            em_alu_rax_reg(st, 0x21, rreg);
             st.last_is_f64 = false;
             continue;
         } else if (sk == 3) {
@@ -2622,8 +2640,7 @@ impl fn nx_bitxor(inout st: NativeState, in src: []const u8) -> void caps(pure) 
             st.last_is_f64 = false;
             continue;
         } else if (sk == 2) {
-            if (rreg <= 3) { em3(st, 0x4C, 0x31, @as(u8, 0xE0 + @as(u8, rreg) * 8)); }
-            else { em3(st, 0x48, 0x31, 0xD8); }
+            em_alu_rax_reg(st, 0x31, rreg);
             st.last_is_f64 = false;
             continue;
         } else if (sk == 3) {
@@ -2649,8 +2666,7 @@ impl fn nx_bitor(inout st: NativeState, in src: []const u8) -> void caps(pure) {
             st.last_is_f64 = false;
             continue;
         } else if (sk == 2) {
-            if (rreg <= 3) { em3(st, 0x4C, 0x09, @as(u8, 0xE0 + @as(u8, rreg) * 8)); }
-            else { em3(st, 0x48, 0x09, 0xD8); }
+            em_alu_rax_reg(st, 0x09, rreg);
             st.last_is_f64 = false;
             continue;
         } else if (sk == 3) {
@@ -2679,8 +2695,7 @@ impl fn nx_cmp(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 else { em2(st, 0x48, 0x3D); em_i32_le(st, @as(i32, rimm)); }
                 did_fast_cmp = true;
             } else if (sk == 2) {
-                if (rreg <= 3) { em3(st, 0x4C, 0x39, @as(u8, 0xE0 + @as(u8, rreg) * 8)); }
-                else { em3(st, 0x48, 0x39, 0xD8); }
+                em_alu_rax_reg(st, 0x39, rreg);
                 did_fast_cmp = true;
             } else if (sk == 3) {
                 em_alu_rax_rbp(st, 0x3B, @as(usize, rimm));
@@ -2778,6 +2793,8 @@ impl fn nx_emit_epilogue(inout st: NativeState) -> void caps(pure) {
     if (st.used_regs > 0) {
         let reg_bytes: i32 = 0 - @as(i32, st.used_regs * 8);
         em4(st, 0x48, 0x8D, 0x65, @as(u8, reg_bytes & 0xFF)); // lea rsp, [rbp - used_regs*8]
+        if (st.used_regs >= 7) { em1(st, 0x5F); } // pop rdi
+        if (st.used_regs >= 6) { em1(st, 0x5E); } // pop rsi
         if (st.used_regs >= 5) { em1(st, 0x5B); } // pop rbx
         if (st.used_regs >= 4) { em2(st, 0x41, 0x5F); } // pop r15
         if (st.used_regs >= 3) { em2(st, 0x41, 0x5E); } // pop r14
@@ -3163,6 +3180,47 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 }
                 em4(st, 0x48, 0x8B, 0x45, 0xD0); // mov rax, [rbp - 40]
                 em2(st, 0x31, 0xD2); // xor edx, edx (clear error tag)
+            } else if (rt_aft.kind == lex.TK_LPAREN && st.cur_fn_tco_params <= 4 &&
+                       rt_id.lexeme.len == st.cur_fn_name_len && st.cur_fn_name_len > 0 &&
+                       diag.slices_equal(src[rt_id.lexeme.start..rt_id.lexeme.start + rt_id.lexeme.len], src[st.cur_fn_name_start..st.cur_fn_name_start + st.cur_fn_name_len])) {
+                // Self Tail-Call Optimization (TCO): verify call ends immediately before `;`
+                var lx_tco: lex.Lexer = lex.lexer_init();
+                lx_tco.idx = st.lx_idx;
+                let _lp_tco: lex.Token = lex.lexer_next(lx_tco, src);
+                var pdep_tco: usize = 1;
+                while (lx_tco.idx < st.end_b && pdep_tco > 0) {
+                    let tt_tco: lex.Token = lex.lexer_next(lx_tco, src);
+                    if (tt_tco.kind == lex.TK_EOF) { break; }
+                    if (tt_tco.kind == lex.TK_LPAREN) { pdep_tco = pdep_tco + 1; }
+                    else if (tt_tco.kind == lex.TK_RPAREN) { pdep_tco = pdep_tco - 1; }
+                }
+                let after_tco: lex.Token = lex.lexer_next(lx_tco, src);
+                if (pdep_tco == 0 && after_tco.kind == lex.TK_SEMICOLON) {
+                    let _lp_c: lex.Token = nx_next(st, src);
+                    var ac_tco: usize = 0;
+                    while (nx_peek(st, src).kind != lex.TK_RPAREN && nx_peek(st, src).kind != lex.TK_EOF) {
+                        nx_expr(st, src);
+                        em1(st, 0x50); // push arg
+                        ac_tco = ac_tco + 1;
+                        if (nx_peek(st, src).kind == lex.TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
+                        else { break; }
+                    }
+                    if (nx_peek(st, src).kind == lex.TK_RPAREN) { let _rp_c: lex.Token = nx_next(st, src); }
+                    if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _sm_c: lex.Token = nx_next(st, src); }
+                    var pi_t: usize = ac_tco;
+                    while (pi_t > 0) {
+                        pi_t = pi_t - 1;
+                        em1(st, 0x58); // pop rax
+                        if (pi_t < st.cur_fn_tco_params) { em_store_var_scalar(st, pi_t); }
+                    }
+                    em1(st, 0xE9);
+                    let rel_tco: i32 = @as(i32, @as(i64, st.cur_fn_body_pos) - @as(i64, st.code_len + 4));
+                    em_i32_le(st, rel_tco);
+                    return;
+                }
+                st.lx_idx = save_ret;
+                nx_expr(st, src);
+                if (st.m2.cur_fn_is_err) { em2(st, 0x31, 0xD2); }
             } else {
                 st.lx_idx = save_ret;
                 if (st.cur_fn_ret_sbytes > 0) {
@@ -3524,6 +3582,17 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                                             else { em4(st, 0x48, 0x83, 0xEB, @as(u8, dv & 0xFF)); }
                                             did_self_upd = true;
                                         }
+                                    } else if (r_su == 5 || r_su == 6) {
+                                        let rm_e: u8 = @as(u8, 6 + @as(u8, r_su - 5));
+                                        if (dv == 1) {
+                                            if (is_add_su) { em3(st, 0x48, 0xFF, @as(u8, 0xC0 + rm_e)); }
+                                            else { em3(st, 0x48, 0xFF, @as(u8, 0xC8 + rm_e)); }
+                                            did_self_upd = true;
+                                        } else if (dv >= -128 && dv <= 127) {
+                                            if (is_add_su) { em4(st, 0x48, 0x83, @as(u8, 0xC0 + rm_e), @as(u8, dv & 0xFF)); }
+                                            else { em4(st, 0x48, 0x83, @as(u8, 0xE8 + rm_e), @as(u8, dv & 0xFF)); }
+                                            did_self_upd = true;
+                                        }
                                     } else {
                                         let bp_su: usize = st.var_bp_offs[uvi_su];
                                         if (dv == 1) {
@@ -3564,6 +3633,12 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                                             } else if (r_su == 4) {
                                                 if (is_add_su) { em3(st, 0x48, 0x01, 0xC3); }
                                                 else { em3(st, 0x48, 0x29, 0xC3); }
+                                            } else if (r_su == 5) {
+                                                if (is_add_su) { em3(st, 0x48, 0x01, 0xC6); }
+                                                else { em3(st, 0x48, 0x29, 0xC6); }
+                                            } else if (r_su == 6) {
+                                                if (is_add_su) { em3(st, 0x48, 0x01, 0xC7); }
+                                                else { em3(st, 0x48, 0x29, 0xC7); }
                                             } else {
                                                 let bp_su2: usize = st.var_bp_offs[uvi_su];
                                                 var op_m: u8 = 0x29;
@@ -3942,6 +4017,11 @@ pub impl fn emit_native_x64_full(
         .break_cnt = 0,
         .in_loop = false,
         .last_label_pos = 0,
+        .max_regs = 5,
+        .cur_fn_name_start = 0,
+        .cur_fn_name_len = 0,
+        .cur_fn_body_pos = 0,
+        .cur_fn_tco_params = 999,
         .ok = true,
     };
 
@@ -4160,16 +4240,38 @@ pub impl fn emit_native_x64_full(
                 st.has_main = true;
             }
 
-            // Reset per-function state; reserve 32 bytes at [rbp-8..rbp-32] for callee-saved r12..r15!
+            // Reset per-function state; check if Win64 pure-scalar fn can safely use rsi/rdi (7 callee-saved regs)
             st.var_cnt = 0;
             st.used_regs = 0;
-            st.frame_bytes = 608; // [rbp-8..-32] reserved for r12..r15 saves
+            st.frame_bytes = 608;
             st.break_cnt = 0;
             st.in_loop = false;
+            st.cur_fn_name_start = d.name.start;
+            st.cur_fn_name_len = d.name.len;
+            st.cur_fn_tco_params = 999;
+            let bsp: BodySpan = find_body_span(src, d.span.byte_start);
+            var allow_ext7: bool = target_win && (st.cur_fn_ret_sbytes == 0);
+            if (allow_ext7 && bsp.len >= 2) {
+                var lx7: lex.Lexer = lex.lexer_init();
+                lx7.idx = bsp.start + 1;
+                let end7: usize = bsp.start + bsp.len - 1;
+                while (lx7.idx < end7) {
+                    let t7: lex.Token = lex.lexer_next(lx7, src);
+                    if (t7.kind == lex.TK_EOF || t7.span.byte_start >= end7) { break; }
+                    if (t7.kind == lex.TK_STR_LIT || t7.kind == lex.TK_LBRACKET || t7.kind == lex.TK_KW_TRY || t7.kind == lex.TK_KW_STRUCT) {
+                        allow_ext7 = false; break;
+                    }
+                    if (t7.kind == lex.TK_IDENT && find_struct(st, src, t7.lexeme.start, t7.lexeme.len) >= 0) {
+                        allow_ext7 = false; break;
+                    }
+                }
+            }
+            if (allow_ext7) { st.max_regs = 7; } else { st.max_regs = 5; }
 
             // Scan header for parameter types
             var pc: ?Handle(ast.ParamNode) = d.params;
             var param_cnt: usize = 0;
+            var all_tco_params: bool = true;
             while (pc != null) {
                 let po_n: ?ast.ParamNode = param_arena.get(pc.?);
                 if (po_n == null) { break; }
@@ -4185,13 +4287,16 @@ pub impl fn emit_native_x64_full(
                     parse_type_hint(st, src, lxp, pk_ty, psid, palen);
                 }
                 let is_ref_p: bool = (pm.mode == PASS_INOUT) || (pk_ty == VK_STRUCT) || (pk_ty == VK_SLICE_U8) || (pk_ty == VK_SLICE_I64);
+                if (is_ref_p || (pk_ty != VK_INT && pk_ty != VK_HANDLE)) {
+                    all_tco_params = false;
+                    st.max_regs = 5;
+                }
                 let _vi: usize = nx_add_var(st, src, pm.name.start, pm.name.len, pk_ty, psid, palen, is_ref_p, !is_ref_p && pk_ty == VK_INT);
                 param_cnt = param_cnt + 1;
                 pc = pm.next;
             }
 
             // Pre-scan body for `let`/`var` locals AND mark any var passed to an `inout` param as non-register!
-            let bsp: BodySpan = find_body_span(src, d.span.byte_start);
             if (bsp.len >= 2) {
                 var sc_frame: [32]usize = [0; 32];
                 var sc_d: usize = 1;
@@ -4223,9 +4328,6 @@ pub impl fn emit_native_x64_full(
                                 parse_type_hint(st, src, lxs, lk, lsid, lalen);
                             }
                             lxs.idx = saved_lxs;
-                            // Allocate local in register only if scalar int and not mutated via inout call
-                            // (conservative safe check: allow_reg = (lk == VK_INT && ts.kind == lex.TK_KW_VAR) or let int)
-                            // Note: if any function in module has inout int param, keep stack for locals whose address might be taken
                             var any_inout_fn: bool = (st.m2.xfn_cnt > 0);
                             var chk_i: usize = 0;
                             while (chk_i < st.fn_cnt) {
@@ -4241,7 +4343,7 @@ pub impl fn emit_native_x64_full(
                 st.frame_bytes = peak_frame;
             }
 
-            // Function prologue: push rbp; mov rbp, rsp; push used r12..r15; sub rsp, aligned_frame
+            // Function prologue: push rbp; mov rbp, rsp; push used callee-saved regs; sub rsp, aligned_frame
             em1(st, 0x55);
             em3(st, 0x48, 0x89, 0xE5);
             if (st.used_regs >= 1) { em2(st, 0x41, 0x54); } // push r12 -> [rbp-8]
@@ -4249,26 +4351,40 @@ pub impl fn emit_native_x64_full(
             if (st.used_regs >= 3) { em2(st, 0x41, 0x56); } // push r14 -> [rbp-24]
             if (st.used_regs >= 4) { em2(st, 0x41, 0x57); } // push r15 -> [rbp-32]
             if (st.used_regs >= 5) { em1(st, 0x53); } // push rbx -> [rbp-40]
+            if (st.used_regs >= 6) { em1(st, 0x56); } // push rsi -> [rbp-48]
+            if (st.used_regs >= 7) { em1(st, 0x57); } // push rdi -> [rbp-56]
             let sub_bytes: usize = nobj.align_up(st.frame_bytes - st.used_regs * 8 + 16, 16);
             em_sub_rsp_probe(st, sub_bytes);
-            em4(st, 0x4C, 0x89, 0x55, 0xD0); // mov [rbp - 40], r10 (sret ptr)
+            if (st.cur_fn_ret_sbytes > 0) {
+                em4(st, 0x4C, 0x89, 0x55, 0xD0); // mov [rbp - 48], r10 (sret ptr)
+            }
 
-            // Spill ABI arg registers into parameter slots (or directly into r12..r15!)
+            // Spill ABI arg registers into parameter slots (or directly into callee-saved regs!)
             var pi: usize = 0;
             while (pi < param_cnt) {
                 let pr: i8 = st.var_reg[pi];
-                if (target_win && pi < 4 && pr >= 0 && pr <= 4) {
+                if (target_win && pi < 4 && pr >= 0 && pr <= 6) {
                     if (pr <= 3) {
                         let pu: u8 = @as(u8, pr);
                         if (pi == 0) { em3(st, 0x49, 0x89, @as(u8, 0xCC + pu)); }
                         else if (pi == 1) { em3(st, 0x49, 0x89, @as(u8, 0xD4 + pu)); }
                         else if (pi == 2) { em3(st, 0x4D, 0x89, @as(u8, 0xC4 + pu)); }
                         else { em3(st, 0x4D, 0x89, @as(u8, 0xCC + pu)); }
-                    } else {
+                    } else if (pr == 4) {
                         if (pi == 0) { em3(st, 0x48, 0x89, 0xCB); }
                         else if (pi == 1) { em3(st, 0x48, 0x89, 0xD3); }
                         else if (pi == 2) { em3(st, 0x4C, 0x89, 0xC3); }
                         else { em3(st, 0x4C, 0x89, 0xCB); }
+                    } else if (pr == 5) {
+                        if (pi == 0) { em3(st, 0x48, 0x89, 0xCE); }
+                        else if (pi == 1) { em3(st, 0x48, 0x89, 0xD6); }
+                        else if (pi == 2) { em3(st, 0x4C, 0x89, 0xC6); }
+                        else { em3(st, 0x4C, 0x89, 0xCE); }
+                    } else {
+                        if (pi == 0) { em3(st, 0x48, 0x89, 0xCF); }
+                        else if (pi == 1) { em3(st, 0x48, 0x89, 0xD7); }
+                        else if (pi == 2) { em3(st, 0x4C, 0x89, 0xC7); }
+                        else { em3(st, 0x4C, 0x89, 0xCF); }
                     }
                     pi = pi + 1;
                     continue;
@@ -4297,6 +4413,11 @@ pub impl fn emit_native_x64_full(
                     em_store_rbp(st, st.var_bp_offs[pi]);
                 }
                 pi = pi + 1;
+            }
+            st.cur_fn_body_pos = st.code_len;
+            if (st.cur_fn_body_pos > st.last_label_pos) { st.last_label_pos = st.cur_fn_body_pos; }
+            if (all_tco_params && param_cnt <= 4 && st.cur_fn_ret_sbytes == 0 && !st.m2.cur_fn_is_err) {
+                st.cur_fn_tco_params = param_cnt;
             }
 
             if (bsp.len >= 2) {
@@ -4412,7 +4533,7 @@ pub impl fn emit_native_x64_mod_obj(
         .var_is_ref = [false; 512], .var_reg = [0; 512], .var_cnt = 0,
         .used_regs = 0, .frame_bytes = 0, .last_is_f64 = false, .cur_fn_ret_sbytes = 0,
         .loop_hdr_off = 0, .break_patches = [0; 64], .break_cnt = 0,
-        .in_loop = false, .last_label_pos = 0, .ok = true,
+        .in_loop = false, .last_label_pos = 0, .max_regs = 5, .cur_fn_name_start = 0, .cur_fn_name_len = 0, .cur_fn_body_pos = 0, .cur_fn_tco_params = 999, .ok = true,
         .m2 = m2_pre,
     };
     var mpi: usize = 0;
