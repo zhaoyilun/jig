@@ -1,4 +1,4 @@
-// Self-Hosted Jig Compiler — Native Test, Bench & Fuzz Runner (Spec 19 §4.1, T2)
+// Self-Hosted Jig Compiler 鈥?Native Test, Bench & Fuzz Runner (Spec 19 搂4.1, T2)
 
 import diag = "./diag.jig";
 import ast = "./ast.jig";
@@ -7,15 +7,6 @@ import lex = "./lexer.jig";
 const DECL_TEST: u8 = 9;
 const DECL_BENCH: u8 = 10;
 
-const TK_EOF: u16 = 0;
-const TK_KW_TEST: u16 = 49;
-const TK_KW_BENCH: u16 = 50;
-const TK_KW_CAPS: u16 = 29;
-const TK_LPAREN: u16 = 100;
-const TK_RPAREN: u16 = 101;
-const TK_LBRACE: u16 = 102;
-const TK_RBRACE: u16 = 103;
-const TK_STRING_LIT: u16 = 5;
 
 pub struct RunnerSummary {
     tests_found: usize,
@@ -69,17 +60,17 @@ pub impl fn emit_test_harness(
 
     while (true) {
         let tk: lex.Token = lex.lexer_next(lx, src);
-        if (tk.kind == TK_EOF) { break; }
-        if (tk.kind == TK_LBRACE) {
+        if (tk.kind == lex.TK_EOF) { break; }
+        if (tk.kind == lex.TK_LBRACE) {
             brace_depth = brace_depth + 1;
             continue;
         }
-        if (tk.kind == TK_RBRACE) {
+        if (tk.kind == lex.TK_RBRACE) {
             if (brace_depth > 0) { brace_depth = brace_depth - 1; }
             continue;
         }
-        if (brace_depth == 0 && (tk.kind == TK_KW_TEST || tk.kind == TK_KW_BENCH)) {
-            let is_test: bool = (tk.kind == TK_KW_TEST);
+        if (brace_depth == 0 && (tk.kind == lex.TK_KW_TEST || tk.kind == lex.TK_KW_BENCH)) {
+            let is_test: bool = (tk.kind == lex.TK_KW_TEST);
             let decl_start: usize = tk.span.byte_start;
             // Copy everything before this test/bench declaration
             if (decl_start > copy_from) {
@@ -88,28 +79,28 @@ pub impl fn emit_test_harness(
             let name_tk: lex.Token = lex.lexer_next(lx, src);
             // Skip optional caps(...)
             var next_tk: lex.Token = lex.lexer_next(lx, src);
-            if (next_tk.kind == TK_KW_CAPS) {
+            if (next_tk.kind == lex.TK_KW_LET) {
                 let lp: lex.Token = lex.lexer_next(lx, src);
-                if (lp.kind == TK_LPAREN) {
+                if (lp.kind == lex.TK_LPAREN) {
                     var pd: usize = 1;
                     while (pd > 0) {
                         let pt: lex.Token = lex.lexer_next(lx, src);
-                        if (pt.kind == TK_EOF) { break; }
-                        if (pt.kind == TK_LPAREN) { pd = pd + 1; }
-                        else if (pt.kind == TK_RPAREN) { pd = pd - 1; }
+                        if (pt.kind == lex.TK_EOF) { break; }
+                        if (pt.kind == lex.TK_LPAREN) { pd = pd + 1; }
+                        else if (pt.kind == lex.TK_RPAREN) { pd = pd - 1; }
                     }
                 }
                 next_tk = lex.lexer_next(lx, src);
             }
-            if (next_tk.kind == TK_LBRACE) {
+            if (next_tk.kind == lex.TK_LBRACE) {
                 let body_start: usize = next_tk.span.byte_start;
                 var bd: usize = 1;
                 var body_end: usize = lx.idx;
                 while (bd > 0) {
                     let bt: lex.Token = lex.lexer_next(lx, src);
-                    if (bt.kind == TK_EOF) { body_end = src.len; break; }
-                    if (bt.kind == TK_LBRACE) { bd = bd + 1; }
-                    else if (bt.kind == TK_RBRACE) {
+                    if (bt.kind == lex.TK_EOF) { body_end = src.len; break; }
+                    if (bt.kind == lex.TK_LBRACE) { bd = bd + 1; }
+                    else if (bt.kind == lex.TK_RBRACE) {
                         bd = bd - 1;
                         if (bd == 0) { body_end = bt.span.byte_end; }
                     }

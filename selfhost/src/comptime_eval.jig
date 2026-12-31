@@ -1,4 +1,4 @@
-// Self-Hosted Jig Compiler — Fuel-Bounded Comptime Evaluator & @cfg Pruning (Spec 19 §2, T50.2)
+// Self-Hosted Jig Compiler — Fuel-Bounded Comptime Evaluator & @cfg Pruning (Spec 19 §2, Phase 4)
 // Pure Jig, zero raw pointers, deterministic execution with strict step fuel budget.
 
 import diag = "./diag.jig";
@@ -11,10 +11,33 @@ pub const CT_ERR_DIV_ZERO: u8 = 2;
 pub const CT_ERR_OVERFLOW: u8 = 3;
 pub const CT_ERR_UNSUPPORTED: u8 = 4;
 
+// Binary op codes
+pub const CT_OP_ADD: u8 = 0;
+pub const CT_OP_SUB: u8 = 1;
+pub const CT_OP_MUL: u8 = 2;
+pub const CT_OP_DIV: u8 = 3;
+pub const CT_OP_MOD: u8 = 4;
+pub const CT_OP_BITAND: u8 = 5;
+pub const CT_OP_BITOR: u8 = 6;
+pub const CT_OP_BITXOR: u8 = 7;
+pub const CT_OP_SHL: u8 = 8;
+pub const CT_OP_SHR: u8 = 9;
+pub const CT_OP_EQ: u8 = 10;
+pub const CT_OP_NE: u8 = 11;
+pub const CT_OP_LT: u8 = 12;
+pub const CT_OP_LE: u8 = 13;
+pub const CT_OP_GT: u8 = 14;
+pub const CT_OP_GE: u8 = 15;
+
+// Unary op codes
+pub const CT_UNOP_NEG: u8 = 0;
+pub const CT_UNOP_BITNOT: u8 = 1;
+pub const CT_UNOP_NOT: u8 = 2;
+
 pub struct CfgEnv {
     os_id: u8,       // 0=linux, 1=macos, 2=windows, 3=wasi, 4=freestanding
     arch_id: u8,     // 0=x86_64, 1=aarch64, 2=riscv64, 3=wasm32
-    backend_id: u8,  // 0=zig, 1=c11, 2=qbe
+    backend_id: u8,  // 0=zig, 1=c11, 2=qbe, 3=native
 }
 
 pub spec fn cfg_env_host_linux_x86_64() -> CfgEnv caps(pure)
@@ -22,7 +45,15 @@ pub spec fn cfg_env_host_linux_x86_64() -> CfgEnv caps(pure)
 ;
 
 pub impl fn cfg_env_host_linux_x86_64() -> CfgEnv caps(pure) {
-    return CfgEnv { .os_id = 0, .arch_id = 0, .backend_id = 1 };
+    return CfgEnv { .os_id = 0, .arch_id = 0, .backend_id = 3 };
+}
+
+pub spec fn cfg_env_windows_x86_64_native() -> CfgEnv caps(pure)
+    ensures result.os_id == 2 && result.arch_id == 0 && result.backend_id == 3;
+;
+
+pub impl fn cfg_env_windows_x86_64_native() -> CfgEnv caps(pure) {
+    return CfgEnv { .os_id = 2, .arch_id = 0, .backend_id = 3 };
 }
 
 pub spec fn eval_cfg_predicate(in env: CfgEnv, in key: []const u8, in val: []const u8) -> bool caps(pure);
@@ -47,6 +78,7 @@ pub impl fn eval_cfg_predicate(in env: CfgEnv, in key: []const u8, in val: []con
         if (diag.slices_equal(val, "zig")) { return env.backend_id == 0; }
         if (diag.slices_equal(val, "c11")) { return env.backend_id == 1; }
         if (diag.slices_equal(val, "qbe")) { return env.backend_id == 2; }
+        if (diag.slices_equal(val, "native")) { return env.backend_id == 3; }
         return false;
     }
     return true;
@@ -58,6 +90,27 @@ pub struct ComptimeResult {
     remaining_fuel: u64,
 }
 
+pub spec fn comptime_eval_unop(in op: u8, in operand: i64, in fuel: u64) -> ComptimeResult caps(pure);
+
+pub impl fn comptime_eval_unop(in op: u8, in operand: i64, in fuel: u64) -> ComptimeResult caps(pure) {
+    if (fuel == 0) {
+        return ComptimeResult { .status = CT_ERR_FUEL, .value = 0, .remaining_fuel = 0 };
+    }
+    let nf: u64 = fuel - 1;
+    if (op == CT_UNOP_NEG) {
+        return ComptimeResult { .status = CT_OK, .value = 0 -% operand, .remaining_fuel = nf };
+    }
+    if (op == CT_UNOP_BITNOT) {
+        return ComptimeResult { .status = CT_OK, .value = ~operand, .remaining_fuel = nf };
+    }
+    if (op == CT_UNOP_NOT) {
+        var bval: i64 = 0;
+        if (operand == 0) { bval = 1; }
+        return ComptimeResult { .status = CT_OK, .value = bval, .remaining_fuel = nf };
+    }
+    return ComptimeResult { .status = CT_ERR_UNSUPPORTED, .value = 0, .remaining_fuel = nf };
+}
+
 pub spec fn comptime_eval_binop(in op: u8, in lhs: i64, in rhs: i64, in fuel: u64) -> ComptimeResult caps(pure);
 
 pub impl fn comptime_eval_binop(in op: u8, in lhs: i64, in rhs: i64, in fuel: u64) -> ComptimeResult caps(pure) {
@@ -65,27 +118,71 @@ pub impl fn comptime_eval_binop(in op: u8, in lhs: i64, in rhs: i64, in fuel: u6
         return ComptimeResult { .status = CT_ERR_FUEL, .value = 0, .remaining_fuel = 0 };
     }
     let nf: u64 = fuel - 1;
-    // op: 0=add, 1=sub, 2=mul, 3=div, 4=mod
-    if (op == 0) {
-        return ComptimeResult { .status = CT_OK, .value = lhs + rhs, .remaining_fuel = nf };
+    if (op == CT_OP_ADD) {
+        return ComptimeResult { .status = CT_OK, .value = lhs +% rhs, .remaining_fuel = nf };
     }
-    if (op == 1) {
-        return ComptimeResult { .status = CT_OK, .value = lhs - rhs, .remaining_fuel = nf };
+    if (op == CT_OP_SUB) {
+        return ComptimeResult { .status = CT_OK, .value = lhs -% rhs, .remaining_fuel = nf };
     }
-    if (op == 2) {
-        return ComptimeResult { .status = CT_OK, .value = lhs * rhs, .remaining_fuel = nf };
+    if (op == CT_OP_MUL) {
+        return ComptimeResult { .status = CT_OK, .value = lhs *% rhs, .remaining_fuel = nf };
     }
-    if (op == 3) {
+    if (op == CT_OP_DIV) {
         if (rhs == 0) {
             return ComptimeResult { .status = CT_ERR_DIV_ZERO, .value = 0, .remaining_fuel = nf };
         }
         return ComptimeResult { .status = CT_OK, .value = lhs / rhs, .remaining_fuel = nf };
     }
-    if (op == 4) {
+    if (op == CT_OP_MOD) {
         if (rhs == 0) {
             return ComptimeResult { .status = CT_ERR_DIV_ZERO, .value = 0, .remaining_fuel = nf };
         }
         return ComptimeResult { .status = CT_OK, .value = lhs % rhs, .remaining_fuel = nf };
+    }
+    if (op == CT_OP_BITAND) {
+        return ComptimeResult { .status = CT_OK, .value = lhs & rhs, .remaining_fuel = nf };
+    }
+    if (op == CT_OP_BITOR) {
+        return ComptimeResult { .status = CT_OK, .value = lhs | rhs, .remaining_fuel = nf };
+    }
+    if (op == CT_OP_BITXOR) {
+        return ComptimeResult { .status = CT_OK, .value = lhs ^ rhs, .remaining_fuel = nf };
+    }
+    if (op == CT_OP_SHL) {
+        if (rhs < 0 || rhs >= 64) {
+            return ComptimeResult { .status = CT_ERR_OVERFLOW, .value = 0, .remaining_fuel = nf };
+        }
+        return ComptimeResult { .status = CT_OK, .value = lhs << @as(u64, rhs), .remaining_fuel = nf };
+    }
+    if (op == CT_OP_SHR) {
+        if (rhs < 0 || rhs >= 64) {
+            return ComptimeResult { .status = CT_ERR_OVERFLOW, .value = 0, .remaining_fuel = nf };
+        }
+        return ComptimeResult { .status = CT_OK, .value = lhs >> @as(u64, rhs), .remaining_fuel = nf };
+    }
+    if (op == CT_OP_EQ) {
+        var r: i64 = 0; if (lhs == rhs) { r = 1; }
+        return ComptimeResult { .status = CT_OK, .value = r, .remaining_fuel = nf };
+    }
+    if (op == CT_OP_NE) {
+        var r: i64 = 0; if (lhs != rhs) { r = 1; }
+        return ComptimeResult { .status = CT_OK, .value = r, .remaining_fuel = nf };
+    }
+    if (op == CT_OP_LT) {
+        var r: i64 = 0; if (lhs < rhs) { r = 1; }
+        return ComptimeResult { .status = CT_OK, .value = r, .remaining_fuel = nf };
+    }
+    if (op == CT_OP_LE) {
+        var r: i64 = 0; if (lhs <= rhs) { r = 1; }
+        return ComptimeResult { .status = CT_OK, .value = r, .remaining_fuel = nf };
+    }
+    if (op == CT_OP_GT) {
+        var r: i64 = 0; if (lhs > rhs) { r = 1; }
+        return ComptimeResult { .status = CT_OK, .value = r, .remaining_fuel = nf };
+    }
+    if (op == CT_OP_GE) {
+        var r: i64 = 0; if (lhs >= rhs) { r = 1; }
+        return ComptimeResult { .status = CT_OK, .value = r, .remaining_fuel = nf };
     }
     return ComptimeResult { .status = CT_ERR_UNSUPPORTED, .value = 0, .remaining_fuel = nf };
 }

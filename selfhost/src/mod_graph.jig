@@ -1,4 +1,4 @@
-// Self-Hosted Jig Compiler — Transitive Multi-File Module Graph & Topological Loader (Route B, M-B1)
+// Self-Hosted Jig Compiler 鈥?Transitive Multi-File Module Graph & Topological Loader (Route B, M-B1)
 // Resolves relative (./, ../) and std/* imports transitively into deterministic DFS post-order.
 // Zero raw pointers, zero GC, single reusable I/O buffer (O(1) stack per recursion depth).
 
@@ -10,13 +10,6 @@ import fs = "std/fs";
 pub const MAX_MODS: usize = 64;
 pub const MAX_EDGES: usize = 512;
 
-const TK_EOF: u16 = 0;
-const TK_IDENT: u16 = 2;
-const TK_STRING_LIT: u16 = 5;
-const TK_KW_IMPORT: u16 = 32;
-const TK_LBRACE: u16 = 102;
-const TK_RBRACE: u16 = 103;
-const TK_EQ: u16 = 114;
 
 pub struct ModuleGraph {
     path_buf: [16384]u8,
@@ -207,16 +200,16 @@ impl fn dfs_visit(inout g: ModuleGraph, in mod_idx: usize, inout fbuf: []u8) -> 
     var brace_depth: usize = 0;
     while (lx.idx < src.len) {
         let t: lex.Token = lex.lexer_next(lx, src);
-        if (t.kind == TK_EOF) { break; }
-        if (t.kind == TK_LBRACE) {
+        if (t.kind == lex.TK_EOF) { break; }
+        if (t.kind == lex.TK_LBRACE) {
             brace_depth = brace_depth + 1;
-        } else if (t.kind == TK_RBRACE) {
+        } else if (t.kind == lex.TK_RBRACE) {
             if (brace_depth > 0) { brace_depth = brace_depth - 1; }
-        } else if (brace_depth == 0 && t.kind == TK_KW_IMPORT) {
+        } else if (brace_depth == 0 && t.kind == lex.TK_KW_IMPORT) {
             let alias_tok: lex.Token = lex.lexer_next(lx, src);
             let eq_tok: lex.Token = lex.lexer_next(lx, src);
             let path_tok: lex.Token = lex.lexer_next(lx, src);
-            if (alias_tok.kind == TK_IDENT && eq_tok.kind == TK_EQ && path_tok.kind == TK_STRING_LIT && path_tok.lexeme.len >= 2) {
+            if (alias_tok.kind == lex.TK_IDENT && eq_tok.kind == lex.TK_EQ && path_tok.kind == lex.TK_STRING_LIT && path_tok.lexeme.len >= 2) {
                 let alias_s: []const u8 = src[alias_tok.lexeme.start..(alias_tok.lexeme.start + alias_tok.lexeme.len)];
                 let raw_imp: []const u8 = src[(path_tok.lexeme.start + 1)..(path_tok.lexeme.start + path_tok.lexeme.len - 1)];
                 var child_b: [512]u8 = [0; 512];

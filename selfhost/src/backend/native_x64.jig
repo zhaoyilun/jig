@@ -1,4 +1,4 @@
-// Self-Hosted Jig Compiler — L3 v2 Pure-Jig Native x86-64 Machine Code Backend
+// Self-Hosted Jig Compiler 鈥?L3 v2 Pure-Jig Native x86-64 Machine Code Backend
 // Features:
 //   - Callee-saved hardware register allocator (r12, r13, r14, r15)
 //   - Structs (literals, field read/write, inout struct pointers)
@@ -13,6 +13,7 @@ import lex = "../lexer.jig";
 import ast = "../ast.jig";
 import nobj = "./native_obj.jig";
 import nm2 = "./native_m2.jig";
+import x64e = "./x64_enc.jig";
 
 const DECL_IMPL_FN: u8 = 1;
 const DECL_EXTERN_FN: u8 = 2;
@@ -21,70 +22,6 @@ const DECL_ENUM: u8 = 4;
 const DECL_CONST: u8 = 7;
 const PASS_INOUT: u8 = 1;
 
-const TK_EOF: u16 = 0;
-const TK_IDENT: u16 = 2;
-const TK_INT_LIT: u16 = 3;
-const TK_FLOAT_LIT: u16 = 4;
-const TK_STRING_LIT: u16 = 5;
-const TK_KW_INVARIANT: u16 = 17;
-const TK_KW_LET: u16 = 29;
-const TK_KW_ENUM: u16 = 22;
-const TK_KW_MATCH: u16 = 23;
-const TK_KW_CATCH: u16 = 25;
-const TK_KW_NULL: u16 = 26;
-const TK_KW_CONST: u16 = 28;
-const TK_KW_VAR: u16 = 30;
-const TK_KW_UNSAFE: u16 = 33;
-const TK_KW_ERROR: u16 = 46;
-const TK_KW_TRY: u16 = 47;
-const TK_KW_IF: u16 = 34;
-const TK_KW_ELSE: u16 = 35;
-const TK_KW_WHILE: u16 = 36;
-const TK_KW_RETURN: u16 = 37;
-const TK_KW_BREAK: u16 = 38;
-const TK_KW_CONTINUE: u16 = 39;
-const TK_KW_TRUE: u16 = 40;
-const TK_KW_FALSE: u16 = 41;
-const TK_KW_ASSERT: u16 = 42;
-const TK_BUILTIN: u16 = 70;
-const TK_LPAREN: u16 = 100;
-const TK_RPAREN: u16 = 101;
-const TK_LBRACE: u16 = 102;
-const TK_RBRACE: u16 = 103;
-const TK_LBRACKET: u16 = 104;
-const TK_RBRACKET: u16 = 105;
-const TK_COMMA: u16 = 106;
-const TK_COLON: u16 = 107;
-const TK_SEMICOLON: u16 = 108;
-const TK_DOT: u16 = 109;
-const TK_DOT_DOT: u16 = 110;
-const TK_EQ: u16 = 114;
-const TK_EQ_EQ: u16 = 115;
-const TK_BANG: u16 = 116;
-const TK_BANG_EQ: u16 = 117;
-const TK_LT: u16 = 118;
-const TK_LT_EQ: u16 = 119;
-const TK_GT: u16 = 120;
-const TK_GT_EQ: u16 = 121;
-const TK_PLUS: u16 = 122;
-const TK_MINUS: u16 = 124;
-const TK_STAR: u16 = 126;
-const TK_SLASH: u16 = 128;
-const TK_PERCENT: u16 = 130;
-const TK_AMP: u16 = 131;
-const TK_AMP_AMP: u16 = 132;
-const TK_PIPE: u16 = 133;
-const TK_PIPE_PIPE: u16 = 134;
-const TK_CARET: u16 = 135;
-const TK_TILDE: u16 = 136;
-const TK_LT_LT: u16 = 137;
-const TK_GT_GT: u16 = 138;
-const TK_PLUS_PCT: u16 = 139;
-const TK_MINUS_PCT: u16 = 140;
-const TK_ARROW: u16 = 112;
-const TK_FAT_ARROW: u16 = 113;
-const TK_STAR_PCT: u16 = 141;
-const TK_QUESTION: u16 = 142;
 
 // Variable kinds
 const VK_INT: u8 = 0;
@@ -146,7 +83,7 @@ struct NativeState {
     fn_name_starts: [256]usize,
     fn_name_lens: [256]usize,
     fn_offs: [256]usize,
-    fn_param_inout: [2048]bool, // fn_idx * 8 + param_idx
+    fn_param_inout_mask: [256]u32, // bitmask up to 32 params per fn
     fn_ret_f64: [256]bool,
     fn_ret_u32: [256]bool,
     cur_fn_ret_u32: bool,
@@ -198,6 +135,7 @@ struct NativeState {
     break_patches: [64]usize,
     break_cnt: usize,
     in_loop: bool,
+    last_label_pos: usize,
     ok: bool,
     m2: nm2.M2Meta,
 }
@@ -244,6 +182,7 @@ impl fn patch_i32_at(inout st: NativeState, in pos: usize, in v: i32) -> void ca
 }
 
 impl fn patch_rel32_to(inout st: NativeState, in patch_pos: usize, in target_off: usize) -> void caps(pure) {
+    if (target_off > st.last_label_pos) { st.last_label_pos = target_off; }
     let next_rip: i64 = @as(i64, patch_pos + 4);
     let disp: i64 = @as(i64, target_off) - next_rip;
     patch_i32_at(st, patch_pos, @as(i32, disp));
@@ -262,6 +201,8 @@ impl fn em_call_iat(inout st: NativeState, in slot: u8) -> void caps(pure) {
         st.iat_patch_pos[st.iat_reloc_cnt] = st.code_len;
         st.iat_slot[st.iat_reloc_cnt] = slot;
         st.iat_reloc_cnt = st.iat_reloc_cnt + 1;
+    } else {
+        st.ok = false;
     }
     em_i32_le(st, 0);
 }
@@ -272,6 +213,8 @@ impl fn em_lea_rax_rodata(inout st: NativeState, in ro_off: usize) -> void caps(
         st.str_patch_pos[st.str_reloc_cnt] = st.code_len;
         st.str_ro_offs[st.str_reloc_cnt] = ro_off;
         st.str_reloc_cnt = st.str_reloc_cnt + 1;
+    } else {
+        st.ok = false;
     }
     em_i32_le(st, 0);
 }
@@ -288,8 +231,11 @@ impl fn em_mov_rax_imm64(inout st: NativeState, in val: i64) -> void caps(pure) 
     }
 }
 
-// Register-allocator load/store: r12=0, r13=1, r14=2, r15=3
+// Register-allocator load/store: r12=0, r13=1, r14=2, r15=3, rbx=4 (with sound peephole elimination)
 impl fn em_mov_rax_from_reg(inout st: NativeState, in r: i8) -> void caps(pure) {
+    if (x64e.peep_matches_mov_reg_from_rax(st.code[0..st.code_len], st.code_len, st.last_label_pos, r)) {
+        return;
+    }
     if (r == 0) { em3(st, 0x4C, 0x89, 0xE0); } // mov rax, r12
     else if (r == 1) { em3(st, 0x4C, 0x89, 0xE8); } // mov rax, r13
     else if (r == 2) { em3(st, 0x4C, 0x89, 0xF0); } // mov rax, r14
@@ -307,10 +253,18 @@ impl fn em_mov_reg_from_rax(inout st: NativeState, in r: i8) -> void caps(pure) 
 
 impl fn em_load_rbp(inout st: NativeState, in bp_off: usize) -> void caps(pure) {
     if (bp_off > 0 && bp_off <= 128) {
-        em4(st, 0x48, 0x8B, 0x45, @as(u8, (0 - @as(i32, bp_off)) & 0xFF));
+        let d8: u8 = @as(u8, (0 - @as(i32, bp_off)) & 0xFF);
+        if (x64e.peep_matches_store_rbp8(st.code[0..st.code_len], st.code_len, st.last_label_pos, d8)) {
+            return;
+        }
+        em4(st, 0x48, 0x8B, 0x45, d8);
     } else {
+        let neg_off: i32 = 0 - @as(i32, bp_off);
+        if (x64e.peep_matches_store_rbp32(st.code[0..st.code_len], st.code_len, st.last_label_pos, neg_off)) {
+            return;
+        }
         em3(st, 0x48, 0x8B, 0x85);
-        em_i32_le(st, 0 - @as(i32, bp_off));
+        em_i32_le(st, neg_off);
     }
 }
 
@@ -390,8 +344,7 @@ impl fn em_jne_placeholder(inout st: NativeState) -> usize caps(pure) {
 // ---- Rodata helpers (strings & IEEE-754 f64 constants) ----
 
 impl fn if_end_quote(in lex_start: usize, in lex_len: usize) -> usize caps(pure) {
-    if (lex_len >= 2) { return lex_start + lex_len - 1; }
-    return lex_start;
+    return x64e.if_end_quote(lex_start, lex_len);
 }
 
 impl fn add_string_literal(inout st: NativeState, in src: []const u8, in lex_start: usize, in lex_len: usize, inout out_len: usize) -> usize caps(pure) {
@@ -428,82 +381,7 @@ impl fn add_string_literal(inout st: NativeState, in src: []const u8, in lex_sta
 // Pure-integer decimal string -> IEEE-754 f64 bit pattern (zero libc, works in all backends!)
 // Supports standard decimal floats like 3.14159265, 0.5, 100.25, etc.
 impl fn parse_f64_bits(in src: []const u8, in start: usize, in len: usize) -> u64 caps(pure) {
-    var int_p: u64 = 0;
-    var frac_p: u64 = 0;
-    var frac_scale: u64 = 1;
-    var in_frac: bool = false;
-    var i: usize = start;
-    let e: usize = start + len;
-    while (i < e && i < src.len) {
-        let b: u8 = src[i];
-        if (b == 46) { in_frac = true; }
-        else if (b >= 48 && b <= 57) {
-            let d: u64 = @as(u64, b - 48);
-            if (!in_frac) {
-                int_p = int_p * 10 + d;
-            } else if (frac_scale < 1000000000) {
-                frac_p = frac_p * 10 + d;
-                frac_scale = frac_scale * 10;
-            }
-        }
-        i = i + 1;
-    }
-    if (int_p == 0 && frac_p == 0) { return 0; }
-    // Convert (int_p + frac_p / frac_scale) into normalized binary mantissa (53 bits) + exponent
-    var exp: i64 = 0;
-    var m: u64 = 0;
-    if (int_p > 0) {
-        // Find highest bit of int_p
-        var hi: i64 = 63;
-        while (hi > 0 && ((int_p >> @as(u64, hi)) & 1) == 0) { hi = hi - 1; }
-        exp = hi;
-        if (hi >= 52) {
-            m = int_p >> @as(u64, hi - 52);
-        } else {
-            let shift: u64 = @as(u64, 52 - hi);
-            m = int_p << shift;
-            // Extract `shift` fractional bits from frac_p / frac_scale
-            var rem: u64 = frac_p;
-            var k: u64 = shift;
-            while (k > 0) {
-                k = k - 1;
-                rem = rem * 2;
-                if (rem >= frac_scale) {
-                    rem = rem - frac_scale;
-                    m = m | (@as(u64, 1) << k);
-                }
-            }
-            // Round to nearest
-            if (rem * 2 >= frac_scale) { m = m + 1; }
-        }
-    } else {
-        // 0 < value < 1: shift left until >= frac_scale
-        var rem2: u64 = frac_p;
-        exp = 0;
-        while (rem2 < frac_scale && exp > -1022) {
-            rem2 = rem2 * 2;
-            exp = exp - 1;
-        }
-        rem2 = rem2 - frac_scale;
-        m = @as(u64, 1) << 52;
-        var k2: u64 = 52;
-        while (k2 > 0) {
-            k2 = k2 - 1;
-            rem2 = rem2 * 2;
-            if (rem2 >= frac_scale) {
-                rem2 = rem2 - frac_scale;
-                m = m | (@as(u64, 1) << k2);
-            }
-        }
-        if (rem2 * 2 >= frac_scale) { m = m + 1; }
-    }
-    if (m >= (@as(u64, 1) << 53)) {
-        m = m >> 1;
-        exp = exp + 1;
-    }
-    let biased: u64 = @as(u64, exp + 1023);
-    let frac_bits: u64 = m & 4503599627370495; // (1<<52)-1
-    return (biased << 52) | frac_bits;
+    return x64e.parse_f64_bits(src, start, len);
 }
 
 // ---- Pure x86-64 Built-in Runtime Helpers (ZERO libc / ZERO CRT) ----
@@ -875,10 +753,10 @@ impl fn block_vars_safe_to_reclaim(inout st: NativeState, in src: []const u8, in
     lxc.idx = scan_from;
     while (lxc.idx < scan_end) {
         let tc: lex.Token = lex.lexer_next(lxc, src);
-        if (tc.kind == TK_EOF || tc.span.byte_start >= scan_end) { break; }
-        if (tc.kind == TK_KW_LET || tc.kind == TK_KW_VAR) {
+        if (tc.kind == lex.TK_EOF || tc.span.byte_start >= scan_end) { break; }
+        if (tc.kind == lex.TK_KW_LET || tc.kind == lex.TK_KW_VAR) {
             let nc: lex.Token = lex.lexer_next(lxc, src);
-            if (nc.kind == TK_IDENT) {
+            if (nc.kind == lex.TK_IDENT) {
                 let nslice: []const u8 = src[nc.lexeme.start..(nc.lexeme.start + nc.lexeme.len)];
                 var vi: usize = v_lo;
                 while (vi < v_hi) {
@@ -958,53 +836,12 @@ impl fn nx_add_var(
 }
 
 impl fn parse_u64_lit(in src: []const u8, in start: usize, in len: usize) -> i64 caps(pure) {
-    var v: u64 = 0;
-    var i: usize = start;
-    let e: usize = start + len;
-    if (len > 2 && src[start] == 48 && (src[start + 1] == 120 || src[start + 1] == 88)) {
-        i = start + 2;
-        while (i < e && i < src.len) {
-            let b: u8 = src[i];
-            if (b == 95) { i = i + 1; continue; }
-            var d: u64 = 0;
-            if (b >= 48 && b <= 57) { d = @as(u64, b - 48); }
-            else if (b >= 97 && b <= 102) { d = @as(u64, b - 87); }
-            else if (b >= 65 && b <= 70) { d = @as(u64, b - 55); }
-            v = v * 16 + d;
-            i = i + 1;
-        }
-        return @as(i64, v);
-    }
-    while (i < e && i < src.len) {
-        let b: u8 = src[i];
-        if (b == 95) { i = i + 1; continue; }
-        if (b >= 48 && b <= 57) { v = v * 10 + @as(u64, b - 48); }
-        i = i + 1;
-    }
-    return @as(i64, v);
+    return x64e.parse_u64_lit(src, start, len);
 }
 
 impl fn find_body_span(in src: []const u8, in from_b: usize) -> BodySpan caps(pure) {
-    var lx: lex.Lexer = lex.lexer_init();
-    lx.idx = from_b;
-    var depth: usize = 0;
-    var start: usize = 0;
-    while (lx.idx < src.len) {
-        let tk: lex.Token = lex.lexer_next(lx, src);
-        if (tk.kind == TK_EOF) { break; }
-        if (tk.kind == TK_LBRACE) {
-            if (depth == 0) { start = tk.span.byte_start; }
-            depth = depth + 1;
-        } else if (tk.kind == TK_RBRACE) {
-            if (depth > 0) {
-                depth = depth - 1;
-                if (depth == 0) {
-                    return BodySpan { .start = start, .len = (tk.span.byte_start + 1) - start };
-                }
-            }
-        }
-    }
-    return BodySpan { .start = 0, .len = 0 };
+    let sp: x64e.BodySpan = x64e.find_body_span(src, from_b);
+    return BodySpan { .start = sp.start, .len = sp.len };
 }
 
 // Parse type annotation starting right after `:` in source (used for params, struct fields, locals)
@@ -1020,7 +857,7 @@ impl fn parse_type_hint(
     out_sid = -1;
     out_arr_len = 0;
     var t0: lex.Token = lex.lexer_next(lx, src);
-    if (t0.kind == TK_QUESTION) {
+    if (t0.kind == lex.TK_QUESTION) {
         var ik: u8 = VK_INT;
         var isid: i32 = -1;
         var ialen: usize = 0;
@@ -1037,9 +874,9 @@ impl fn parse_type_hint(
         }
         return;
     }
-    if (t0.kind == TK_LBRACKET) {
+    if (t0.kind == lex.TK_LBRACKET) {
         let t1: lex.Token = lex.lexer_next(lx, src);
-        if (t1.kind == TK_RBRACKET) {
+        if (t1.kind == lex.TK_RBRACKET) {
             // Slice: `[]const u8` or `[]u8` or `[]i64`
             var te: lex.Token = lex.lexer_next(lx, src);
             let w0: []const u8 = src[te.lexeme.start..te.lexeme.start + te.lexeme.len];
@@ -1054,7 +891,7 @@ impl fn parse_type_hint(
             }
             return;
         }
-        if (t1.kind == TK_INT_LIT) {
+        if (t1.kind == lex.TK_INT_LIT) {
             out_arr_len = @as(usize, parse_u64_lit(src, t1.lexeme.start, t1.lexeme.len));
             let _rb: lex.Token = lex.lexer_next(lx, src);
             let te2: lex.Token = lex.lexer_next(lx, src);
@@ -1065,7 +902,7 @@ impl fn parse_type_hint(
             }
             let sv_ad: usize = lx.idx;
             let md_a: lex.Token = lex.lexer_next(lx, src);
-            if (md_a.kind == TK_DOT) {
+            if (md_a.kind == lex.TK_DOT) {
                 let ts_a: lex.Token = lex.lexer_next(lx, src);
                 let xsa: i32 = nm2.m2_find_xstruct(st.m2, we2, src[ts_a.lexeme.start..ts_a.lexeme.start + ts_a.lexeme.len]);
                 if (xsa >= 0) {
@@ -1097,7 +934,7 @@ impl fn parse_type_hint(
         out_kind = VK_ARENA;
         let saved_a: usize = lx.idx;
         let lp_a: lex.Token = lex.lexer_next(lx, src);
-        if (lp_a.kind == TK_LPAREN) {
+        if (lp_a.kind == lex.TK_LPAREN) {
             var ek: u8 = VK_INT;
             var esid: i32 = -1;
             var ealen: usize = 0;
@@ -1113,13 +950,13 @@ impl fn parse_type_hint(
         out_kind = VK_HANDLE;
         let saved_h: usize = lx.idx;
         let lp_h: lex.Token = lex.lexer_next(lx, src);
-        if (lp_h.kind == TK_LPAREN) {
+        if (lp_h.kind == lex.TK_LPAREN) {
             var hd: usize = 1;
             while (hd > 0) {
                 let th: lex.Token = lex.lexer_next(lx, src);
-                if (th.kind == TK_EOF) { break; }
-                if (th.kind == TK_LPAREN) { hd = hd + 1; }
-                else if (th.kind == TK_RPAREN) { hd = hd - 1; }
+                if (th.kind == lex.TK_EOF) { break; }
+                if (th.kind == lex.TK_LPAREN) { hd = hd + 1; }
+                else if (th.kind == lex.TK_RPAREN) { hd = hd - 1; }
             }
         } else {
             lx.idx = saved_h;
@@ -1128,7 +965,7 @@ impl fn parse_type_hint(
     }
     let saved_dot: usize = lx.idx;
     let maybe_dot: lex.Token = lex.lexer_next(lx, src);
-    if (maybe_dot.kind == TK_DOT) {
+    if (maybe_dot.kind == lex.TK_DOT) {
         let t_sub: lex.Token = lex.lexer_next(lx, src);
         let xsid: i32 = nm2.m2_find_xstruct(st.m2, w, src[t_sub.lexeme.start..t_sub.lexeme.start + t_sub.lexeme.len]);
         if (xsid >= 0) {
@@ -1316,23 +1153,23 @@ impl fn nx_emit_aligned_call_named(inout st: NativeState, in src: []const u8, in
 
 impl fn nx_emit_struct_lit_body(inout st: NativeState, in src: []const u8, in sid: i32) -> void caps(pure) {
     // Expects destination struct base pointer already pushed at [rsp], and `{` already consumed.
-    while (nx_peek(st, src).kind != TK_RBRACE && nx_peek(st, src).kind != TK_EOF) {
-        if (nx_peek(st, src).kind == TK_DOT) { let _d: lex.Token = nx_next(st, src); }
+    while (nx_peek(st, src).kind != lex.TK_RBRACE && nx_peek(st, src).kind != lex.TK_EOF) {
+        if (nx_peek(st, src).kind == lex.TK_DOT) { let _d: lex.Token = nx_next(st, src); }
         let fnm: lex.Token = nx_next(st, src);
-        if (nx_peek(st, src).kind == TK_EQ) { let _e2: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_EQ) { let _e2: lex.Token = nx_next(st, src); }
         let fi: i32 = find_struct_field(st, src, sid, fnm.lexeme.start, fnm.lexeme.len);
         let foff: usize = field_byte_offset(st, sid, fi);
         let fsz: usize = field_byte_size(st, sid, fi);
         let fk: u8 = field_kind_of(st, sid, fi);
         let fsub: i32 = field_sub_sid_of(st, sid, fi);
         let fpk: lex.Token = nx_peek(st, src);
-        if (fi >= 0 && (fk == VK_ARR_U8 || fk == VK_ARR_I64 || fk == VK_ARR_STRUCT) && fpk.kind == TK_LBRACKET) {
+        if (fi >= 0 && (fk == VK_ARR_U8 || fk == VK_ARR_I64 || fk == VK_ARR_STRUCT) && fpk.kind == lex.TK_LBRACKET) {
             let _lb: lex.Token = nx_next(st, src);
             nx_expr(st, src); // fill value in rax
-            if (nx_peek(st, src).kind == TK_SEMICOLON) {
+            if (nx_peek(st, src).kind == lex.TK_SEMICOLON) {
                 let _sc: lex.Token = nx_next(st, src);
                 let _cnt: lex.Token = nx_next(st, src);
-                if (nx_peek(st, src).kind == TK_RBRACKET) { let _rb: lex.Token = nx_next(st, src); }
+                if (nx_peek(st, src).kind == lex.TK_RBRACKET) { let _rb: lex.Token = nx_next(st, src); }
                 // mov rdi, [rsp]; add rdi, foff; mov ecx, fsz/8; cld; rep stosq
                 em4(st, 0x48, 0x8B, 0x3C, 0x24);
                 if (foff > 0) { em3(st, 0x48, 0x81, 0xC7); em_u32_le(st, @as(u32, foff)); }
@@ -1347,23 +1184,23 @@ impl fn nx_emit_struct_lit_body(inout st: NativeState, in src: []const u8, in si
                 if (fk == VK_ARR_U8) { em3(st, 0x41, 0x88, 0x83); em_i32_le(st, @as(i32, foff)); }
                 else { em3(st, 0x49, 0x89, 0x83); em_i32_le(st, @as(i32, foff)); }
                 var ek: usize = 1;
-                while (nx_peek(st, src).kind == TK_COMMA) {
+                while (nx_peek(st, src).kind == lex.TK_COMMA) {
                     let _cm: lex.Token = nx_next(st, src);
-                    if (nx_peek(st, src).kind == TK_RBRACKET) { break; }
+                    if (nx_peek(st, src).kind == lex.TK_RBRACKET) { break; }
                     nx_expr(st, src);
                     em4(st, 0x4C, 0x8B, 0x1C, 0x24);
                     if (fk == VK_ARR_U8) { em3(st, 0x41, 0x88, 0x83); em_i32_le(st, @as(i32, foff + ek)); }
                     else { em3(st, 0x49, 0x89, 0x83); em_i32_le(st, @as(i32, foff + ek * 8)); }
                     ek = ek + 1;
                 }
-                if (nx_peek(st, src).kind == TK_RBRACKET) { let _rb2: lex.Token = nx_next(st, src); }
+                if (nx_peek(st, src).kind == lex.TK_RBRACKET) { let _rb2: lex.Token = nx_next(st, src); }
             }
-        } else if (fi >= 0 && (fk == VK_ARR_U8 || fk == VK_ARR_I64 || fk == VK_ARR_STRUCT) && fpk.kind == TK_IDENT) {
+        } else if (fi >= 0 && (fk == VK_ARR_U8 || fk == VK_ARR_I64 || fk == VK_ARR_STRUCT) && fpk.kind == lex.TK_IDENT) {
             let sv_arr: usize = st.lx_idx;
             let id_av: lex.Token = nx_next(st, src);
             let avi: i64 = nx_find_var(st, src, id_av.lexeme.start, id_av.lexeme.len);
             if (avi >= 0 && (st.var_kind[@as(usize, avi)] == VK_ARR_U8 || st.var_kind[@as(usize, avi)] == VK_ARR_I64 || st.var_kind[@as(usize, avi)] == VK_ARR_STRUCT) &&
-                (nx_peek(st, src).kind == TK_COMMA || nx_peek(st, src).kind == TK_RBRACE)) {
+                (nx_peek(st, src).kind == lex.TK_COMMA || nx_peek(st, src).kind == lex.TK_RBRACE)) {
                 let uav: usize = @as(usize, avi);
                 em4(st, 0x48, 0x8B, 0x3C, 0x24); // mov rdi, [rsp]
                 if (foff > 0) { em3(st, 0x48, 0x81, 0xC7); em_u32_le(st, @as(u32, foff)); }
@@ -1385,7 +1222,7 @@ impl fn nx_emit_struct_lit_body(inout st: NativeState, in src: []const u8, in si
                 em4(st, 0x4C, 0x8B, 0x1C, 0x24);
                 em3(st, 0x49, 0x89, 0x83); em_i32_le(st, @as(i32, foff));
             }
-        } else if (fi >= 0 && fk == VK_SLICE_U8 && fpk.kind == TK_STRING_LIT) {
+        } else if (fi >= 0 && fk == VK_SLICE_U8 && fpk.kind == lex.TK_STRING_LIT) {
             let st_tk: lex.Token = nx_next(st, src);
             var slen: usize = 0;
             let ro_off: usize = add_string_literal(st, src, st_tk.lexeme.start, st_tk.lexeme.len, slen);
@@ -1394,17 +1231,17 @@ impl fn nx_emit_struct_lit_body(inout st: NativeState, in src: []const u8, in si
             em3(st, 0x49, 0x89, 0x83); em_i32_le(st, @as(i32, foff));
             em_mov_rax_imm64(st, @as(i64, slen));
             em3(st, 0x49, 0x89, 0x83); em_i32_le(st, @as(i32, foff + 8));
-        } else if (fi >= 0 && fk == VK_STRUCT && fsub >= 0 && fpk.kind == TK_IDENT) {
+        } else if (fi >= 0 && fk == VK_STRUCT && fsub >= 0 && fpk.kind == lex.TK_IDENT) {
             let sv_ns: usize = st.lx_idx;
             let id1: lex.Token = nx_next(st, src);
             var is_sub_lit: bool = false;
-            if (nx_peek(st, src).kind == TK_LBRACE) {
+            if (nx_peek(st, src).kind == lex.TK_LBRACE) {
                 let _lb_n: lex.Token = nx_next(st, src);
                 is_sub_lit = true;
-            } else if (nx_peek(st, src).kind == TK_DOT) {
+            } else if (nx_peek(st, src).kind == lex.TK_DOT) {
                 let _dt_n: lex.Token = nx_next(st, src);
                 let _id2: lex.Token = nx_next(st, src);
-                if (nx_peek(st, src).kind == TK_LBRACE) {
+                if (nx_peek(st, src).kind == lex.TK_LBRACE) {
                     let _lb_n2: lex.Token = nx_next(st, src);
                     is_sub_lit = true;
                 }
@@ -1420,7 +1257,7 @@ impl fn nx_emit_struct_lit_body(inout st: NativeState, in src: []const u8, in si
                 let id_v: lex.Token = nx_next(st, src);
                 let vvi: i64 = nx_find_var(st, src, id_v.lexeme.start, id_v.lexeme.len);
                 if (vvi >= 0 && st.var_kind[@as(usize, vvi)] == VK_STRUCT &&
-                    (nx_peek(st, src).kind == TK_COMMA || nx_peek(st, src).kind == TK_RBRACE)) {
+                    (nx_peek(st, src).kind == lex.TK_COMMA || nx_peek(st, src).kind == lex.TK_RBRACE)) {
                     let uv: usize = @as(usize, vvi);
                     em4(st, 0x48, 0x8B, 0x3C, 0x24); // mov rdi, [rsp]
                     if (foff > 0) { em3(st, 0x48, 0x81, 0xC7); em_u32_le(st, @as(u32, foff)); }
@@ -1451,35 +1288,35 @@ impl fn nx_emit_struct_lit_body(inout st: NativeState, in src: []const u8, in si
                 em3(st, 0x49, 0x89, 0x83); em_i32_le(st, @as(i32, foff)); // mov [r11 + foff], rax
             }
         }
-        if (nx_peek(st, src).kind == TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
     }
-    if (nx_peek(st, src).kind == TK_RBRACE) { let _rb_s: lex.Token = nx_next(st, src); }
+    if (nx_peek(st, src).kind == lex.TK_RBRACE) { let _rb_s: lex.Token = nx_next(st, src); }
     em4(st, 0x48, 0x83, 0xC4, 8); // add rsp, 8 (pop dst_ptr)
 }
 
 impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     let tk: lex.Token = nx_next(st, src);
     st.last_is_f64 = false;
-    if (tk.kind == TK_INT_LIT) {
+    if (tk.kind == lex.TK_INT_LIT) {
         em_mov_rax_imm64(st, parse_u64_lit(src, tk.lexeme.start, tk.lexeme.len));
         return;
     }
-    if (tk.kind == TK_FLOAT_LIT) {
+    if (tk.kind == lex.TK_FLOAT_LIT) {
         let bits: u64 = parse_f64_bits(src, tk.lexeme.start, tk.lexeme.len);
         em_mov_rax_imm64(st, @as(i64, bits));
         st.last_is_f64 = true;
         return;
     }
-    if (tk.kind == TK_KW_TRUE) { em_mov_rax_imm64(st, 1); return; }
-    if (tk.kind == TK_KW_FALSE) { em_mov_rax_imm64(st, 0); return; }
-    if (tk.kind == TK_KW_NULL) {
+    if (tk.kind == lex.TK_KW_TRUE) { em_mov_rax_imm64(st, 1); return; }
+    if (tk.kind == lex.TK_KW_FALSE) { em_mov_rax_imm64(st, 0); return; }
+    if (tk.kind == lex.TK_KW_NULL) {
         em_mov_rax_imm64(st, 0);
         em2(st, 0x31, 0xD2);
         return;
     }
-    if (tk.kind == TK_KW_ERROR) {
+    if (tk.kind == lex.TK_KW_ERROR) {
         var tag_h: i64 = 1;
-        if (nx_peek(st, src).kind == TK_DOT) {
+        if (nx_peek(st, src).kind == lex.TK_DOT) {
             let _de: lex.Token = nx_next(st, src);
             let et: lex.Token = nx_next(st, src);
             tag_h = nm2.m2_hash_error_tag(src[et.lexeme.start..et.lexeme.start + et.lexeme.len]);
@@ -1489,7 +1326,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
         em_mov_rax_imm64(st, 0);
         return;
     }
-    if (tk.kind == TK_KW_TRY) {
+    if (tk.kind == lex.TK_KW_TRY) {
         nx_expr(st, src);
         em3(st, 0x48, 0x85, 0xD2);
         let j_ok: usize = em_je_placeholder(st);
@@ -1498,29 +1335,29 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
         patch_rel32_to(st, j_ok, st.code_len);
         return;
     }
-    if (tk.kind == TK_LPAREN) {
+    if (tk.kind == lex.TK_LPAREN) {
         nx_expr(st, src);
         let _rp: lex.Token = nx_next(st, src);
         return;
     }
-    if (tk.kind == TK_BUILTIN) {
-        // @as(Type, expr) and @bitCast(Type, expr) — SSE2 f64/f32 <-> i64/u32/u64
+    if (tk.kind == lex.TK_BUILTIN) {
+        // @as(Type, expr) and @bitCast(Type, expr) 鈥?SSE2 f64/f32 <-> i64/u32/u64
         let bw: []const u8 = src[tk.lexeme.start..tk.lexeme.start + tk.lexeme.len];
         let is_bitcast: bool = diag.slices_equal(bw, "@bitCast");
         let lp: lex.Token = nx_next(st, src);
-        if (lp.kind == TK_LPAREN) {
+        if (lp.kind == lex.TK_LPAREN) {
             let ty_tk: lex.Token = nx_peek(st, src);
             let ty_w: []const u8 = src[ty_tk.lexeme.start..ty_tk.lexeme.start + ty_tk.lexeme.len];
             let target_f64: bool = diag.slices_equal(ty_w, "f64") || diag.slices_equal(ty_w, "f32");
             var depth: usize = 0;
             while (true) {
                 let t2: lex.Token = nx_next(st, src);
-                if (t2.kind == TK_EOF) { break; }
-                if (t2.kind == TK_LPAREN || t2.kind == TK_LBRACKET) { depth = depth + 1; }
-                else if (t2.kind == TK_RPAREN || t2.kind == TK_RBRACKET) {
+                if (t2.kind == lex.TK_EOF) { break; }
+                if (t2.kind == lex.TK_LPAREN || t2.kind == lex.TK_LBRACKET) { depth = depth + 1; }
+                else if (t2.kind == lex.TK_RPAREN || t2.kind == lex.TK_RBRACKET) {
                     if (depth == 0) { return; }
                     depth = depth - 1;
-                } else if (t2.kind == TK_COMMA && depth == 0) { break; }
+                } else if (t2.kind == lex.TK_COMMA && depth == 0) { break; }
             }
             nx_expr(st, src);
             let _rp2: lex.Token = nx_next(st, src);
@@ -1562,16 +1399,16 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
         }
         return;
     }
-    if (tk.kind == TK_IDENT) {
+    if (tk.kind == lex.TK_IDENT) {
         let pk: lex.Token = nx_peek(st, src);
         let nm: []const u8 = src[tk.lexeme.start..tk.lexeme.start + tk.lexeme.len];
         // Function call
-        if (pk.kind == TK_LPAREN) {
+        if (pk.kind == lex.TK_LPAREN) {
             let _lp: lex.Token = nx_next(st, src);
             if (diag.slices_equal(nm, "println_str") || diag.slices_equal(nm, "print_str")) {
                 let is_ln: bool = diag.slices_equal(nm, "println_str");
                 let arg_pk: lex.Token = nx_peek(st, src);
-                if (arg_pk.kind == TK_STRING_LIT) {
+                if (arg_pk.kind == lex.TK_STRING_LIT) {
                     let st_tk: lex.Token = nx_next(st, src);
                     var slen: usize = 0;
                     let ro_off: usize = add_string_literal(st, src, st_tk.lexeme.start, st_tk.lexeme.len, slen);
@@ -1583,12 +1420,12 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                     // Slice variable `println_str(s)` or inline subslice `println_str(buf[lo..hi])`!
                     let id_s: lex.Token = nx_next(st, src);
                     let vi_s: i64 = nx_find_var(st, src, id_s.lexeme.start, id_s.lexeme.len);
-                    if (nx_peek(st, src).kind == TK_LBRACKET && vi_s >= 0) {
+                    if (nx_peek(st, src).kind == lex.TK_LBRACKET && vi_s >= 0) {
                         let uvis_b: usize = @as(usize, vi_s);
                         let _lb_p: lex.Token = nx_next(st, src);
                         nx_expr(st, src); // lo in rax
                         em1(st, 0x50); // push lo
-                        if (nx_peek(st, src).kind == TK_DOT_DOT) { let _dd_p: lex.Token = nx_next(st, src); }
+                        if (nx_peek(st, src).kind == lex.TK_DOT_DOT) { let _dd_p: lex.Token = nx_next(st, src); }
                         nx_expr(st, src); // hi in rax
                         em1(st, 0x59); // pop rcx (lo)
                         em3(st, 0x48, 0x29, 0xC8); // sub rax, rcx -> len in rax
@@ -1608,8 +1445,8 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                         } else {
                             em3(st, 0x48, 0x89, 0xC7); // mov rdi, rax
                         }
-                        if (nx_peek(st, src).kind == TK_RBRACKET) { let _rb_p: lex.Token = nx_next(st, src); }
-                        if (nx_peek(st, src).kind == TK_RPAREN) { let _rp_p: lex.Token = nx_next(st, src); }
+                        if (nx_peek(st, src).kind == lex.TK_RBRACKET) { let _rb_p: lex.Token = nx_next(st, src); }
+                        if (nx_peek(st, src).kind == lex.TK_RPAREN) { let _rp_p: lex.Token = nx_next(st, src); }
                     } else if (vi_s >= 0) {
                         let _rp_s: lex.Token = nx_next(st, src);
                         let uvis: usize = @as(usize, vi_s);
@@ -1660,14 +1497,14 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
             // User or extern function call
             let fidx: i32 = find_fn_idx(st, src, tk.lexeme.start, tk.lexeme.len);
             var argc: usize = 0;
-            if (nx_peek(st, src).kind != TK_RPAREN) {
+            if (nx_peek(st, src).kind != lex.TK_RPAREN) {
                 while (true) {
                     var is_inout_arg: bool = false;
-                    if (fidx >= 0 && argc < 8) {
-                        is_inout_arg = st.fn_param_inout[@as(usize, fidx) * 8 + argc];
+                    if (fidx >= 0 && argc < 32) {
+                        is_inout_arg = ((st.fn_param_inout_mask[@as(usize, fidx)] >> @as(u32, argc)) & 1) != 0;
                     }
                     let apk: lex.Token = nx_peek(st, src);
-                    if (apk.kind == TK_STRING_LIT && argc < 7) {
+                    if (apk.kind == lex.TK_STRING_LIT && argc < 7) {
                         let st_tk_l: lex.Token = nx_next(st, src);
                         var slen_l: usize = 0;
                         let ro_l: usize = add_string_literal(st, src, st_tk_l.lexeme.start, st_tk_l.lexeme.len, slen_l);
@@ -1677,22 +1514,22 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                         em_mov_rax_imm64(st, @as(i64, slen_l));
                         em_store_rbp(st, slot_l - 8);
                         em_lea_rax_rbp(st, slot_l);
-                    } else if (apk.kind == TK_IDENT) {
+                    } else if (apk.kind == lex.TK_IDENT) {
                         let save_a: usize = st.lx_idx;
                         let aid2: lex.Token = nx_next(st, src);
                         let after2: lex.Token = nx_peek(st, src);
                         let avi2: i64 = nx_find_var(st, src, aid2.lexeme.start, aid2.lexeme.len);
-                        if (avi2 >= 0 && (after2.kind == TK_COMMA || after2.kind == TK_RPAREN) &&
+                        if (avi2 >= 0 && (after2.kind == lex.TK_COMMA || after2.kind == lex.TK_RPAREN) &&
                             (is_inout_arg || st.var_kind[@as(usize, avi2)] == VK_STRUCT || st.var_kind[@as(usize, avi2)] == VK_SLICE_U8 || st.var_kind[@as(usize, avi2)] == VK_SLICE_I64 || st.var_kind[@as(usize, avi2)] == VK_ARENA)) {
                             let uavi2: usize = @as(usize, avi2);
                             if (st.var_is_ref[uavi2]) { em_load_rbp(st, st.var_bp_offs[uavi2]); }
                             else { em_lea_rax_rbp(st, st.var_bp_offs[uavi2]); }
-                        } else if (is_inout_arg && avi2 >= 0 && after2.kind == TK_DOT && st.var_kind[@as(usize, avi2)] == VK_STRUCT) {
+                        } else if (is_inout_arg && avi2 >= 0 && after2.kind == lex.TK_DOT && st.var_kind[@as(usize, avi2)] == VK_STRUCT) {
                             let uavi_io: usize = @as(usize, avi2);
                             if (st.var_is_ref[uavi_io]) { em_load_rbp(st, st.var_bp_offs[uavi_io]); }
                             else { em_lea_rax_rbp(st, st.var_bp_offs[uavi_io]); }
                             var csid_lio: i32 = st.var_struct_id[uavi_io];
-                            while (nx_peek(st, src).kind == TK_DOT) {
+                            while (nx_peek(st, src).kind == lex.TK_DOT) {
                                 let _dlio: lex.Token = nx_next(st, src);
                                 let flio: lex.Token = nx_next(st, src);
                                 let fi_lio: i32 = find_struct_field(st, src, csid_lio, flio.lexeme.start, flio.lexeme.len);
@@ -1701,7 +1538,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                 if (foff_lio > 0) { em2(st, 0x48, 0x05); em_u32_le(st, @as(u32, foff_lio)); }
                                 if (field_kind_of(st, csid_lio, fi_lio) == VK_STRUCT) { csid_lio = field_sub_sid_of(st, csid_lio, fi_lio); }
                             }
-                        } else if (avi2 >= 0 && after2.kind == TK_LBRACKET && argc < 7) {
+                        } else if (avi2 >= 0 && after2.kind == lex.TK_LBRACKET && argc < 7) {
                             let _lb_l: lex.Token = nx_next(st, src);
                             var has_dd_l: bool = false;
                             var bd_l: usize = 1;
@@ -1709,17 +1546,17 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                             lx_dd_l.idx = st.lx_idx;
                             while (lx_dd_l.idx < st.end_b && bd_l > 0) {
                                 let td_l: lex.Token = lex.lexer_next(lx_dd_l, src);
-                                if (td_l.kind == TK_EOF) { break; }
-                                if (td_l.kind == TK_LBRACKET) { bd_l = bd_l + 1; }
-                                else if (td_l.kind == TK_RBRACKET) { bd_l = bd_l - 1; }
-                                else if (bd_l == 1 && td_l.kind == TK_DOT_DOT) { has_dd_l = true; break; }
+                                if (td_l.kind == lex.TK_EOF) { break; }
+                                if (td_l.kind == lex.TK_LBRACKET) { bd_l = bd_l + 1; }
+                                else if (td_l.kind == lex.TK_RBRACKET) { bd_l = bd_l - 1; }
+                                else if (bd_l == 1 && td_l.kind == lex.TK_DOT_DOT) { has_dd_l = true; break; }
                             }
                             if (has_dd_l) {
                                 let usvi_l: usize = @as(usize, avi2);
                                 let slot_ls: usize = 64 + argc * 16;
                                 nx_expr(st, src);
                                 em1(st, 0x50);
-                                if (nx_peek(st, src).kind == TK_DOT_DOT) { let _dd_l: lex.Token = nx_next(st, src); }
+                                if (nx_peek(st, src).kind == lex.TK_DOT_DOT) { let _dd_l: lex.Token = nx_next(st, src); }
                                 nx_expr(st, src);
                                 em1(st, 0x59);
                                 em3(st, 0x48, 0x29, 0xC8);
@@ -1734,7 +1571,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                 if (svk_l == VK_ARR_I64 || svk_l == VK_SLICE_I64) { em4(st, 0x48, 0xC1, 0xE1, 3); }
                                 em3(st, 0x48, 0x01, 0xC8);
                                 em_store_rbp(st, slot_ls);
-                                if (nx_peek(st, src).kind == TK_RBRACKET) { let _rb_l: lex.Token = nx_next(st, src); }
+                                if (nx_peek(st, src).kind == lex.TK_RBRACKET) { let _rb_l: lex.Token = nx_next(st, src); }
                                 em_lea_rax_rbp(st, slot_ls);
                             } else {
                                 st.lx_idx = save_a;
@@ -1747,7 +1584,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                     } else {
                         nx_expr(st, src);
                     }
-                    if (argc == 0 && nx_peek(st, src).kind == TK_RPAREN) {
+                    if (argc == 0 && nx_peek(st, src).kind == lex.TK_RPAREN) {
                         if (st.target_win) { em3(st, 0x48, 0x89, 0xC1); } // mov rcx, rax
                         else { em3(st, 0x48, 0x89, 0xC7); } // mov rdi, rax
                         argc = 1;
@@ -1755,7 +1592,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                     }
                     em1(st, 0x50); // push rax
                     argc = argc + 1;
-                    if (nx_peek(st, src).kind == TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
+                    if (nx_peek(st, src).kind == lex.TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
                     else { break; }
                 }
             }
@@ -1785,7 +1622,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                     }
                 }
             }
-            if (fidx >= 0 && st.fn_ret_sid1[@as(usize, fidx)] > 0 && nx_peek(st, src).kind == TK_DOT) {
+            if (fidx >= 0 && st.fn_ret_sid1[@as(usize, fidx)] > 0 && nx_peek(st, src).kind == lex.TK_DOT) {
                 let rsid_c: i32 = st.fn_ret_sid1[@as(usize, fidx)] - 1;
                 let rsbytes_c: usize = ((st.fn_ret_sbytes[@as(usize, fidx)] + 15) / 16) * 16;
                 em3(st, 0x48, 0x81, 0xEC); em_u32_le(st, @as(u32, rsbytes_c)); // sub rsp, rsbytes_c
@@ -1794,7 +1631,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                 em3(st, 0x48, 0x89, 0xE0); // mov rax, rsp
                 var c_sid: i32 = rsid_c;
                 var c_k: u8 = VK_STRUCT;
-                while (nx_peek(st, src).kind == TK_DOT) {
+                while (nx_peek(st, src).kind == lex.TK_DOT) {
                     let _cd2: lex.Token = nx_next(st, src);
                     let cf2: lex.Token = nx_next(st, src);
                     let cfi2: i32 = find_struct_field(st, src, c_sid, cf2.lexeme.start, cf2.lexeme.len);
@@ -1818,14 +1655,14 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
             return;
         }
         // Field access, optional unwrap `x.?`, Arena methods, Enum.Variant, and cross-module `alias.*`
-        if (pk.kind == TK_DOT) {
+        if (pk.kind == lex.TK_DOT) {
             let _dot: lex.Token = nx_next(st, src);
             let fld_tk: lex.Token = nx_next(st, src);
             let vi_f: i64 = nx_find_var(st, src, tk.lexeme.start, tk.lexeme.len);
             if (vi_f >= 0) {
                 let uvif: usize = @as(usize, vi_f);
                 let vk: u8 = st.var_kind[uvif];
-                if (fld_tk.kind == TK_QUESTION && vk == VK_HANDLE) {
+                if (fld_tk.kind == lex.TK_QUESTION && vk == VK_HANDLE) {
                     em_load_var_scalar(st, uvif);
                     em3(st, 0x48, 0x85, 0xC0);
                     let j_some_h: usize = em_jne_placeholder(st);
@@ -1833,7 +1670,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                     patch_rel32_to(st, j_some_h, st.code_len);
                     return;
                 }
-                if (fld_tk.kind == TK_QUESTION && vk == VK_OPT_SCALAR) {
+                if (fld_tk.kind == lex.TK_QUESTION && vk == VK_OPT_SCALAR) {
                     em_load_rbp(st, st.var_bp_offs[uvif]);
                     em3(st, 0x48, 0x85, 0xC0);
                     let j_some: usize = em_jne_placeholder(st);
@@ -1842,7 +1679,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                     em_load_rbp(st, st.var_bp_offs[uvif] - 8);
                     return;
                 }
-                if (fld_tk.kind == TK_QUESTION && vk == VK_OPT_STRUCT) {
+                if (fld_tk.kind == lex.TK_QUESTION && vk == VK_OPT_STRUCT) {
                     let bo_os2: usize = st.var_bp_offs[uvif];
                     em_load_rbp(st, bo_os2);
                     em3(st, 0x48, 0x85, 0xC0);
@@ -1852,7 +1689,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                     em_lea_rax_rbp(st, bo_os2 - 8);
                     var cur_sid_o: i32 = st.var_struct_id[uvif];
                     var cur_k_o: u8 = VK_STRUCT;
-                    while (nx_peek(st, src).kind == TK_DOT) {
+                    while (nx_peek(st, src).kind == lex.TK_DOT) {
                         let _cd_o: lex.Token = nx_next(st, src);
                         let cf_o: lex.Token = nx_next(st, src);
                         let cfw_o: []const u8 = src[cf_o.lexeme.start..cf_o.lexeme.start + cf_o.lexeme.len];
@@ -1876,7 +1713,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                     return;
                 }
                 let fw: []const u8 = src[fld_tk.lexeme.start..fld_tk.lexeme.start + fld_tk.lexeme.len];
-                if (vk == VK_ARENA && nx_peek(st, src).kind == TK_LPAREN) {
+                if (vk == VK_ARENA && nx_peek(st, src).kind == lex.TK_LPAREN) {
                     let _lpa: lex.Token = nx_next(st, src);
                     var esz: usize = 8;
                     if (st.var_struct_id[uvif] >= 0) {
@@ -1885,21 +1722,21 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                     if (diag.slices_equal(fw, "alloc")) {
                         let apk_a: lex.Token = nx_peek(st, src);
                         var pushed_tmp: usize = 0;
-                        if (apk_a.kind == TK_IDENT && st.var_struct_id[uvif] >= 0) {
+                        if (apk_a.kind == lex.TK_IDENT && st.var_struct_id[uvif] >= 0) {
                             let save_aa: usize = st.lx_idx;
                             let id_a: lex.Token = nx_next(st, src);
                             var nx_a: lex.Token = nx_peek(st, src);
-                            if (nx_a.kind == TK_DOT) {
+                            if (nx_a.kind == lex.TK_DOT) {
                                 let _da2: lex.Token = nx_next(st, src);
                                 let _id_a2: lex.Token = nx_next(st, src);
                                 nx_a = nx_peek(st, src);
                             }
                             let v_a: i64 = nx_find_var(st, src, id_a.lexeme.start, id_a.lexeme.len);
-                            if (v_a >= 0 && st.var_kind[@as(usize, v_a)] == VK_STRUCT && nx_a.kind == TK_RPAREN) {
+                            if (v_a >= 0 && st.var_kind[@as(usize, v_a)] == VK_STRUCT && nx_a.kind == lex.TK_RPAREN) {
                                 if (st.var_is_ref[@as(usize, v_a)]) { em_load_rbp(st, st.var_bp_offs[@as(usize, v_a)]); }
                                 else { em_lea_rax_rbp(st, st.var_bp_offs[@as(usize, v_a)]); }
                                 em3(st, 0x48, 0x89, 0xC2);
-                            } else if (nx_a.kind == TK_LBRACE) {
+                            } else if (nx_a.kind == lex.TK_LBRACE) {
                                 em3(st, 0x48, 0x81, 0xEC); em_u32_le(st, @as(u32, esz));
                                 pushed_tmp = esz;
                                 let _lba: lex.Token = nx_next(st, src);
@@ -1921,7 +1758,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                             em1(st, 0x50); pushed_tmp = 8;
                             em3(st, 0x48, 0x89, 0xE2);
                         }
-                        if (nx_peek(st, src).kind == TK_RPAREN) { let _rpa: lex.Token = nx_next(st, src); }
+                        if (nx_peek(st, src).kind == lex.TK_RPAREN) { let _rpa: lex.Token = nx_next(st, src); }
                         if (st.var_is_ref[uvif]) { em_load_rbp(st, st.var_bp_offs[uvif]); }
                         else { em_lea_rax_rbp(st, st.var_bp_offs[uvif]); }
                         em3(st, 0x48, 0x89, 0xC7);
@@ -1941,14 +1778,14 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                     if (diag.slices_equal(fw, "set")) {
                         nx_expr(st, src);
                         em1(st, 0x50);
-                        if (nx_peek(st, src).kind == TK_COMMA) { let _cs: lex.Token = nx_next(st, src); }
+                        if (nx_peek(st, src).kind == lex.TK_COMMA) { let _cs: lex.Token = nx_next(st, src); }
                         var pushed_s: usize = 0;
                         let apk_s: lex.Token = nx_peek(st, src);
-                        if (apk_s.kind == TK_IDENT && st.var_struct_id[uvif] >= 0) {
+                        if (apk_s.kind == lex.TK_IDENT && st.var_struct_id[uvif] >= 0) {
                             let save_as: usize = st.lx_idx;
                             let id_s: lex.Token = nx_next(st, src);
                             let v_s: i64 = nx_find_var(st, src, id_s.lexeme.start, id_s.lexeme.len);
-                            if (v_s >= 0 && st.var_kind[@as(usize, v_s)] == VK_STRUCT && nx_peek(st, src).kind == TK_RPAREN) {
+                            if (v_s >= 0 && st.var_kind[@as(usize, v_s)] == VK_STRUCT && nx_peek(st, src).kind == lex.TK_RPAREN) {
                                 if (st.var_is_ref[@as(usize, v_s)]) { em_load_rbp(st, st.var_bp_offs[@as(usize, v_s)]); }
                                 else { em_lea_rax_rbp(st, st.var_bp_offs[@as(usize, v_s)]); }
                                 em3(st, 0x48, 0x89, 0xC1);
@@ -1966,7 +1803,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                             em1(st, 0x50); pushed_s = 8;
                             em3(st, 0x48, 0x89, 0xE1);
                         }
-                        if (nx_peek(st, src).kind == TK_RPAREN) { let _rps: lex.Token = nx_next(st, src); }
+                        if (nx_peek(st, src).kind == lex.TK_RPAREN) { let _rps: lex.Token = nx_next(st, src); }
                         if (pushed_s > 0) {
                             em4(st, 0x48, 0x8B, 0x94, 0x24); em_i32_le(st, @as(i32, pushed_s));
                         } else {
@@ -1986,7 +1823,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                     if (diag.slices_equal(fw, "remove")) {
                         nx_expr(st, src);
                         em3(st, 0x48, 0x89, 0xC2);
-                        if (nx_peek(st, src).kind == TK_RPAREN) { let _rpr: lex.Token = nx_next(st, src); }
+                        if (nx_peek(st, src).kind == lex.TK_RPAREN) { let _rpr: lex.Token = nx_next(st, src); }
                         if (st.var_is_ref[uvif]) { em_load_rbp(st, st.var_bp_offs[uvif]); }
                         else { em_lea_rax_rbp(st, st.var_bp_offs[uvif]); }
                         em3(st, 0x48, 0x89, 0xC7);
@@ -1996,7 +1833,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                         return;
                     }
                     if (diag.slices_equal(fw, "deinit")) {
-                        if (nx_peek(st, src).kind == TK_RPAREN) { let _rpd: lex.Token = nx_next(st, src); }
+                        if (nx_peek(st, src).kind == lex.TK_RPAREN) { let _rpd: lex.Token = nx_next(st, src); }
                         if (st.var_is_ref[uvif]) { em_load_rbp(st, st.var_bp_offs[uvif]); }
                         else { em_lea_rax_rbp(st, st.var_bp_offs[uvif]); }
                         em3(st, 0x48, 0x89, 0xC7);
@@ -2027,7 +1864,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                         if (cur_k == VK_STRUCT) { cur_sid = cur_sub; }
                         while (true) {
                             let cpk: lex.Token = nx_peek(st, src);
-                            if (cpk.kind == TK_DOT) {
+                            if (cpk.kind == lex.TK_DOT) {
                                 let _cd: lex.Token = nx_next(st, src);
                                 let cf: lex.Token = nx_next(st, src);
                                 let cfw: []const u8 = src[cf.lexeme.start..cf.lexeme.start + cf.lexeme.len];
@@ -2043,7 +1880,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                 cur_k = field_kind_of(st, cur_sid, cfi);
                                 cur_sub = field_sub_sid_of(st, cur_sid, cfi);
                                 if (cur_k == VK_STRUCT) { cur_sid = cur_sub; }
-                            } else if (cpk.kind == TK_LBRACKET &&
+                            } else if (cpk.kind == lex.TK_LBRACKET &&
                                 (cur_k == VK_ARR_U8 || cur_k == VK_ARR_I64 || cur_k == VK_ARR_STRUCT || cur_k == VK_SLICE_U8 || cur_k == VK_SLICE_I64)) {
                                 let _clb: lex.Token = nx_next(st, src);
                                 var has_dd_f: bool = false;
@@ -2052,10 +1889,10 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                 lx_df.idx = st.lx_idx;
                                 while (lx_df.idx < st.end_b && bd_f > 0) {
                                     let tdf: lex.Token = lex.lexer_next(lx_df, src);
-                                    if (tdf.kind == TK_EOF) { break; }
-                                    if (tdf.kind == TK_LBRACKET) { bd_f = bd_f + 1; }
-                                    else if (tdf.kind == TK_RBRACKET) { bd_f = bd_f - 1; }
-                                    else if (bd_f == 1 && tdf.kind == TK_DOT_DOT) { has_dd_f = true; break; }
+                                    if (tdf.kind == lex.TK_EOF) { break; }
+                                    if (tdf.kind == lex.TK_LBRACKET) { bd_f = bd_f + 1; }
+                                    else if (tdf.kind == lex.TK_RBRACKET) { bd_f = bd_f - 1; }
+                                    else if (bd_f == 1 && tdf.kind == lex.TK_DOT_DOT) { has_dd_f = true; break; }
                                 }
                                 if (cur_k == VK_SLICE_U8 || cur_k == VK_SLICE_I64) {
                                     em3(st, 0x48, 0x8B, 0x00); // mov rax, [rax] (slice ptr)
@@ -2064,9 +1901,9 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                     em1(st, 0x50); // push base_ptr
                                     nx_expr(st, src); // lo in rax
                                     em1(st, 0x50); // push lo
-                                    if (nx_peek(st, src).kind == TK_DOT_DOT) { let _ddf: lex.Token = nx_next(st, src); }
+                                    if (nx_peek(st, src).kind == lex.TK_DOT_DOT) { let _ddf: lex.Token = nx_next(st, src); }
                                     nx_expr(st, src); // hi in rax
-                                    if (nx_peek(st, src).kind == TK_RBRACKET) { let _crbf: lex.Token = nx_next(st, src); }
+                                    if (nx_peek(st, src).kind == lex.TK_RBRACKET) { let _crbf: lex.Token = nx_next(st, src); }
                                     em1(st, 0x59); // pop rcx (lo)
                                     em3(st, 0x48, 0x29, 0xC8); // sub rax, rcx (len = hi - lo)
                                     em_store_rbp(st, 328); // [rbp - 328] = len
@@ -2082,8 +1919,8 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                 if (cur_k != VK_ARR_STRUCT) {
                                     let sv_fi: usize = st.lx_idx;
                                     let t_fi: lex.Token = nx_next(st, src);
-                                    if (nx_peek(st, src).kind == TK_RBRACKET) {
-                                        if (t_fi.kind == TK_INT_LIT) {
+                                    if (nx_peek(st, src).kind == lex.TK_RBRACKET) {
+                                        if (t_fi.kind == lex.TK_INT_LIT) {
                                             let iv_fi: i64 = parse_u64_lit(src, t_fi.lexeme.start, t_fi.lexeme.len);
                                             if (iv_fi >= 0 && iv_fi <= 268435455) {
                                                 let _crb1: lex.Token = nx_next(st, src);
@@ -2103,7 +1940,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                                 }
                                                 did_fast_idx = true;
                                             }
-                                        } else if (t_fi.kind == TK_IDENT) {
+                                        } else if (t_fi.kind == lex.TK_IDENT) {
                                             let ivi: i64 = nx_find_var(st, src, t_fi.lexeme.start, t_fi.lexeme.len);
                                             if (ivi >= 0) {
                                                 let uivi: usize = @as(usize, ivi);
@@ -2127,7 +1964,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                 if (!did_fast_idx) {
                                     em1(st, 0x50); // push base_ptr
                                     nx_expr(st, src); // idx in rax
-                                    if (nx_peek(st, src).kind == TK_RBRACKET) { let _crb: lex.Token = nx_next(st, src); }
+                                    if (nx_peek(st, src).kind == lex.TK_RBRACKET) { let _crb: lex.Token = nx_next(st, src); }
                                     em1(st, 0x5A); // pop rdx (base_ptr)
                                     if (cur_k == VK_ARR_U8 || cur_k == VK_SLICE_U8) {
                                         em3(st, 0x48, 0x01, 0xD0); // add rax, rdx
@@ -2167,7 +2004,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
             }
             let imp_i: i32 = nm2.m2_find_import(st.m2, lhs_w);
             if (imp_i >= 0) {
-                if (nx_peek(st, src).kind == TK_DOT) {
+                if (nx_peek(st, src).kind == lex.TK_DOT) {
                     let _d2: lex.Token = nx_next(st, src);
                     let v_tk: lex.Token = nx_next(st, src);
                     let vw: []const u8 = src[v_tk.lexeme.start..v_tk.lexeme.start + v_tk.lexeme.len];
@@ -2177,11 +2014,11 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                         return;
                     }
                 }
-                if (nx_peek(st, src).kind == TK_LPAREN) {
+                if (nx_peek(st, src).kind == lex.TK_LPAREN) {
                     let _lpm: lex.Token = nx_next(st, src);
                     em2(st, 0x41, 0x52); // push r10 (preserve outer sret ptr across nested call args)
                     var margc: usize = 0;
-                    if (nx_peek(st, src).kind != TK_RPAREN) {
+                    if (nx_peek(st, src).kind != lex.TK_RPAREN) {
                         while (true) {
                             if (margc < 4) {
                                 em3(st, 0x4C, 0x8D, 0x95);
@@ -2190,7 +2027,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                             let xio_mask: u32 = nm2.m2_get_xfn_inout_mask(st.m2, lhs_w, rhs_w);
                             let x_is_io: bool = (margc < 32) && (((xio_mask >> @as(u32, margc)) & 1) != 0);
                             let mapk: lex.Token = nx_peek(st, src);
-                            if (mapk.kind == TK_STRING_LIT && margc < 7) {
+                            if (mapk.kind == lex.TK_STRING_LIT && margc < 7) {
                                 let st_tk_a: lex.Token = nx_next(st, src);
                                 var slen_a: usize = 0;
                                 let ro_a: usize = add_string_literal(st, src, st_tk_a.lexeme.start, st_tk_a.lexeme.len, slen_a);
@@ -2200,22 +2037,22 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                 em_mov_rax_imm64(st, @as(i64, slen_a));
                                 em_store_rbp(st, slot_a - 8);
                                 em_lea_rax_rbp(st, slot_a);
-                            } else if (mapk.kind == TK_IDENT) {
+                            } else if (mapk.kind == lex.TK_IDENT) {
                                 let save_ma: usize = st.lx_idx;
                                 let maid: lex.Token = nx_next(st, src);
                                 let maft: lex.Token = nx_peek(st, src);
                                 let mavi: i64 = nx_find_var(st, src, maid.lexeme.start, maid.lexeme.len);
-                                if (mavi >= 0 && (maft.kind == TK_COMMA || maft.kind == TK_RPAREN) &&
+                                if (mavi >= 0 && (maft.kind == lex.TK_COMMA || maft.kind == lex.TK_RPAREN) &&
                                     (x_is_io || st.var_kind[@as(usize, mavi)] == VK_STRUCT || st.var_kind[@as(usize, mavi)] == VK_SLICE_U8 || st.var_kind[@as(usize, mavi)] == VK_SLICE_I64 || st.var_kind[@as(usize, mavi)] == VK_ARENA)) {
                                     let umavi: usize = @as(usize, mavi);
                                     if (st.var_is_ref[umavi]) { em_load_rbp(st, st.var_bp_offs[umavi]); }
                                     else { em_lea_rax_rbp(st, st.var_bp_offs[umavi]); }
-                                } else if (x_is_io && mavi >= 0 && maft.kind == TK_DOT && st.var_kind[@as(usize, mavi)] == VK_STRUCT) {
+                                } else if (x_is_io && mavi >= 0 && maft.kind == lex.TK_DOT && st.var_kind[@as(usize, mavi)] == VK_STRUCT) {
                                     let umavi_io: usize = @as(usize, mavi);
                                     if (st.var_is_ref[umavi_io]) { em_load_rbp(st, st.var_bp_offs[umavi_io]); }
                                     else { em_lea_rax_rbp(st, st.var_bp_offs[umavi_io]); }
                                     var csid_io: i32 = st.var_struct_id[umavi_io];
-                                    while (nx_peek(st, src).kind == TK_DOT) {
+                                    while (nx_peek(st, src).kind == lex.TK_DOT) {
                                         let _dio: lex.Token = nx_next(st, src);
                                         let fio: lex.Token = nx_next(st, src);
                                         let fi_io: i32 = find_struct_field(st, src, csid_io, fio.lexeme.start, fio.lexeme.len);
@@ -2224,7 +2061,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                         if (foff_io > 0) { em2(st, 0x48, 0x05); em_u32_le(st, @as(u32, foff_io)); }
                                         if (field_kind_of(st, csid_io, fi_io) == VK_STRUCT) { csid_io = field_sub_sid_of(st, csid_io, fi_io); }
                                     }
-                                } else if (mavi >= 0 && maft.kind == TK_LBRACKET && margc < 7) {
+                                } else if (mavi >= 0 && maft.kind == lex.TK_LBRACKET && margc < 7) {
                                     // Check for subslice arg `arr[lo..hi]`
                                     let save_br: usize = st.lx_idx;
                                     let _lb_a: lex.Token = nx_next(st, src);
@@ -2234,17 +2071,17 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                     lx_dd.idx = st.lx_idx;
                                     while (lx_dd.idx < st.end_b && bd_a > 0) {
                                         let td: lex.Token = lex.lexer_next(lx_dd, src);
-                                        if (td.kind == TK_EOF) { break; }
-                                        if (td.kind == TK_LBRACKET) { bd_a = bd_a + 1; }
-                                        else if (td.kind == TK_RBRACKET) { bd_a = bd_a - 1; }
-                                        else if (bd_a == 1 && td.kind == TK_DOT_DOT) { has_dd = true; break; }
+                                        if (td.kind == lex.TK_EOF) { break; }
+                                        if (td.kind == lex.TK_LBRACKET) { bd_a = bd_a + 1; }
+                                        else if (td.kind == lex.TK_RBRACKET) { bd_a = bd_a - 1; }
+                                        else if (bd_a == 1 && td.kind == lex.TK_DOT_DOT) { has_dd = true; break; }
                                     }
                                     if (has_dd) {
                                         let usvi_a: usize = @as(usize, mavi);
                                         let slot_s: usize = 64 + margc * 16;
                                         nx_expr(st, src);
                                         em1(st, 0x50);
-                                        if (nx_peek(st, src).kind == TK_DOT_DOT) { let _dd_a: lex.Token = nx_next(st, src); }
+                                        if (nx_peek(st, src).kind == lex.TK_DOT_DOT) { let _dd_a: lex.Token = nx_next(st, src); }
                                         nx_expr(st, src);
                                         em1(st, 0x59);
                                         em3(st, 0x48, 0x29, 0xC8);
@@ -2259,7 +2096,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                         if (svk_a == VK_ARR_I64 || svk_a == VK_SLICE_I64) { em4(st, 0x48, 0xC1, 0xE1, 3); }
                                         em3(st, 0x48, 0x01, 0xC8);
                                         em_store_rbp(st, slot_s);
-                                        if (nx_peek(st, src).kind == TK_RBRACKET) { let _rb_a: lex.Token = nx_next(st, src); }
+                                        if (nx_peek(st, src).kind == lex.TK_RBRACKET) { let _rb_a: lex.Token = nx_next(st, src); }
                                         em_lea_rax_rbp(st, slot_s);
                                     } else {
                                         st.lx_idx = save_ma;
@@ -2274,7 +2111,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                             }
                             em1(st, 0x50);
                             margc = margc + 1;
-                            if (nx_peek(st, src).kind == TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
+                            if (nx_peek(st, src).kind == lex.TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
                             else { break; }
                         }
                     }
@@ -2314,7 +2151,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
             return;
         }
         // Array / slice indexing: `a[idx]`
-        if (pk.kind == TK_LBRACKET) {
+        if (pk.kind == lex.TK_LBRACKET) {
             let _lb: lex.Token = nx_next(st, src);
             let vi: i64 = nx_find_var(st, src, tk.lexeme.start, tk.lexeme.len);
             nx_expr(st, src); // idx in rax
@@ -2345,7 +2182,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                     else { em_lea_rdx_rbp(st, st.var_bp_offs[uvi]); }
                     em3(st, 0x48, 0x01, 0xD0); // rax = &a[idx]
                     var cur_k_a: u8 = VK_STRUCT;
-                    while (nx_peek(st, src).kind == TK_DOT) {
+                    while (nx_peek(st, src).kind == lex.TK_DOT) {
                         let _cd_a: lex.Token = nx_next(st, src);
                         let cf_a: lex.Token = nx_next(st, src);
                         let cfw_a: []const u8 = src[cf_a.lexeme.start..cf_a.lexeme.start + cf_a.lexeme.len];
@@ -2425,7 +2262,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
 
 impl fn nx_unary(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     let pk: lex.Token = nx_peek(st, src);
-    if (pk.kind == TK_MINUS) {
+    if (pk.kind == lex.TK_MINUS) {
         let _op: lex.Token = nx_next(st, src);
         nx_unary(st, src);
         if (st.last_is_f64) {
@@ -2437,7 +2274,7 @@ impl fn nx_unary(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         }
         return;
     }
-    if (pk.kind == TK_BANG) {
+    if (pk.kind == lex.TK_BANG) {
         let _op: lex.Token = nx_next(st, src);
         nx_unary(st, src);
         em3(st, 0x48, 0x85, 0xC0);
@@ -2446,7 +2283,7 @@ impl fn nx_unary(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         st.last_is_f64 = false;
         return;
     }
-    if (pk.kind == TK_TILDE) {
+    if (pk.kind == lex.TK_TILDE) {
         let _op: lex.Token = nx_next(st, src);
         nx_unary(st, src);
         em3(st, 0x48, 0xF7, 0xD0);
@@ -2459,17 +2296,47 @@ impl fn nx_unary(inout st: NativeState, in src: []const u8) -> void caps(pure) {
 // Precedence-safe simple RHS check (returns: 0=complex, 1=i32 imm in out_imm, 2=r12..r15 in out_reg)
 // prec_level: 1=mul, 2=add, 3=shift, 4=bitand, 5=bitxor, 6=bitor, 7=cmp
 impl fn nx_is_lower_or_eq_prec(in k: u16, in prec: u8) -> bool caps(pure) {
-    if (k == TK_RPAREN || k == TK_SEMICOLON || k == TK_COMMA || k == TK_RBRACKET || k == TK_RBRACE || k == TK_AMP_AMP || k == TK_PIPE_PIPE || k == TK_EOF) { return true; }
-    if (k == TK_EQ_EQ || k == TK_BANG_EQ || k == TK_LT || k == TK_LT_EQ || k == TK_GT || k == TK_GT_EQ) { return prec <= 7; }
-    if (k == TK_PIPE) { return prec <= 6; }
-    if (k == TK_CARET) { return prec <= 5; }
-    if (k == TK_AMP) { return prec <= 4; }
-    if (k == TK_LT_LT || k == TK_GT_GT) { return prec <= 3; }
-    if (k == TK_PLUS || k == TK_PLUS_PCT || k == TK_MINUS || k == TK_MINUS_PCT) { return prec <= 2; }
-    if (k == TK_STAR || k == TK_STAR_PCT || k == TK_SLASH || k == TK_PERCENT) { return prec <= 1; }
+    if (k == lex.TK_RPAREN || k == lex.TK_SEMICOLON || k == lex.TK_COMMA || k == lex.TK_RBRACKET || k == lex.TK_RBRACE || k == lex.TK_AMP_AMP || k == lex.TK_PIPE_PIPE || k == lex.TK_EOF) { return true; }
+    if (k == lex.TK_EQ_EQ || k == lex.TK_BANG_EQ || k == lex.TK_LT || k == lex.TK_LT_EQ || k == lex.TK_GT || k == lex.TK_GT_EQ) { return prec <= 7; }
+    if (k == lex.TK_PIPE) { return prec <= 6; }
+    if (k == lex.TK_CARET) { return prec <= 5; }
+    if (k == lex.TK_AMP) { return prec <= 4; }
+    if (k == lex.TK_LT_LT || k == lex.TK_GT_GT) { return prec <= 3; }
+    if (k == lex.TK_PLUS || k == lex.TK_PLUS_PCT || k == lex.TK_MINUS || k == lex.TK_MINUS_PCT) { return prec <= 2; }
+    if (k == lex.TK_STAR || k == lex.TK_STAR_PCT || k == lex.TK_SLASH || k == lex.TK_PERCENT) { return prec <= 1; }
     return false;
 }
 
+// Emit `op rax, [rbp - bp_off]` (op: 0x03=add, 0x2B=sub, 0x23=and, 0x33=xor, 0x0B=or, 0x3B=cmp)
+impl fn em_alu_rax_rbp(inout st: NativeState, in op: u8, in bp_off: usize) -> void caps(pure) {
+    if (bp_off > 0 && bp_off <= 128) {
+        em4(st, 0x48, op, 0x45, @as(u8, (0 - @as(i32, bp_off)) & 0xFF));
+    } else {
+        em3(st, 0x48, op, 0x85);
+        em_i32_le(st, 0 - @as(i32, bp_off));
+    }
+}
+
+impl fn em_imul_rax_rbp(inout st: NativeState, in bp_off: usize) -> void caps(pure) {
+    if (bp_off > 0 && bp_off <= 128) {
+        em4(st, 0x48, 0x0F, 0xAF, 0x45);
+        em1(st, @as(u8, (0 - @as(i32, bp_off)) & 0xFF));
+    } else {
+        em4(st, 0x48, 0x0F, 0xAF, 0x85);
+        em_i32_le(st, 0 - @as(i32, bp_off));
+    }
+}
+
+impl fn em_load_rcx_rbp(inout st: NativeState, in bp_off: usize) -> void caps(pure) {
+    if (bp_off > 0 && bp_off <= 128) {
+        em4(st, 0x48, 0x8B, 0x4D, @as(u8, (0 - @as(i32, bp_off)) & 0xFF));
+    } else {
+        em3(st, 0x48, 0x8B, 0x8D);
+        em_i32_le(st, 0 - @as(i32, bp_off));
+    }
+}
+
+// Returns: 0=complex, 1=i32 imm in out_imm, 2=callee-saved reg (0..3=r12..r15, 4=rbx) in out_reg, 3=stack [rbp-out_imm]
 impl fn nx_try_simple_rhs(inout st: NativeState, in src: []const u8, in prec: u8, inout out_imm: i64, inout out_reg: i8) -> u8 caps(pure) {
     let sv: usize = st.lx_idx;
     let t1: lex.Token = nx_next(st, src);
@@ -2478,20 +2345,34 @@ impl fn nx_try_simple_rhs(inout st: NativeState, in src: []const u8, in prec: u8
         st.lx_idx = sv;
         return 0;
     }
-    if (t1.kind == TK_INT_LIT) {
+    if (t1.kind == lex.TK_INT_LIT) {
         let v: i64 = parse_u64_lit(src, t1.lexeme.start, t1.lexeme.len);
         if (v >= -2147483648 && v <= 2147483647) {
             out_imm = v;
             return 1;
         }
-    } else if (t1.kind == TK_IDENT) {
+    } else if (t1.kind == lex.TK_IDENT) {
         let vi: i64 = nx_find_var(st, src, t1.lexeme.start, t1.lexeme.len);
         if (vi >= 0) {
             let uvi: usize = @as(usize, vi);
-            let r: i8 = st.var_reg[uvi];
-            if (r >= 0 && r <= 3 && !st.var_is_ref[uvi] && (st.var_kind[uvi] == VK_INT || st.var_kind[uvi] == VK_HANDLE)) {
-                out_reg = r;
-                return 2;
+            if (!st.var_is_ref[uvi] && (st.var_kind[uvi] == VK_INT || st.var_kind[uvi] == VK_HANDLE)) {
+                let r: i8 = st.var_reg[uvi];
+                if (r >= 0 && r <= 4) {
+                    out_reg = r;
+                    return 2;
+                }
+                out_imm = @as(i64, st.var_bp_offs[uvi]);
+                return 3;
+            }
+        } else {
+            let nm_c: []const u8 = src[t1.lexeme.start..(t1.lexeme.start + t1.lexeme.len)];
+            let ci_l: i32 = nm2.m2_find_const(st.m2, nm_c);
+            if (ci_l >= 0) {
+                let cval: i64 = st.m2.cn_val[@as(usize, ci_l)];
+                if (cval >= -2147483648 && cval <= 2147483647) {
+                    out_imm = cval;
+                    return 1;
+                }
             }
         }
     }
@@ -2503,10 +2384,10 @@ impl fn nx_mul(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     nx_unary(st, src);
     while (true) {
         let pk: lex.Token = nx_peek(st, src);
-        if (pk.kind == TK_STAR || pk.kind == TK_STAR_PCT || pk.kind == TK_SLASH || pk.kind == TK_PERCENT) {
+        if (pk.kind == lex.TK_STAR || pk.kind == lex.TK_STAR_PCT || pk.kind == lex.TK_SLASH || pk.kind == lex.TK_PERCENT) {
             let lhs_f: bool = st.last_is_f64;
             let _op: lex.Token = nx_next(st, src);
-            if (!lhs_f && (pk.kind == TK_STAR || pk.kind == TK_STAR_PCT)) {
+            if (!lhs_f && (pk.kind == lex.TK_STAR || pk.kind == lex.TK_STAR_PCT)) {
                 var rimm: i64 = 0;
                 var rreg: i8 = -1;
                 let sk: u8 = nx_try_simple_rhs(st, src, 1, rimm, rreg);
@@ -2519,25 +2400,34 @@ impl fn nx_mul(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     else { em3(st, 0x48, 0x69, 0xC0); em_i32_le(st, @as(i32, rimm)); }
                     continue;
                 } else if (sk == 2) {
-                    em4(st, 0x49, 0x0F, 0xAF, @as(u8, 0xC4 + @as(u8, rreg)));
+                    if (rreg <= 3) { em4(st, 0x49, 0x0F, 0xAF, @as(u8, 0xC4 + @as(u8, rreg))); }
+                    else { em4(st, 0x48, 0x0F, 0xAF, 0xC3); }
+                    continue;
+                } else if (sk == 3) {
+                    em_imul_rax_rbp(st, @as(usize, rimm));
                     continue;
                 }
             }
             em1(st, 0x50);
             nx_unary(st, src);
             let is_f: bool = lhs_f || st.last_is_f64;
+            if (!is_f && (pk.kind == lex.TK_STAR || pk.kind == lex.TK_STAR_PCT)) {
+                em1(st, 0x59); // pop rcx (lhs)
+                em4(st, 0x48, 0x0F, 0xAF, 0xC1); // imul rax, rcx
+                continue;
+            }
             em3(st, 0x48, 0x89, 0xC1); // mov rcx, rax (rhs)
             em1(st, 0x58); // pop rax (lhs)
             if (is_f) {
                 em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC0); // movq xmm0, rax
                 em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC9); // movq xmm1, rcx
-                if (pk.kind == TK_STAR || pk.kind == TK_STAR_PCT) { em4(st, 0xF2, 0x0F, 0x59, 0xC1); } // mulsd
+                if (pk.kind == lex.TK_STAR || pk.kind == lex.TK_STAR_PCT) { em4(st, 0xF2, 0x0F, 0x59, 0xC1); } // mulsd
                 else { em4(st, 0xF2, 0x0F, 0x5E, 0xC1); } // divsd
                 em4(st, 0x66, 0x48, 0x0F, 0x7E); em1(st, 0xC0); // movq rax, xmm0
                 st.last_is_f64 = true;
-            } else if (pk.kind == TK_STAR || pk.kind == TK_STAR_PCT) {
+            } else if (pk.kind == lex.TK_STAR || pk.kind == lex.TK_STAR_PCT) {
                 em4(st, 0x48, 0x0F, 0xAF, 0xC1);
-            } else if (pk.kind == TK_SLASH) {
+            } else if (pk.kind == lex.TK_SLASH) {
                 em2(st, 0x48, 0x99); em3(st, 0x48, 0xF7, 0xF9);
             } else {
                 em2(st, 0x48, 0x99); em3(st, 0x48, 0xF7, 0xF9); em3(st, 0x48, 0x89, 0xD0);
@@ -2550,7 +2440,7 @@ impl fn nx_add(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     nx_mul(st, src);
     while (true) {
         let pk: lex.Token = nx_peek(st, src);
-        if (pk.kind == TK_PLUS || pk.kind == TK_PLUS_PCT || pk.kind == TK_MINUS || pk.kind == TK_MINUS_PCT) {
+        if (pk.kind == lex.TK_PLUS || pk.kind == lex.TK_PLUS_PCT || pk.kind == lex.TK_MINUS || pk.kind == lex.TK_MINUS_PCT) {
             let lhs_f: bool = st.last_is_f64;
             let _op: lex.Token = nx_next(st, src);
             if (!lhs_f) {
@@ -2558,7 +2448,7 @@ impl fn nx_add(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 var rreg: i8 = -1;
                 let sk: u8 = nx_try_simple_rhs(st, src, 2, rimm, rreg);
                 if (sk == 1) {
-                    if (pk.kind == TK_PLUS || pk.kind == TK_PLUS_PCT) {
+                    if (pk.kind == lex.TK_PLUS || pk.kind == lex.TK_PLUS_PCT) {
                         if (rimm >= -128 && rimm <= 127) { em4(st, 0x48, 0x83, 0xC0, @as(u8, rimm & 0xFF)); }
                         else { em2(st, 0x48, 0x05); em_i32_le(st, @as(i32, rimm)); }
                     } else {
@@ -2567,25 +2457,39 @@ impl fn nx_add(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     }
                     continue;
                 } else if (sk == 2) {
-                    let mrm: u8 = @as(u8, 0xE0 + @as(u8, rreg) * 8);
-                    if (pk.kind == TK_PLUS || pk.kind == TK_PLUS_PCT) { em3(st, 0x4C, 0x01, mrm); }
-                    else { em3(st, 0x4C, 0x29, mrm); }
+                    if (rreg <= 3) {
+                        let mrm: u8 = @as(u8, 0xE0 + @as(u8, rreg) * 8);
+                        if (pk.kind == lex.TK_PLUS || pk.kind == lex.TK_PLUS_PCT) { em3(st, 0x4C, 0x01, mrm); }
+                        else { em3(st, 0x4C, 0x29, mrm); }
+                    } else {
+                        if (pk.kind == lex.TK_PLUS || pk.kind == lex.TK_PLUS_PCT) { em3(st, 0x48, 0x01, 0xD8); }
+                        else { em3(st, 0x48, 0x29, 0xD8); }
+                    }
+                    continue;
+                } else if (sk == 3) {
+                    if (pk.kind == lex.TK_PLUS || pk.kind == lex.TK_PLUS_PCT) { em_alu_rax_rbp(st, 0x03, @as(usize, rimm)); }
+                    else { em_alu_rax_rbp(st, 0x2B, @as(usize, rimm)); }
                     continue;
                 }
             }
             em1(st, 0x50);
             nx_mul(st, src);
             let is_f: bool = lhs_f || st.last_is_f64;
+            if (!is_f && (pk.kind == lex.TK_PLUS || pk.kind == lex.TK_PLUS_PCT)) {
+                em1(st, 0x59); // pop rcx (lhs)
+                em3(st, 0x48, 0x01, 0xC8); // add rax, rcx
+                continue;
+            }
             em3(st, 0x48, 0x89, 0xC1);
             em1(st, 0x58);
             if (is_f) {
                 em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC0);
                 em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC9);
-                if (pk.kind == TK_PLUS || pk.kind == TK_PLUS_PCT) { em4(st, 0xF2, 0x0F, 0x58, 0xC1); } // addsd
+                if (pk.kind == lex.TK_PLUS || pk.kind == lex.TK_PLUS_PCT) { em4(st, 0xF2, 0x0F, 0x58, 0xC1); } // addsd
                 else { em4(st, 0xF2, 0x0F, 0x5C, 0xC1); } // subsd
                 em4(st, 0x66, 0x48, 0x0F, 0x7E); em1(st, 0xC0);
                 st.last_is_f64 = true;
-            } else if (pk.kind == TK_PLUS || pk.kind == TK_PLUS_PCT) {
+            } else if (pk.kind == lex.TK_PLUS || pk.kind == lex.TK_PLUS_PCT) {
                 em3(st, 0x48, 0x01, 0xC8);
             } else {
                 em3(st, 0x48, 0x29, 0xC8);
@@ -2598,25 +2502,34 @@ impl fn nx_shift(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     nx_add(st, src);
     while (true) {
         let pk: lex.Token = nx_peek(st, src);
-        if (pk.kind == TK_LT_LT || pk.kind == TK_GT_GT) {
+        if (pk.kind == lex.TK_LT_LT || pk.kind == lex.TK_GT_GT) {
             let _op: lex.Token = nx_next(st, src);
             var rimm: i64 = 0;
             var rreg: i8 = -1;
+            let sv_sh: usize = st.lx_idx;
             let sk: u8 = nx_try_simple_rhs(st, src, 3, rimm, rreg);
-            if (sk == 1 && rimm >= 0 && rimm <= 63) {
-                if (pk.kind == TK_LT_LT) { em4(st, 0x48, 0xC1, 0xE0, @as(u8, rimm)); }
-                else { em4(st, 0x48, 0xC1, 0xF8, @as(u8, rimm)); }
+            if (sk == 1) {
+                if (rimm >= 0 && rimm <= 63) {
+                    if (pk.kind == lex.TK_LT_LT) { em4(st, 0x48, 0xC1, 0xE0, @as(u8, rimm)); }
+                    else { em4(st, 0x48, 0xC1, 0xF8, @as(u8, rimm)); }
+                    st.last_is_f64 = false;
+                    continue;
+                }
+                st.lx_idx = sv_sh;
+            } else if (sk == 2) {
+                if (rreg <= 3) { em3(st, 0x4C, 0x89, @as(u8, 0xE1 + @as(u8, rreg) * 8)); }
+                else { em3(st, 0x48, 0x89, 0xD9); }
+                if (pk.kind == lex.TK_LT_LT) { em3(st, 0x48, 0xD3, 0xE0); } else { em3(st, 0x48, 0xD3, 0xF8); }
                 st.last_is_f64 = false;
                 continue;
-            } else if (sk == 2) {
-                // mov rcx, r12..r15; shl/sar rax, cl
-                em3(st, 0x4C, 0x89, @as(u8, 0xE1 + @as(u8, rreg) * 8));
-                if (pk.kind == TK_LT_LT) { em3(st, 0x48, 0xD3, 0xE0); } else { em3(st, 0x48, 0xD3, 0xF8); }
+            } else if (sk == 3) {
+                em_load_rcx_rbp(st, @as(usize, rimm));
+                if (pk.kind == lex.TK_LT_LT) { em3(st, 0x48, 0xD3, 0xE0); } else { em3(st, 0x48, 0xD3, 0xF8); }
                 st.last_is_f64 = false;
                 continue;
             }
             em1(st, 0x50); nx_add(st, src); em3(st, 0x48, 0x89, 0xC1); em1(st, 0x58);
-            if (pk.kind == TK_LT_LT) { em3(st, 0x48, 0xD3, 0xE0); } else { em3(st, 0x48, 0xD3, 0xF8); }
+            if (pk.kind == lex.TK_LT_LT) { em3(st, 0x48, 0xD3, 0xE0); } else { em3(st, 0x48, 0xD3, 0xF8); }
             st.last_is_f64 = false;
         } else { break; }
     }
@@ -2624,7 +2537,7 @@ impl fn nx_shift(inout st: NativeState, in src: []const u8) -> void caps(pure) {
 
 impl fn nx_bitand(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     nx_shift(st, src);
-    while (nx_peek(st, src).kind == TK_AMP) {
+    while (nx_peek(st, src).kind == lex.TK_AMP) {
         let _op: lex.Token = nx_next(st, src);
         var rimm: i64 = 0;
         var rreg: i8 = -1;
@@ -2635,18 +2548,23 @@ impl fn nx_bitand(inout st: NativeState, in src: []const u8) -> void caps(pure) 
             st.last_is_f64 = false;
             continue;
         } else if (sk == 2) {
-            em3(st, 0x4C, 0x21, @as(u8, 0xE0 + @as(u8, rreg) * 8));
+            if (rreg <= 3) { em3(st, 0x4C, 0x21, @as(u8, 0xE0 + @as(u8, rreg) * 8)); }
+            else { em3(st, 0x48, 0x21, 0xD8); }
+            st.last_is_f64 = false;
+            continue;
+        } else if (sk == 3) {
+            em_alu_rax_rbp(st, 0x23, @as(usize, rimm));
             st.last_is_f64 = false;
             continue;
         }
-        em1(st, 0x50); nx_shift(st, src); em3(st, 0x48, 0x89, 0xC1); em1(st, 0x58);
+        em1(st, 0x50); nx_shift(st, src); em1(st, 0x59);
         em3(st, 0x48, 0x21, 0xC8); st.last_is_f64 = false;
     }
 }
 
 impl fn nx_bitxor(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     nx_bitand(st, src);
-    while (nx_peek(st, src).kind == TK_CARET) {
+    while (nx_peek(st, src).kind == lex.TK_CARET) {
         let _op: lex.Token = nx_next(st, src);
         var rimm: i64 = 0;
         var rreg: i8 = -1;
@@ -2657,18 +2575,23 @@ impl fn nx_bitxor(inout st: NativeState, in src: []const u8) -> void caps(pure) 
             st.last_is_f64 = false;
             continue;
         } else if (sk == 2) {
-            em3(st, 0x4C, 0x31, @as(u8, 0xE0 + @as(u8, rreg) * 8));
+            if (rreg <= 3) { em3(st, 0x4C, 0x31, @as(u8, 0xE0 + @as(u8, rreg) * 8)); }
+            else { em3(st, 0x48, 0x31, 0xD8); }
+            st.last_is_f64 = false;
+            continue;
+        } else if (sk == 3) {
+            em_alu_rax_rbp(st, 0x33, @as(usize, rimm));
             st.last_is_f64 = false;
             continue;
         }
-        em1(st, 0x50); nx_bitand(st, src); em3(st, 0x48, 0x89, 0xC1); em1(st, 0x58);
+        em1(st, 0x50); nx_bitand(st, src); em1(st, 0x59);
         em3(st, 0x48, 0x31, 0xC8); st.last_is_f64 = false;
     }
 }
 
 impl fn nx_bitor(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     nx_bitxor(st, src);
-    while (nx_peek(st, src).kind == TK_PIPE) {
+    while (nx_peek(st, src).kind == lex.TK_PIPE) {
         let _op: lex.Token = nx_next(st, src);
         var rimm: i64 = 0;
         var rreg: i8 = -1;
@@ -2679,11 +2602,16 @@ impl fn nx_bitor(inout st: NativeState, in src: []const u8) -> void caps(pure) {
             st.last_is_f64 = false;
             continue;
         } else if (sk == 2) {
-            em3(st, 0x4C, 0x09, @as(u8, 0xE0 + @as(u8, rreg) * 8));
+            if (rreg <= 3) { em3(st, 0x4C, 0x09, @as(u8, 0xE0 + @as(u8, rreg) * 8)); }
+            else { em3(st, 0x48, 0x09, 0xD8); }
+            st.last_is_f64 = false;
+            continue;
+        } else if (sk == 3) {
+            em_alu_rax_rbp(st, 0x0B, @as(usize, rimm));
             st.last_is_f64 = false;
             continue;
         }
-        em1(st, 0x50); nx_bitxor(st, src); em3(st, 0x48, 0x89, 0xC1); em1(st, 0x58);
+        em1(st, 0x50); nx_bitxor(st, src); em1(st, 0x59);
         em3(st, 0x48, 0x09, 0xC8); st.last_is_f64 = false;
     }
 }
@@ -2691,7 +2619,7 @@ impl fn nx_bitor(inout st: NativeState, in src: []const u8) -> void caps(pure) {
 impl fn nx_cmp(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     nx_bitor(st, src);
     let pk: lex.Token = nx_peek(st, src);
-    if (pk.kind == TK_EQ_EQ || pk.kind == TK_BANG_EQ || pk.kind == TK_LT || pk.kind == TK_LT_EQ || pk.kind == TK_GT || pk.kind == TK_GT_EQ) {
+    if (pk.kind == lex.TK_EQ_EQ || pk.kind == lex.TK_BANG_EQ || pk.kind == lex.TK_LT || pk.kind == lex.TK_LT_EQ || pk.kind == lex.TK_GT || pk.kind == lex.TK_GT_EQ) {
         let lhs_f: bool = st.last_is_f64;
         let _op: lex.Token = nx_next(st, src);
         var did_fast_cmp: bool = false;
@@ -2704,16 +2632,20 @@ impl fn nx_cmp(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 else { em2(st, 0x48, 0x3D); em_i32_le(st, @as(i32, rimm)); }
                 did_fast_cmp = true;
             } else if (sk == 2) {
-                em3(st, 0x4C, 0x39, @as(u8, 0xE0 + @as(u8, rreg) * 8));
+                if (rreg <= 3) { em3(st, 0x4C, 0x39, @as(u8, 0xE0 + @as(u8, rreg) * 8)); }
+                else { em3(st, 0x48, 0x39, 0xD8); }
+                did_fast_cmp = true;
+            } else if (sk == 3) {
+                em_alu_rax_rbp(st, 0x3B, @as(usize, rimm));
                 did_fast_cmp = true;
             }
         }
         if (did_fast_cmp) {
-            if (pk.kind == TK_EQ_EQ) { em3(st, 0x0F, 0x94, 0xC0); }
-            else if (pk.kind == TK_BANG_EQ) { em3(st, 0x0F, 0x95, 0xC0); }
-            else if (pk.kind == TK_LT) { em3(st, 0x0F, 0x9C, 0xC0); }
-            else if (pk.kind == TK_LT_EQ) { em3(st, 0x0F, 0x9E, 0xC0); }
-            else if (pk.kind == TK_GT) { em3(st, 0x0F, 0x9F, 0xC0); }
+            if (pk.kind == lex.TK_EQ_EQ) { em3(st, 0x0F, 0x94, 0xC0); }
+            else if (pk.kind == lex.TK_BANG_EQ) { em3(st, 0x0F, 0x95, 0xC0); }
+            else if (pk.kind == lex.TK_LT) { em3(st, 0x0F, 0x9C, 0xC0); }
+            else if (pk.kind == lex.TK_LT_EQ) { em3(st, 0x0F, 0x9E, 0xC0); }
+            else if (pk.kind == lex.TK_GT) { em3(st, 0x0F, 0x9F, 0xC0); }
             else { em3(st, 0x0F, 0x9D, 0xC0); }
             em4(st, 0x48, 0x0F, 0xB6, 0xC0);
             st.last_is_f64 = false;
@@ -2728,19 +2660,19 @@ impl fn nx_cmp(inout st: NativeState, in src: []const u8) -> void caps(pure) {
             em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC0); // xmm0 = lhs
             em4(st, 0x66, 0x48, 0x0F, 0x6E); em1(st, 0xC9); // xmm1 = rhs
             em4(st, 0x66, 0x0F, 0x2E, 0xC1); // ucomisd xmm0, xmm1
-            if (pk.kind == TK_EQ_EQ) { em3(st, 0x0F, 0x94, 0xC0); } // sete
-            else if (pk.kind == TK_BANG_EQ) { em3(st, 0x0F, 0x95, 0xC0); } // setne
-            else if (pk.kind == TK_LT) { em3(st, 0x0F, 0x92, 0xC0); } // setb
-            else if (pk.kind == TK_LT_EQ) { em3(st, 0x0F, 0x96, 0xC0); } // setbe
-            else if (pk.kind == TK_GT) { em3(st, 0x0F, 0x97, 0xC0); } // seta
+            if (pk.kind == lex.TK_EQ_EQ) { em3(st, 0x0F, 0x94, 0xC0); } // sete
+            else if (pk.kind == lex.TK_BANG_EQ) { em3(st, 0x0F, 0x95, 0xC0); } // setne
+            else if (pk.kind == lex.TK_LT) { em3(st, 0x0F, 0x92, 0xC0); } // setb
+            else if (pk.kind == lex.TK_LT_EQ) { em3(st, 0x0F, 0x96, 0xC0); } // setbe
+            else if (pk.kind == lex.TK_GT) { em3(st, 0x0F, 0x97, 0xC0); } // seta
             else { em3(st, 0x0F, 0x93, 0xC0); } // setae
         } else {
             em3(st, 0x48, 0x39, 0xC8);
-            if (pk.kind == TK_EQ_EQ) { em3(st, 0x0F, 0x94, 0xC0); }
-            else if (pk.kind == TK_BANG_EQ) { em3(st, 0x0F, 0x95, 0xC0); }
-            else if (pk.kind == TK_LT) { em3(st, 0x0F, 0x9C, 0xC0); }
-            else if (pk.kind == TK_LT_EQ) { em3(st, 0x0F, 0x9E, 0xC0); }
-            else if (pk.kind == TK_GT) { em3(st, 0x0F, 0x9F, 0xC0); }
+            if (pk.kind == lex.TK_EQ_EQ) { em3(st, 0x0F, 0x94, 0xC0); }
+            else if (pk.kind == lex.TK_BANG_EQ) { em3(st, 0x0F, 0x95, 0xC0); }
+            else if (pk.kind == lex.TK_LT) { em3(st, 0x0F, 0x9C, 0xC0); }
+            else if (pk.kind == lex.TK_LT_EQ) { em3(st, 0x0F, 0x9E, 0xC0); }
+            else if (pk.kind == lex.TK_GT) { em3(st, 0x0F, 0x9F, 0xC0); }
             else { em3(st, 0x0F, 0x9D, 0xC0); }
         }
         em4(st, 0x48, 0x0F, 0xB6, 0xC0);
@@ -2750,7 +2682,7 @@ impl fn nx_cmp(inout st: NativeState, in src: []const u8) -> void caps(pure) {
 
 impl fn nx_logand(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     nx_cmp(st, src);
-    while (nx_peek(st, src).kind == TK_AMP_AMP) {
+    while (nx_peek(st, src).kind == lex.TK_AMP_AMP) {
         let _op: lex.Token = nx_next(st, src);
         em3(st, 0x48, 0x85, 0xC0);
         let j_false: usize = em_je_placeholder(st);
@@ -2766,7 +2698,7 @@ impl fn nx_logand(inout st: NativeState, in src: []const u8) -> void caps(pure) 
 
 impl fn nx_expr(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     nx_logand(st, src);
-    while (nx_peek(st, src).kind == TK_PIPE_PIPE) {
+    while (nx_peek(st, src).kind == lex.TK_PIPE_PIPE) {
         let _op: lex.Token = nx_next(st, src);
         em3(st, 0x48, 0x85, 0xC0);
         let j_true: usize = em_jne_placeholder(st);
@@ -2778,7 +2710,7 @@ impl fn nx_expr(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         patch_rel32_to(st, j_done, st.code_len);
         st.last_is_f64 = false;
     }
-    if (nx_peek(st, src).kind == TK_KW_CATCH) {
+    if (nx_peek(st, src).kind == lex.TK_KW_CATCH) {
         let _ck: lex.Token = nx_next(st, src);
         em3(st, 0x48, 0x85, 0xD2);
         let j_ok_c: usize = em_je_placeholder(st);
@@ -2814,16 +2746,16 @@ impl fn nx_emit_epilogue(inout st: NativeState) -> void caps(pure) {
 impl fn nx_skip_to_semi(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     while (true) {
         let t: lex.Token = nx_next(st, src);
-        if (t.kind == TK_EOF || t.kind == TK_SEMICOLON) { break; }
+        if (t.kind == lex.TK_EOF || t.kind == lex.TK_SEMICOLON) { break; }
     }
 }
 
 impl fn nx_emit_jcc_inv_placeholder(inout st: NativeState, in cmp_kind: u16) -> usize caps(pure) {
-    if (cmp_kind == TK_EQ_EQ) { em2(st, 0x0F, 0x85); } // jne
-    else if (cmp_kind == TK_BANG_EQ) { em2(st, 0x0F, 0x84); } // je
-    else if (cmp_kind == TK_LT) { em2(st, 0x0F, 0x8D); } // jge
-    else if (cmp_kind == TK_LT_EQ) { em2(st, 0x0F, 0x8F); } // jg
-    else if (cmp_kind == TK_GT) { em2(st, 0x0F, 0x8E); } // jle
+    if (cmp_kind == lex.TK_EQ_EQ) { em2(st, 0x0F, 0x85); } // jne
+    else if (cmp_kind == lex.TK_BANG_EQ) { em2(st, 0x0F, 0x84); } // je
+    else if (cmp_kind == lex.TK_LT) { em2(st, 0x0F, 0x8D); } // jge
+    else if (cmp_kind == lex.TK_LT_EQ) { em2(st, 0x0F, 0x8F); } // jg
+    else if (cmp_kind == lex.TK_GT) { em2(st, 0x0F, 0x8E); } // jle
     else { em2(st, 0x0F, 0x8C); } // jl
     let p: usize = st.code_len;
     em_i32_le(st, 0);
@@ -2833,17 +2765,17 @@ impl fn nx_emit_jcc_inv_placeholder(inout st: NativeState, in cmp_kind: u16) -> 
 impl fn nx_emit_cond_jfalse(inout st: NativeState, in src: []const u8) -> usize caps(pure) {
     let sv: usize = st.lx_idx;
     let t1: lex.Token = nx_next(st, src);
-    if (t1.kind == TK_IDENT) {
+    if (t1.kind == lex.TK_IDENT) {
         let lvi: i64 = nx_find_var(st, src, t1.lexeme.start, t1.lexeme.len);
         if (lvi >= 0) {
             let ulvi: usize = @as(usize, lvi);
             let lr: i8 = st.var_reg[ulvi];
             if (lr >= 0 && lr <= 3 && !st.var_is_ref[ulvi] && (st.var_kind[ulvi] == VK_INT || st.var_kind[ulvi] == VK_HANDLE)) {
                 let op: lex.Token = nx_next(st, src);
-                if (op.kind == TK_EQ_EQ || op.kind == TK_BANG_EQ || op.kind == TK_LT || op.kind == TK_LT_EQ || op.kind == TK_GT || op.kind == TK_GT_EQ) {
+                if (op.kind == lex.TK_EQ_EQ || op.kind == lex.TK_BANG_EQ || op.kind == lex.TK_LT || op.kind == lex.TK_LT_EQ || op.kind == lex.TK_GT || op.kind == lex.TK_GT_EQ) {
                     let t2: lex.Token = nx_next(st, src);
-                    if (nx_peek(st, src).kind == TK_RPAREN) {
-                        if (t2.kind == TK_INT_LIT) {
+                    if (nx_peek(st, src).kind == lex.TK_RPAREN) {
+                        if (t2.kind == lex.TK_INT_LIT) {
                             let v: i64 = parse_u64_lit(src, t2.lexeme.start, t2.lexeme.len);
                             if (v >= -128 && v <= 127) {
                                 em4(st, 0x49, 0x83, @as(u8, 0xFC + @as(u8, lr)), @as(u8, v & 0xFF));
@@ -2853,7 +2785,7 @@ impl fn nx_emit_cond_jfalse(inout st: NativeState, in src: []const u8) -> usize 
                                 em_i32_le(st, @as(i32, v));
                                 return nx_emit_jcc_inv_placeholder(st, op.kind);
                             }
-                        } else if (t2.kind == TK_IDENT) {
+                        } else if (t2.kind == lex.TK_IDENT) {
                             let rvi: i64 = nx_find_var(st, src, t2.lexeme.start, t2.lexeme.len);
                             if (rvi >= 0) {
                                 let urvi: usize = @as(usize, rvi);
@@ -2877,20 +2809,20 @@ impl fn nx_emit_cond_jfalse(inout st: NativeState, in src: []const u8) -> usize 
 
 impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     let pk: lex.Token = nx_peek(st, src);
-    if (pk.kind == TK_EOF || pk.kind == TK_RBRACE) { return; }
+    if (pk.kind == lex.TK_EOF || pk.kind == lex.TK_RBRACE) { return; }
 
-    if (pk.kind == TK_KW_LET || pk.kind == TK_KW_VAR) {
+    if (pk.kind == lex.TK_KW_LET || pk.kind == lex.TK_KW_VAR) {
         let _kw: lex.Token = nx_next(st, src);
         let nm: lex.Token = nx_next(st, src);
-        if (nx_peek(st, src).kind == TK_COLON) {
+        if (nx_peek(st, src).kind == lex.TK_COLON) {
             let _col: lex.Token = nx_next(st, src);
             while (true) {
                 let t2: lex.Token = nx_peek(st, src);
-                if (t2.kind == TK_EOF || t2.kind == TK_EQ || t2.kind == TK_SEMICOLON) { break; }
+                if (t2.kind == lex.TK_EOF || t2.kind == lex.TK_EQ || t2.kind == lex.TK_SEMICOLON) { break; }
                 let _sk: lex.Token = nx_next(st, src);
             }
         }
-        if (nx_peek(st, src).kind == TK_EQ) {
+        if (nx_peek(st, src).kind == lex.TK_EQ) {
             let _eq: lex.Token = nx_next(st, src);
             let vi: i64 = nx_find_var(st, src, nm.lexeme.start, nm.lexeme.len);
             let rpk: lex.Token = nx_peek(st, src);
@@ -2904,20 +2836,20 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
             } else if (vi >= 0 && st.var_kind[@as(usize, vi)] == VK_OPT_STRUCT) {
                 let uvi_os: usize = @as(usize, vi);
                 let bo_os: usize = st.var_bp_offs[uvi_os];
-                if (rpk.kind == TK_KW_NULL) {
+                if (rpk.kind == lex.TK_KW_NULL) {
                     let _nl: lex.Token = nx_next(st, src);
                     em_mov_rax_imm64(st, 0);
                     em_store_rbp(st, bo_os);
-                } else if (rpk.kind == TK_IDENT) {
+                } else if (rpk.kind == lex.TK_IDENT) {
                     let ar_tk: lex.Token = nx_next(st, src);
                     let ar_vi: i64 = nx_find_var(st, src, ar_tk.lexeme.start, ar_tk.lexeme.len);
-                    if (ar_vi >= 0 && st.var_kind[@as(usize, ar_vi)] == VK_ARENA && nx_peek(st, src).kind == TK_DOT) {
+                    if (ar_vi >= 0 && st.var_kind[@as(usize, ar_vi)] == VK_ARENA && nx_peek(st, src).kind == lex.TK_DOT) {
                         let _da: lex.Token = nx_next(st, src);
                         let _ga: lex.Token = nx_next(st, src);
-                        if (nx_peek(st, src).kind == TK_LPAREN) { let _la: lex.Token = nx_next(st, src); }
+                        if (nx_peek(st, src).kind == lex.TK_LPAREN) { let _la: lex.Token = nx_next(st, src); }
                         nx_expr(st, src);
                         em3(st, 0x48, 0x89, 0xC2);
-                        if (nx_peek(st, src).kind == TK_RPAREN) { let _ra: lex.Token = nx_next(st, src); }
+                        if (nx_peek(st, src).kind == lex.TK_RPAREN) { let _ra: lex.Token = nx_next(st, src); }
                         var esz_g: usize = 8;
                         if (st.var_struct_id[uvi_os] >= 0) {
                             esz_g = struct_byte_size(st, st.var_struct_id[uvi_os]);
@@ -2939,7 +2871,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
             } else if (vi >= 0 && st.var_kind[@as(usize, vi)] == VK_OPT_SCALAR) {
                 let uvi_oc: usize = @as(usize, vi);
                 let bo_oc: usize = st.var_bp_offs[uvi_oc];
-                if (rpk.kind == TK_KW_NULL) {
+                if (rpk.kind == lex.TK_KW_NULL) {
                     let _nl2: lex.Token = nx_next(st, src);
                     em_mov_rax_imm64(st, 0);
                     em_store_rbp(st, bo_oc);
@@ -2950,12 +2882,12 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     em_mov_rax_imm64(st, 1);
                     em_store_rbp(st, bo_oc);
                 }
-            } else if (vi >= 0 && st.var_kind[@as(usize, vi)] == VK_STRUCT && rpk.kind == TK_IDENT) {
+            } else if (vi >= 0 && st.var_kind[@as(usize, vi)] == VK_STRUCT && rpk.kind == lex.TK_IDENT) {
                 let uvi_st: usize = @as(usize, vi);
                 let sid: i32 = st.var_struct_id[uvi_st];
                 let _tnm: lex.Token = nx_next(st, src);
                 let src_opt_vi: i64 = nx_find_var(st, src, _tnm.lexeme.start, _tnm.lexeme.len);
-                if (src_opt_vi >= 0 && st.var_kind[@as(usize, src_opt_vi)] == VK_OPT_STRUCT && nx_peek(st, src).kind == TK_DOT) {
+                if (src_opt_vi >= 0 && st.var_kind[@as(usize, src_opt_vi)] == VK_OPT_STRUCT && nx_peek(st, src).kind == lex.TK_DOT) {
                     let _dq: lex.Token = nx_next(st, src);
                     let _qq: lex.Token = nx_next(st, src);
                     let bo_src: usize = st.var_bp_offs[@as(usize, src_opt_vi)];
@@ -2971,7 +2903,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                         em1(st, 0xB9); em_u32_le(st, @as(u32, qcp_o));
                         em4(st, 0xFC, 0xF3, 0x48, 0xA5);
                     }
-                } else if (nx_peek(st, src).kind == TK_LBRACE) {
+                } else if (nx_peek(st, src).kind == lex.TK_LBRACE) {
                     let _lb_s: lex.Token = nx_next(st, src);
                     em_lea_rax_rbp(st, st.var_bp_offs[uvi_st]);
                     em1(st, 0x50); // push dst_ptr
@@ -2979,11 +2911,11 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 } else {
                     // Check for `mod.StructName { ... }` literal
                     var handled_msl: bool = false;
-                    if (nx_peek(st, src).kind == TK_DOT) {
+                    if (nx_peek(st, src).kind == lex.TK_DOT) {
                         let sv_msl: usize = st.lx_idx;
                         let _d_m: lex.Token = nx_next(st, src);
                         let _s_m: lex.Token = nx_next(st, src);
-                        if (nx_peek(st, src).kind == TK_LBRACE) {
+                        if (nx_peek(st, src).kind == lex.TK_LBRACE) {
                             let _lb_m: lex.Token = nx_next(st, src);
                             em_lea_rax_rbp(st, st.var_bp_offs[uvi_st]);
                             em1(st, 0x50);
@@ -3014,7 +2946,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     }
                     }
                 }
-            } else if (vi >= 0 && st.var_kind[@as(usize, vi)] == VK_STRUCT && rpk.kind == TK_KW_TRY) {
+            } else if (vi >= 0 && st.var_kind[@as(usize, vi)] == VK_STRUCT && rpk.kind == lex.TK_KW_TRY) {
                 let uvi_st2: usize = @as(usize, vi);
                 em3(st, 0x4C, 0x8D, 0x95); // lea r10, [rbp - dst]
                 em_i32_le(st, 0 - @as(i32, st.var_bp_offs[uvi_st2]));
@@ -3022,7 +2954,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
             } else if (vi >= 0 && (st.var_kind[@as(usize, vi)] == VK_SLICE_U8 || st.var_kind[@as(usize, vi)] == VK_SLICE_I64)) {
                 let uvi_sl: usize = @as(usize, vi);
                 let bo_sl: usize = st.var_bp_offs[uvi_sl];
-                if (rpk.kind == TK_STRING_LIT) {
+                if (rpk.kind == lex.TK_STRING_LIT) {
                     let st_tk: lex.Token = nx_next(st, src);
                     var slen: usize = 0;
                     let ro_off: usize = add_string_literal(st, src, st_tk.lexeme.start, st_tk.lexeme.len, slen);
@@ -3030,16 +2962,16 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     em_store_rbp(st, bo_sl); // slice.ptr
                     em_mov_rax_imm64(st, @as(i64, slen));
                     em_store_rbp(st, bo_sl - 8); // slice.len
-                } else if (rpk.kind == TK_IDENT) {
+                } else if (rpk.kind == lex.TK_IDENT) {
                     // Subslice `arr[lo..hi]` or `s[lo..hi]`
                     let src_id: lex.Token = nx_next(st, src);
                     let svi: i64 = nx_find_var(st, src, src_id.lexeme.start, src_id.lexeme.len);
-                    if (nx_peek(st, src).kind == TK_LBRACKET && svi >= 0) {
+                    if (nx_peek(st, src).kind == lex.TK_LBRACKET && svi >= 0) {
                         let usvi: usize = @as(usize, svi);
                         let _lb2: lex.Token = nx_next(st, src);
                         nx_expr(st, src); // lo in rax
                         em1(st, 0x50); // push lo
-                        if (nx_peek(st, src).kind == TK_DOT_DOT) { let _dd: lex.Token = nx_next(st, src); }
+                        if (nx_peek(st, src).kind == lex.TK_DOT_DOT) { let _dd: lex.Token = nx_next(st, src); }
                         nx_expr(st, src); // hi in rax
                         em1(st, 0x59); // pop rcx (lo)
                         // len = hi - lo -> store at slice.len
@@ -3058,7 +2990,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                         }
                         em3(st, 0x48, 0x01, 0xC8); // add rax, rcx
                         em_store_rbp(st, bo_sl);
-                        if (nx_peek(st, src).kind == TK_RBRACKET) { let _rb2: lex.Token = nx_next(st, src); }
+                        if (nx_peek(st, src).kind == lex.TK_RBRACKET) { let _rb2: lex.Token = nx_next(st, src); }
                     } else {
                         st.lx_idx = src_id.span.byte_start;
                         nx_expr(st, src);
@@ -3071,14 +3003,14 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                         patch_rel32_to(st, j_nl_sli, st.code_len);
                     }
                 }
-            } else if (rpk.kind == TK_LBRACKET) {
+            } else if (rpk.kind == lex.TK_LBRACKET) {
                 let _lb: lex.Token = nx_next(st, src);
                 if (vi >= 0 && st.var_kind[@as(usize, vi)] == VK_ARR_STRUCT) {
                     em3(st, 0x4C, 0x8D, 0x95); // lea r10, [rbp - base_off]
                     em_i32_le(st, 0 - @as(i32, st.var_bp_offs[@as(usize, vi)]));
                 }
                 nx_expr(st, src);
-                if (nx_peek(st, src).kind == TK_SEMICOLON) {
+                if (nx_peek(st, src).kind == lex.TK_SEMICOLON) {
                     let _sc: lex.Token = nx_next(st, src);
                     let cnt_tk: lex.Token = nx_next(st, src);
                     let cnt: usize = @as(usize, parse_u64_lit(src, cnt_tk.lexeme.start, cnt_tk.lexeme.len));
@@ -3107,9 +3039,9 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                         let base_off: usize = st.var_bp_offs[uvi];
                         em_store_rbp(st, base_off);
                         var k: usize = 1;
-                        while (nx_peek(st, src).kind == TK_COMMA) {
+                        while (nx_peek(st, src).kind == lex.TK_COMMA) {
                             let _cm: lex.Token = nx_next(st, src);
-                            if (nx_peek(st, src).kind == TK_RBRACKET) { break; }
+                            if (nx_peek(st, src).kind == lex.TK_RBRACKET) { break; }
                             nx_expr(st, src);
                             em_store_rbp(st, base_off - k * 8);
                             k = k + 1;
@@ -3124,28 +3056,28 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 }
             }
         }
-        if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
         return;
     }
 
-    if (pk.kind == TK_KW_UNSAFE) {
+    if (pk.kind == lex.TK_KW_UNSAFE) {
         let _uk: lex.Token = nx_next(st, src);
-        if (nx_peek(st, src).kind == TK_LBRACE) { nx_block(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_LBRACE) { nx_block(st, src); }
         return;
     }
 
-    if (pk.kind == TK_KW_RETURN) {
+    if (pk.kind == lex.TK_KW_RETURN) {
         let _kw: lex.Token = nx_next(st, src);
         let rpk2: lex.Token = nx_peek(st, src);
-        if (rpk2.kind == TK_KW_ERROR) {
+        if (rpk2.kind == lex.TK_KW_ERROR) {
             nx_expr(st, src);
-        } else if (rpk2.kind == TK_IDENT) {
+        } else if (rpk2.kind == lex.TK_IDENT) {
             let save_ret: usize = st.lx_idx;
             let rt_id: lex.Token = nx_next(st, src);
             let rt_aft: lex.Token = nx_peek(st, src);
             let r_sid: i32 = find_struct(st, src, rt_id.lexeme.start, rt_id.lexeme.len);
             let r_vi: i64 = nx_find_var(st, src, rt_id.lexeme.start, rt_id.lexeme.len);
-            if (r_sid >= 0 && rt_aft.kind == TK_LBRACE) {
+            if (r_sid >= 0 && rt_aft.kind == lex.TK_LBRACE) {
                 // return StructName { .field = val, ... }; -> write directly to [rbp - 40] (sret ptr)
                 let _lb_r: lex.Token = nx_next(st, src);
                 em4(st, 0x48, 0x8B, 0x45, 0xD0); // mov rax, [rbp - 40]
@@ -3153,7 +3085,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 nx_emit_struct_lit_body(st, src, r_sid);
                 em4(st, 0x48, 0x8B, 0x45, 0xD0); // mov rax, [rbp - 40]
                 em2(st, 0x31, 0xD2); // xor edx, edx (clear error tag)
-            } else if (r_vi >= 0 && st.var_kind[@as(usize, r_vi)] == VK_STRUCT && rt_aft.kind == TK_SEMICOLON) {
+            } else if (r_vi >= 0 && st.var_kind[@as(usize, r_vi)] == VK_STRUCT && rt_aft.kind == lex.TK_SEMICOLON) {
                 // return struct_var; -> rep movsq from &struct_var into [rbp - 40]
                 let urv: usize = @as(usize, r_vi);
                 let qcp_r: usize = (struct_byte_size(st, st.var_struct_id[urv]) + 7) / 8;
@@ -3193,35 +3125,35 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 }
                 if (st.m2.cur_fn_is_err) { em2(st, 0x31, 0xD2); }
             }
-        } else if (rpk2.kind != TK_SEMICOLON) {
+        } else if (rpk2.kind != lex.TK_SEMICOLON) {
             nx_expr(st, src);
             if (st.m2.cur_fn_is_err) { em2(st, 0x31, 0xD2); }
         } else {
             em_mov_rax_imm64(st, 0);
             if (st.m2.cur_fn_is_err) { em2(st, 0x31, 0xD2); }
         }
-        if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
         if (st.cur_fn_ret_u32) { em2(st, 0x89, 0xC0); }
         nx_emit_epilogue(st);
         return;
     }
 
-    if (pk.kind == TK_KW_MATCH) {
+    if (pk.kind == lex.TK_KW_MATCH) {
         let _mkw: lex.Token = nx_next(st, src);
-        if (nx_peek(st, src).kind == TK_LPAREN) { let _lp: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_LPAREN) { let _lp: lex.Token = nx_next(st, src); }
         nx_expr(st, src);
-        if (nx_peek(st, src).kind == TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
         em1(st, 0x50);
         var end_jumps: [32]usize = [0; 32];
         var end_jcnt: usize = 0;
-        if (nx_peek(st, src).kind == TK_LBRACE) {
+        if (nx_peek(st, src).kind == lex.TK_LBRACE) {
             let _lb: lex.Token = nx_next(st, src);
-            while (nx_peek(st, src).kind != TK_RBRACE && nx_peek(st, src).kind != TK_EOF) {
+            while (nx_peek(st, src).kind != lex.TK_RBRACE && nx_peek(st, src).kind != lex.TK_EOF) {
                 let arm_tk: lex.Token = nx_peek(st, src);
                 let arm_w: []const u8 = src[arm_tk.lexeme.start..arm_tk.lexeme.start + arm_tk.lexeme.len];
                 var j_next_arm: usize = 0;
                 var has_cond: bool = false;
-                if (arm_tk.kind == TK_IDENT && diag.slices_equal(arm_w, "_")) {
+                if (arm_tk.kind == lex.TK_IDENT && diag.slices_equal(arm_w, "_")) {
                     let _wc: lex.Token = nx_next(st, src);
                 } else {
                     nx_expr(st, src);
@@ -3229,17 +3161,17 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     j_next_arm = em_jne_placeholder(st);
                     has_cond = true;
                 }
-                if (nx_peek(st, src).kind == TK_FAT_ARROW) { let _fa: lex.Token = nx_next(st, src); }
-                if (nx_peek(st, src).kind == TK_LBRACE) { nx_block(st, src); }
+                if (nx_peek(st, src).kind == lex.TK_FAT_ARROW) { let _fa: lex.Token = nx_next(st, src); }
+                if (nx_peek(st, src).kind == lex.TK_LBRACE) { nx_block(st, src); }
                 else { nx_stmt(st, src); }
                 if (end_jcnt < 32) {
                     end_jumps[end_jcnt] = em_jmp_placeholder(st);
                     end_jcnt = end_jcnt + 1;
                 }
                 if (has_cond) { patch_rel32_to(st, j_next_arm, st.code_len); }
-                if (nx_peek(st, src).kind == TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
+                if (nx_peek(st, src).kind == lex.TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
             }
-            if (nx_peek(st, src).kind == TK_RBRACE) { let _rb: lex.Token = nx_next(st, src); }
+            if (nx_peek(st, src).kind == lex.TK_RBRACE) { let _rb: lex.Token = nx_next(st, src); }
         }
         var ej: usize = 0;
         while (ej < end_jcnt) { patch_rel32_to(st, end_jumps[ej], st.code_len); ej = ej + 1; }
@@ -3247,17 +3179,17 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         return;
     }
 
-    if (pk.kind == TK_KW_IF) {
+    if (pk.kind == lex.TK_KW_IF) {
         let _kw: lex.Token = nx_next(st, src);
-        if (nx_peek(st, src).kind == TK_LPAREN) { let _lp: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_LPAREN) { let _lp: lex.Token = nx_next(st, src); }
         let j_else: usize = nx_emit_cond_jfalse(st, src);
-        if (nx_peek(st, src).kind == TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
         nx_block(st, src);
-        if (nx_peek(st, src).kind == TK_KW_ELSE) {
+        if (nx_peek(st, src).kind == lex.TK_KW_ELSE) {
             let _el: lex.Token = nx_next(st, src);
             let j_end: usize = em_jmp_placeholder(st);
             patch_rel32_to(st, j_else, st.code_len);
-            if (nx_peek(st, src).kind == TK_KW_IF) { nx_stmt(st, src); }
+            if (nx_peek(st, src).kind == lex.TK_KW_IF) { nx_stmt(st, src); }
             else { nx_block(st, src); }
             patch_rel32_to(st, j_end, st.code_len);
         } else {
@@ -3266,19 +3198,20 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         return;
     }
 
-    if (pk.kind == TK_KW_WHILE) {
+    if (pk.kind == lex.TK_KW_WHILE) {
         let _kw: lex.Token = nx_next(st, src);
         let saved_hdr: usize = st.loop_hdr_off;
         let saved_in: bool = st.in_loop;
         let saved_bcnt: usize = st.break_cnt;
         let hdr_off: usize = st.code_len;
         st.loop_hdr_off = hdr_off;
+        if (hdr_off > st.last_label_pos) { st.last_label_pos = hdr_off; }
         st.in_loop = true;
 
-        if (nx_peek(st, src).kind == TK_LPAREN) { let _lp: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_LPAREN) { let _lp: lex.Token = nx_next(st, src); }
         let j_exit: usize = nx_emit_cond_jfalse(st, src);
-        if (nx_peek(st, src).kind == TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
-        while (nx_peek(st, src).kind == TK_KW_INVARIANT) { nx_skip_to_semi(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
+        while (nx_peek(st, src).kind == lex.TK_KW_INVARIANT) { nx_skip_to_semi(st, src); }
         nx_block(st, src);
         let j_back: usize = em_jmp_placeholder(st);
         patch_rel32_to(st, j_back, hdr_off);
@@ -3296,33 +3229,33 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         return;
     }
 
-    if (pk.kind == TK_KW_BREAK) {
+    if (pk.kind == lex.TK_KW_BREAK) {
         let _kw: lex.Token = nx_next(st, src);
-        if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
         let jp: usize = em_jmp_placeholder(st);
         if (st.break_cnt < MAX_BREAKS) { st.break_patches[st.break_cnt] = jp; st.break_cnt = st.break_cnt + 1; }
         return;
     }
 
-    if (pk.kind == TK_KW_CONTINUE) {
+    if (pk.kind == lex.TK_KW_CONTINUE) {
         let _kw: lex.Token = nx_next(st, src);
-        if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
         let jp: usize = em_jmp_placeholder(st);
         patch_rel32_to(st, jp, st.loop_hdr_off);
         return;
     }
 
-    if (pk.kind == TK_KW_ASSERT) {
+    if (pk.kind == lex.TK_KW_ASSERT) {
         let _kw: lex.Token = nx_next(st, src);
-        if (nx_peek(st, src).kind == TK_LPAREN) { let _lp: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_LPAREN) { let _lp: lex.Token = nx_next(st, src); }
         nx_expr(st, src);
-        if (nx_peek(st, src).kind == TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_RPAREN) { let _rp: lex.Token = nx_next(st, src); }
         while (st.lx_idx < st.end_b) {
             let ap: lex.Token = nx_peek(st, src);
-            if (ap.kind == TK_EOF || ap.kind == TK_SEMICOLON) { break; }
+            if (ap.kind == lex.TK_EOF || ap.kind == lex.TK_SEMICOLON) { break; }
             let _sk_a: lex.Token = nx_next(st, src);
         }
-        if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
+        if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
         em3(st, 0x48, 0x85, 0xC0);
         let j_ok: usize = em_jne_placeholder(st);
         // T1: compute 1-based source line number and intern panic message in .rodata
@@ -3401,18 +3334,18 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     }
 
     // Assignments: `x = expr;`, `p.f = expr;`, `a[i] = expr;`
-    if (pk.kind == TK_IDENT) {
+    if (pk.kind == lex.TK_IDENT) {
         let save_idx: usize = st.lx_idx;
         let id_tk: lex.Token = nx_next(st, src);
         let after: lex.Token = nx_peek(st, src);
-        if (after.kind == TK_EQ) {
+        if (after.kind == lex.TK_EQ) {
             let _eq: lex.Token = nx_next(st, src);
             let vi: i64 = nx_find_var(st, src, id_tk.lexeme.start, id_tk.lexeme.len);
             if (vi >= 0 && (st.var_kind[@as(usize, vi)] == VK_SLICE_U8 || st.var_kind[@as(usize, vi)] == VK_SLICE_I64)) {
                 let uvi_sa: usize = @as(usize, vi);
                 let bo_sa: usize = st.var_bp_offs[uvi_sa];
                 let rpk_sa: lex.Token = nx_peek(st, src);
-                if (rpk_sa.kind == TK_STRING_LIT) {
+                if (rpk_sa.kind == lex.TK_STRING_LIT) {
                     let st_tk_sa: lex.Token = nx_next(st, src);
                     var slen_sa: usize = 0;
                     let ro_sa: usize = add_string_literal(st, src, st_tk_sa.lexeme.start, st_tk_sa.lexeme.len, slen_sa);
@@ -3423,9 +3356,9 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 } else {
                     let sv_sa: usize = st.lx_idx;
                     var did_sub_sa: bool = false;
-                    if (rpk_sa.kind == TK_IDENT) {
+                    if (rpk_sa.kind == lex.TK_IDENT) {
                         let base_sa: lex.Token = nx_next(st, src);
-                        if (nx_peek(st, src).kind == TK_LBRACKET) {
+                        if (nx_peek(st, src).kind == lex.TK_LBRACKET) {
                             let _lb_sa: lex.Token = nx_next(st, src);
                             var has_dd_sa: bool = false;
                             var bd_sa: usize = 1;
@@ -3433,16 +3366,16 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                             lx_sa.idx = st.lx_idx;
                             while (lx_sa.idx < st.end_b && bd_sa > 0) {
                                 let td_sa: lex.Token = lex.lexer_next(lx_sa, src);
-                                if (td_sa.kind == TK_EOF) { break; }
-                                if (td_sa.kind == TK_LBRACKET) { bd_sa = bd_sa + 1; }
-                                else if (td_sa.kind == TK_RBRACKET) { bd_sa = bd_sa - 1; }
-                                else if (bd_sa == 1 && td_sa.kind == TK_DOT_DOT) { has_dd_sa = true; break; }
+                                if (td_sa.kind == lex.TK_EOF) { break; }
+                                if (td_sa.kind == lex.TK_LBRACKET) { bd_sa = bd_sa + 1; }
+                                else if (td_sa.kind == lex.TK_RBRACKET) { bd_sa = bd_sa - 1; }
+                                else if (bd_sa == 1 && td_sa.kind == lex.TK_DOT_DOT) { has_dd_sa = true; break; }
                             }
                             if (has_dd_sa) {
                                 let svi_sa: i64 = nx_find_var(st, src, base_sa.lexeme.start, base_sa.lexeme.len);
                                 nx_expr(st, src);
                                 em1(st, 0x50);
-                                if (nx_peek(st, src).kind == TK_DOT_DOT) { let _dd_sa: lex.Token = nx_next(st, src); }
+                                if (nx_peek(st, src).kind == lex.TK_DOT_DOT) { let _dd_sa: lex.Token = nx_next(st, src); }
                                 nx_expr(st, src);
                                 em1(st, 0x59);
                                 em3(st, 0x48, 0x29, 0xC8);
@@ -3458,7 +3391,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                                     em3(st, 0x48, 0x01, 0xC8);
                                     em_store_rbp(st, bo_sa);
                                 }
-                                if (nx_peek(st, src).kind == TK_RBRACKET) { let _rb_sa: lex.Token = nx_next(st, src); }
+                                if (nx_peek(st, src).kind == lex.TK_RBRACKET) { let _rb_sa: lex.Token = nx_next(st, src); }
                                 did_sub_sa = true;
                             }
                         }
@@ -3502,14 +3435,14 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     if (r_su >= 0 && r_su <= 3 && !st.var_is_ref[uvi_su] && (st.var_kind[uvi_su] == VK_INT || st.var_kind[uvi_su] == VK_HANDLE)) {
                         let sv_su: usize = st.lx_idx;
                         let r1_su: lex.Token = nx_next(st, src);
-                        if (r1_su.kind == TK_IDENT && r1_su.lexeme.len == id_tk.lexeme.len &&
+                        if (r1_su.kind == lex.TK_IDENT && r1_su.lexeme.len == id_tk.lexeme.len &&
                             diag.slices_equal(src[r1_su.lexeme.start..r1_su.lexeme.start + r1_su.lexeme.len], src[id_tk.lexeme.start..id_tk.lexeme.start + id_tk.lexeme.len])) {
                             let op_su: lex.Token = nx_next(st, src);
-                            if (op_su.kind == TK_PLUS || op_su.kind == TK_PLUS_PCT || op_su.kind == TK_MINUS || op_su.kind == TK_MINUS_PCT) {
-                                let is_add_su: bool = (op_su.kind == TK_PLUS || op_su.kind == TK_PLUS_PCT);
+                            if (op_su.kind == lex.TK_PLUS || op_su.kind == lex.TK_PLUS_PCT || op_su.kind == lex.TK_MINUS || op_su.kind == lex.TK_MINUS_PCT) {
+                                let is_add_su: bool = (op_su.kind == lex.TK_PLUS || op_su.kind == lex.TK_PLUS_PCT);
                                 let sv_rhs: usize = st.lx_idx;
                                 let r2_su: lex.Token = nx_next(st, src);
-                                if (r2_su.kind == TK_INT_LIT && nx_peek(st, src).kind == TK_SEMICOLON) {
+                                if (r2_su.kind == lex.TK_INT_LIT && nx_peek(st, src).kind == lex.TK_SEMICOLON) {
                                     let dv: i64 = parse_u64_lit(src, r2_su.lexeme.start, r2_su.lexeme.len);
                                     if (dv == 1) {
                                         if (is_add_su) { em3(st, 0x49, 0xFF, @as(u8, 0xC4 + @as(u8, r_su))); } // inc r12..r15
@@ -3520,19 +3453,19 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                                         else { em4(st, 0x49, 0x83, @as(u8, 0xEC + @as(u8, r_su)), @as(u8, dv & 0xFF)); }
                                         did_self_upd = true;
                                     }
-                                } else if (r2_su.kind == TK_LPAREN) {
+                                } else if (r2_su.kind == lex.TK_LPAREN) {
                                     // Check if matching ')' is immediately followed by ';'
                                     var pdepth: usize = 1;
                                     var lx_p: lex.Lexer = lex.lexer_init();
                                     lx_p.idx = st.lx_idx;
                                     while (lx_p.idx < st.end_b && pdepth > 0) {
                                         let tp: lex.Token = lex.lexer_next(lx_p, src);
-                                        if (tp.kind == TK_EOF) { break; }
-                                        if (tp.kind == TK_LPAREN) { pdepth = pdepth + 1; }
-                                        else if (tp.kind == TK_RPAREN) { pdepth = pdepth - 1; }
+                                        if (tp.kind == lex.TK_EOF) { break; }
+                                        if (tp.kind == lex.TK_LPAREN) { pdepth = pdepth + 1; }
+                                        else if (tp.kind == lex.TK_RPAREN) { pdepth = pdepth - 1; }
                                     }
                                     let after_rp: lex.Token = lex.lexer_next(lx_p, src);
-                                    if (pdepth == 0 && after_rp.kind == TK_SEMICOLON) {
+                                    if (pdepth == 0 && after_rp.kind == lex.TK_SEMICOLON) {
                                         st.lx_idx = sv_rhs;
                                         nx_primary(st, src);
                                         if (!st.last_is_f64) {
@@ -3552,10 +3485,10 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     if (vi >= 0) { em_store_var_scalar(st, @as(usize, vi)); }
                 }
             }
-            if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
+            if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
             return;
         }
-        if (after.kind == TK_DOT) {
+        if (after.kind == lex.TK_DOT) {
             let vif: i64 = nx_find_var(st, src, id_tk.lexeme.start, id_tk.lexeme.len);
             if (vif >= 0 && st.var_kind[@as(usize, vif)] == VK_STRUCT) {
                 // Speculatively check if chain ends at `=` before emitting code!
@@ -3564,11 +3497,11 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 var is_chain_assign: bool = false;
                 while (true) {
                     let st_tk: lex.Token = nx_next(st, src);
-                    if (st_tk.kind == TK_EOF || st_tk.kind == TK_SEMICOLON || st_tk.kind == TK_LBRACE || st_tk.kind == TK_RBRACE) { break; }
-                    if (st_tk.kind == TK_LBRACKET) { scan_depth = scan_depth + 1; }
-                    else if (st_tk.kind == TK_RBRACKET) { if (scan_depth > 0) { scan_depth = scan_depth - 1; } }
-                    else if (st_tk.kind == TK_LPAREN && scan_depth == 0) { break; }
-                    else if (st_tk.kind == TK_EQ && scan_depth == 0) { is_chain_assign = true; break; }
+                    if (st_tk.kind == lex.TK_EOF || st_tk.kind == lex.TK_SEMICOLON || st_tk.kind == lex.TK_LBRACE || st_tk.kind == lex.TK_RBRACE) { break; }
+                    if (st_tk.kind == lex.TK_LBRACKET) { scan_depth = scan_depth + 1; }
+                    else if (st_tk.kind == lex.TK_RBRACKET) { if (scan_depth > 0) { scan_depth = scan_depth - 1; } }
+                    else if (st_tk.kind == lex.TK_LPAREN && scan_depth == 0) { break; }
+                    else if (st_tk.kind == lex.TK_EQ && scan_depth == 0) { is_chain_assign = true; break; }
                 }
                 st.lx_idx = sv_asgn;
                 if (is_chain_assign) {
@@ -3580,7 +3513,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     else { em_lea_rax_rbp(st, st.var_bp_offs[uvif]); }
                     while (true) {
                         let wpk: lex.Token = nx_peek(st, src);
-                        if (wpk.kind == TK_DOT) {
+                        if (wpk.kind == lex.TK_DOT) {
                             let _wd: lex.Token = nx_next(st, src);
                             let wf: lex.Token = nx_next(st, src);
                             let wfi: i32 = find_struct_field(st, src, cur_sid, wf.lexeme.start, wf.lexeme.len);
@@ -3590,14 +3523,14 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                             cur_k = field_kind_of(st, cur_sid, wfi);
                             cur_sub = field_sub_sid_of(st, cur_sid, wfi);
                             if (cur_k == VK_STRUCT) { cur_sid = cur_sub; }
-                        } else if (wpk.kind == TK_LBRACKET) {
+                        } else if (wpk.kind == lex.TK_LBRACKET) {
                             let _wlb: lex.Token = nx_next(st, src);
                             if (cur_k == VK_SLICE_U8 || cur_k == VK_SLICE_I64) {
                                 em3(st, 0x48, 0x8B, 0x00);
                             }
                             em1(st, 0x50); // push base_ptr
                             nx_expr(st, src); // idx in rax
-                            if (nx_peek(st, src).kind == TK_RBRACKET) { let _wrb: lex.Token = nx_next(st, src); }
+                            if (nx_peek(st, src).kind == lex.TK_RBRACKET) { let _wrb: lex.Token = nx_next(st, src); }
                             em1(st, 0x5A); // pop rdx
                             if (cur_k == VK_ARR_U8 || cur_k == VK_SLICE_U8) {
                                 em3(st, 0x48, 0x01, 0xD0);
@@ -3617,21 +3550,21 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                             break;
                         }
                     }
-                    if (nx_peek(st, src).kind == TK_EQ) {
+                    if (nx_peek(st, src).kind == lex.TK_EQ) {
                         let _eqf: lex.Token = nx_next(st, src);
                         em1(st, 0x50); // push dst_addr
                         var did_slit: bool = false;
-                        if (cur_k == VK_STRUCT && cur_sid >= 0 && nx_peek(st, src).kind == TK_IDENT) {
+                        if (cur_k == VK_STRUCT && cur_sid >= 0 && nx_peek(st, src).kind == lex.TK_IDENT) {
                             let sv_wl: usize = st.lx_idx;
                             let _w1: lex.Token = nx_next(st, src);
-                            if (nx_peek(st, src).kind == TK_LBRACE) {
+                            if (nx_peek(st, src).kind == lex.TK_LBRACE) {
                                 let _lbw: lex.Token = nx_next(st, src);
                                 nx_emit_struct_lit_body(st, src, cur_sid);
                                 did_slit = true;
-                            } else if (nx_peek(st, src).kind == TK_DOT) {
+                            } else if (nx_peek(st, src).kind == lex.TK_DOT) {
                                 let _dw: lex.Token = nx_next(st, src);
                                 let _w2: lex.Token = nx_next(st, src);
-                                if (nx_peek(st, src).kind == TK_LBRACE) {
+                                if (nx_peek(st, src).kind == lex.TK_LBRACE) {
                                     let _lbw2: lex.Token = nx_next(st, src);
                                     nx_emit_struct_lit_body(st, src, cur_sid);
                                     did_slit = true;
@@ -3666,17 +3599,17 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                             }
                         }
                     }
-                    if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
+                    if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
                     return;
                 }
             }
         }
-        if (after.kind == TK_LBRACKET) {
+        if (after.kind == lex.TK_LBRACKET) {
             let _lb: lex.Token = nx_next(st, src);
             nx_expr(st, src);
             let _rb: lex.Token = nx_next(st, src);
             let vi_as: i64 = nx_find_var(st, src, id_tk.lexeme.start, id_tk.lexeme.len);
-            if (vi_as >= 0 && st.var_kind[@as(usize, vi_as)] == VK_ARR_STRUCT && st.var_struct_id[@as(usize, vi_as)] >= 0 && nx_peek(st, src).kind == TK_DOT) {
+            if (vi_as >= 0 && st.var_kind[@as(usize, vi_as)] == VK_ARR_STRUCT && st.var_struct_id[@as(usize, vi_as)] >= 0 && nx_peek(st, src).kind == lex.TK_DOT) {
                 let uvi_as: usize = @as(usize, vi_as);
                 var csid_as: i32 = st.var_struct_id[uvi_as];
                 let esz_as: usize = struct_byte_size(st, csid_as);
@@ -3685,7 +3618,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 else { em_lea_rdx_rbp(st, st.var_bp_offs[uvi_as]); }
                 em3(st, 0x48, 0x01, 0xD0); // rax = &a[idx]
                 var ck_as: u8 = VK_STRUCT;
-                while (nx_peek(st, src).kind == TK_DOT) {
+                while (nx_peek(st, src).kind == lex.TK_DOT) {
                     let _da: lex.Token = nx_next(st, src);
                     let fa: lex.Token = nx_next(st, src);
                     let fia: i32 = find_struct_field(st, src, csid_as, fa.lexeme.start, fa.lexeme.len);
@@ -3696,7 +3629,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     let fsuba: i32 = field_sub_sid_of(st, csid_as, fia);
                     if (ck_as == VK_STRUCT) { csid_as = fsuba; }
                 }
-                if (nx_peek(st, src).kind == TK_EQ) {
+                if (nx_peek(st, src).kind == lex.TK_EQ) {
                     let _eqa: lex.Token = nx_next(st, src);
                     em1(st, 0x50); // push dst_ptr
                     em3(st, 0x49, 0x89, 0xC2); // mov r10, rax
@@ -3716,11 +3649,11 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     } else {
                         em3(st, 0x48, 0x89, 0x07); // mov [rdi], rax
                     }
-                    if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
+                    if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
                     return;
                 }
             }
-            if (vi_as >= 0 && st.var_kind[@as(usize, vi_as)] == VK_ARR_STRUCT && st.var_struct_id[@as(usize, vi_as)] >= 0 && nx_peek(st, src).kind == TK_EQ) {
+            if (vi_as >= 0 && st.var_kind[@as(usize, vi_as)] == VK_ARR_STRUCT && st.var_struct_id[@as(usize, vi_as)] >= 0 && nx_peek(st, src).kind == lex.TK_EQ) {
                 let _eq_av: lex.Token = nx_next(st, src);
                 let uvi_av: usize = @as(usize, vi_as);
                 let esz_av: usize = struct_byte_size(st, st.var_struct_id[uvi_av]);
@@ -3742,10 +3675,10 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 em4(st, 0xFC, 0xF3, 0x48, 0xA5);
                 patch_rel32_to(st, j_eq_av, st.code_len);
                 patch_rel32_to(st, j_nl_av, st.code_len);
-                if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
+                if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
                 return;
             }
-            if (nx_peek(st, src).kind == TK_EQ) {
+            if (nx_peek(st, src).kind == lex.TK_EQ) {
                 let _eq2: lex.Token = nx_next(st, src);
                 em1(st, 0x50); // push idx
                 nx_expr(st, src); // val in rax
@@ -3771,7 +3704,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                         em4(st, 0x48, 0x89, 0x04, 0xCA);
                     }
                 }
-                if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
+                if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
                 return;
             }
         }
@@ -3779,20 +3712,20 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     }
 
     nx_expr(st, src);
-    if (nx_peek(st, src).kind == TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
+    if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _s: lex.Token = nx_next(st, src); }
 }
 
 impl fn nx_block(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     let lb: lex.Token = nx_next(st, src);
-    if (lb.kind != TK_LBRACE) { return; }
+    if (lb.kind != lex.TK_LBRACE) { return; }
     while (true) {
         let pk: lex.Token = nx_peek(st, src);
-        if (pk.kind == TK_EOF || pk.kind == TK_RBRACE) { break; }
+        if (pk.kind == lex.TK_EOF || pk.kind == lex.TK_RBRACE) { break; }
         let before: usize = st.lx_idx;
         nx_stmt(st, src);
         if (st.lx_idx == before) { let _adv: lex.Token = nx_next(st, src); }
     }
-    if (nx_peek(st, src).kind == TK_RBRACE) { let _rb: lex.Token = nx_next(st, src); }
+    if (nx_peek(st, src).kind == lex.TK_RBRACE) { let _rb: lex.Token = nx_next(st, src); }
 }
 
 // ---- Public Entry Point: Compile Jig Module -> Native ELF64 Exec / PE32+ Exec / ELF64 .o ----
@@ -3865,7 +3798,7 @@ pub impl fn emit_native_x64_full(
         .fn_name_starts = [0; 256],
         .fn_name_lens = [0; 256],
         .fn_offs = [0; 256],
-        .fn_param_inout = [false; 2048],
+        .fn_param_inout_mask = [0; 256],
         .fn_ret_f64 = [false; 256], .fn_ret_u32 = [false; 256], .cur_fn_ret_u32 = false,
         .carr_st = [0; 16], .carr_ln = [0; 16], .carr_ro = [0; 16], .carr_cnt = 0,
         .fn_ret_sbytes = [0; 256],
@@ -3908,6 +3841,7 @@ pub impl fn emit_native_x64_full(
         .break_patches = [0; 64],
         .break_cnt = 0,
         .in_loop = false,
+        .last_label_pos = 0,
         .ok = true,
     };
 
@@ -3931,12 +3865,12 @@ pub impl fn emit_native_x64_full(
                 let fend: usize = sbsp.start + sbsp.len - 1;
                 while (lxf.idx < fend && st.fld_total < MAX_FIELDS) {
                     var ft: lex.Token = lex.lexer_next(lxf, src);
-                    if (ft.kind == TK_EOF || ft.span.byte_start >= fend) { break; }
+                    if (ft.kind == lex.TK_EOF || ft.span.byte_start >= fend) { break; }
                     let fw: []const u8 = src[ft.lexeme.start..ft.lexeme.start + ft.lexeme.len];
                     if (diag.slices_equal(fw, "pub")) { ft = lex.lexer_next(lxf, src); }
-                    if (ft.kind == TK_IDENT) {
+                    if (ft.kind == lex.TK_IDENT) {
                         let col_t: lex.Token = lex.lexer_next(lxf, src);
-                        if (col_t.kind == TK_COLON) {
+                        if (col_t.kind == lex.TK_COLON) {
                             var fk: u8 = VK_INT;
                             var fsid: i32 = -1;
                             var falen: usize = 0;
@@ -3964,7 +3898,7 @@ pub impl fn emit_native_x64_full(
                     }
                     while (lxf.idx < fend) {
                         let sk: lex.Token = lex.lexer_next(lxf, src);
-                        if (sk.kind == TK_COMMA || sk.kind == TK_EOF || sk.span.byte_start >= fend) { break; }
+                        if (sk.kind == lex.TK_COMMA || sk.kind == lex.TK_EOF || sk.span.byte_start >= fend) { break; }
                     }
                 }
             }
@@ -3983,8 +3917,8 @@ pub impl fn emit_native_x64_full(
                 var eval_n: i64 = 0;
                 while (lxe.idx < eend) {
                     let vt: lex.Token = lex.lexer_next(lxe, src);
-                    if (vt.kind == TK_EOF || vt.span.byte_start >= eend) { break; }
-                    if (vt.kind == TK_IDENT) {
+                    if (vt.kind == lex.TK_EOF || vt.span.byte_start >= eend) { break; }
+                    if (vt.kind == lex.TK_IDENT) {
                         let vn: []const u8 = src[vt.lexeme.start..vt.lexeme.start + vt.lexeme.len];
                         nm2.m2_add_variant(st.m2, eid_e, vn, eval_n);
                         eval_n = eval_n + 1;
@@ -3997,16 +3931,16 @@ pub impl fn emit_native_x64_full(
             lxc.idx = d0.name.start + d0.name.len;
             while (lxc.idx < src.len) {
                 let tc: lex.Token = lex.lexer_next(lxc, src);
-                if (tc.kind == TK_EOF || tc.kind == TK_SEMICOLON) { break; }
-                if (tc.kind == TK_EQ) {
+                if (tc.kind == lex.TK_EOF || tc.kind == lex.TK_SEMICOLON) { break; }
+                if (tc.kind == lex.TK_EQ) {
                     let tv: lex.Token = lex.lexer_next(lxc, src);
                     var cval: i64 = 0;
-                    if (tv.kind == TK_MINUS) {
+                    if (tv.kind == lex.TK_MINUS) {
                         let tv2: lex.Token = lex.lexer_next(lxc, src);
                         cval = 0 - parse_u64_lit(src, tv2.lexeme.start, tv2.lexeme.len);
-                    } else if (tv.kind == TK_INT_LIT) {
+                    } else if (tv.kind == lex.TK_INT_LIT) {
                         cval = parse_u64_lit(src, tv.lexeme.start, tv.lexeme.len);
-                    } else if (tv.kind == TK_LBRACKET && st.carr_cnt < 16) {
+                    } else if (tv.kind == lex.TK_LBRACKET && st.carr_cnt < 16) {
                         while ((st.rodata_len & 7) != 0 && st.rodata_len < MAX_RODATA) {
                             st.rodata[st.rodata_len] = 0; st.rodata_len = st.rodata_len + 1;
                         }
@@ -4017,13 +3951,13 @@ pub impl fn emit_native_x64_full(
                         st.carr_cnt = ci_a + 1;
                         while (lxc.idx < src.len) {
                             let te: lex.Token = lex.lexer_next(lxc, src);
-                            if (te.kind == TK_EOF || te.kind == TK_RBRACKET) { break; }
-                            if (te.kind == TK_COMMA) { continue; }
+                            if (te.kind == lex.TK_EOF || te.kind == lex.TK_RBRACKET) { break; }
+                            if (te.kind == lex.TK_COMMA) { continue; }
                             var ev: u64 = 0;
-                            if (te.kind == TK_MINUS) {
+                            if (te.kind == lex.TK_MINUS) {
                                 let te2: lex.Token = lex.lexer_next(lxc, src);
                                 ev = @as(u64, 0 - parse_u64_lit(src, te2.lexeme.start, te2.lexeme.len));
-                            } else if (te.kind == TK_INT_LIT) {
+                            } else if (te.kind == lex.TK_INT_LIT) {
                                 ev = @as(u64, parse_u64_lit(src, te.lexeme.start, te.lexeme.len));
                             }
                             if (st.rodata_len + 8 <= MAX_RODATA) {
@@ -4052,12 +3986,12 @@ pub impl fn emit_native_x64_full(
             st.fn_name_lens[fi0] = d0.name.len;
             var pc0: ?Handle(ast.ParamNode) = d0.params;
             var pi0: usize = 0;
-            while (pc0 != null && pi0 < 8) {
+            while (pc0 != null && pi0 < 32) {
                 let po0: ?ast.ParamNode = param_arena.get(pc0.?);
                 if (po0 == null) { break; }
                 let pm0: ast.ParamNode = po0.?;
                 if (pm0.mode == PASS_INOUT) {
-                    st.fn_param_inout[fi0 * 8 + pi0] = true;
+                    st.fn_param_inout_mask[fi0] = st.fn_param_inout_mask[fi0] | (@as(u32, 1) << @as(u32, pi0));
                 }
                 pi0 = pi0 + 1;
                 pc0 = pm0.next;
@@ -4069,15 +4003,15 @@ pub impl fn emit_native_x64_full(
                 lxr.idx = d0.span.byte_start;
                 while (lxr.idx < bsp0.start) {
                     let tr: lex.Token = lex.lexer_next(lxr, src);
-                    if (tr.kind == TK_EOF || tr.span.byte_start >= bsp0.start) { break; }
+                    if (tr.kind == lex.TK_EOF || tr.span.byte_start >= bsp0.start) { break; }
                     let rw: []const u8 = src[tr.lexeme.start..tr.lexeme.start + tr.lexeme.len];
-                    if (tr.kind == TK_BANG && tr.span.byte_start > d0.name.start + d0.name.len) {
+                    if (tr.kind == lex.TK_BANG && tr.span.byte_start > d0.name.start + d0.name.len) {
                         st.m2.fn_ret_err[fi0] = true;
                     }
-                    if (tr.kind == TK_ARROW && tr.span.byte_start > d0.name.start + d0.name.len) {
+                    if (tr.kind == lex.TK_ARROW && tr.span.byte_start > d0.name.start + d0.name.len) {
                         let sv_arr: usize = lxr.idx;
                         let tk_ae: lex.Token = lex.lexer_next(lxr, src);
-                        if (tk_ae.kind == TK_BANG) { st.m2.fn_ret_err[fi0] = true; }
+                        if (tk_ae.kind == lex.TK_BANG) { st.m2.fn_ret_err[fi0] = true; }
                         lxr.idx = sv_arr;
                         var rk0: u8 = VK_INT; var rsid0: i32 = -1; var ralen0: usize = 0;
                         parse_type_hint(st, src, lxr, rk0, rsid0, ralen0);
@@ -4147,7 +4081,7 @@ pub impl fn emit_native_x64_full(
                 var lxp: lex.Lexer = lex.lexer_init();
                 lxp.idx = pm.name.start + pm.name.len;
                 let t_colp: lex.Token = lex.lexer_next(lxp, src);
-                if (t_colp.kind == TK_COLON) {
+                if (t_colp.kind == lex.TK_COLON) {
                     parse_type_hint(st, src, lxp, pk_ty, psid, palen);
                 }
                 let is_ref_p: bool = (pm.mode == PASS_INOUT) || (pk_ty == VK_STRUCT) || (pk_ty == VK_SLICE_U8) || (pk_ty == VK_SLICE_I64);
@@ -4167,38 +4101,38 @@ pub impl fn emit_native_x64_full(
                 let end_s: usize = bsp.start + bsp.len - 1;
                 while (lxs.idx < end_s) {
                     let ts: lex.Token = lex.lexer_next(lxs, src);
-                    if (ts.kind == TK_EOF || ts.span.byte_start >= end_s) { break; }
-                    if (ts.kind == TK_LBRACE) {
+                    if (ts.kind == lex.TK_EOF || ts.span.byte_start >= end_s) { break; }
+                    if (ts.kind == lex.TK_LBRACE) {
                         if (sc_d < 32) { sc_frame[sc_d] = st.frame_bytes; sc_d = sc_d + 1; }
                         continue;
                     }
-                    if (ts.kind == TK_RBRACE) {
+                    if (ts.kind == lex.TK_RBRACE) {
                         if (st.frame_bytes > peak_frame) { peak_frame = st.frame_bytes; }
                         if (sc_d > 1) { sc_d = sc_d - 1; }
                         continue;
                     }
-                    if (ts.kind == TK_KW_LET || ts.kind == TK_KW_VAR) {
+                    if (ts.kind == lex.TK_KW_LET || ts.kind == lex.TK_KW_VAR) {
                         let ns: lex.Token = lex.lexer_next(lxs, src);
-                        if (ns.kind == TK_IDENT) {
+                        if (ns.kind == lex.TK_IDENT) {
                             var lk: u8 = VK_INT;
                             var lsid: i32 = -1;
                             var lalen: usize = 0;
                             let saved_lxs: usize = lxs.idx;
                             let t_col: lex.Token = lex.lexer_next(lxs, src);
-                            if (t_col.kind == TK_COLON) {
+                            if (t_col.kind == lex.TK_COLON) {
                                 parse_type_hint(st, src, lxs, lk, lsid, lalen);
                             }
                             lxs.idx = saved_lxs;
                             // Allocate local in register only if scalar int and not mutated via inout call
-                            // (conservative safe check: allow_reg = (lk == VK_INT && ts.kind == TK_KW_VAR) or let int)
+                            // (conservative safe check: allow_reg = (lk == VK_INT && ts.kind == lex.TK_KW_VAR) or let int)
                             // Note: if any function in module has inout int param, keep stack for locals whose address might be taken
                             var any_inout_fn: bool = (st.m2.xfn_cnt > 0);
                             var chk_i: usize = 0;
-                            while (chk_i < st.fn_cnt * 8) {
-                                if (st.fn_param_inout[chk_i]) { any_inout_fn = true; break; }
+                            while (chk_i < st.fn_cnt) {
+                                if (st.fn_param_inout_mask[chk_i] != 0) { any_inout_fn = true; break; }
                                 chk_i = chk_i + 1;
                             }
-                            let _vi2: usize = nx_add_var(st, src, ns.lexeme.start, ns.lexeme.len, lk, lsid, lalen, false, (lk == VK_INT) && (ts.kind == TK_KW_LET || !any_inout_fn));
+                            let _vi2: usize = nx_add_var(st, src, ns.lexeme.start, ns.lexeme.len, lk, lsid, lalen, false, (lk == VK_INT) && (ts.kind == lex.TK_KW_LET || !any_inout_fn));
                             if (st.frame_bytes > peak_frame) { peak_frame = st.frame_bytes; }
                         }
                     }
@@ -4348,7 +4282,7 @@ pub impl fn emit_native_x64_mod_obj(
         .fld_name_starts = [0; 1024], .fld_name_lens = [0; 1024], .fld_kind = [0; 1024],
         .fld_off = [0; 1024], .fld_size = [0; 1024], .fld_sub_sid = [0; 1024], .fld_total = 0,
         .fn_name_starts = [0; 256], .fn_name_lens = [0; 256], .fn_offs = [0; 256],
-        .fn_param_inout = [false; 2048], .fn_ret_f64 = [false; 256], .fn_ret_u32 = [false; 256], .cur_fn_ret_u32 = false, .carr_st = [0; 16], .carr_ln = [0; 16], .carr_ro = [0; 16], .carr_cnt = 0, .fn_ret_sbytes = [0; 256], .fn_ret_sid1 = [0; 256], .fn_cnt = 0,
+        .fn_param_inout_mask = [0; 256], .fn_ret_f64 = [false; 256], .fn_ret_u32 = [false; 256], .cur_fn_ret_u32 = false, .carr_st = [0; 16], .carr_ln = [0; 16], .carr_ro = [0; 16], .carr_cnt = 0, .fn_ret_sbytes = [0; 256], .fn_ret_sid1 = [0; 256], .fn_cnt = 0,
         .main_off = 0, .has_main = false,
         .ext_name_starts = [0; 64], .ext_name_lens = [0; 64], .ext_cnt = 0,
         .call_patch_pos = [0; 4096], .call_name_starts = [0; 4096], .call_name_lens = [0; 4096], .call_reloc_cnt = 0,
@@ -4361,7 +4295,7 @@ pub impl fn emit_native_x64_mod_obj(
         .var_is_ref = [false; 512], .var_reg = [0; 512], .var_cnt = 0,
         .used_regs = 0, .frame_bytes = 0, .last_is_f64 = false, .cur_fn_ret_sbytes = 0,
         .loop_hdr_off = 0, .break_patches = [0; 64], .break_cnt = 0,
-        .in_loop = false, .ok = true,
+        .in_loop = false, .last_label_pos = 0, .ok = true,
         .m2 = m2_pre,
     };
     var mpi: usize = 0;
@@ -4388,12 +4322,12 @@ pub impl fn emit_native_x64_mod_obj(
                 let fend: usize = sbsp.start + sbsp.len - 1;
                 while (lxf.idx < fend && st.fld_total < MAX_FIELDS) {
                     var ft: lex.Token = lex.lexer_next(lxf, src);
-                    if (ft.kind == TK_EOF || ft.span.byte_start >= fend) { break; }
+                    if (ft.kind == lex.TK_EOF || ft.span.byte_start >= fend) { break; }
                     let fw: []const u8 = src[ft.lexeme.start..ft.lexeme.start + ft.lexeme.len];
                     if (diag.slices_equal(fw, "pub")) { ft = lex.lexer_next(lxf, src); }
-                    if (ft.kind == TK_IDENT) {
+                    if (ft.kind == lex.TK_IDENT) {
                         let col_t: lex.Token = lex.lexer_next(lxf, src);
-                        if (col_t.kind == TK_COLON) {
+                        if (col_t.kind == lex.TK_COLON) {
                             var fk: u8 = VK_INT;
                             var fsid: i32 = -1;
                             var falen: usize = 0;
@@ -4421,7 +4355,7 @@ pub impl fn emit_native_x64_mod_obj(
                     }
                     while (lxf.idx < fend) {
                         let sk: lex.Token = lex.lexer_next(lxf, src);
-                        if (sk.kind == TK_COMMA || sk.kind == TK_EOF || sk.span.byte_start >= fend) { break; }
+                        if (sk.kind == lex.TK_COMMA || sk.kind == lex.TK_EOF || sk.span.byte_start >= fend) { break; }
                     }
                 }
             }
@@ -4440,8 +4374,8 @@ pub impl fn emit_native_x64_mod_obj(
                 var eval_n: i64 = 0;
                 while (lxe.idx < eend) {
                     let vt: lex.Token = lex.lexer_next(lxe, src);
-                    if (vt.kind == TK_EOF || vt.span.byte_start >= eend) { break; }
-                    if (vt.kind == TK_IDENT) {
+                    if (vt.kind == lex.TK_EOF || vt.span.byte_start >= eend) { break; }
+                    if (vt.kind == lex.TK_IDENT) {
                         let vn: []const u8 = src[vt.lexeme.start..vt.lexeme.start + vt.lexeme.len];
                         nm2.m2_add_variant(st.m2, eid_e, vn, eval_n);
                         eval_n = eval_n + 1;
@@ -4454,16 +4388,16 @@ pub impl fn emit_native_x64_mod_obj(
             lxc.idx = d0.name.start + d0.name.len;
             while (lxc.idx < src.len) {
                 let tc: lex.Token = lex.lexer_next(lxc, src);
-                if (tc.kind == TK_EOF || tc.kind == TK_SEMICOLON) { break; }
-                if (tc.kind == TK_EQ) {
+                if (tc.kind == lex.TK_EOF || tc.kind == lex.TK_SEMICOLON) { break; }
+                if (tc.kind == lex.TK_EQ) {
                     let tv: lex.Token = lex.lexer_next(lxc, src);
                     var cval: i64 = 0;
-                    if (tv.kind == TK_MINUS) {
+                    if (tv.kind == lex.TK_MINUS) {
                         let tv2: lex.Token = lex.lexer_next(lxc, src);
                         cval = 0 - parse_u64_lit(src, tv2.lexeme.start, tv2.lexeme.len);
-                    } else if (tv.kind == TK_INT_LIT) {
+                    } else if (tv.kind == lex.TK_INT_LIT) {
                         cval = parse_u64_lit(src, tv.lexeme.start, tv.lexeme.len);
-                    } else if (tv.kind == TK_LBRACKET && st.carr_cnt < 16) {
+                    } else if (tv.kind == lex.TK_LBRACKET && st.carr_cnt < 16) {
                         while ((st.rodata_len & 7) != 0 && st.rodata_len < MAX_RODATA) {
                             st.rodata[st.rodata_len] = 0; st.rodata_len = st.rodata_len + 1;
                         }
@@ -4474,13 +4408,13 @@ pub impl fn emit_native_x64_mod_obj(
                         st.carr_cnt = ci_a + 1;
                         while (lxc.idx < src.len) {
                             let te: lex.Token = lex.lexer_next(lxc, src);
-                            if (te.kind == TK_EOF || te.kind == TK_RBRACKET) { break; }
-                            if (te.kind == TK_COMMA) { continue; }
+                            if (te.kind == lex.TK_EOF || te.kind == lex.TK_RBRACKET) { break; }
+                            if (te.kind == lex.TK_COMMA) { continue; }
                             var ev: u64 = 0;
-                            if (te.kind == TK_MINUS) {
+                            if (te.kind == lex.TK_MINUS) {
                                 let te2: lex.Token = lex.lexer_next(lxc, src);
                                 ev = @as(u64, 0 - parse_u64_lit(src, te2.lexeme.start, te2.lexeme.len));
-                            } else if (te.kind == TK_INT_LIT) {
+                            } else if (te.kind == lex.TK_INT_LIT) {
                                 ev = @as(u64, parse_u64_lit(src, te.lexeme.start, te.lexeme.len));
                             }
                             if (st.rodata_len + 8 <= MAX_RODATA) {
@@ -4509,11 +4443,11 @@ pub impl fn emit_native_x64_mod_obj(
             st.fn_name_lens[fi0] = d0.name.len;
             var pc0: ?Handle(ast.ParamNode) = d0.params;
             var pi0: usize = 0;
-            while (pc0 != null && pi0 < 8) {
+            while (pc0 != null && pi0 < 32) {
                 let po0: ?ast.ParamNode = param_arena.get(pc0.?);
                 if (po0 == null) { break; }
                 let pm0: ast.ParamNode = po0.?;
-                if (pm0.mode == PASS_INOUT) { st.fn_param_inout[fi0 * 8 + pi0] = true; }
+                if (pm0.mode == PASS_INOUT) { st.fn_param_inout_mask[fi0] = st.fn_param_inout_mask[fi0] | (@as(u32, 1) << @as(u32, pi0)); }
                 pi0 = pi0 + 1;
                 pc0 = pm0.next;
             }
@@ -4523,15 +4457,15 @@ pub impl fn emit_native_x64_mod_obj(
                 lxr.idx = d0.span.byte_start;
                 while (lxr.idx < bsp0.start) {
                     let tr: lex.Token = lex.lexer_next(lxr, src);
-                    if (tr.kind == TK_EOF || tr.span.byte_start >= bsp0.start) { break; }
-                    if (tr.kind == TK_BANG && tr.span.byte_start > d0.name.start + d0.name.len) {
+                    if (tr.kind == lex.TK_EOF || tr.span.byte_start >= bsp0.start) { break; }
+                    if (tr.kind == lex.TK_BANG && tr.span.byte_start > d0.name.start + d0.name.len) {
                         st.m2.fn_ret_err[fi0] = true;
                     }
                     let rw: []const u8 = src[tr.lexeme.start..tr.lexeme.start + tr.lexeme.len];
-                    if (tr.kind == TK_ARROW && tr.span.byte_start > d0.name.start + d0.name.len) {
+                    if (tr.kind == lex.TK_ARROW && tr.span.byte_start > d0.name.start + d0.name.len) {
                         let sv_arr: usize = lxr.idx;
                         let tk_ae: lex.Token = lex.lexer_next(lxr, src);
-                        if (tk_ae.kind == TK_BANG) { st.m2.fn_ret_err[fi0] = true; }
+                        if (tk_ae.kind == lex.TK_BANG) { st.m2.fn_ret_err[fi0] = true; }
                         lxr.idx = sv_arr;
                         var rk0: u8 = VK_INT; var rsid0: i32 = -1; var ralen0: usize = 0;
                         parse_type_hint(st, src, lxr, rk0, rsid0, ralen0);
@@ -4582,7 +4516,7 @@ pub impl fn emit_native_x64_mod_obj(
                 var lxp: lex.Lexer = lex.lexer_init();
                 lxp.idx = pm.name.start + pm.name.len;
                 let t_colp: lex.Token = lex.lexer_next(lxp, src);
-                if (t_colp.kind == TK_COLON) { parse_type_hint(st, src, lxp, pk_ty, psid, palen); }
+                if (t_colp.kind == lex.TK_COLON) { parse_type_hint(st, src, lxp, pk_ty, psid, palen); }
                 let is_ref_p: bool = (pm.mode == PASS_INOUT) || (pk_ty == VK_STRUCT) || (pk_ty == VK_SLICE_U8) || (pk_ty == VK_SLICE_I64) || (pk_ty == VK_ARENA);
                 let _vi: usize = nx_add_var(st, src, pm.name.start, pm.name.len, pk_ty, psid, palen, is_ref_p, !is_ref_p && (pk_ty == VK_INT || pk_ty == VK_HANDLE));
                 param_cnt = param_cnt + 1;
@@ -4599,12 +4533,12 @@ pub impl fn emit_native_x64_mod_obj(
                 let end_s: usize = bsp.start + bsp.len;
                 while (lxs.idx < end_s) {
                     let ts: lex.Token = lex.lexer_next(lxs, src);
-                    if (ts.kind == TK_EOF || ts.span.byte_start >= end_s) { break; }
-                    if (ts.kind == TK_LBRACE) {
+                    if (ts.kind == lex.TK_EOF || ts.span.byte_start >= end_s) { break; }
+                    if (ts.kind == lex.TK_LBRACE) {
                         if (sc_d2 < 32) { sc_frame2[sc_d2] = st.frame_bytes; sc_vcnt2[sc_d2] = st.var_cnt; sc_d2 = sc_d2 + 1; }
                         continue;
                     }
-                    if (ts.kind == TK_RBRACE) {
+                    if (ts.kind == lex.TK_RBRACE) {
                         if (st.frame_bytes > peak_frame2) { peak_frame2 = st.frame_bytes; }
                         if (sc_d2 > 0) {
                             sc_d2 = sc_d2 - 1;
@@ -4616,18 +4550,18 @@ pub impl fn emit_native_x64_mod_obj(
                         }
                         continue;
                     }
-                    if (ts.kind == TK_KW_LET || ts.kind == TK_KW_VAR) {
+                    if (ts.kind == lex.TK_KW_LET || ts.kind == lex.TK_KW_VAR) {
                         let ns: lex.Token = lex.lexer_next(lxs, src);
-                        if (ns.kind == TK_IDENT) {
+                        if (ns.kind == lex.TK_IDENT) {
                             var lk: u8 = VK_INT; var lsid: i32 = -1; var lalen: usize = 0;
                             let saved_lxs: usize = lxs.idx;
                             let t_col: lex.Token = lex.lexer_next(lxs, src);
-                            if (t_col.kind == TK_COLON) { parse_type_hint(st, src, lxs, lk, lsid, lalen); }
+                            if (t_col.kind == lex.TK_COLON) { parse_type_hint(st, src, lxs, lk, lsid, lalen); }
                             lxs.idx = saved_lxs;
                             var any_inout_fn: bool = (st.m2.xfn_cnt > 0);
                             var chk_i: usize = 0;
-                            while (chk_i < st.fn_cnt * 8) { if (st.fn_param_inout[chk_i]) { any_inout_fn = true; break; } chk_i = chk_i + 1; }
-                            let _vi2: usize = nx_add_var(st, src, ns.lexeme.start, ns.lexeme.len, lk, lsid, lalen, false, (lk == VK_INT || lk == VK_HANDLE) && (ts.kind == TK_KW_LET || !any_inout_fn));
+                            while (chk_i < st.fn_cnt) { if (st.fn_param_inout_mask[chk_i] != 0) { any_inout_fn = true; break; } chk_i = chk_i + 1; }
+                            let _vi2: usize = nx_add_var(st, src, ns.lexeme.start, ns.lexeme.len, lk, lsid, lalen, false, (lk == VK_INT || lk == VK_HANDLE) && (ts.kind == lex.TK_KW_LET || !any_inout_fn));
                             if (st.frame_bytes > peak_frame2) { peak_frame2 = st.frame_bytes; }
                         }
                     }

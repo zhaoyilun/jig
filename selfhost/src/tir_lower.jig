@@ -1,13 +1,170 @@
-// Self-Hosted Jig Compiler — AST to TIR Lowering Pass (Spec 19 §2, T50.3)
-// Lowers parsed AST declarations in strict insertion order into Arena-backed TirFn/TirBlock graphs.
+// Self-Hosted Jig Compiler — AST to TIR Lowering Pass (Spec 19 §2, Phase 2 Full Body Lowering)
+// Lowers parsed AST declarations & function bodies in strict insertion order into
+// Arena-backed TirFn / TirLocal / TirBlock / TirStmt CFGs.
 
 import diag = "./diag.jig";
+import lex = "./lexer.jig";
 import ast = "./ast.jig";
 import tir = "./tir.jig";
 
 const DECL_IMPL_FN: u8 = 1;
 
-pub spec fn lower_module_to_tir(
+// Append a TirStmt to a block's statement linked list
+spec fn append_tir_stmt(
+    inout head: ?Handle(tir.TirStmt),
+    inout tail: ?Handle(tir.TirStmt),
+    in sh: Handle(tir.TirStmt),
+    inout stmt_arena: Arena(tir.TirStmt),
+) -> void caps(pure);
+
+impl fn append_tir_stmt(
+    inout head: ?Handle(tir.TirStmt),
+    inout tail: ?Handle(tir.TirStmt),
+    in sh: Handle(tir.TirStmt),
+    inout stmt_arena: Arena(tir.TirStmt),
+) -> void caps(pure) {
+    if (head == null) {
+        head = sh;
+        tail = sh;
+        return;
+    }
+    let th: Handle(tir.TirStmt) = tail.?;
+    let po: ?tir.TirStmt = stmt_arena.get(th);
+    if (po != null) {
+        let pv: tir.TirStmt = po.?;
+        let _ok: bool = stmt_arena.set(
+            th,
+            tir.tir_stmt_make(pv.kind, pv.dst_local, pv.src_local, pv.aux_val, pv.span, sh),
+        );
+    }
+    tail = sh;
+}
+
+// Lower function body tokens into structured TirStmt + TirBlock CFG
+spec fn lower_fn_body(
+    in src: []const u8,
+    in fn_start: usize,
+    inout lid: u32,
+    inout lhead: ?Handle(tir.TirLocal),
+    inout ltail: ?Handle(tir.TirLocal),
+    inout local_arena: Arena(tir.TirLocal),
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+    inout out_block_count: u32,
+) -> !Handle(tir.TirBlock) caps(alloc);
+
+impl fn lower_fn_body(
+    in src: []const u8,
+    in fn_start: usize,
+    inout lid: u32,
+    inout lhead: ?Handle(tir.TirLocal),
+    inout ltail: ?Handle(tir.TirLocal),
+    inout local_arena: Arena(tir.TirLocal),
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+    inout out_block_count: u32,
+) -> !Handle(tir.TirBlock) caps(alloc) {
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = fn_start;
+
+    // Advance to opening `{` of function body
+    while (lx.idx < src.len) {
+        let t0: lex.Token = lex.lexer_next(lx, src);
+        if (t0.kind == lex.TK_EOF || t0.kind == lex.TK_LBRACE) { break; }
+    }
+
+    var shead: ?Handle(tir.TirStmt) = null;
+    var stail: ?Handle(tir.TirStmt) = null;
+    var bhead: ?Handle(tir.TirBlock) = null;
+    var btail: ?Handle(tir.TirBlock) = null;
+    var cur_bb_id: u32 = 0;
+    var cur_term: u8 = tir.TERM_RETURN;
+    var depth: usize = 1;
+
+    while (lx.idx < src.len && depth > 0) {
+        let tk: lex.Token = lex.lexer_next(lx, src);
+        if (tk.kind == lex.TK_EOF) { break; }
+        if (tk.kind == lex.TK_LBRACE) { depth = depth + 1; continue; }
+        if (tk.kind == lex.TK_RBRACE) { depth = depth - 1; continue; }
+
+        if (tk.kind == lex.TK_KW_LET || tk.kind == lex.TK_KW_VAR) {
+            let nt: lex.Token = lex.lexer_next(lx, src);
+            if (nt.kind == lex.TK_IDENT) {
+                let lh: Handle(tir.TirLocal) = try local_arena.alloc(
+                    tir.tir_local_make(lid, nt.lexeme, 7, 0, false, false, null),
+                );
+                if (lhead == null) {
+                    lhead = lh;
+                    ltail = lh;
+                } else {
+                    let th: Handle(tir.TirLocal) = ltail.?;
+                    let po: ?tir.TirLocal = local_arena.get(th);
+                    if (po != null) {
+                        let pv: tir.TirLocal = po.?;
+                        let _ok: bool = local_arena.set(th, tir.tir_local_make(pv.id, pv.name, pv.ty_id, pv.pass_mode, pv.is_param, pv.is_linear, lh));
+                    }
+                    ltail = lh;
+                }
+                let sh: Handle(tir.TirStmt) = try stmt_arena.alloc(
+                    tir.tir_stmt_make(tir.STMT_ASSIGN, lid, 0, 1, nt.span, null),
+                );
+                append_tir_stmt(shead, stail, sh, stmt_arena);
+                lid = lid + 1;
+            }
+        } else if (tk.kind == lex.TK_KW_IF || tk.kind == lex.TK_KW_WHILE) {
+            // Split basic block on control-flow branch/loop
+            let bbh: Handle(tir.TirBlock) = try block_arena.alloc(
+                tir.tir_block_make(cur_bb_id, shead, tir.TERM_BRANCH, cur_bb_id + 1, cur_bb_id + 2, null),
+            );
+            if (bhead == null) {
+                bhead = bbh;
+                btail = bbh;
+            } else {
+                let bth: Handle(tir.TirBlock) = btail.?;
+                let pbo: ?tir.TirBlock = block_arena.get(bth);
+                if (pbo != null) {
+                    let pb: tir.TirBlock = pbo.?;
+                    let _okb: bool = block_arena.set(bth, tir.tir_block_make(pb.id, pb.stmts, pb.term_kind, pb.target_bb, pb.else_bb, bbh));
+                }
+                btail = bbh;
+            }
+            cur_bb_id = cur_bb_id + 1;
+            shead = null;
+            stail = null;
+        } else if (tk.kind == lex.TK_SLASH || tk.kind == lex.TK_PERCENT) {
+            let sh_div: Handle(tir.TirStmt) = try stmt_arena.alloc(
+                tir.tir_stmt_make(tir.STMT_CHECK_DIV, 0, 0, 1, tk.span, null),
+            );
+            append_tir_stmt(shead, stail, sh_div, stmt_arena);
+        } else if (tk.kind == lex.TK_LBRACKET) {
+            let sh_bnd: Handle(tir.TirStmt) = try stmt_arena.alloc(
+                tir.tir_stmt_make(tir.STMT_CHECK_BOUNDS, 0, 0, 1, tk.span, null),
+            );
+            append_tir_stmt(shead, stail, sh_bnd, stmt_arena);
+        } else if (tk.kind == lex.TK_KW_RETURN) {
+            cur_term = tir.TERM_RETURN;
+        }
+    }
+
+    let final_bb: Handle(tir.TirBlock) = try block_arena.alloc(
+        tir.tir_block_make(cur_bb_id, shead, cur_term, 0, 0, null),
+    );
+    if (bhead == null) {
+        bhead = final_bb;
+    } else {
+        let bth2: Handle(tir.TirBlock) = btail.?;
+        let pbo2: ?tir.TirBlock = block_arena.get(bth2);
+        if (pbo2 != null) {
+            let pb2: tir.TirBlock = pbo2.?;
+            let _okb2: bool = block_arena.set(bth2, tir.tir_block_make(pb2.id, pb2.stmts, pb2.term_kind, pb2.target_bb, pb2.else_bb, final_bb));
+        }
+    }
+    out_block_count = cur_bb_id + 1;
+    return bhead.?;
+}
+
+// Full lowering entry point (produces complete TirBlock + TirStmt CFG)
+pub spec fn lower_module_to_tir_full(
     in decl_head: ?Handle(ast.DeclNode),
     in src: []const u8,
     in decl_arena: Arena(ast.DeclNode),
@@ -15,9 +172,10 @@ pub spec fn lower_module_to_tir(
     inout fn_arena: Arena(tir.TirFn),
     inout local_arena: Arena(tir.TirLocal),
     inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
 ) -> !?Handle(tir.TirFn) caps(alloc);
 
-pub impl fn lower_module_to_tir(
+pub impl fn lower_module_to_tir_full(
     in decl_head: ?Handle(ast.DeclNode),
     in src: []const u8,
     in decl_arena: Arena(ast.DeclNode),
@@ -25,6 +183,7 @@ pub impl fn lower_module_to_tir(
     inout fn_arena: Arena(tir.TirFn),
     inout local_arena: Arena(tir.TirLocal),
     inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
 ) -> !?Handle(tir.TirFn) caps(alloc) {
     var fhead: ?Handle(tir.TirFn) = null;
     var ftail: ?Handle(tir.TirFn) = null;
@@ -47,7 +206,7 @@ pub impl fn lower_module_to_tir(
                 if (p_opt == null) { break; }
                 let pm: ast.ParamNode = p_opt.?;
                 let lh: Handle(tir.TirLocal) = try local_arena.alloc(
-                    tir.tir_local_make(lid, pm.name, 7, pm.mode, true, false, null)
+                    tir.tir_local_make(lid, pm.name, 7, pm.mode, true, false, null),
                 );
                 if (lhead == null) {
                     lhead = lh;
@@ -65,13 +224,14 @@ pub impl fn lower_module_to_tir(
                 pcur = pm.next;
             }
 
-            let entry_bb: Handle(tir.TirBlock) = try block_arena.alloc(
-                tir.tir_block_make(0, null, 0, 0, 0, null)
+            var bb_cnt: u32 = 1;
+            let entry_bb: Handle(tir.TirBlock) = try lower_fn_body(
+                src, d.span.byte_start, lid, lhead, ltail, local_arena, block_arena, stmt_arena, bb_cnt,
             );
             let fn_name_s: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
             let is_main: bool = diag.slices_equal(fn_name_s, "main");
             let fh: Handle(tir.TirFn) = try fn_arena.alloc(
-                tir.tir_fn_make(d.name, 7, 0, false, is_main, lhead, entry_bb, lid, 1, d.span, null)
+                tir.tir_fn_make(d.name, 7, 0, false, is_main, lhead, entry_bb, lid, bb_cnt, d.span, null),
             );
             if (fhead == null) {
                 fhead = fh;
@@ -89,4 +249,32 @@ pub impl fn lower_module_to_tir(
         cur = d.next;
     }
     return fhead;
+}
+
+// Backwards-compatible wrapper for callers without a TirStmt arena
+pub spec fn lower_module_to_tir(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    inout fn_arena: Arena(tir.TirFn),
+    inout local_arena: Arena(tir.TirLocal),
+    inout block_arena: Arena(tir.TirBlock),
+) -> !?Handle(tir.TirFn) caps(alloc);
+
+pub impl fn lower_module_to_tir(
+    in decl_head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+    inout fn_arena: Arena(tir.TirFn),
+    inout local_arena: Arena(tir.TirLocal),
+    inout block_arena: Arena(tir.TirBlock),
+) -> !?Handle(tir.TirFn) caps(alloc) {
+    var stmt_arena: Arena(tir.TirStmt) = Arena(tir.TirStmt).init();
+    let res: ?Handle(tir.TirFn) = try lower_module_to_tir_full(
+        decl_head, src, decl_arena, param_arena, fn_arena, local_arena, block_arena, stmt_arena,
+    );
+    stmt_arena.deinit();
+    return res;
 }

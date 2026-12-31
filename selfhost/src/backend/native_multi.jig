@@ -1,4 +1,4 @@
-// Self-Hosted Jig Compiler — L3-M2 Multi-Module Native x86-64 Driver
+// Self-Hosted Jig Compiler 鈥?L3-M2 Multi-Module Native x86-64 Driver
 // Compiles an entire ModuleGraph into per-module ELF64 ET_REL (.o) files
 // directly via native_x64.jig and links them with `ld` + libjig_qbe_rt.a (ZERO CC/as/QBE/Zig).
 
@@ -13,86 +13,74 @@ import nlink = "./native_link.jig";
 import fs = "std/fs";
 import proc = "std/process";
 
-const TK_EOF: u16 = 0;
-const TK_IDENT: u16 = 2;
-const TK_INT_LIT: u16 = 3;
-const TK_LBRACE: u16 = 102;
-const TK_RBRACE: u16 = 103;
-const TK_COMMA: u16 = 106;
-const TK_SEMI: u16 = 108;
-const TK_EQ: u16 = 114;
-const TK_MINUS: u16 = 124;
-const TK_KW_ENUM: u16 = 22;
-const TK_KW_CONST: u16 = 28;
-const TK_KW_IMPL: u16 = 11;
-const TK_KW_FN: u16 = 13;
-const TK_KW_IN: u16 = 18;
-const TK_KW_INOUT: u16 = 19;
-const TK_KW_STRUCT: u16 = 21;
-const TK_LPAREN: u16 = 100;
-const TK_RPAREN: u16 = 101;
-const TK_COLON: u16 = 107;
-const TK_LBRACKET: u16 = 104;
-const TK_RBRACKET: u16 = 105;
-const TK_DOT: u16 = 109;
-const TK_QUESTION: u16 = 142;
 
-const MAX_EXP_CONSTS: usize = 512;
-const MAX_EXP_VARS: usize = 256;
+const MAX_EXP_POOL: usize = 65536;
+const MAX_EXP_CONSTS: usize = 2048;
+const MAX_EXP_VARS: usize = 512;
+const MAX_EXP_STRUCTS: usize = 256;
+const MAX_EXP_SFIELDS: usize = 2048;
+const MAX_EXP_FNS: usize = 2048;
 
 struct CrossExports {
-    pool: [32768]u8,
+    ok: bool,
+    err_code: i64,
+    pool: [65536]u8,
     pool_len: usize,
-    c_mod: [512]usize,
-    c_st: [512]usize,
-    c_ln: [512]usize,
-    c_val: [512]i64,
+    c_mod: [2048]usize,
+    c_st: [2048]usize,
+    c_ln: [2048]usize,
+    c_val: [2048]i64,
     c_cnt: usize,
-    e_mod: [256]usize,
-    e_est: [256]usize,
-    e_eln: [256]usize,
-    e_vst: [256]usize,
-    e_vln: [256]usize,
-    e_val: [256]i64,
+    e_mod: [512]usize,
+    e_est: [512]usize,
+    e_eln: [512]usize,
+    e_vst: [512]usize,
+    e_vln: [512]usize,
+    e_val: [512]i64,
     e_cnt: usize,
-    s_mod: [128]usize,
-    s_st: [128]usize,
-    s_ln: [128]usize,
-    s_fbase: [128]usize,
-    s_fcnt: [128]usize,
-    s_bytes: [128]usize,
+    s_mod: [256]usize,
+    s_st: [256]usize,
+    s_ln: [256]usize,
+    s_fbase: [256]usize,
+    s_fcnt: [256]usize,
+    s_bytes: [256]usize,
     s_cnt: usize,
-    sf_st: [1024]usize,
-    sf_ln: [1024]usize,
-    sf_kind: [1024]u8,
-    sf_size: [1024]usize,
-    sf_sub: [1024]i32,
+    sf_st: [2048]usize,
+    sf_ln: [2048]usize,
+    sf_kind: [2048]u8,
+    sf_size: [2048]usize,
+    sf_sub: [2048]i32,
     sf_cnt: usize,
-    f_mod: [1024]usize,
-    f_st: [1024]usize,
-    f_ln: [1024]usize,
-    f_inout: [1024]u32,
+    f_mod: [2048]usize,
+    f_st: [2048]usize,
+    f_ln: [2048]usize,
+    f_inout: [2048]u32,
     f_cnt: usize,
 }
 
 spec fn ce_init() -> CrossExports caps(pure);
 impl fn ce_init() -> CrossExports caps(pure) {
     return CrossExports {
-        .pool = [0; 32768], .pool_len = 0,
-        .c_mod = [0; 512], .c_st = [0; 512], .c_ln = [0; 512], .c_val = [0; 512], .c_cnt = 0,
-        .e_mod = [0; 256], .e_est = [0; 256], .e_eln = [0; 256],
-        .e_vst = [0; 256], .e_vln = [0; 256], .e_val = [0; 256], .e_cnt = 0,
-        .s_mod = [0; 128], .s_st = [0; 128], .s_ln = [0; 128], .s_fbase = [0; 128], .s_fcnt = [0; 128], .s_bytes = [0; 128], .s_cnt = 0,
-        .sf_st = [0; 1024], .sf_ln = [0; 1024], .sf_kind = [0; 1024], .sf_size = [0; 1024], .sf_sub = [0; 1024], .sf_cnt = 0,
-        .f_mod = [0; 1024], .f_st = [0; 1024], .f_ln = [0; 1024], .f_inout = [0; 1024], .f_cnt = 0,
+        .ok = true, .err_code = 0,
+        .pool = [0; 65536], .pool_len = 0,
+        .c_mod = [0; 2048], .c_st = [0; 2048], .c_ln = [0; 2048], .c_val = [0; 2048], .c_cnt = 0,
+        .e_mod = [0; 512], .e_est = [0; 512], .e_eln = [0; 512],
+        .e_vst = [0; 512], .e_vln = [0; 512], .e_val = [0; 512], .e_cnt = 0,
+        .s_mod = [0; 256], .s_st = [0; 256], .s_ln = [0; 256], .s_fbase = [0; 256], .s_fcnt = [0; 256], .s_bytes = [0; 256], .s_cnt = 0,
+        .sf_st = [0; 2048], .sf_ln = [0; 2048], .sf_kind = [0; 2048], .sf_size = [0; 2048], .sf_sub = [0; 2048], .sf_cnt = 0,
+        .f_mod = [0; 2048], .f_st = [0; 2048], .f_ln = [0; 2048], .f_inout = [0; 2048], .f_cnt = 0,
     };
 }
 
 spec fn ce_intern(inout ce: CrossExports, in s: []const u8) -> usize caps(pure);
 impl fn ce_intern(inout ce: CrossExports, in s: []const u8) -> usize caps(pure) {
     let st: usize = ce.pool_len;
+    if (ce.pool_len + s.len > MAX_EXP_POOL) {
+        if (ce.ok) { ce.ok = false; ce.err_code = -40; }
+        return st;
+    }
     var i: usize = 0;
-    while (i < s.len && ce.pool_len < 32768) {
+    while (i < s.len) {
         ce.pool[ce.pool_len] = s[i];
         ce.pool_len = ce.pool_len + 1;
         i = i + 1;
@@ -142,74 +130,79 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
     var depth: usize = 0;
     while (lx.idx < src.len) {
         let t: lex.Token = lex.lexer_next(lx, src);
-        if (t.kind == TK_EOF) { break; }
-        if (t.kind == TK_LBRACE) { depth = depth + 1; continue; }
-        if (t.kind == TK_RBRACE) { if (depth > 0) { depth = depth - 1; } continue; }
-        if (depth == 0 && t.kind == TK_KW_CONST) {
+        if (t.kind == lex.TK_EOF) { break; }
+        if (t.kind == lex.TK_LBRACE) { depth = depth + 1; continue; }
+        if (t.kind == lex.TK_RBRACE) { if (depth > 0) { depth = depth - 1; } continue; }
+        if (depth == 0 && t.kind == lex.TK_KW_CONST) {
             let nt: lex.Token = lex.lexer_next(lx, src);
-            if (nt.kind == TK_IDENT) {
+            if (nt.kind == lex.TK_IDENT) {
                 var neg: bool = false;
                 var found_val: bool = false;
                 var cval: i64 = 0;
                 while (lx.idx < src.len) {
                     let ct: lex.Token = lex.lexer_next(lx, src);
-                    if (ct.kind == TK_EOF || ct.kind == TK_SEMI) { break; }
-                    if (ct.kind == TK_EQ) {
+                    if (ct.kind == lex.TK_EOF || ct.kind == lex.TK_SEMICOLON) { break; }
+                    if (ct.kind == lex.TK_EQ) {
                         let vt: lex.Token = lex.lexer_next(lx, src);
-                        if (vt.kind == TK_MINUS) {
+                        if (vt.kind == lex.TK_MINUS) {
                             neg = true;
                             let vt2: lex.Token = lex.lexer_next(lx, src);
-                            if (vt2.kind == TK_INT_LIT) {
+                            if (vt2.kind == lex.TK_INT_LIT) {
                                 cval = parse_i64_lit(src[vt2.lexeme.start..vt2.lexeme.start + vt2.lexeme.len]);
                                 found_val = true;
                             }
-                        } else if (vt.kind == TK_INT_LIT) {
+                        } else if (vt.kind == lex.TK_INT_LIT) {
                             cval = parse_i64_lit(src[vt.lexeme.start..vt.lexeme.start + vt.lexeme.len]);
                             found_val = true;
                         }
                     }
                 }
-                if (found_val && ce.c_cnt < MAX_EXP_CONSTS) {
-                    if (neg) { cval = 0 - cval; }
-                    let ci: usize = ce.c_cnt;
-                    let nm: []const u8 = src[nt.lexeme.start..nt.lexeme.start + nt.lexeme.len];
-                    ce.c_mod[ci] = mid;
-                    ce.c_st[ci] = ce_intern(ce, nm);
-                    ce.c_ln[ci] = nm.len;
-                    ce.c_val[ci] = cval;
-                    ce.c_cnt = ci + 1;
+                if (found_val) {
+                    if (ce.c_cnt < MAX_EXP_CONSTS) {
+                        if (neg) { cval = 0 - cval; }
+                        let ci: usize = ce.c_cnt;
+                        let nm: []const u8 = src[nt.lexeme.start..nt.lexeme.start + nt.lexeme.len];
+                        ce.c_mod[ci] = mid;
+                        ce.c_st[ci] = ce_intern(ce, nm);
+                        ce.c_ln[ci] = nm.len;
+                        ce.c_val[ci] = cval;
+                        ce.c_cnt = ci + 1;
+                    } else if (ce.ok) { ce.ok = false; ce.err_code = -41; }
                 }
             }
-        } else if (depth == 0 && t.kind == TK_KW_ENUM) {
+        } else if (depth == 0 && t.kind == lex.TK_KW_ENUM) {
             let et: lex.Token = lex.lexer_next(lx, src);
-            if (et.kind == TK_IDENT) {
+            if (et.kind == lex.TK_IDENT) {
                 let enm: []const u8 = src[et.lexeme.start..et.lexeme.start + et.lexeme.len];
                 let est: usize = ce_intern(ce, enm);
                 while (lx.idx < src.len) {
                     let bt: lex.Token = lex.lexer_next(lx, src);
-                    if (bt.kind == TK_EOF || bt.kind == TK_LBRACE) { break; }
+                    if (bt.kind == lex.TK_EOF || bt.kind == lex.TK_LBRACE) { break; }
                 }
                 var eval: i64 = 0;
                 while (lx.idx < src.len) {
                     let vt: lex.Token = lex.lexer_next(lx, src);
-                    if (vt.kind == TK_EOF || vt.kind == TK_RBRACE) { break; }
-                    if (vt.kind == TK_IDENT && ce.e_cnt < MAX_EXP_VARS) {
-                        let vnm: []const u8 = src[vt.lexeme.start..vt.lexeme.start + vt.lexeme.len];
-                        let ei: usize = ce.e_cnt;
-                        ce.e_mod[ei] = mid;
-                        ce.e_est[ei] = est;
-                        ce.e_eln[ei] = enm.len;
-                        ce.e_vst[ei] = ce_intern(ce, vnm);
-                        ce.e_vln[ei] = vnm.len;
-                        ce.e_val[ei] = eval;
-                        ce.e_cnt = ei + 1;
-                        eval = eval + 1;
+                    if (vt.kind == lex.TK_EOF || vt.kind == lex.TK_RBRACE) { break; }
+                    if (vt.kind == lex.TK_IDENT) {
+                        if (ce.e_cnt < MAX_EXP_VARS) {
+                            let vnm: []const u8 = src[vt.lexeme.start..vt.lexeme.start + vt.lexeme.len];
+                            let ei: usize = ce.e_cnt;
+                            ce.e_mod[ei] = mid;
+                            ce.e_est[ei] = est;
+                            ce.e_eln[ei] = enm.len;
+                            ce.e_vst[ei] = ce_intern(ce, vnm);
+                            ce.e_vln[ei] = vnm.len;
+                            ce.e_val[ei] = eval;
+                            ce.e_cnt = ei + 1;
+                            eval = eval + 1;
+                        } else if (ce.ok) { ce.ok = false; ce.err_code = -42; }
                     }
                 }
             }
-        } else if (depth == 0 && t.kind == TK_KW_STRUCT) {
+        } else if (depth == 0 && t.kind == lex.TK_KW_STRUCT) {
             let stt: lex.Token = lex.lexer_next(lx, src);
-            if (stt.kind == TK_IDENT && ce.s_cnt < 128) {
+            if (stt.kind == lex.TK_IDENT && ce.s_cnt >= MAX_EXP_STRUCTS) { if (ce.ok) { ce.ok = false; ce.err_code = -43; } }
+            else if (stt.kind == lex.TK_IDENT) {
                 let snm: []const u8 = src[stt.lexeme.start..stt.lexeme.start + stt.lexeme.len];
                 let si: usize = ce.s_cnt;
                 ce.s_mod[si] = mid;
@@ -220,17 +213,18 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
                 ce.s_cnt = si + 1;
                 while (lx.idx < src.len) {
                     let bt2: lex.Token = lex.lexer_next(lx, src);
-                    if (bt2.kind == TK_EOF || bt2.kind == TK_LBRACE) { break; }
+                    if (bt2.kind == lex.TK_EOF || bt2.kind == lex.TK_LBRACE) { break; }
                 }
                 var sd: usize = 1;
                 while (lx.idx < src.len && sd > 0) {
                     let ft: lex.Token = lex.lexer_next(lx, src);
-                    if (ft.kind == TK_EOF) { break; }
-                    if (ft.kind == TK_LBRACE) { sd = sd + 1; continue; }
-                    if (ft.kind == TK_RBRACE) { sd = sd - 1; continue; }
-                    if (sd == 1 && ft.kind == TK_IDENT) {
+                    if (ft.kind == lex.TK_EOF) { break; }
+                    if (ft.kind == lex.TK_LBRACE) { sd = sd + 1; continue; }
+                    if (ft.kind == lex.TK_RBRACE) { sd = sd - 1; continue; }
+                    if (sd == 1 && ft.kind == lex.TK_IDENT) {
                         let ctok: lex.Token = lex.lexer_next(lx, src);
-                        if (ctok.kind == TK_COLON && ce.sf_cnt < 1024) {
+                        if (ctok.kind == lex.TK_COLON && ce.sf_cnt >= MAX_EXP_SFIELDS) { if (ce.ok) { ce.ok = false; ce.err_code = -44; } }
+                        else if (ctok.kind == lex.TK_COLON) {
                             let fnm: []const u8 = src[ft.lexeme.start..ft.lexeme.start + ft.lexeme.len];
                             let sfi: usize = ce.sf_cnt;
                             ce.sf_st[sfi] = ce_intern(ce, fnm);
@@ -240,9 +234,9 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
                             var fsub: i32 = -1;
                             let t0: lex.Token = lex.lexer_next(lx, src);
                             var done_ft: bool = false;
-                            if (t0.kind == TK_LBRACKET) {
+                            if (t0.kind == lex.TK_LBRACKET) {
                                 let t1: lex.Token = lex.lexer_next(lx, src);
-                                if (t1.kind == TK_RBRACKET) {
+                                if (t1.kind == lex.TK_RBRACKET) {
                                     // slice []u8 or []const u8 or []i64 -> 16 bytes
                                     let t2: lex.Token = lex.lexer_next(lx, src);
                                     var ew: []const u8 = src[t2.lexeme.start..t2.lexeme.start + t2.lexeme.len];
@@ -252,7 +246,7 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
                                     }
                                     if (diag.slices_equal(ew, "u8")) { fk = 4; } else { fk = 5; if (diag.slices_equal(ew, "f32") || diag.slices_equal(ew, "f64")) { fsub = -2; } }
                                     fsz = 16;
-                                } else if (t1.kind == TK_INT_LIT) {
+                                } else if (t1.kind == lex.TK_INT_LIT) {
                                     let alen: usize = @as(usize, parse_i64_lit(src[t1.lexeme.start..t1.lexeme.start + t1.lexeme.len]));
                                     let _rb: lex.Token = lex.lexer_next(lx, src);
                                     let te: lex.Token = lex.lexer_next(lx, src);
@@ -264,7 +258,7 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
                                         let dep_a: i64 = mod_graph.find_import_target(mg, mid, ew2);
                                         if (dep_a >= 0) {
                                             let tda: lex.Token = lex.lexer_next(lx, src);
-                                            if (tda.kind == TK_DOT) {
+                                            if (tda.kind == lex.TK_DOT) {
                                                 let tsa: lex.Token = lex.lexer_next(lx, src);
                                                 let sna: []const u8 = src[tsa.lexeme.start..tsa.lexeme.start + tsa.lexeme.len];
                                                 let dsia: i32 = ce_find_struct_in_mod(ce, @as(usize, dep_a), sna);
@@ -291,7 +285,7 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
                                         }
                                     }
                                 }
-                            } else if (t0.kind == TK_QUESTION) {
+                            } else if (t0.kind == lex.TK_QUESTION) {
                                 let tq: lex.Token = lex.lexer_next(lx, src);
                                 let qw: []const u8 = src[tq.lexeme.start..tq.lexeme.start + tq.lexeme.len];
                                 if (diag.slices_equal(qw, "Handle")) {
@@ -301,7 +295,7 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
                                     fk = 7;
                                     fsz = 16;
                                 }
-                            } else if (t0.kind == TK_IDENT) {
+                            } else if (t0.kind == lex.TK_IDENT) {
                                 let w0: []const u8 = src[t0.lexeme.start..t0.lexeme.start + t0.lexeme.len];
                                 if (diag.slices_equal(w0, "f64")) {
                                     fk = 1; fsz = 8;
@@ -311,7 +305,7 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
                                     let dep_i: i64 = mod_graph.find_import_target(mg, mid, w0);
                                     if (dep_i >= 0) {
                                         let td: lex.Token = lex.lexer_next(lx, src);
-                                        if (td.kind == TK_DOT) {
+                                        if (td.kind == lex.TK_DOT) {
                                             let ts2: lex.Token = lex.lexer_next(lx, src);
                                             let sn2: []const u8 = src[ts2.lexeme.start..ts2.lexeme.start + ts2.lexeme.len];
                                             let dsi: i32 = ce_find_struct_in_mod(ce, @as(usize, dep_i), sn2);
@@ -343,38 +337,39 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
                                 var pd2: usize = 0;
                                 while (lx.idx < src.len) {
                                     let tt: lex.Token = lex.lexer_next(lx, src);
-                                    if (tt.kind == TK_EOF) { break; }
-                                    if (tt.kind == TK_LPAREN) { pd2 = pd2 + 1; }
-                                    else if (tt.kind == TK_RPAREN && pd2 > 0) { pd2 = pd2 - 1; }
-                                    else if (pd2 == 0 && tt.kind == TK_COMMA) { break; }
-                                    else if (pd2 == 0 && tt.kind == TK_RBRACE) { sd = sd - 1; break; }
+                                    if (tt.kind == lex.TK_EOF) { break; }
+                                    if (tt.kind == lex.TK_LPAREN) { pd2 = pd2 + 1; }
+                                    else if (tt.kind == lex.TK_RPAREN && pd2 > 0) { pd2 = pd2 - 1; }
+                                    else if (pd2 == 0 && tt.kind == lex.TK_COMMA) { break; }
+                                    else if (pd2 == 0 && tt.kind == lex.TK_RBRACE) { sd = sd - 1; break; }
                                 }
                             }
                         }
                     }
                 }
             }
-        } else if (depth == 0 && t.kind == TK_KW_IMPL) {
+        } else if (depth == 0 && t.kind == lex.TK_KW_IMPL) {
             let fkt: lex.Token = lex.lexer_next(lx, src);
-            if (fkt.kind == TK_KW_FN) {
+            if (fkt.kind == lex.TK_KW_FN) {
                 let fnt: lex.Token = lex.lexer_next(lx, src);
-                if (fnt.kind == TK_IDENT && ce.f_cnt < 1024) {
+                if (fnt.kind == lex.TK_IDENT && ce.f_cnt >= MAX_EXP_FNS) { if (ce.ok) { ce.ok = false; ce.err_code = -45; } }
+                else if (fnt.kind == lex.TK_IDENT) {
                     let fnm2: []const u8 = src[fnt.lexeme.start..fnt.lexeme.start + fnt.lexeme.len];
                     while (lx.idx < src.len) {
                         let lp: lex.Token = lex.lexer_next(lx, src);
-                        if (lp.kind == TK_EOF || lp.kind == TK_LPAREN) { break; }
+                        if (lp.kind == lex.TK_EOF || lp.kind == lex.TK_LPAREN) { break; }
                     }
                     var pd: usize = 1;
                     var pidx: usize = 0;
                     var imask: u32 = 0;
                     while (lx.idx < src.len && pd > 0) {
                         let pt: lex.Token = lex.lexer_next(lx, src);
-                        if (pt.kind == TK_EOF) { break; }
-                        if (pt.kind == TK_LPAREN) { pd = pd + 1; }
-                        else if (pt.kind == TK_RPAREN) { pd = pd - 1; }
-                        else if (pd == 1 && pt.kind == TK_KW_INOUT) {
+                        if (pt.kind == lex.TK_EOF) { break; }
+                        if (pt.kind == lex.TK_LPAREN) { pd = pd + 1; }
+                        else if (pt.kind == lex.TK_RPAREN) { pd = pd - 1; }
+                        else if (pd == 1 && pt.kind == lex.TK_KW_INOUT) {
                             if (pidx < 32) { imask = imask | (@as(u32, 1) << @as(u32, pidx)); }
-                        } else if (pd == 1 && pt.kind == TK_COMMA) {
+                        } else if (pd == 1 && pt.kind == lex.TK_COMMA) {
                             pidx = pidx + 1;
                         }
                     }
@@ -437,6 +432,11 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
             scan_module_exports(ce, mg, mi0, src_buf[0..@as(usize, nr0)]);
         }
         ti0 = ti0 + 1;
+    }
+    if (!ce.ok) {
+        println_str("L3_EXPORT_TABLE_OVERFLOW");
+        println_i64(ce.err_code);
+        return ce.err_code;
     }
 
     // Prepare ld command script (ZERO cc, ZERO as, ZERO qbe, ZERO zig!)
@@ -656,6 +656,7 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
     if (target_win) {
         let pe_sz: i64 = nlink.link_coff64_to_pe64(out_path, mg.topo_order[0..mg.topo_count], mg.topo_count, out_path);
         if (pe_sz <= 0) {
+            println_str("L3_PE_LINK_FAIL");
             return pe_sz;
         }
         return @as(i64, mg.topo_count);

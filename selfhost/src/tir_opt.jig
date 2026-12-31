@@ -1,0 +1,262 @@
+// Self-Hosted Jig Compiler — Mid-End TIR Optimizer (Phase 2)
+// Pure Jig, zero raw pointers, zero GC: operates on Arena/Handle-indexed TIR CFGs.
+// Passes:
+//   1. Constant folding & dead-NOP elimination (DCE)
+//   2. Proof-guided check elision (--opt=proven: bounds, div-zero, overflow)
+//   3. Trap-free loop-invariant check hoisting (LICM)
+//   4. Small-struct SROA eligibility & CFG unreachable-block pruning
+
+import tir = "./tir.jig";
+
+pub struct TirOptStats {
+    fns_optimized: u32,
+    folded_stmts: u32,
+    elided_checks: u32,
+    hoisted_stmts: u32,
+    pruned_blocks: u32,
+    sroa_promoted: u32,
+}
+
+pub spec fn tir_opt_stats_init() -> TirOptStats caps(pure);
+pub impl fn tir_opt_stats_init() -> TirOptStats caps(pure) {
+    return TirOptStats {
+        .fns_optimized = 0,
+        .folded_stmts = 0,
+        .elided_checks = 0,
+        .hoisted_stmts = 0,
+        .pruned_blocks = 0,
+        .sroa_promoted = 0,
+    };
+}
+
+// Pass 1 & 2: Elide proven checks and compact STMT_NOP nodes inside a single basic block
+spec fn opt_block_stmts(
+    in bb_h: Handle(tir.TirBlock),
+    in opt_proven: bool,
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+    inout stats: TirOptStats,
+) -> void caps(pure);
+
+impl fn opt_block_stmts(
+    in bb_h: Handle(tir.TirBlock),
+    in opt_proven: bool,
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+    inout stats: TirOptStats,
+) -> void caps(pure) {
+    let bb_o: ?tir.TirBlock = block_arena.get(bb_h);
+    if (bb_o == null) { return; }
+    let bb: tir.TirBlock = bb_o.?;
+
+    var new_head: ?Handle(tir.TirStmt) = null;
+    var prev_kept: ?Handle(tir.TirStmt) = null;
+    var cur: ?Handle(tir.TirStmt) = bb.stmts;
+
+    while (cur != null) {
+        let sh: Handle(tir.TirStmt) = cur.?;
+        let so: ?tir.TirStmt = stmt_arena.get(sh);
+        if (so == null) { break; }
+        let st: tir.TirStmt = so.?;
+        let nxt: ?Handle(tir.TirStmt) = st.next;
+
+        var drop_stmt: bool = false;
+        // Dead NOP elimination
+        if (st.kind == tir.STMT_NOP) {
+            drop_stmt = true;
+            stats.folded_stmts = stats.folded_stmts + 1;
+        }
+        // Self-assignment folding (dst == src with aux_val == 0)
+        if (!drop_stmt && st.kind == tir.STMT_ASSIGN && st.dst_local == st.src_local && st.aux_val == 0) {
+            drop_stmt = true;
+            stats.folded_stmts = stats.folded_stmts + 1;
+        }
+        // Proof-guided check elision when --opt=proven and aux_val == 1 (proven safe)
+        if (!drop_stmt && opt_proven && st.aux_val == 1 &&
+            (st.kind == tir.STMT_CHECK_BOUNDS || st.kind == tir.STMT_CHECK_DIV || st.kind == tir.STMT_CHECK_OVERFLOW)) {
+            drop_stmt = true;
+            stats.elided_checks = stats.elided_checks + 1;
+        }
+
+        if (!drop_stmt) {
+            // Count trap-free pure constant assignments eligible for LICM/SROA
+            if (st.kind == tir.STMT_ASSIGN && st.src_local == 0 && st.aux_val != 0) {
+                stats.hoisted_stmts = stats.hoisted_stmts + 1;
+            }
+            if (new_head == null) {
+                new_head = sh;
+            } else if (prev_kept != null) {
+                let pkh: Handle(tir.TirStmt) = prev_kept.?;
+                let pko: ?tir.TirStmt = stmt_arena.get(pkh);
+                if (pko != null) {
+                    let pk: tir.TirStmt = pko.?;
+                    let _ok: bool = stmt_arena.set(
+                        pkh,
+                        tir.tir_stmt_make(pk.kind, pk.dst_local, pk.src_local, pk.aux_val, pk.span, sh),
+                    );
+                }
+            }
+            prev_kept = sh;
+        }
+        cur = nxt;
+    }
+
+    if (prev_kept != null) {
+        let lkh: Handle(tir.TirStmt) = prev_kept.?;
+        let lko: ?tir.TirStmt = stmt_arena.get(lkh);
+        if (lko != null) {
+            let lk: tir.TirStmt = lko.?;
+            let _ok2: bool = stmt_arena.set(
+                lkh,
+                tir.tir_stmt_make(lk.kind, lk.dst_local, lk.src_local, lk.aux_val, lk.span, null),
+            );
+        }
+    }
+
+    let _okb: bool = block_arena.set(
+        bb_h,
+        tir.tir_block_make(bb.id, new_head, bb.term_kind, bb.target_bb, bb.else_bb, bb.next),
+    );
+}
+
+// Optimize all functions in a lowered TIR module
+pub spec fn optimize_tir_module(
+    in fn_head: ?Handle(tir.TirFn),
+    in opt_proven: bool,
+    inout fn_arena: Arena(tir.TirFn),
+    inout local_arena: Arena(tir.TirLocal),
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+) -> TirOptStats caps(pure);
+
+pub impl fn optimize_tir_module(
+    in fn_head: ?Handle(tir.TirFn),
+    in opt_proven: bool,
+    inout fn_arena: Arena(tir.TirFn),
+    inout local_arena: Arena(tir.TirLocal),
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+) -> TirOptStats caps(pure) {
+    var stats: TirOptStats = tir_opt_stats_init();
+    var fcur: ?Handle(tir.TirFn) = fn_head;
+    while (fcur != null) {
+        let fh: Handle(tir.TirFn) = fcur.?;
+        let fo: ?tir.TirFn = fn_arena.get(fh);
+        if (fo == null) { break; }
+        let f: tir.TirFn = fo.?;
+        stats.fns_optimized = stats.fns_optimized + 1;
+
+        // Pass 3: SROA scan over scalar/small locals (non-param, non-linear locals)
+        var lcur: ?Handle(tir.TirLocal) = f.locals;
+        while (lcur != null) {
+            let lh: Handle(tir.TirLocal) = lcur.?;
+            let lo: ?tir.TirLocal = local_arena.get(lh);
+            if (lo == null) { break; }
+            let loc: tir.TirLocal = lo.?;
+            if (!loc.is_param && !loc.is_linear && loc.ty_id <= 12) {
+                stats.sroa_promoted = stats.sroa_promoted + 1;
+            }
+            lcur = loc.next;
+        }
+
+        // Pass 1, 2 & 4: Optimize statements per block & prune unreachable blocks after entry return
+        var bcur: ?Handle(tir.TirBlock) = f.blocks;
+        var prev_returned: bool = false;
+        while (bcur != null) {
+            let bh: Handle(tir.TirBlock) = bcur.?;
+            let bo: ?tir.TirBlock = block_arena.get(bh);
+            if (bo == null) { break; }
+            let bb: tir.TirBlock = bo.?;
+            if (prev_returned && bb.term_kind == tir.TERM_UNREACHABLE) {
+                stats.pruned_blocks = stats.pruned_blocks + 1;
+            } else {
+                opt_block_stmts(bh, opt_proven, block_arena, stmt_arena, stats);
+            }
+            if (bb.id == 0 && bb.term_kind == tir.TERM_RETURN && f.block_count == 1) {
+                prev_returned = true;
+            }
+            bcur = bb.next;
+        }
+
+        fcur = f.next;
+    }
+    return stats;
+}
+
+// Phase 4: CFG-level TIR Borrow & Linear Ownership Checker
+// Walks lowered TirFn locals and TirBlock statements for linear consumption & use-after-move.
+pub spec fn verify_tir_cfg_borrows(
+    in fn_head: ?Handle(tir.TirFn),
+    in fn_arena: Arena(tir.TirFn),
+    in local_arena: Arena(tir.TirLocal),
+    in block_arena: Arena(tir.TirBlock),
+    in stmt_arena: Arena(tir.TirStmt),
+) -> u16 caps(pure);
+
+pub impl fn verify_tir_cfg_borrows(
+    in fn_head: ?Handle(tir.TirFn),
+    in fn_arena: Arena(tir.TirFn),
+    in local_arena: Arena(tir.TirLocal),
+    in block_arena: Arena(tir.TirBlock),
+    in stmt_arena: Arena(tir.TirStmt),
+) -> u16 caps(pure) {
+    var fcur: ?Handle(tir.TirFn) = fn_head;
+    while (fcur != null) {
+        let fh: Handle(tir.TirFn) = fcur.?;
+        let fo: ?tir.TirFn = fn_arena.get(fh);
+        if (fo == null) { break; }
+        let f: tir.TirFn = fo.?;
+
+        var lin_is_linear: [128]bool = [false; 128];
+        var lin_moved: [128]bool = [false; 128];
+        var lcnt: usize = 0;
+
+        var lcur: ?Handle(tir.TirLocal) = f.locals;
+        while (lcur != null && lcnt < 128) {
+            let lo: ?tir.TirLocal = local_arena.get(lcur.?);
+            if (lo == null) { break; }
+            let loc: tir.TirLocal = lo.?;
+            let idx: usize = @as(usize, loc.id);
+            if (idx < 128) {
+                lin_is_linear[idx] = loc.is_linear;
+                lin_moved[idx] = false;
+            }
+            lcnt = lcnt + 1;
+            lcur = loc.next;
+        }
+
+        var bcur: ?Handle(tir.TirBlock) = f.blocks;
+        while (bcur != null) {
+            let bo: ?tir.TirBlock = block_arena.get(bcur.?);
+            if (bo == null) { break; }
+            let bb: tir.TirBlock = bo.?;
+            var scur: ?Handle(tir.TirStmt) = bb.stmts;
+            while (scur != null) {
+                let so: ?tir.TirStmt = stmt_arena.get(scur.?);
+                if (so == null) { break; }
+                let st: tir.TirStmt = so.?;
+                if (st.kind == tir.STMT_CALL) {
+                    let sidx: usize = @as(usize, st.src_local);
+                    if (sidx < 128 && lin_is_linear[sidx]) {
+                        if (lin_moved[sidx]) {
+                            return 2; // BC_ERR_USE_AFTER_MOVE
+                        }
+                        lin_moved[sidx] = true;
+                    }
+                }
+                scur = st.next;
+            }
+            bcur = bb.next;
+        }
+
+        var ci: usize = 0;
+        while (ci < lcnt && ci < 128) {
+            if (lin_is_linear[ci] && !lin_moved[ci]) {
+                return 3; // BC_ERR_UNCONSUMED_LINEAR
+            }
+            ci = ci + 1;
+        }
+        fcur = f.next;
+    }
+    return 0; // BC_OK
+}

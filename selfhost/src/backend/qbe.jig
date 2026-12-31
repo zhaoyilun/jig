@@ -1,4 +1,4 @@
-// Self-Hosted Jig Compiler — Deterministic QBE SSA IL Backend (L2 Pure-Jig Standalone)
+// Self-Hosted Jig Compiler 鈥?Deterministic QBE SSA IL Backend (L2 Pure-Jig Standalone)
 // Zero LLVM dependency; lowers functions, locals, control flow, arithmetic, bitwise ops,
 // comparisons, calls, and I/O builtins into QBE SSA IL.
 
@@ -8,54 +8,6 @@ import ast = "../ast.jig";
 import mono = "../mono.jig";
 
 const DECL_IMPL_FN: u8 = 1;
-const TK_EOF: u16 = 0;
-const TK_IDENT: u16 = 2;
-const TK_INT_LIT: u16 = 3;
-const TK_STRING_LIT: u16 = 5;
-const TK_KW_INVARIANT: u16 = 17;
-const TK_KW_LET: u16 = 29;
-const TK_KW_VAR: u16 = 30;
-const TK_KW_IF: u16 = 34;
-const TK_KW_ELSE: u16 = 35;
-const TK_KW_WHILE: u16 = 36;
-const TK_KW_RETURN: u16 = 37;
-const TK_KW_BREAK: u16 = 38;
-const TK_KW_CONTINUE: u16 = 39;
-const TK_KW_TRUE: u16 = 40;
-const TK_KW_FALSE: u16 = 41;
-const TK_KW_ASSERT: u16 = 42;
-const TK_BUILTIN: u16 = 70;
-const TK_LPAREN: u16 = 100;
-const TK_RPAREN: u16 = 101;
-const TK_LBRACE: u16 = 102;
-const TK_RBRACE: u16 = 103;
-const TK_COMMA: u16 = 106;
-const TK_COLON: u16 = 107;
-const TK_SEMICOLON: u16 = 108;
-const TK_EQ: u16 = 114;
-const TK_EQ_EQ: u16 = 115;
-const TK_BANG: u16 = 116;
-const TK_BANG_EQ: u16 = 117;
-const TK_LT: u16 = 118;
-const TK_LT_EQ: u16 = 119;
-const TK_GT: u16 = 120;
-const TK_GT_EQ: u16 = 121;
-const TK_PLUS: u16 = 122;
-const TK_MINUS: u16 = 124;
-const TK_STAR: u16 = 126;
-const TK_SLASH: u16 = 128;
-const TK_PERCENT: u16 = 130;
-const TK_AMP: u16 = 131;
-const TK_AMP_AMP: u16 = 132;
-const TK_PIPE: u16 = 133;
-const TK_PIPE_PIPE: u16 = 134;
-const TK_CARET: u16 = 135;
-const TK_TILDE: u16 = 136;
-const TK_LT_LT: u16 = 137;
-const TK_GT_GT: u16 = 138;
-const TK_PLUS_PCT: u16 = 139;
-const TK_MINUS_PCT: u16 = 140;
-const TK_STAR_PCT: u16 = 141;
 
 struct QbeState {
     pos: usize,
@@ -166,11 +118,11 @@ impl fn find_qbe_body_span(in src: []const u8, in start_off: usize) -> diag.Slic
     var depth: usize = 0;
     while (lx.idx < src.len) {
         let t: lex.Token = lex.lexer_next(lx, src);
-        if (t.kind == TK_EOF) { break; }
-        if (t.kind == TK_LBRACE) {
+        if (t.kind == lex.TK_EOF) { break; }
+        if (t.kind == lex.TK_LBRACE) {
             if (depth == 0) { b_start = t.span.byte_start; }
             depth = depth + 1;
-        } else if (t.kind == TK_RBRACE) {
+        } else if (t.kind == lex.TK_RBRACE) {
             if (depth > 0) { depth = depth - 1; }
             if (depth == 0) {
                 return diag.slice_span_new(b_start, (t.span.byte_start + 1) - b_start);
@@ -211,55 +163,55 @@ spec fn qbe_expr(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
 spec fn qbe_primary(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure);
 impl fn qbe_primary(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure) {
     let t: lex.Token = qbe_next(st, src);
-    if (t.kind == TK_INT_LIT) {
+    if (t.kind == lex.TK_INT_LIT) {
         return qbe_emit_const(st, src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)], out);
     }
-    if (t.kind == TK_KW_TRUE) {
+    if (t.kind == lex.TK_KW_TRUE) {
         return qbe_emit_const(st, "1", out);
     }
-    if (t.kind == TK_KW_FALSE) {
+    if (t.kind == lex.TK_KW_FALSE) {
         return qbe_emit_const(st, "0", out);
     }
-    if (t.kind == TK_LPAREN) {
+    if (t.kind == lex.TK_LPAREN) {
         let v: usize = qbe_expr(st, mod_id, src, out);
         let rp: lex.Token = qbe_peek(st, src);
-        if (rp.kind == TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
+        if (rp.kind == lex.TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
         return v;
     }
-    if (t.kind == TK_BUILTIN) {
+    if (t.kind == lex.TK_BUILTIN) {
         // @as(Type, expr) -> skip Type up to comma, evaluate expr
         let lp: lex.Token = qbe_peek(st, src);
-        if (lp.kind == TK_LPAREN) {
+        if (lp.kind == lex.TK_LPAREN) {
             let _c1: lex.Token = qbe_next(st, src);
             var depth: usize = 0;
             while (true) {
                 let tk: lex.Token = qbe_next(st, src);
-                if (tk.kind == TK_EOF) { break; }
-                if (tk.kind == TK_LPAREN) { depth = depth + 1; }
-                else if (tk.kind == TK_RPAREN) {
+                if (tk.kind == lex.TK_EOF) { break; }
+                if (tk.kind == lex.TK_LPAREN) { depth = depth + 1; }
+                else if (tk.kind == lex.TK_RPAREN) {
                     if (depth == 0) { return qbe_emit_const(st, "0", out); }
                     depth = depth - 1;
-                } else if (tk.kind == TK_COMMA && depth == 0) {
+                } else if (tk.kind == lex.TK_COMMA && depth == 0) {
                     let v: usize = qbe_expr(st, mod_id, src, out);
                     let rp2: lex.Token = qbe_peek(st, src);
-                    if (rp2.kind == TK_RPAREN) { let _c2: lex.Token = qbe_next(st, src); }
+                    if (rp2.kind == lex.TK_RPAREN) { let _c2: lex.Token = qbe_next(st, src); }
                     return v;
                 }
             }
         }
         return qbe_emit_const(st, "0", out);
     }
-    if (t.kind == TK_IDENT) {
+    if (t.kind == lex.TK_IDENT) {
         let name: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
         let nxt: lex.Token = qbe_peek(st, src);
-        if (nxt.kind == TK_LPAREN) {
+        if (nxt.kind == lex.TK_LPAREN) {
             let _lp: lex.Token = qbe_next(st, src);
             var arg_tmps: [16]usize = [0; 16];
             var arg_cnt: usize = 0;
             while (true) {
                 let pk: lex.Token = qbe_peek(st, src);
-                if (pk.kind == TK_EOF || pk.kind == TK_RPAREN) {
-                    if (pk.kind == TK_RPAREN) { let _rp: lex.Token = qbe_next(st, src); }
+                if (pk.kind == lex.TK_EOF || pk.kind == lex.TK_RPAREN) {
+                    if (pk.kind == lex.TK_RPAREN) { let _rp: lex.Token = qbe_next(st, src); }
                     break;
                 }
                 let at: usize = qbe_expr(st, mod_id, src, out);
@@ -268,7 +220,7 @@ impl fn qbe_primary(inout st: QbeState, in mod_id: []const u8, in src: []const u
                     arg_cnt = arg_cnt + 1;
                 }
                 let cm: lex.Token = qbe_peek(st, src);
-                if (cm.kind == TK_COMMA) { let _c: lex.Token = qbe_next(st, src); }
+                if (cm.kind == lex.TK_COMMA) { let _c: lex.Token = qbe_next(st, src); }
             }
             let dst: usize = qbe_new_tmp(st);
             let _a: bool = diag.append_slice(out, st.pos, "    %t");
@@ -303,19 +255,19 @@ impl fn qbe_primary(inout st: QbeState, in mod_id: []const u8, in src: []const u
 spec fn qbe_unary(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure);
 impl fn qbe_unary(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> usize caps(pure) {
     let pk: lex.Token = qbe_peek(st, src);
-    if (pk.kind == TK_MINUS) {
+    if (pk.kind == lex.TK_MINUS) {
         let _m: lex.Token = qbe_next(st, src);
         let z: usize = qbe_emit_const(st, "0", out);
         let v: usize = qbe_unary(st, mod_id, src, out);
         return qbe_emit_binop(st, "sub", z, v, out);
     }
-    if (pk.kind == TK_BANG) {
+    if (pk.kind == lex.TK_BANG) {
         let _b: lex.Token = qbe_next(st, src);
         let v: usize = qbe_unary(st, mod_id, src, out);
         let z: usize = qbe_emit_const(st, "0", out);
         return qbe_emit_binop(st, "ceql", v, z, out);
     }
-    if (pk.kind == TK_TILDE) {
+    if (pk.kind == lex.TK_TILDE) {
         let _t: lex.Token = qbe_next(st, src);
         let v: usize = qbe_unary(st, mod_id, src, out);
         let m1: usize = qbe_emit_const(st, "-1", out);
@@ -329,15 +281,15 @@ impl fn qbe_mul(inout st: QbeState, in mod_id: []const u8, in src: []const u8, i
     var lhs: usize = qbe_unary(st, mod_id, src, out);
     while (true) {
         let pk: lex.Token = qbe_peek(st, src);
-        if (pk.kind == TK_STAR || pk.kind == TK_STAR_PCT) {
+        if (pk.kind == lex.TK_STAR || pk.kind == lex.TK_STAR_PCT) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_unary(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "mul", lhs, rhs, out);
-        } else if (pk.kind == TK_SLASH) {
+        } else if (pk.kind == lex.TK_SLASH) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_unary(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "div", lhs, rhs, out);
-        } else if (pk.kind == TK_PERCENT) {
+        } else if (pk.kind == lex.TK_PERCENT) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_unary(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "rem", lhs, rhs, out);
@@ -353,11 +305,11 @@ impl fn qbe_add(inout st: QbeState, in mod_id: []const u8, in src: []const u8, i
     var lhs: usize = qbe_mul(st, mod_id, src, out);
     while (true) {
         let pk: lex.Token = qbe_peek(st, src);
-        if (pk.kind == TK_PLUS || pk.kind == TK_PLUS_PCT) {
+        if (pk.kind == lex.TK_PLUS || pk.kind == lex.TK_PLUS_PCT) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_mul(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "add", lhs, rhs, out);
-        } else if (pk.kind == TK_MINUS || pk.kind == TK_MINUS_PCT) {
+        } else if (pk.kind == lex.TK_MINUS || pk.kind == lex.TK_MINUS_PCT) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_mul(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "sub", lhs, rhs, out);
@@ -373,11 +325,11 @@ impl fn qbe_shift(inout st: QbeState, in mod_id: []const u8, in src: []const u8,
     var lhs: usize = qbe_add(st, mod_id, src, out);
     while (true) {
         let pk: lex.Token = qbe_peek(st, src);
-        if (pk.kind == TK_LT_LT) {
+        if (pk.kind == lex.TK_LT_LT) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_add(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "shl", lhs, rhs, out);
-        } else if (pk.kind == TK_GT_GT) {
+        } else if (pk.kind == lex.TK_GT_GT) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_add(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "sar", lhs, rhs, out);
@@ -393,7 +345,7 @@ impl fn qbe_bitand(inout st: QbeState, in mod_id: []const u8, in src: []const u8
     var lhs: usize = qbe_shift(st, mod_id, src, out);
     while (true) {
         let pk: lex.Token = qbe_peek(st, src);
-        if (pk.kind == TK_AMP) {
+        if (pk.kind == lex.TK_AMP) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_shift(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "and", lhs, rhs, out);
@@ -409,7 +361,7 @@ impl fn qbe_bitxor(inout st: QbeState, in mod_id: []const u8, in src: []const u8
     var lhs: usize = qbe_bitand(st, mod_id, src, out);
     while (true) {
         let pk: lex.Token = qbe_peek(st, src);
-        if (pk.kind == TK_CARET) {
+        if (pk.kind == lex.TK_CARET) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_bitand(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "xor", lhs, rhs, out);
@@ -425,7 +377,7 @@ impl fn qbe_bitor(inout st: QbeState, in mod_id: []const u8, in src: []const u8,
     var lhs: usize = qbe_bitxor(st, mod_id, src, out);
     while (true) {
         let pk: lex.Token = qbe_peek(st, src);
-        if (pk.kind == TK_PIPE) {
+        if (pk.kind == lex.TK_PIPE) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_bitxor(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "or", lhs, rhs, out);
@@ -441,27 +393,27 @@ impl fn qbe_cmp(inout st: QbeState, in mod_id: []const u8, in src: []const u8, i
     var lhs: usize = qbe_bitor(st, mod_id, src, out);
     while (true) {
         let pk: lex.Token = qbe_peek(st, src);
-        if (pk.kind == TK_EQ_EQ) {
+        if (pk.kind == lex.TK_EQ_EQ) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_bitor(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "ceql", lhs, rhs, out);
-        } else if (pk.kind == TK_BANG_EQ) {
+        } else if (pk.kind == lex.TK_BANG_EQ) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_bitor(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "cnel", lhs, rhs, out);
-        } else if (pk.kind == TK_LT) {
+        } else if (pk.kind == lex.TK_LT) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_bitor(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "csltl", lhs, rhs, out);
-        } else if (pk.kind == TK_LT_EQ) {
+        } else if (pk.kind == lex.TK_LT_EQ) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_bitor(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "cslel", lhs, rhs, out);
-        } else if (pk.kind == TK_GT) {
+        } else if (pk.kind == lex.TK_GT) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_bitor(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "csgtl", lhs, rhs, out);
-        } else if (pk.kind == TK_GT_EQ) {
+        } else if (pk.kind == lex.TK_GT_EQ) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_bitor(st, mod_id, src, out);
             lhs = qbe_emit_binop(st, "csgel", lhs, rhs, out);
@@ -477,7 +429,7 @@ impl fn qbe_and(inout st: QbeState, in mod_id: []const u8, in src: []const u8, i
     var lhs: usize = qbe_cmp(st, mod_id, src, out);
     while (true) {
         let pk: lex.Token = qbe_peek(st, src);
-        if (pk.kind == TK_AMP_AMP) {
+        if (pk.kind == lex.TK_AMP_AMP) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_cmp(st, mod_id, src, out);
             let z: usize = qbe_emit_const(st, "0", out);
@@ -495,7 +447,7 @@ impl fn qbe_expr(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
     var lhs: usize = qbe_and(st, mod_id, src, out);
     while (true) {
         let pk: lex.Token = qbe_peek(st, src);
-        if (pk.kind == TK_PIPE_PIPE) {
+        if (pk.kind == lex.TK_PIPE_PIPE) {
             let _op: lex.Token = qbe_next(st, src);
             let rhs: usize = qbe_and(st, mod_id, src, out);
             let z: usize = qbe_emit_const(st, "0", out);
@@ -514,11 +466,11 @@ spec fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
 spec fn qbe_block(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> void caps(pure);
 impl fn qbe_block(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> void caps(pure) {
     let lb: lex.Token = qbe_peek(st, src);
-    if (lb.kind == TK_LBRACE) { let _c: lex.Token = qbe_next(st, src); }
+    if (lb.kind == lex.TK_LBRACE) { let _c: lex.Token = qbe_next(st, src); }
     while (true) {
         let pk: lex.Token = qbe_peek(st, src);
-        if (pk.kind == TK_EOF || pk.kind == TK_RBRACE) {
-            if (pk.kind == TK_RBRACE) { let _c2: lex.Token = qbe_next(st, src); }
+        if (pk.kind == lex.TK_EOF || pk.kind == lex.TK_RBRACE) {
+            if (pk.kind == lex.TK_RBRACE) { let _c2: lex.Token = qbe_next(st, src); }
             break;
         }
         qbe_stmt(st, mod_id, src, out);
@@ -527,30 +479,30 @@ impl fn qbe_block(inout st: QbeState, in mod_id: []const u8, in src: []const u8,
 
 impl fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, inout out: []u8) -> void caps(pure) {
     let pk: lex.Token = qbe_peek(st, src);
-    if (pk.kind == TK_EOF) { return; }
-    if (pk.kind == TK_SEMICOLON) {
+    if (pk.kind == lex.TK_EOF) { return; }
+    if (pk.kind == lex.TK_SEMICOLON) {
         let _s: lex.Token = qbe_next(st, src);
         return;
     }
-    if (pk.kind == TK_KW_INVARIANT || pk.kind == TK_KW_ASSERT) {
+    if (pk.kind == lex.TK_KW_INVARIANT || pk.kind == lex.TK_KW_ASSERT) {
         let _kw: lex.Token = qbe_next(st, src);
         while (true) {
             let tk: lex.Token = qbe_next(st, src);
-            if (tk.kind == TK_EOF || tk.kind == TK_SEMICOLON) { break; }
+            if (tk.kind == lex.TK_EOF || tk.kind == lex.TK_SEMICOLON) { break; }
         }
         return;
     }
-    if (pk.kind == TK_KW_LET || pk.kind == TK_KW_VAR) {
+    if (pk.kind == lex.TK_KW_LET || pk.kind == lex.TK_KW_VAR) {
         let _kw: lex.Token = qbe_next(st, src);
         let nt: lex.Token = qbe_next(st, src);
         // Skip optional `: Type` up to `=`
         while (true) {
             let tk: lex.Token = qbe_peek(st, src);
-            if (tk.kind == TK_EOF || tk.kind == TK_EQ || tk.kind == TK_SEMICOLON) { break; }
+            if (tk.kind == lex.TK_EOF || tk.kind == lex.TK_EQ || tk.kind == lex.TK_SEMICOLON) { break; }
             let _sk: lex.Token = qbe_next(st, src);
         }
         let eq: lex.Token = qbe_peek(st, src);
-        if (eq.kind == TK_EQ) {
+        if (eq.kind == lex.TK_EQ) {
             let _e: lex.Token = qbe_next(st, src);
             let val_t: usize = qbe_expr(st, mod_id, src, out);
             let vi: i64 = qbe_find_var(st, src, src[nt.lexeme.start..(nt.lexeme.start + nt.lexeme.len)]);
@@ -563,20 +515,20 @@ impl fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
             }
         }
         let sc: lex.Token = qbe_peek(st, src);
-        if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+        if (sc.kind == lex.TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
         st.terminated = false;
         return;
     }
-    if (pk.kind == TK_KW_RETURN) {
+    if (pk.kind == lex.TK_KW_RETURN) {
         let _kw: lex.Token = qbe_next(st, src);
         let nx: lex.Token = qbe_peek(st, src);
-        if (nx.kind == TK_SEMICOLON || nx.kind == TK_RBRACE || nx.kind == TK_EOF) {
-            if (nx.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+        if (nx.kind == lex.TK_SEMICOLON || nx.kind == lex.TK_RBRACE || nx.kind == lex.TK_EOF) {
+            if (nx.kind == lex.TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
             let _r: bool = diag.append_slice(out, st.pos, "    ret 0\n");
         } else {
             let rv: usize = qbe_expr(st, mod_id, src, out);
             let sc: lex.Token = qbe_peek(st, src);
-            if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+            if (sc.kind == lex.TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
             let _r1: bool = diag.append_slice(out, st.pos, "    ret %t");
             let _r2: bool = diag.append_usize(out, st.pos, rv);
             let _r3: bool = diag.append_byte(out, st.pos, 10);
@@ -584,10 +536,10 @@ impl fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
         st.terminated = true;
         return;
     }
-    if (pk.kind == TK_KW_BREAK) {
+    if (pk.kind == lex.TK_KW_BREAK) {
         let _kw: lex.Token = qbe_next(st, src);
         let sc: lex.Token = qbe_peek(st, src);
-        if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+        if (sc.kind == lex.TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
         if (st.in_loop) {
             let _j1: bool = diag.append_slice(out, st.pos, "    jmp @L");
             let _j2: bool = diag.append_usize(out, st.pos, st.loop_end_lbl);
@@ -596,10 +548,10 @@ impl fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
         }
         return;
     }
-    if (pk.kind == TK_KW_CONTINUE) {
+    if (pk.kind == lex.TK_KW_CONTINUE) {
         let _kw: lex.Token = qbe_next(st, src);
         let sc: lex.Token = qbe_peek(st, src);
-        if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+        if (sc.kind == lex.TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
         if (st.in_loop) {
             let _j1: bool = diag.append_slice(out, st.pos, "    jmp @L");
             let _j2: bool = diag.append_usize(out, st.pos, st.loop_hdr_lbl);
@@ -608,13 +560,13 @@ impl fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
         }
         return;
     }
-    if (pk.kind == TK_KW_IF) {
+    if (pk.kind == lex.TK_KW_IF) {
         let _kw: lex.Token = qbe_next(st, src);
         let lp: lex.Token = qbe_peek(st, src);
-        if (lp.kind == TK_LPAREN) { let _c: lex.Token = qbe_next(st, src); }
+        if (lp.kind == lex.TK_LPAREN) { let _c: lex.Token = qbe_next(st, src); }
         let cond_t: usize = qbe_expr(st, mod_id, src, out);
         let rp: lex.Token = qbe_peek(st, src);
-        if (rp.kind == TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
+        if (rp.kind == lex.TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
         let l_then: usize = qbe_new_lbl(st);
         let l_else: usize = qbe_new_lbl(st);
         let l_end: usize = qbe_new_lbl(st);
@@ -642,10 +594,10 @@ impl fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
         let _le3: bool = diag.append_byte(out, st.pos, 10);
         st.terminated = false;
         let epk: lex.Token = qbe_peek(st, src);
-        if (epk.kind == TK_KW_ELSE) {
+        if (epk.kind == lex.TK_KW_ELSE) {
             let _ek: lex.Token = qbe_next(st, src);
             let epk2: lex.Token = qbe_peek(st, src);
-            if (epk2.kind == TK_KW_IF) {
+            if (epk2.kind == lex.TK_KW_IF) {
                 qbe_stmt(st, mod_id, src, out);
             } else {
                 qbe_block(st, mod_id, src, out);
@@ -663,7 +615,7 @@ impl fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
         st.terminated = false;
         return;
     }
-    if (pk.kind == TK_KW_WHILE) {
+    if (pk.kind == lex.TK_KW_WHILE) {
         let _kw: lex.Token = qbe_next(st, src);
         let l_hdr: usize = qbe_new_lbl(st);
         let l_body: usize = qbe_new_lbl(st);
@@ -676,10 +628,10 @@ impl fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
         let _lh2: bool = diag.append_usize(out, st.pos, l_hdr);
         let _lh3: bool = diag.append_byte(out, st.pos, 10);
         let lp: lex.Token = qbe_peek(st, src);
-        if (lp.kind == TK_LPAREN) { let _c: lex.Token = qbe_next(st, src); }
+        if (lp.kind == lex.TK_LPAREN) { let _c: lex.Token = qbe_next(st, src); }
         let cond_t: usize = qbe_expr(st, mod_id, src, out);
         let rp: lex.Token = qbe_peek(st, src);
-        if (rp.kind == TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
+        if (rp.kind == lex.TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
         let _jb1: bool = diag.append_slice(out, st.pos, "    jnz %t");
         let _jb2: bool = diag.append_usize(out, st.pos, cond_t);
         let _jb3: bool = diag.append_slice(out, st.pos, ", @L");
@@ -714,19 +666,19 @@ impl fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
         st.terminated = false;
         return;
     }
-    if (pk.kind == TK_IDENT) {
+    if (pk.kind == lex.TK_IDENT) {
         let save_idx: usize = st.lx_idx;
         let id_t: lex.Token = qbe_next(st, src);
         let tl: []const u8 = src[id_t.lexeme.start..(id_t.lexeme.start + id_t.lexeme.len)];
         let nx: lex.Token = qbe_peek(st, src);
-        if (diag.slices_equal(tl, "println_str") && nx.kind == TK_LPAREN) {
+        if (diag.slices_equal(tl, "println_str") && nx.kind == lex.TK_LPAREN) {
             let _lp: lex.Token = qbe_next(st, src);
             let str_t: lex.Token = qbe_next(st, src);
             let rp: lex.Token = qbe_peek(st, src);
-            if (rp.kind == TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
+            if (rp.kind == lex.TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
             let sc: lex.Token = qbe_peek(st, src);
-            if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
-            if (str_t.kind == TK_STRING_LIT) {
+            if (sc.kind == lex.TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+            if (str_t.kind == lex.TK_STRING_LIT) {
                 let si: i64 = qbe_find_str(st, str_t.lexeme.start, str_t.lexeme.len);
                 if (si >= 0) {
                     let _p1: bool = diag.append_slice(out, st.pos, "    call $puts(l $jig_str_");
@@ -737,14 +689,14 @@ impl fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
             st.terminated = false;
             return;
         }
-        if (diag.slices_equal(tl, "print_str") && nx.kind == TK_LPAREN) {
+        if (diag.slices_equal(tl, "print_str") && nx.kind == lex.TK_LPAREN) {
             let _lp: lex.Token = qbe_next(st, src);
             let str_t: lex.Token = qbe_next(st, src);
             let rp: lex.Token = qbe_peek(st, src);
-            if (rp.kind == TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
+            if (rp.kind == lex.TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
             let sc: lex.Token = qbe_peek(st, src);
-            if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
-            if (str_t.kind == TK_STRING_LIT) {
+            if (sc.kind == lex.TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+            if (str_t.kind == lex.TK_STRING_LIT) {
                 let si: i64 = qbe_find_str(st, str_t.lexeme.start, str_t.lexeme.len);
                 if (si >= 0) {
                     let _p1: bool = diag.append_slice(out, st.pos, "    call $printf(l $jig_fmt_str, ..., l $jig_str_");
@@ -755,24 +707,24 @@ impl fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
             st.terminated = false;
             return;
         }
-        if (diag.slices_equal(tl, "println_i64") && nx.kind == TK_LPAREN) {
+        if (diag.slices_equal(tl, "println_i64") && nx.kind == lex.TK_LPAREN) {
             let _lp: lex.Token = qbe_next(st, src);
             let vt: usize = qbe_expr(st, mod_id, src, out);
             let rp: lex.Token = qbe_peek(st, src);
-            if (rp.kind == TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
+            if (rp.kind == lex.TK_RPAREN) { let _c: lex.Token = qbe_next(st, src); }
             let sc: lex.Token = qbe_peek(st, src);
-            if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+            if (sc.kind == lex.TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
             let _p1: bool = diag.append_slice(out, st.pos, "    call $printf(l $jig_fmt_i64, ..., l %t");
             let _p2: bool = diag.append_usize(out, st.pos, vt);
             let _p3: bool = diag.append_slice(out, st.pos, ")\n");
             st.terminated = false;
             return;
         }
-        if (nx.kind == TK_EQ) {
+        if (nx.kind == lex.TK_EQ) {
             let _eq: lex.Token = qbe_next(st, src);
             let vt: usize = qbe_expr(st, mod_id, src, out);
             let sc: lex.Token = qbe_peek(st, src);
-            if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+            if (sc.kind == lex.TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
             let vi: i64 = qbe_find_var(st, src, tl);
             if (vi >= 0) {
                 let _s1: bool = diag.append_slice(out, st.pos, "    storel %t");
@@ -788,7 +740,7 @@ impl fn qbe_stmt(inout st: QbeState, in mod_id: []const u8, in src: []const u8, 
         st.lx_idx = save_idx;
         let _ev: usize = qbe_expr(st, mod_id, src, out);
         let sc: lex.Token = qbe_peek(st, src);
-        if (sc.kind == TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
+        if (sc.kind == lex.TK_SEMICOLON) { let _c: lex.Token = qbe_next(st, src); }
         st.terminated = false;
         return;
     }
@@ -854,8 +806,8 @@ pub impl fn emit_qbe_module(
                 let end0: usize = bsp0.start + bsp0.len - 1;
                 while (lx0.idx < end0) {
                     let t0: lex.Token = lex.lexer_next(lx0, src);
-                    if (t0.kind == TK_EOF || t0.span.byte_start >= end0) { break; }
-                    if (t0.kind == TK_STRING_LIT && st.str_cnt < 64) {
+                    if (t0.kind == lex.TK_EOF || t0.span.byte_start >= end0) { break; }
+                    if (t0.kind == lex.TK_STRING_LIT && st.str_cnt < 64) {
                         st.str_starts[st.str_cnt] = t0.lexeme.start;
                         st.str_lens[st.str_cnt] = t0.lexeme.len;
                         let _sd1: bool = diag.append_slice(out, st.pos, "data $jig_str_");
@@ -918,10 +870,10 @@ pub impl fn emit_qbe_module(
                 let end_s: usize = bsp.start + bsp.len - 1;
                 while (lxs.idx < end_s) {
                     let ts: lex.Token = lex.lexer_next(lxs, src);
-                    if (ts.kind == TK_EOF || ts.span.byte_start >= end_s) { break; }
-                    if (ts.kind == TK_KW_LET || ts.kind == TK_KW_VAR) {
+                    if (ts.kind == lex.TK_EOF || ts.span.byte_start >= end_s) { break; }
+                    if (ts.kind == lex.TK_KW_LET || ts.kind == lex.TK_KW_VAR) {
                         let ns: lex.Token = lex.lexer_next(lxs, src);
-                        if (ns.kind == TK_IDENT) {
+                        if (ns.kind == lex.TK_IDENT) {
                             let _vi2: usize = qbe_add_var(st, src, ns.lexeme.start, ns.lexeme.len);
                         }
                     }

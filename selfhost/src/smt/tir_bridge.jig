@@ -1,4 +1,4 @@
-// Self-Hosted Jig Compiler — TIR-to-SMT Bridge & COI Pruning (Spec 19 §3.1, Route B M-B4 Phase 2)
+// Self-Hosted Jig Compiler 鈥?TIR-to-SMT Bridge & COI Pruning (Spec 19 搂3.1, Route B M-B4 Phase 2)
 // Matches spec/impl pairs, locates impl body spans, and dispatches full quantifier-free WP/VCGen.
 
 import diag = "../diag.jig";
@@ -8,9 +8,6 @@ import vc = "./vcgen.jig";
 
 const DECL_SPEC_FN: u8 = 0;
 const DECL_IMPL_FN: u8 = 1;
-const TK_EOF: u16 = 0;
-const TK_LBRACE: u16 = 102;
-const TK_RBRACE: u16 = 103;
 
 pub struct BridgeStats {
     obligations_emitted: usize,
@@ -25,11 +22,11 @@ impl fn find_impl_body_bounds(in src: []const u8, in impl_start: usize, inout b_
     var depth: usize = 0;
     while (lx.idx < src.len) {
         let t: lex.Token = lex.lexer_next(lx, src);
-        if (t.kind == TK_EOF) { break; }
-        if (t.kind == TK_LBRACE) {
+        if (t.kind == lex.TK_EOF) { break; }
+        if (t.kind == lex.TK_LBRACE) {
             if (depth == 0) { b_start = lx.idx; }
             depth = depth + 1;
-        } else if (t.kind == TK_RBRACE) {
+        } else if (t.kind == lex.TK_RBRACE) {
             if (depth > 0) { depth = depth - 1; }
             if (depth == 0) {
                 b_end = t.span.byte_start;

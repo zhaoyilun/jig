@@ -1,4 +1,4 @@
-// Self-Hosted Jig Compiler — Typed Expression & Statement Lowerer to ISO C11 (Route B, M-B2)
+// Self-Hosted Jig Compiler 鈥?Typed Expression & Statement Lowerer to ISO C11 (Route B, M-B2)
 // Uses precedence climbing + ExprVal (value text + CTypeDesc + is_ptr) for exact C11 lowering:
 //   - Fat slices []T / []const T, subslicing [lo..hi], bounds-checked indexing [i], .len
 //   - Optionals ?T, null, .? unwrap, implicit T -> ?T wrapping
@@ -13,64 +13,6 @@ import lex = "../lexer.jig";
 import mod_graph = "../mod_graph.jig";
 import ct = "./c11_types.jig";
 
-const TK_EOF: u16 = 0;
-const TK_IDENT: u16 = 2;
-const TK_INT_LIT: u16 = 3;
-const TK_STRING_LIT: u16 = 5;
-const TK_KW_INVARIANT: u16 = 17;
-const TK_KW_CATCH: u16 = 25;
-const TK_KW_NULL: u16 = 26;
-const TK_KW_CONST: u16 = 28;
-const TK_KW_LET: u16 = 29;
-const TK_KW_VAR: u16 = 30;
-const TK_KW_IF: u16 = 34;
-const TK_KW_ELSE: u16 = 35;
-const TK_KW_WHILE: u16 = 36;
-const TK_KW_RETURN: u16 = 37;
-const TK_KW_BREAK: u16 = 38;
-const TK_KW_CONTINUE: u16 = 39;
-const TK_KW_TRUE: u16 = 40;
-const TK_KW_FALSE: u16 = 41;
-const TK_KW_ASSERT: u16 = 42;
-const TK_KW_ERROR: u16 = 46;
-const TK_KW_TRY: u16 = 47;
-const TK_BUILTIN: u16 = 70;
-const TK_LPAREN: u16 = 100;
-const TK_RPAREN: u16 = 101;
-const TK_LBRACE: u16 = 102;
-const TK_RBRACE: u16 = 103;
-const TK_LBRACKET: u16 = 104;
-const TK_RBRACKET: u16 = 105;
-const TK_COMMA: u16 = 106;
-const TK_COLON: u16 = 107;
-const TK_SEMICOLON: u16 = 108;
-const TK_DOT: u16 = 109;
-const TK_DOT_DOT: u16 = 110;
-const TK_EQ: u16 = 114;
-const TK_EQ_EQ: u16 = 115;
-const TK_BANG: u16 = 116;
-const TK_BANG_EQ: u16 = 117;
-const TK_LT: u16 = 118;
-const TK_LT_EQ: u16 = 119;
-const TK_GT: u16 = 120;
-const TK_GT_EQ: u16 = 121;
-const TK_PLUS: u16 = 122;
-const TK_MINUS: u16 = 124;
-const TK_STAR: u16 = 126;
-const TK_SLASH: u16 = 128;
-const TK_PERCENT: u16 = 130;
-const TK_AMP: u16 = 131;
-const TK_AMP_AMP: u16 = 132;
-const TK_PIPE: u16 = 133;
-const TK_PIPE_PIPE: u16 = 134;
-const TK_CARET: u16 = 135;
-const TK_TILDE: u16 = 136;
-const TK_LT_LT: u16 = 137;
-const TK_GT_GT: u16 = 138;
-const TK_PLUS_PCT: u16 = 139;
-const TK_MINUS_PCT: u16 = 140;
-const TK_STAR_PCT: u16 = 141;
-const TK_QUESTION: u16 = 142;
 const CT_VOID: u8 = 0;
 const CT_PRIM: u8 = 1;
 const CT_STRUCT: u8 = 2;
@@ -183,39 +125,39 @@ pub impl fn coerce_expr(
 
 spec fn binop_prec(in kind: u16) -> u8 caps(pure);
 impl fn binop_prec(in kind: u16) -> u8 caps(pure) {
-    if (kind == TK_PIPE_PIPE) { return 1; }
-    if (kind == TK_AMP_AMP) { return 2; }
-    if (kind == TK_PIPE) { return 3; }
-    if (kind == TK_CARET) { return 4; }
-    if (kind == TK_AMP) { return 5; }
-    if (kind == TK_EQ_EQ || kind == TK_BANG_EQ) { return 6; }
-    if (kind == TK_LT || kind == TK_LT_EQ || kind == TK_GT || kind == TK_GT_EQ) { return 7; }
-    if (kind == TK_LT_LT || kind == TK_GT_GT) { return 8; }
-    if (kind == TK_PLUS || kind == TK_MINUS || kind == TK_PLUS_PCT || kind == TK_MINUS_PCT) { return 9; }
-    if (kind == TK_STAR || kind == TK_SLASH || kind == TK_PERCENT || kind == TK_STAR_PCT) { return 10; }
+    if (kind == lex.TK_PIPE_PIPE) { return 1; }
+    if (kind == lex.TK_AMP_AMP) { return 2; }
+    if (kind == lex.TK_PIPE) { return 3; }
+    if (kind == lex.TK_CARET) { return 4; }
+    if (kind == lex.TK_AMP) { return 5; }
+    if (kind == lex.TK_EQ_EQ || kind == lex.TK_BANG_EQ) { return 6; }
+    if (kind == lex.TK_LT || kind == lex.TK_LT_EQ || kind == lex.TK_GT || kind == lex.TK_GT_EQ) { return 7; }
+    if (kind == lex.TK_LT_LT || kind == lex.TK_GT_GT) { return 8; }
+    if (kind == lex.TK_PLUS || kind == lex.TK_MINUS || kind == lex.TK_PLUS_PCT || kind == lex.TK_MINUS_PCT) { return 9; }
+    if (kind == lex.TK_STAR || kind == lex.TK_SLASH || kind == lex.TK_PERCENT || kind == lex.TK_STAR_PCT) { return 10; }
     return 0;
 }
 
 spec fn append_binop_c(in kind: u16, inout out: []u8, inout pos: usize) -> void caps(pure);
 impl fn append_binop_c(in kind: u16, inout out: []u8, inout pos: usize) -> void caps(pure) {
-    if (kind == TK_PIPE_PIPE) { let _x: bool = diag.append_slice(out, pos, " || "); return; }
-    if (kind == TK_AMP_AMP) { let _x: bool = diag.append_slice(out, pos, " && "); return; }
-    if (kind == TK_PIPE) { let _x: bool = diag.append_slice(out, pos, " | "); return; }
-    if (kind == TK_CARET) { let _x: bool = diag.append_slice(out, pos, " ^ "); return; }
-    if (kind == TK_AMP) { let _x: bool = diag.append_slice(out, pos, " & "); return; }
-    if (kind == TK_EQ_EQ) { let _x: bool = diag.append_slice(out, pos, " == "); return; }
-    if (kind == TK_BANG_EQ) { let _x: bool = diag.append_slice(out, pos, " != "); return; }
-    if (kind == TK_LT) { let _x: bool = diag.append_slice(out, pos, " < "); return; }
-    if (kind == TK_LT_EQ) { let _x: bool = diag.append_slice(out, pos, " <= "); return; }
-    if (kind == TK_GT) { let _x: bool = diag.append_slice(out, pos, " > "); return; }
-    if (kind == TK_GT_EQ) { let _x: bool = diag.append_slice(out, pos, " >= "); return; }
-    if (kind == TK_LT_LT) { let _x: bool = diag.append_slice(out, pos, " << "); return; }
-    if (kind == TK_GT_GT) { let _x: bool = diag.append_slice(out, pos, " >> "); return; }
-    if (kind == TK_PLUS || kind == TK_PLUS_PCT) { let _x: bool = diag.append_slice(out, pos, " + "); return; }
-    if (kind == TK_MINUS || kind == TK_MINUS_PCT) { let _x: bool = diag.append_slice(out, pos, " - "); return; }
-    if (kind == TK_STAR || kind == TK_STAR_PCT) { let _x: bool = diag.append_slice(out, pos, " * "); return; }
-    if (kind == TK_SLASH) { let _x: bool = diag.append_slice(out, pos, " / "); return; }
-    if (kind == TK_PERCENT) { let _x: bool = diag.append_slice(out, pos, " % "); return; }
+    if (kind == lex.TK_PIPE_PIPE) { let _x: bool = diag.append_slice(out, pos, " || "); return; }
+    if (kind == lex.TK_AMP_AMP) { let _x: bool = diag.append_slice(out, pos, " && "); return; }
+    if (kind == lex.TK_PIPE) { let _x: bool = diag.append_slice(out, pos, " | "); return; }
+    if (kind == lex.TK_CARET) { let _x: bool = diag.append_slice(out, pos, " ^ "); return; }
+    if (kind == lex.TK_AMP) { let _x: bool = diag.append_slice(out, pos, " & "); return; }
+    if (kind == lex.TK_EQ_EQ) { let _x: bool = diag.append_slice(out, pos, " == "); return; }
+    if (kind == lex.TK_BANG_EQ) { let _x: bool = diag.append_slice(out, pos, " != "); return; }
+    if (kind == lex.TK_LT) { let _x: bool = diag.append_slice(out, pos, " < "); return; }
+    if (kind == lex.TK_LT_EQ) { let _x: bool = diag.append_slice(out, pos, " <= "); return; }
+    if (kind == lex.TK_GT) { let _x: bool = diag.append_slice(out, pos, " > "); return; }
+    if (kind == lex.TK_GT_EQ) { let _x: bool = diag.append_slice(out, pos, " >= "); return; }
+    if (kind == lex.TK_LT_LT) { let _x: bool = diag.append_slice(out, pos, " << "); return; }
+    if (kind == lex.TK_GT_GT) { let _x: bool = diag.append_slice(out, pos, " >> "); return; }
+    if (kind == lex.TK_PLUS || kind == lex.TK_PLUS_PCT) { let _x: bool = diag.append_slice(out, pos, " + "); return; }
+    if (kind == lex.TK_MINUS || kind == lex.TK_MINUS_PCT) { let _x: bool = diag.append_slice(out, pos, " - "); return; }
+    if (kind == lex.TK_STAR || kind == lex.TK_STAR_PCT) { let _x: bool = diag.append_slice(out, pos, " * "); return; }
+    if (kind == lex.TK_SLASH) { let _x: bool = diag.append_slice(out, pos, " / "); return; }
+    if (kind == lex.TK_PERCENT) { let _x: bool = diag.append_slice(out, pos, " % "); return; }
 }
 
 spec fn parse_call_args_and_emit(
@@ -319,7 +261,7 @@ impl fn parse_call_args_and_emit(
     while (lx.idx < src.len) {
         var pk: lex.Lexer = lx;
         let pt: lex.Token = lex.lexer_next(pk, src);
-        if (pt.kind == TK_EOF || pt.kind == TK_RPAREN) {
+        if (pt.kind == lex.TK_EOF || pt.kind == lex.TK_RPAREN) {
             lx = pk;
             break;
         }
@@ -382,7 +324,7 @@ impl fn parse_call_args_and_emit(
         arg_i = arg_i + 1;
         var pk2: lex.Lexer = lx;
         let pt2: lex.Token = lex.lexer_next(pk2, src);
-        if (pt2.kind == TK_COMMA) {
+        if (pt2.kind == lex.TK_COMMA) {
             lx = pk2;
         }
     }
@@ -444,8 +386,8 @@ impl fn emit_struct_lit(
     var first: bool = true;
     while (lx.idx < src.len) {
         let t: lex.Token = lex.lexer_next(lx, src);
-        if (t.kind == TK_EOF || t.kind == TK_RBRACE) { break; }
-        if (t.kind == TK_DOT) {
+        if (t.kind == lex.TK_EOF || t.kind == lex.TK_RBRACE) { break; }
+        if (t.kind == lex.TK_DOT) {
             let fn_tok: lex.Token = lex.lexer_next(lx, src);
             let fnm: []const u8 = src[fn_tok.lexeme.start..(fn_tok.lexeme.start + fn_tok.lexeme.len)];
             let _eq: lex.Token = lex.lexer_next(lx, src);
@@ -457,10 +399,10 @@ impl fn emit_struct_lit(
             // Check for `[0; N]` or `[false; N]` array repeat initializer inside struct literal
             var pk: lex.Lexer = lx;
             let pt: lex.Token = lex.lexer_next(pk, src);
-            if (pt.kind == TK_LBRACKET) {
+            if (pt.kind == lex.TK_LBRACKET) {
                 let _v0: lex.Token = lex.lexer_next(pk, src);
                 let sep: lex.Token = lex.lexer_next(pk, src);
-                if (sep.kind == TK_SEMICOLON) {
+                if (sep.kind == lex.TK_SEMICOLON) {
                     let _cnt: lex.Token = lex.lexer_next(pk, src);
                     let _rb: lex.Token = lex.lexer_next(pk, src);
                     lx = pk;
@@ -472,7 +414,7 @@ impl fn emit_struct_lit(
                     while (lx.idx < src.len) {
                         var pk_a: lex.Lexer = lx;
                         let pt_a: lex.Token = lex.lexer_next(pk_a, src);
-                        if (pt_a.kind == TK_EOF || pt_a.kind == TK_RBRACKET) { lx = pk_a; break; }
+                        if (pt_a.kind == lex.TK_EOF || pt_a.kind == lex.TK_RBRACKET) { lx = pk_a; break; }
                         if (!afirst) { let _ac: bool = diag.append_slice(ss, sp, ", "); }
                         afirst = false;
                         var aev: ExprVal = expr_empty();
@@ -480,7 +422,7 @@ impl fn emit_struct_lit(
                         let _acp: bool = diag.append_slice(ss, sp, aev.buf[0..aev.len]);
                         var pk_ac: lex.Lexer = lx;
                         let pt_ac: lex.Token = lex.lexer_next(pk_ac, src);
-                        if (pt_ac.kind == TK_COMMA) { lx = pk_ac; }
+                        if (pt_ac.kind == lex.TK_COMMA) { lx = pk_ac; }
                     }
                     let _cb: bool = diag.append_slice(ss, sp, " }");
                 }
@@ -509,7 +451,7 @@ impl fn emit_struct_lit(
             }
             var pk_c: lex.Lexer = lx;
             let pt_c: lex.Token = lex.lexer_next(pk_c, src);
-            if (pt_c.kind == TK_COMMA) { lx = pk_c; }
+            if (pt_c.kind == lex.TK_COMMA) { lx = pk_c; }
         }
     }
     let _e: bool = diag.append_slice(ss, sp, " })");
@@ -550,7 +492,7 @@ impl fn parse_primary_and_postfix(
     let tlex: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
 
     // Unary operators: !, -, ~
-    if (t.kind == TK_BANG || t.kind == TK_MINUS || t.kind == TK_TILDE) {
+    if (t.kind == lex.TK_BANG || t.kind == lex.TK_MINUS || t.kind == lex.TK_TILDE) {
         var sub: ExprVal = expr_empty();
         parse_primary_and_postfix(mg, st, lt, cur_mod, lx, src, sub);
         var ub: [3072]u8 = [0; 3072];
@@ -567,13 +509,13 @@ impl fn parse_primary_and_postfix(
         }
         let _u7: bool = diag.append_byte(us, up, 41);
         out.td = sub.td;
-        if (t.kind == TK_BANG) { out.td = ct.ctype_prim("bool"); }
+        if (t.kind == lex.TK_BANG) { out.td = ct.ctype_prim("bool"); }
         ev_set(out, ub[0..up]);
         return;
     }
 
     // Parenthesized expression
-    if (t.kind == TK_LPAREN) {
+    if (t.kind == lex.TK_LPAREN) {
         var inner: ExprVal = expr_empty();
         parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, inner);
         let _rp: lex.Token = lex.lexer_next(lx, src);
@@ -585,7 +527,7 @@ impl fn parse_primary_and_postfix(
         let _p3: bool = diag.append_byte(ps, pp, 41);
         out.td = inner.td;
         ev_set(out, pb[0..pp]);
-    } else if (t.kind == TK_INT_LIT) {
+    } else if (t.kind == lex.TK_INT_LIT) {
         if (tlex.len >= 19) {
             var ib_u: [64]u8 = [0; 64];
             var is_u: []u8 = ib_u[0..64];
@@ -598,16 +540,16 @@ impl fn parse_primary_and_postfix(
             ev_set(out, tlex);
             out.td = ct.ctype_prim("int64_t");
         }
-    } else if (t.kind == TK_KW_TRUE) {
+    } else if (t.kind == lex.TK_KW_TRUE) {
         ev_set(out, "true");
         out.td = ct.ctype_prim("bool");
-    } else if (t.kind == TK_KW_FALSE) {
+    } else if (t.kind == lex.TK_KW_FALSE) {
         ev_set(out, "false");
         out.td = ct.ctype_prim("bool");
-    } else if (t.kind == TK_KW_NULL) {
+    } else if (t.kind == lex.TK_KW_NULL) {
         ev_set(out, "NULL");
         out.td.kind = CT_NULL;
-    } else if (t.kind == TK_STRING_LIT) {
+    } else if (t.kind == lex.TK_STRING_LIT) {
         var sb: [3072]u8 = [0; 3072];
         var ss: []u8 = sb[0..3072];
         var sp: usize = 0;
@@ -625,7 +567,7 @@ impl fn parse_primary_and_postfix(
         out.td.inner_c_name_len = 0;
         var sics: []u8 = out.td.inner_c_name[0..96];
         let _sic: bool = diag.append_slice(sics, out.td.inner_c_name_len, "uint8_t");
-    } else if (t.kind == TK_BUILTIN && diag.slices_equal(tlex, "@as")) {
+    } else if (t.kind == lex.TK_BUILTIN && diag.slices_equal(tlex, "@as")) {
         let _lp: lex.Token = lex.lexer_next(lx, src);
         let dst_td: ct.CTypeDesc = ct.resolve_type_from_lexer(mg, cur_mod, lx, src);
         let _cm: lex.Token = lex.lexer_next(lx, src);
@@ -643,7 +585,7 @@ impl fn parse_primary_and_postfix(
         let _a5: bool = diag.append_slice(as_s, ap, "))");
         out.td = dst_td;
         ev_set(out, ab[0..ap]);
-    } else if (t.kind == TK_KW_ERROR) {
+    } else if (t.kind == lex.TK_KW_ERROR) {
         let _dt: lex.Token = lex.lexer_next(lx, src);
         let et: lex.Token = lex.lexer_next(lx, src);
         let ename: []const u8 = src[et.lexeme.start..(et.lexeme.start + et.lexeme.len)];
@@ -655,7 +597,7 @@ impl fn parse_primary_and_postfix(
         let _e2: bool = diag.append_slice(es, ep, ename);
         ev_set(out, eb[0..ep]);
         out.td = ct.ctype_prim("uint16_t");
-    } else if (t.kind == TK_IDENT && diag.slices_equal(tlex, "Arena")) {
+    } else if (t.kind == lex.TK_IDENT && diag.slices_equal(tlex, "Arena")) {
         // `Arena(T).init()`
         let _lp3: lex.Token = lex.lexer_next(lx, src);
         let elem_td: ct.CTypeDesc = ct.resolve_type_from_lexer(mg, cur_mod, lx, src);
@@ -677,7 +619,7 @@ impl fn parse_primary_and_postfix(
         let _ac1: bool = diag.append_slice(acs, out.td.c_name_len, "jig_arena_");
         let _ac2: bool = diag.append_slice(acs, out.td.c_name_len, elem_td.c_name[0..elem_td.c_name_len]);
         return;
-    } else if (t.kind == TK_IDENT) {
+    } else if (t.kind == lex.TK_IDENT) {
         // 1. Check local variable / param
         let loc_i: i64 = ct.locals_find(lt, tlex);
         if (loc_i >= 0) {
@@ -698,7 +640,7 @@ impl fn parse_primary_and_postfix(
             let imp_tgt: i64 = mod_graph.find_import_target(mg, cur_mod, tlex);
             var pk_dot: lex.Lexer = lx;
             let td_tok: lex.Token = lex.lexer_next(pk_dot, src);
-            if (imp_tgt >= 0 && td_tok.kind == TK_DOT) {
+            if (imp_tgt >= 0 && td_tok.kind == lex.TK_DOT) {
                 lx = pk_dot;
                 let sym_tok: lex.Token = lex.lexer_next(lx, src);
                 let sym_nm: []const u8 = src[sym_tok.lexeme.start..(sym_tok.lexeme.start + sym_tok.lexeme.len)];
@@ -706,11 +648,11 @@ impl fn parse_primary_and_postfix(
 
                 var pk_n: lex.Lexer = lx;
                 let tn_tok: lex.Token = lex.lexer_next(pk_n, src);
-                if (tn_tok.kind == TK_LPAREN) {
+                if (tn_tok.kind == lex.TK_LPAREN) {
                     lx = pk_n;
                     let fi_imp: i64 = ct.sym_find_fn(st, tmod, sym_nm);
                     parse_call_args_and_emit(mg, st, lt, cur_mod, fi_imp, sym_nm, lx, src, out);
-                } else if (tn_tok.kind == TK_LBRACE) {
+                } else if (tn_tok.kind == lex.TK_LBRACE) {
                     lx = pk_n;
                     var sc_b: [128]u8 = [0; 128];
                     var sc_s: []u8 = sc_b[0..128];
@@ -719,7 +661,7 @@ impl fn parse_primary_and_postfix(
                     let _s2: bool = diag.append_byte(sc_s, sc_p, 95);
                     let _s3: bool = diag.append_slice(sc_s, sc_p, sym_nm);
                     emit_struct_lit(mg, st, lt, cur_mod, sc_b[0..sc_p], lx, src, out);
-                } else if (tn_tok.kind == TK_DOT) {
+                } else if (tn_tok.kind == lex.TK_DOT) {
                     // `alias.Enum.Variant`
                     lx = pk_n;
                     let var_tok: lex.Token = lex.lexer_next(lx, src);
@@ -752,11 +694,11 @@ impl fn parse_primary_and_postfix(
                 }
             } else {
                 // 3. Same-module function call, struct literal, enum variant, builtin, or const
-                if (td_tok.kind == TK_LPAREN) {
+                if (td_tok.kind == lex.TK_LPAREN) {
                     lx = pk_dot;
                     let fi_loc: i64 = ct.sym_find_fn(st, cur_mod, tlex);
                     parse_call_args_and_emit(mg, st, lt, cur_mod, fi_loc, tlex, lx, src, out);
-                } else if (td_tok.kind == TK_LBRACE) {
+                } else if (td_tok.kind == lex.TK_LBRACE) {
                     lx = pk_dot;
                     var sc_b2: [128]u8 = [0; 128];
                     var sc_s2: []u8 = sc_b2[0..128];
@@ -776,7 +718,7 @@ impl fn parse_primary_and_postfix(
                         let _c3b: bool = diag.append_slice(cs3, cp3, tlex);
                         ev_set(out, cb2[0..cp3]);
                         out.td.kind = st.const_kind[@as(usize, ci_loc)];
-                    } else if (td_tok.kind == TK_DOT) {
+                    } else if (td_tok.kind == lex.TK_DOT) {
                         // Same-module `Enum.Variant`
                         lx = pk_dot;
                         let vt2: lex.Token = lex.lexer_next(lx, src);
@@ -804,9 +746,9 @@ impl fn parse_primary_and_postfix(
     while (lx.idx < src.len) {
         var pk: lex.Lexer = lx;
         let pt: lex.Token = lex.lexer_next(pk, src);
-        if (pt.kind == TK_DOT) {
+        if (pt.kind == lex.TK_DOT) {
             let nxt: lex.Token = lex.lexer_next(pk, src);
-            if (nxt.kind == TK_QUESTION) {
+            if (nxt.kind == lex.TK_QUESTION) {
                 // `.?` optional unwrap
                 lx = pk;
                 var wb: [3072]u8 = [0; 3072];
@@ -823,7 +765,7 @@ impl fn parse_primary_and_postfix(
                 out.td.c_name_len = 0;
                 var ncs: []u8 = out.td.c_name[0..96];
                 let _nc: bool = diag.append_slice(ncs, out.td.c_name_len, out.td.inner_c_name[0..out.td.inner_c_name_len]);
-            } else if (nxt.kind == TK_IDENT) {
+            } else if (nxt.kind == lex.TK_IDENT) {
                 lx = pk;
                 let mnm: []const u8 = src[nxt.lexeme.start..(nxt.lexeme.start + nxt.lexeme.len)];
                 // Arena methods: `.alloc(v)`, `.get(h)`, `.deinit()`
@@ -841,7 +783,7 @@ impl fn parse_primary_and_postfix(
                     while (lx.idx < src.len) {
                         var pk_r: lex.Lexer = lx;
                         let pt_r: lex.Token = lex.lexer_next(pk_r, src);
-                        if (pt_r.kind == TK_EOF || pt_r.kind == TK_RPAREN) {
+                        if (pt_r.kind == lex.TK_EOF || pt_r.kind == lex.TK_RPAREN) {
                             lx = pk_r;
                             break;
                         }
@@ -852,7 +794,7 @@ impl fn parse_primary_and_postfix(
                         let _a6: bool = diag.append_slice(as2, ap2, aarg.buf[0..aarg.len]);
                         var pk_cm: lex.Lexer = lx;
                         let pt_cm: lex.Token = lex.lexer_next(pk_cm, src);
-                        if (pt_cm.kind == TK_COMMA) { lx = pk_cm; }
+                        if (pt_cm.kind == lex.TK_COMMA) { lx = pk_cm; }
                     }
                     let _a7: bool = diag.append_byte(as2, ap2, 41);
                     ev_set(out, ab2[0..ap2]);
@@ -932,13 +874,13 @@ impl fn parse_primary_and_postfix(
             } else {
                 break;
             }
-        } else if (pt.kind == TK_LBRACKET) {
+        } else if (pt.kind == lex.TK_LBRACKET) {
             lx = pk;
             var idx1: ExprVal = expr_empty();
             parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, idx1);
             var pk_b: lex.Lexer = lx;
             let pt_b: lex.Token = lex.lexer_next(pk_b, src);
-            if (pt_b.kind == TK_DOT_DOT) {
+            if (pt_b.kind == lex.TK_DOT_DOT) {
                 // Subslice `[lo..hi]`
                 lx = pk_b;
                 var idx2: ExprVal = expr_empty();
@@ -1066,8 +1008,8 @@ impl fn parse_expr_prec(
         var bp: usize = 0;
 
         // Special-case optional comparison against `null`
-        if ((op.kind == TK_EQ_EQ || op.kind == TK_BANG_EQ) && (out.td.kind == CT_NULL || rhs.td.kind == CT_NULL)) {
-            if (op.kind == TK_EQ_EQ) {
+        if ((op.kind == lex.TK_EQ_EQ || op.kind == lex.TK_BANG_EQ) && (out.td.kind == CT_NULL || rhs.td.kind == CT_NULL)) {
+            if (op.kind == lex.TK_EQ_EQ) {
                 let _n1: bool = diag.append_slice(bs, bp, "(!(");
             } else {
                 let _n1b: bool = diag.append_slice(bs, bp, "((");
@@ -1083,9 +1025,9 @@ impl fn parse_expr_prec(
             ev_set(out, bb[0..bp]);
             out.is_ptr = false;
             out.td = ct.ctype_prim("bool");
-        } else if (op.kind == TK_SLASH || op.kind == TK_PERCENT) {
+        } else if (op.kind == lex.TK_SLASH || op.kind == lex.TK_PERCENT) {
             let is_unsigned_div: bool = (out.td.c_name_len > 0 && (out.td.c_name[0] == 117 || out.td.c_name[0] == 115));
-            if (op.kind == TK_SLASH) {
+            if (op.kind == lex.TK_SLASH) {
                 if (is_unsigned_div) {
                     let _d1: bool = diag.append_slice(bs, bp, "jig_div_u64((uint64_t)(");
                 } else {
@@ -1110,12 +1052,12 @@ impl fn parse_expr_prec(
             let _b4: bool = diag.append_slice(bs, bp, "))");
             ev_set(out, bb[0..bp]);
             out.is_ptr = false;
-        } else if ((op.kind == TK_PLUS || op.kind == TK_MINUS || op.kind == TK_STAR) && out.td.kind == CT_PRIM && out.td.c_name_len > 0 && out.td.c_name[0] != 100 && out.td.c_name[0] != 102 && out.td.c_name[0] != 98) {
+        } else if ((op.kind == lex.TK_PLUS || op.kind == lex.TK_MINUS || op.kind == lex.TK_STAR) && out.td.kind == CT_PRIM && out.td.c_name_len > 0 && out.td.c_name[0] != 100 && out.td.c_name[0] != 102 && out.td.c_name[0] != 98) {
             let is_unsigned_arith: bool = (out.td.c_name[0] == 117 || out.td.c_name[0] == 115);
-            if (op.kind == TK_PLUS) {
+            if (op.kind == lex.TK_PLUS) {
                 if (is_unsigned_arith) { let _a1: bool = diag.append_slice(bs, bp, "jig_add_u64((uint64_t)("); }
                 else { let _a1b: bool = diag.append_slice(bs, bp, "jig_add_i64((int64_t)("); }
-            } else if (op.kind == TK_MINUS) {
+            } else if (op.kind == lex.TK_MINUS) {
                 if (is_unsigned_arith) { let _a2: bool = diag.append_slice(bs, bp, "jig_sub_u64((uint64_t)("); }
                 else { let _a2b: bool = diag.append_slice(bs, bp, "jig_sub_i64((int64_t)("); }
             } else {

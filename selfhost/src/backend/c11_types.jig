@@ -1,4 +1,4 @@
-// Self-Hosted Jig Compiler — Typed C11 Backend Support Structures (Route B, M-B2)
+// Self-Hosted Jig Compiler 鈥?Typed C11 Backend Support Structures (Route B, M-B2)
 // Provides:
 //   1. Streaming C11Out writer (16 KB buffer flushing to file or stdout; zero output size cap)
 //   2. CTypeDesc representation & type-expression resolvers (AST + token-stream)
@@ -12,64 +12,6 @@ import ast = "../ast.jig";
 import mod_graph = "../mod_graph.jig";
 import fs = "std/fs";
 
-const TK_EOF: u16 = 0;
-const TK_IDENT: u16 = 2;
-const TK_INT_LIT: u16 = 3;
-const TK_STRING_LIT: u16 = 5;
-const TK_KW_INVARIANT: u16 = 17;
-const TK_KW_CATCH: u16 = 25;
-const TK_KW_NULL: u16 = 26;
-const TK_KW_CONST: u16 = 28;
-const TK_KW_LET: u16 = 29;
-const TK_KW_VAR: u16 = 30;
-const TK_KW_IF: u16 = 34;
-const TK_KW_ELSE: u16 = 35;
-const TK_KW_WHILE: u16 = 36;
-const TK_KW_RETURN: u16 = 37;
-const TK_KW_BREAK: u16 = 38;
-const TK_KW_CONTINUE: u16 = 39;
-const TK_KW_TRUE: u16 = 40;
-const TK_KW_FALSE: u16 = 41;
-const TK_KW_ASSERT: u16 = 42;
-const TK_KW_ERROR: u16 = 46;
-const TK_KW_TRY: u16 = 47;
-const TK_BUILTIN: u16 = 70;
-const TK_LPAREN: u16 = 100;
-const TK_RPAREN: u16 = 101;
-const TK_LBRACE: u16 = 102;
-const TK_RBRACE: u16 = 103;
-const TK_LBRACKET: u16 = 104;
-const TK_RBRACKET: u16 = 105;
-const TK_COMMA: u16 = 106;
-const TK_COLON: u16 = 107;
-const TK_SEMICOLON: u16 = 108;
-const TK_DOT: u16 = 109;
-const TK_DOT_DOT: u16 = 110;
-const TK_EQ: u16 = 114;
-const TK_EQ_EQ: u16 = 115;
-const TK_BANG: u16 = 116;
-const TK_BANG_EQ: u16 = 117;
-const TK_LT: u16 = 118;
-const TK_LT_EQ: u16 = 119;
-const TK_GT: u16 = 120;
-const TK_GT_EQ: u16 = 121;
-const TK_PLUS: u16 = 122;
-const TK_MINUS: u16 = 124;
-const TK_STAR: u16 = 126;
-const TK_SLASH: u16 = 128;
-const TK_PERCENT: u16 = 130;
-const TK_AMP: u16 = 131;
-const TK_AMP_AMP: u16 = 132;
-const TK_PIPE: u16 = 133;
-const TK_PIPE_PIPE: u16 = 134;
-const TK_CARET: u16 = 135;
-const TK_TILDE: u16 = 136;
-const TK_LT_LT: u16 = 137;
-const TK_GT_GT: u16 = 138;
-const TK_PLUS_PCT: u16 = 139;
-const TK_MINUS_PCT: u16 = 140;
-const TK_STAR_PCT: u16 = 141;
-const TK_QUESTION: u16 = 142;
 const PASS_INOUT: u8 = 1;
 const TY_PRIMITIVE: u8 = 0;
 const TY_NAMED: u8 = 1;
@@ -459,7 +401,7 @@ pub impl fn resolve_type_from_lexer(
     var cs: []u8 = res.c_name[0..96];
     var is_buf: []u8 = res.inner_c_name[0..96];
 
-    if (t.kind == TK_QUESTION) {
+    if (t.kind == lex.TK_QUESTION) {
         let inn: CTypeDesc = resolve_type_from_lexer(g, cur_mod, lx, src);
         res.kind = CT_OPT;
         res.inner_kind = inn.kind;
@@ -469,7 +411,7 @@ pub impl fn resolve_type_from_lexer(
         let _o3: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn.c_name[0..inn.c_name_len]);
         return res;
     }
-    if (t.kind == TK_BANG) {
+    if (t.kind == lex.TK_BANG) {
         let inn_e: CTypeDesc = resolve_type_from_lexer(g, cur_mod, lx, src);
         res.kind = CT_RES;
         res.inner_kind = inn_e.kind;
@@ -479,15 +421,15 @@ pub impl fn resolve_type_from_lexer(
         let _r3: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn_e.c_name[0..inn_e.c_name_len]);
         return res;
     }
-    if (t.kind == TK_LBRACKET) {
+    if (t.kind == lex.TK_LBRACKET) {
         var peek_lx: lex.Lexer = lx;
         let nxt: lex.Token = lex.lexer_next(peek_lx, src);
-        if (nxt.kind == TK_RBRACKET) {
+        if (nxt.kind == lex.TK_RBRACKET) {
             lx = peek_lx;
             var is_c: bool = false;
             var peek2: lex.Lexer = lx;
             let nxt2: lex.Token = lex.lexer_next(peek2, src);
-            if (nxt2.kind == TK_KW_CONST) {
+            if (nxt2.kind == lex.TK_KW_CONST) {
                 lx = peek2;
                 is_c = true;
             }
@@ -552,14 +494,14 @@ pub impl fn resolve_type_from_lexer(
 
     var peek_d: lex.Lexer = lx;
     let tok_d: lex.Token = lex.lexer_next(peek_d, src);
-    if (tok_d.kind == TK_DOT) {
+    if (tok_d.kind == lex.TK_DOT) {
         lx = peek_d;
         let tok_n2: lex.Token = lex.lexer_next(lx, src);
         let _fd: bool = diag.append_byte(full_s, full_len, 46);
         let _fn2: bool = diag.append_slice(full_s, full_len, src[tok_n2.lexeme.start..(tok_n2.lexeme.start + tok_n2.lexeme.len)]);
         peek_d = lx;
         let tok_bang: lex.Token = lex.lexer_next(peek_d, src);
-        if (tok_bang.kind == TK_BANG) {
+        if (tok_bang.kind == lex.TK_BANG) {
             lx = peek_d;
             let inn_eu: CTypeDesc = resolve_type_from_lexer(g, cur_mod, lx, src);
             res.kind = CT_RES;
@@ -570,7 +512,7 @@ pub impl fn resolve_type_from_lexer(
             let _eu3: bool = diag.append_slice(is_buf, res.inner_c_name_len, inn_eu.c_name[0..inn_eu.c_name_len]);
             return res;
         }
-    } else if (tok_d.kind == TK_BANG) {
+    } else if (tok_d.kind == lex.TK_BANG) {
         lx = peek_d;
         let inn_eu2: CTypeDesc = resolve_type_from_lexer(g, cur_mod, lx, src);
         res.kind = CT_RES;

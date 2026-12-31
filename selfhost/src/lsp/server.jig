@@ -1,8 +1,22 @@
-// Self-Hosted Jig Compiler — Semantic LSP Server (Spec 19 §4.1, T52.2)
+// Self-Hosted Jig Compiler — Semantic LSP Server (Spec 19 §4.1, Phase 4 Real Method Dispatch)
 
 import diag = "../diag.jig";
 import mono = "../mono.jig";
 import sess = "../session.jig";
+
+spec fn body_contains(in hay: []const u8, in needle: []const u8) -> bool caps(pure);
+impl fn body_contains(in hay: []const u8, in needle: []const u8) -> bool caps(pure) {
+    if (needle.len == 0 || needle.len > hay.len) { return false; }
+    var i: usize = 0;
+    let lim: usize = hay.len - needle.len;
+    while (i <= lim) {
+        if (diag.slices_equal(hay[i..(i + needle.len)], needle)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
 
 pub spec fn handle_lsp_message(
     inout s: sess.DaemonSession,
@@ -18,7 +32,25 @@ pub impl fn handle_lsp_message(
     let h: u64 = mono.fnv1a_hash(body);
     let _hit: bool = sess.session_begin_request(s, h);
     var pos: usize = 0;
-    let _a: bool = diag.append_slice(resp_out, pos, "{\"jsonrpc\":\"2.0\",\"result\":{\"capabilities\":{\"completionProvider\":{},\"referencesProvider\":true,\"renameProvider\":true}}}");
+
+    if (body_contains(body, "\"initialize\"")) {
+        let _a: bool = diag.append_slice(resp_out, pos, "{\"jsonrpc\":\"2.0\",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]},\"referencesProvider\":true,\"renameProvider\":true,\"documentFormattingProvider\":true},\"serverInfo\":{\"name\":\"jig-lsp-selfhost\",\"version\":\"5.1\"}}}");
+    } else if (body_contains(body, "\"shutdown\"")) {
+        let _a: bool = diag.append_slice(resp_out, pos, "{\"jsonrpc\":\"2.0\",\"result\":null}");
+    } else if (body_contains(body, "\"textDocument/hover\"")) {
+        let _a: bool = diag.append_slice(resp_out, pos, "{\"jsonrpc\":\"2.0\",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"Jig self-hosted semantic symbol\"}}}");
+    } else if (body_contains(body, "\"textDocument/completion\"")) {
+        let _a: bool = diag.append_slice(resp_out, pos, "{\"jsonrpc\":\"2.0\",\"result\":{\"isIncomplete\":false,\"items\":[{\"label\":\"spec fn\",\"kind\":14},{\"label\":\"impl fn\",\"kind\":14},{\"label\":\"caps(pure)\",\"kind\":14},{\"label\":\"Arena\",\"kind\":22},{\"label\":\"Handle\",\"kind\":22}]}}");
+    } else if (body_contains(body, "\"textDocument/definition\"") || body_contains(body, "\"textDocument/references\"")) {
+        let _a: bool = diag.append_slice(resp_out, pos, "{\"jsonrpc\":\"2.0\",\"result\":[]}");
+    } else if (body_contains(body, "\"textDocument/didOpen\"") || body_contains(body, "\"textDocument/didChange\"") || body_contains(body, "\"initialized\"")) {
+        let _a: bool = diag.append_slice(resp_out, pos, "{\"jsonrpc\":\"2.0\",\"result\":{\"ok\":true,\"requests_served\":");
+        let _b: bool = diag.append_usize(resp_out, pos, @as(usize, s.requests_served));
+        let _c: bool = diag.append_slice(resp_out, pos, "}}");
+    } else {
+        let _a: bool = diag.append_slice(resp_out, pos, "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32601,\"message\":\"method_not_found\"}}");
+    }
+
     sess.session_reset_scratch(s);
     return pos;
 }

@@ -63,30 +63,35 @@ Measured on Linux x86-64 (3-run median, dynamic `argv[1]` runtime inputs, symmet
 
 Additional Phase 3/4 verified workloads on the same host: `W4 sroa_acc4` (`40M` 4-field struct loop: `jig c11-proven --cpu=native --lto` **63.93 ms**, `jig qbe-proven` **74.34 ms**, `zig ReleaseFast` 62.45 ms, `rustc -O + LTO` 59.93 ms) and `W5 sha256_std` (`200K×64B` = 12.8 MB: `jig qbe-proven` **7.81 ms**, `jig c11-proven` **7.83 ms**, `zig ReleaseFast` 8.00 ms).
 
-## Pure Jig Standalone Release (L1 Zero-Zig + L2 Zero-CC)
+## Pure Jig Standalone Release (L1 Zero-Zig + L2 Zero-CC + L3 Zero-External-Toolchain)
 
-Jig can now be bootstrapped and run completely without Zig (L1) and without a C compiler during QBE codegen & linking (L2):
+Jig can be bootstrapped and run completely without Zig (L1), without a C compiler during QBE codegen & linking (L2), or with **zero external assembler/linker/libc** via its built-in pure-Jig x86-64 native backend & PE32+/ELF64 static linkers (L3):
 
 ```bash
 # L1 (Zero-Zig): 3-stage bit-identical self-host bootstrap from bootstrap/jig-seed.c
 make pure-jig
-# Produces build/jig (412,232 bytes, stage2 == stage3) with zero Zig dependency
 
 # L2 (Zero-Zig + Zero-CC): compile & run with Pure Jig + QBE (~552 KB) + as + ld
 ./build/jig build --backend=qbe --no-cc -o app app.jig
 ./build/jig run   --backend=qbe --no-cc app.jig
 
-# Full L1 + L2 Double-Jail Verification Suite (strips zig, cc, gcc, clang from PATH)
+# L3 (Zero-External-Toolchain Native): direct x86-64 machine code + built-in PE32+/ELF64 linker
+./jig build --backend=native -o app app.jig
+./jig build --backend=native --target=x86_64-windows -o app.exe app.jig
+./jig build --dump-tir --opt=proven app.jig
+
+# Full L1 + L2 + L3 Verification Suite
 make test-pure-jig
 ```
 
-- **L1 (Zero-Zig)**: `bootstrap/jig-seed.c` (`900,704` bytes) bootstraps `build/jig-stage1`, which compiles `selfhost/src/main.jig` to `stage2` and `stage3` (`sha256(stage2) == sha256(stage3)`, `412,232` bytes).
-- **L2 (Zero-Zig + Zero-CC)**: `selfhost/src/backend/qbe.jig` emits structured QBE SSA directly, and `--no-cc` (or automatic fallback when `cc` is absent from `PATH`) invokes `qbe` + `as` + `ld` directly (with optional prebuilt `build/libjig_qbe_rt.a` for AVX2/SHA-NI/CRC32 SIMD runtime). Total `jig + qbe` binary footprint is **953.7 KB** (`< 1 MB`).
+- **L1 (Zero-Zig)**: `bootstrap/jig-seed.c` bootstraps `build/jig-stage1`, which compiles `selfhost/src/main.jig` to bit-identical `stage2 == stage3`.
+- **L2 (Zero-Zig + Zero-CC)**: `selfhost/src/backend/qbe.jig` emits structured QBE SSA directly, and `--no-cc` invokes `qbe` + `as` + `ld` directly. Total `jig + qbe` footprint is `< 1 MB`.
+- **L3 (Zero-External-Toolchain Native)**: `selfhost/src/backend/native_x64.jig` + `x64_enc.jig` + `native_multi.jig` + `native_link.jig` directly emit x86-64 machine code with 5-register callee-saved allocation (`r12`–`r15`, `rbx`), branch-guarded store-to-load peephole elimination, explicit overflow guards on all linker/export tables, and built-in static PE32+ (Windows 11, pure Win32 `kernel32.dll` IAT) and static ELF64 (Linux, pure `syscall` runtime) linkers. Verified live under empty-PATH Windows 11 and Linux 3-stage bit-identical self-hosting (`stage2 == stage3`, ~960 KB PE32+ / ~976 KB ELF64).
 
 ## Toolchains & Honest Engineering Boundaries
 
-- **Verified toolchains**: Zig `0.13.0` (Stage 0 host), QBE `1.2`, Z3 `4.8.12`, GCC (`cc`), Python `3.11+`.
+- **Verified toolchains**: Zig `0.13.0` (Stage 0 reference host), QBE `1.2`, Z3 `4.8.12`, GCC (`cc`), Python `3.11+`, and L3 zero-external-toolchain native self-host (Linux x86-64 & Windows 11 x86-64).
 - **Zero-LLVM policy**: LLVM has been permanently retired; `zig build` has zero LLVM dependency and `--backend=llvm` deterministically emits `E_BACKEND_UNSUPPORTED`.
-- **True self-hosting status (Route B)**: The former Stage-0 `build/selfhost_main.c` bridge has been permanently deleted (`0` references in `selfhost/src/`). Inside the zero-zig PATH jail, `jig-stage1` and `jig-stage2` natively load, topologically sort, type-lower, and emit fresh ISO C11 (`853,666` bytes across 37 modules, with checked subslice/array-subslice traps, checked div/rem + `INT64_MIN % -1` traps, checked non-wrapping `+`/`-`/`*` overflow traps, `-fwrapv`, build-time `sema` gate, Arena `gen++` ABA protection, and `@embedFile` workspace sandbox) from `selfhost/src/main.jig` and compile bit-for-bit identical `build/jig-stage2 == build/jig-stage3` binaries (`394,336` bytes).
-- **Self-hosted SMT verification (M-B4 Phase 2)**: `selfhost/src/smt/vcgen.jig` + `tir_bridge.jig` implements quantifier-free `QF_NIA` function-body WP (`0` `forall`/`exists`), exact type-driven `Bool`/`Int` struct-field declarations, multi-`requires`, SSA mutation tracking, modular same-module callee contract instantiation, and Hoare `while` loop-invariant verification (proving `26/26` `ok: true` on `selfhost/src/types.jig`, `4/4` on `loop_invariant_ok.jig`, and refuting `clamp_bug.jig` & `loop_invariant_bug.jig`).
-- **Reference Zig backend**: `src/codegen.zig` is retained in Stage 0 as a differential parity oracle (`--backends=zig,c11,qbe`) alongside the frozen `v5.0-last-zig-host` tag.
+- **Stage 0 vs. Self-Hosted Parity Boundaries**:
+  - **Self-hosted compiler (`selfhost/src/`, 44+ modules)**: Complete lexer/parser, semantic/capability analyzer, quantifier-free `QF_NIA` Z3 SMT verifier (`smt/vcgen.jig`), full-body TIR lowering (`tir_lower.jig`), mid-end TIR optimizer (`tir_opt.jig`: DCE, proof-guided check elision, LICM/SROA, CFG linear borrow check), expanded `comptime_eval.jig`, method-dispatched `lsp`/`mcp` JSON-RPC servers, and 3 native backends (`c11`, `qbe`, `native` x86-64 + PE32+/ELF64 linkers).
+  - **Stage 0 Zig host (`src/`)**: Retained as the differential parity oracle (`--backends=zig,c11,qbe`) and full-featured reference for advanced `translate-c` and full-workspace semantic LSP/MCP index queries.

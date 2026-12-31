@@ -1,4 +1,4 @@
-// Self-Hosted Jig Compiler — Complete CLI & Bootstrap Driver (Spec 19 §1–§4, T49.1–T52.4)
+// Self-Hosted Jig Compiler 鈥?Complete CLI & Bootstrap Driver (Spec 19 搂1鈥撀?, T49.1鈥揟52.4)
 // Subcommands:
 //   interface-summary <file.jig>
 //   lock-specs <file.jig> [out.lock.json]
@@ -12,7 +12,7 @@
 //   bench <file.jig>
 //   serve --agent | --mcp
 //   lsp
-// Pure native Jig binary — NEVER invokes stage0 or zig.
+// Pure native Jig binary 鈥?NEVER invokes stage0 or zig.
 
 import diag = "./diag.jig";
 import lex = "./lexer.jig";
@@ -26,6 +26,7 @@ import sl_core = "./spec_lock.jig";
 import sema = "./sema.jig";
 import tir = "./tir.jig";
 import tir_lower = "./tir_lower.jig";
+import tir_opt = "./tir_opt.jig";
 import mono = "./mono.jig";
 import smt_bridge = "./smt/tir_bridge.jig";
 import z3_pipe = "./smt/z3_pipe.jig";
@@ -46,16 +47,6 @@ import args = "std/args";
 import proc = "std/process";
 import cli = "std/cli";
 
-const TK_EOF: u16 = 0;
-const TK_IDENT: u16 = 2;
-const TK_STRING_LIT: u16 = 5;
-const TK_KW_IMPORT: u16 = 32;
-const TK_LPAREN: u16 = 100;
-const TK_RPAREN: u16 = 101;
-const TK_LBRACE: u16 = 102;
-const TK_RBRACE: u16 = 103;
-const TK_DOT: u16 = 109;
-const TK_EQ: u16 = 114;
 
 const DECL_IMPL_FN: u8 = 1;
 const DECL_IMPORT: u8 = 11;
@@ -195,21 +186,21 @@ impl fn has_import_cycle(
     var lx: lex.Lexer = lex.lexer_init();
     while (lx.idx < fsrc.len) {
         let t: lex.Token = lex.lexer_next(lx, fsrc);
-        if (t.kind == TK_EOF) { break; }
+        if (t.kind == lex.TK_EOF) { break; }
         let tlex: []const u8 = fsrc[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
 
         var imp_raw: diag.SliceSpan = diag.slice_span_new(0, 0);
-        if (t.kind == TK_KW_IMPORT) {
+        if (t.kind == lex.TK_KW_IMPORT) {
             let _a: lex.Token = lex.lexer_next(lx, fsrc);
             let _eq: lex.Token = lex.lexer_next(lx, fsrc);
             let pt: lex.Token = lex.lexer_next(lx, fsrc);
-            if (pt.kind == TK_STRING_LIT && pt.lexeme.len >= 2) {
+            if (pt.kind == lex.TK_STRING_LIT && pt.lexeme.len >= 2) {
                 imp_raw = diag.slice_span_new(pt.lexeme.start + 1, pt.lexeme.len - 2);
             }
         } else if (diag.slices_equal(tlex, "@import")) {
             let _lp: lex.Token = lex.lexer_next(lx, fsrc);
             let pt2: lex.Token = lex.lexer_next(lx, fsrc);
-            if (pt2.kind == TK_STRING_LIT && pt2.lexeme.len >= 2) {
+            if (pt2.kind == lex.TK_STRING_LIT && pt2.lexeme.len >= 2) {
                 imp_raw = diag.slice_span_new(pt2.lexeme.start + 1, pt2.lexeme.len - 2);
             }
         }
@@ -237,11 +228,11 @@ impl fn find_body_span(in src: []const u8, in start_off: usize) -> diag.SliceSpa
     var depth: usize = 0;
     while (lx.idx < src.len) {
         let t: lex.Token = lex.lexer_next(lx, src);
-        if (t.kind == TK_EOF) { break; }
-        if (t.kind == TK_LBRACE) {
+        if (t.kind == lex.TK_EOF) { break; }
+        if (t.kind == lex.TK_LBRACE) {
             if (depth == 0) { b_start = t.span.byte_start; }
             depth = depth + 1;
-        } else if (t.kind == TK_RBRACE) {
+        } else if (t.kind == lex.TK_RBRACE) {
             if (depth > 0) { depth = depth - 1; }
             if (depth == 0) {
                 return diag.slice_span_new(b_start, (t.span.byte_start + 1) - b_start);
@@ -269,13 +260,13 @@ impl fn body_mentions_ident(in src: []const u8, in body_sp: diag.SliceSpan, in f
     let end_off: usize = body_sp.start + body_sp.len;
     while (lx.idx < end_off) {
         let t: lex.Token = lex.lexer_next(lx, src);
-        if (t.kind == TK_EOF || t.span.byte_start >= end_off) { break; }
-        if (t.kind == TK_IDENT) {
+        if (t.kind == lex.TK_EOF || t.span.byte_start >= end_off) { break; }
+        if (t.kind == lex.TK_IDENT) {
             let tlex: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
             if (diag.slices_equal(tlex, match_name)) {
                 var plx: lex.Lexer = lx;
                 let nxt: lex.Token = lex.lexer_next(plx, src);
-                if (nxt.kind == TK_LPAREN) {
+                if (nxt.kind == lex.TK_LPAREN) {
                     return true;
                 }
             }
@@ -419,6 +410,7 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
     var forbid_unsafe: bool = false;
     var dump_mono: bool = false;
     var dump_graph: bool = false;
+    var dump_tir: bool = false;
     var freestanding: bool = false;
     var opt_debug: bool = false;
     var opt_proven: bool = false;
@@ -452,6 +444,8 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 dump_mono = true;
             } else if (diag.slices_equal(av, "--dump-graph")) {
                 dump_graph = true;
+            } else if (diag.slices_equal(av, "--dump-tir")) {
+                dump_tir = true;
             } else if (diag.slices_equal(av, "--freestanding")) {
                 freestanding = true;
             } else if (diag.slices_equal(av, "--opt=debug")) {
@@ -791,6 +785,42 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
             gi = gi + 1;
         }
         print_str(out_buf[0..gpos]);
+    } else if (diag.slices_equal(cmd, "build") && dump_tir) {
+        var fn_arena: Arena(tir.TirFn) = Arena(tir.TirFn).init();
+        var loc_arena: Arena(tir.TirLocal) = Arena(tir.TirLocal).init();
+        var bb_arena: Arena(tir.TirBlock) = Arena(tir.TirBlock).init();
+        var st_arena: Arena(tir.TirStmt) = Arena(tir.TirStmt).init();
+        let fhead: ?Handle(tir.TirFn) = try tir_lower.lower_module_to_tir_full(
+            head, src, decl_arena, param_arena, fn_arena, loc_arena, bb_arena, st_arena,
+        );
+        let tstats: tir_opt.TirOptStats = tir_opt.optimize_tir_module(
+            fhead, opt_proven, fn_arena, loc_arena, bb_arena, st_arena,
+        );
+        let bc_rc: u16 = tir_opt.verify_tir_cfg_borrows(
+            fhead, fn_arena, loc_arena, bb_arena, st_arena,
+        );
+        var tos: []u8 = out_buf[0..131072];
+        var tpos: usize = 0;
+        let _t1: bool = diag.append_slice(tos, tpos, "{\"ok\":");
+        if (bc_rc == 0) { let _t2: bool = diag.append_slice(tos, tpos, "true"); } else { let _t2b: bool = diag.append_slice(tos, tpos, "false"); }
+        let _t3: bool = diag.append_slice(tos, tpos, ",\"fns\":");
+        let _t4: bool = diag.append_usize(tos, tpos, @as(usize, tstats.fns_optimized));
+        let _t5: bool = diag.append_slice(tos, tpos, ",\"folded_stmts\":");
+        let _t6: bool = diag.append_usize(tos, tpos, @as(usize, tstats.folded_stmts));
+        let _t7: bool = diag.append_slice(tos, tpos, ",\"elided_checks\":");
+        let _t8: bool = diag.append_usize(tos, tpos, @as(usize, tstats.elided_checks));
+        let _t9: bool = diag.append_slice(tos, tpos, ",\"hoisted_stmts\":");
+        let _t10: bool = diag.append_usize(tos, tpos, @as(usize, tstats.hoisted_stmts));
+        let _t11: bool = diag.append_slice(tos, tpos, ",\"sroa_promoted\":");
+        let _t12: bool = diag.append_usize(tos, tpos, @as(usize, tstats.sroa_promoted));
+        let _t13: bool = diag.append_slice(tos, tpos, ",\"borrow_rc\":");
+        let _t14: bool = diag.append_usize(tos, tpos, @as(usize, bc_rc));
+        let _t15: bool = diag.append_slice(tos, tpos, "}");
+        println_str(out_buf[0..tpos]);
+        fn_arena.deinit();
+        loc_arena.deinit();
+        bb_arena.deinit();
+        st_arena.deinit();
     } else if (diag.slices_equal(cmd, "build") && dump_mono) {
         var mod_src_pool: [262144]u8 = [0; 262144];
         var mpool_len: usize = 0;

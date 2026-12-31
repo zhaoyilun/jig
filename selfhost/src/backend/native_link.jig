@@ -7,9 +7,17 @@ import diag = "../diag.jig";
 import nobj = "./native_obj.jig";
 import fs = "std/fs";
 
-const MAX_LINK_SYMS: usize = 2048;
-const MAX_LINK_PATCHES: usize = 128;
-const MAX_LINK_MODS: usize = 64;
+const MAX_LINK_SYMS: usize = 4096;
+const MAX_LINK_PATCHES: usize = 256;
+const MAX_LINK_MODS: usize = 128;
+const MAX_LINK_SYM_POOL: usize = 131072;
+const MAX_LINK_STUB: usize = 24576;
+
+const LINK_ERR_MODS_OVERFLOW: i64 = -30;
+const LINK_ERR_SYM_OVERFLOW: i64 = -31;
+const LINK_ERR_STUB_OVERFLOW: i64 = -32;
+const LINK_ERR_IAT_OVERFLOW: i64 = -33;
+const LINK_ERR_DAT_OVERFLOW: i64 = -34;
 
 // Win32 kernel32.dll IAT slots (16 functions)
 const IAT_GET_STD_HANDLE: u8 = 0;
@@ -49,29 +57,31 @@ const DATA_CMD_BUF: usize = 0x2600;    // [2048]u8 Win32 CreateProcessA command 
 const DATA_TOTAL_SIZE: usize = 0x3000; // 12 KB RW .data/.bss
 
 struct LinkState {
-    sym_pool: [65536]u8,
+    ok: bool,
+    err_code: i64,
+    sym_pool: [131072]u8,
     sym_pool_len: usize,
-    sym_st: [2048]usize,
-    sym_ln: [2048]usize,
-    sym_off: [2048]usize,
+    sym_st: [4096]usize,
+    sym_ln: [4096]usize,
+    sym_off: [4096]usize,
     sym_cnt: usize,
 
-    mod_text_off: [64]usize,
-    mod_rdata_off: [64]usize,
-    mod_text_len: [64]usize,
-    mod_rdata_len: [64]usize,
+    mod_text_off: [128]usize,
+    mod_rdata_off: [128]usize,
+    mod_text_len: [128]usize,
+    mod_rdata_len: [128]usize,
 
-    // Stub code buffer (runtime + entry point, max 16 KB)
-    stub: [16384]u8,
+    // Stub code buffer (runtime + entry point, max 24 KB)
+    stub: [24576]u8,
     stub_len: usize,
 
     // Patch lists inside stub[]
-    iat_pos: [128]usize,
-    iat_slot: [128]u8,
+    iat_pos: [256]usize,
+    iat_slot: [256]u8,
     iat_cnt: usize,
 
-    dat_pos: [128]usize,
-    dat_off: [128]usize,
+    dat_pos: [256]usize,
+    dat_off: [256]usize,
     dat_cnt: usize,
 
     main_patch_pos: usize,
@@ -81,13 +91,14 @@ struct LinkState {
 
 impl fn ls_init() -> LinkState caps(pure) {
     return LinkState {
-        .sym_pool = [0; 65536], .sym_pool_len = 0,
-        .sym_st = [0; 2048], .sym_ln = [0; 2048], .sym_off = [0; 2048], .sym_cnt = 0,
-        .mod_text_off = [0; 64], .mod_rdata_off = [0; 64],
-        .mod_text_len = [0; 64], .mod_rdata_len = [0; 64],
-        .stub = [0; 16384], .stub_len = 0,
-        .iat_pos = [0; 128], .iat_slot = [0; 128], .iat_cnt = 0,
-        .dat_pos = [0; 128], .dat_off = [0; 128], .dat_cnt = 0,
+        .ok = true, .err_code = 0,
+        .sym_pool = [0; 131072], .sym_pool_len = 0,
+        .sym_st = [0; 4096], .sym_ln = [0; 4096], .sym_off = [0; 4096], .sym_cnt = 0,
+        .mod_text_off = [0; 128], .mod_rdata_off = [0; 128],
+        .mod_text_len = [0; 128], .mod_rdata_len = [0; 128],
+        .stub = [0; 24576], .stub_len = 0,
+        .iat_pos = [0; 256], .iat_slot = [0; 256], .iat_cnt = 0,
+        .dat_pos = [0; 256], .dat_off = [0; 256], .dat_cnt = 0,
         .main_patch_pos = 0, .has_main_patch = false, .entry_stub_off = 0,
     };
 }
@@ -113,7 +124,10 @@ impl fn wr_i32_out(inout out: []u8, in off: usize, in v: i32) -> void caps(pure)
 }
 
 impl fn ls_add_sym(inout ls: LinkState, in name: []const u8, in text_off: usize) -> void caps(pure) {
-    if (ls.sym_cnt >= MAX_LINK_SYMS || ls.sym_pool_len + name.len >= 65536) { return; }
+    if (ls.sym_cnt >= MAX_LINK_SYMS || ls.sym_pool_len + name.len >= MAX_LINK_SYM_POOL) {
+        if (ls.ok) { ls.ok = false; ls.err_code = LINK_ERR_SYM_OVERFLOW; }
+        return;
+    }
     let idx: usize = ls.sym_cnt;
     let st: usize = ls.sym_pool_len;
     var i: usize = 0;
@@ -144,7 +158,8 @@ impl fn ls_find_sym(inout ls: LinkState, in name: []const u8) -> i64 caps(pure) 
 
 // Stub code emitter helpers
 impl fn s1(inout ls: LinkState, in b0: u8) -> void caps(pure) {
-    if (ls.stub_len < 16384) { ls.stub[ls.stub_len] = b0; ls.stub_len = ls.stub_len + 1; }
+    if (ls.stub_len < MAX_LINK_STUB) { ls.stub[ls.stub_len] = b0; ls.stub_len = ls.stub_len + 1; }
+    else if (ls.ok) { ls.ok = false; ls.err_code = LINK_ERR_STUB_OVERFLOW; }
 }
 impl fn s2(inout ls: LinkState, in b0: u8, in b1: u8) -> void caps(pure) { s1(ls, b0); s1(ls, b1); }
 impl fn s3(inout ls: LinkState, in b0: u8, in b1: u8, in b2: u8) -> void caps(pure) { s1(ls, b0); s1(ls, b1); s1(ls, b2); }
@@ -169,7 +184,7 @@ impl fn s_call_iat(inout ls: LinkState, in slot: u8) -> void caps(pure) {
         ls.iat_pos[ls.iat_cnt] = ls.stub_len;
         ls.iat_slot[ls.iat_cnt] = slot;
         ls.iat_cnt = ls.iat_cnt + 1;
-    }
+    } else if (ls.ok) { ls.ok = false; ls.err_code = LINK_ERR_IAT_OVERFLOW; }
     s_u32(ls, 0);
 }
 impl fn s_rip_data(inout ls: LinkState, in op0: u8, in op1: u8, in op2: u8, in data_off: usize) -> void caps(pure) {
@@ -178,7 +193,7 @@ impl fn s_rip_data(inout ls: LinkState, in op0: u8, in op1: u8, in op2: u8, in d
         ls.dat_pos[ls.dat_cnt] = ls.stub_len;
         ls.dat_off[ls.dat_cnt] = data_off;
         ls.dat_cnt = ls.dat_cnt + 1;
-    }
+    } else if (ls.ok) { ls.ok = false; ls.err_code = LINK_ERR_DAT_OVERFLOW; }
     s_u32(ls, 0);
 }
 impl fn s_align16(inout ls: LinkState) -> void caps(pure) {
@@ -1777,6 +1792,7 @@ impl fn coff_sym_name(in obj: []const u8, in sym_off: usize, in strtab_off: usiz
 // ============================================================================
 pub spec fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const usize, in mod_count: usize, in out_path: []const u8) -> i64 caps(io.fs);
 pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const usize, in mod_count: usize, in out_path: []const u8) -> i64 caps(io.fs) {
+    if (mod_count > MAX_LINK_MODS) { return LINK_ERR_MODS_OVERFLOW; }
     var ls: LinkState = ls_init();
     var obj_buf: [524288]u8 = [0; 524288];
     var obj_s: []u8 = obj_buf[0..524288];
@@ -1826,6 +1842,7 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     // Emit pure Win32 runtime stubs right after merged module .text
     let stub_base: usize = cur_text;
     emit_win32_runtime(ls, stub_base);
+    if (!ls.ok) { return ls.err_code; }
     let total_text_len: usize = stub_base + ls.stub_len;
 
     // Resolve main symbol for _pe_entry
@@ -2047,6 +2064,7 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
 // ============================================================================
 pub spec fn link_elf64_to_exec(in base_path: []const u8, in topo_order: []const usize, in mod_count: usize, in out_path: []const u8) -> i64 caps(io.fs);
 pub impl fn link_elf64_to_exec(in base_path: []const u8, in topo_order: []const usize, in mod_count: usize, in out_path: []const u8) -> i64 caps(io.fs) {
+    if (mod_count > MAX_LINK_MODS) { return LINK_ERR_MODS_OVERFLOW; }
     var ls: LinkState = ls_init();
     var obj_buf: [524288]u8 = [0; 524288];
     var obj_s: []u8 = obj_buf[0..524288];
@@ -2104,6 +2122,7 @@ pub impl fn link_elf64_to_exec(in base_path: []const u8, in topo_order: []const 
 
     let stub_base: usize = cur_text;
     emit_linux_runtime(ls, stub_base);
+    if (!ls.ok) { return ls.err_code; }
     let total_text_len: usize = stub_base + ls.stub_len;
     let main_off: i64 = ls_find_sym(ls, "main");
     if (main_off < 0) { return -21; }

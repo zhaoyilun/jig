@@ -1,4 +1,4 @@
-// Self-Hosted Jig Compiler — 3-Pass Semantic & Borrow Analyzer (Spec 19 §2, T50.2)
+// Self-Hosted Jig Compiler 鈥?3-Pass Semantic & Borrow Analyzer (Spec 19 搂2, T50.2)
 // Pure Jig, zero raw pointers, zero GC, strict determinism.
 // Uses Z3-verified types.jig (CapSet lattice) and borrow_check.jig (place overlap & linearity).
 
@@ -36,42 +36,6 @@ const PASS_IN: u8 = 0;
 const PASS_INOUT: u8 = 1;
 const PASS_SINK: u8 = 2;
 
-const TK_EOF: u16 = 0;
-const TK_IDENT: u16 = 2;
-const TK_INT_LIT: u16 = 3;
-const TK_STRING_LIT: u16 = 5;
-const TK_KW_MATCH: u16 = 23;
-const TK_KW_FOR: u16 = 24;
-const TK_KW_COMPTIME: u16 = 27;
-const TK_KW_LET: u16 = 29;
-const TK_KW_VAR: u16 = 30;
-const TK_KW_UNSAFE: u16 = 33;
-const TK_KW_IF: u16 = 34;
-const TK_KW_ELSE: u16 = 35;
-const TK_KW_WHILE: u16 = 36;
-const TK_KW_RETURN: u16 = 37;
-const TK_KW_TRUE: u16 = 40;
-const TK_KW_FALSE: u16 = 41;
-const TK_KW_TRY: u16 = 47;
-const TK_KW_WITH: u16 = 53;
-const TK_LPAREN: u16 = 100;
-const TK_RPAREN: u16 = 101;
-const TK_LBRACE: u16 = 102;
-const TK_RBRACE: u16 = 103;
-const TK_LBRACKET: u16 = 104;
-const TK_RBRACKET: u16 = 105;
-const TK_COMMA: u16 = 106;
-const TK_COLON: u16 = 107;
-const TK_SEMICOLON: u16 = 108;
-const TK_DOT: u16 = 109;
-const TK_FAT_ARROW: u16 = 113;
-const TK_EQ: u16 = 114;
-const TK_PLUS: u16 = 122;
-const TK_MINUS: u16 = 124;
-const TK_STAR: u16 = 126;
-const TK_SLASH: u16 = 128;
-const TK_SHL: u16 = 137;
-const TK_SHR: u16 = 138;
 
 const DIAG_CIRCULAR_IMPORT: u16 = 4;
 const DIAG_UNSAFE_REQUIRED: u16 = 10;
@@ -247,16 +211,16 @@ impl fn find_fn_body_bounds(in src: []const u8, in start_byte: usize) -> diag.Sl
     lx.idx = start_byte;
     while (lx.idx < src.len) {
         let t: lex.Token = lex.lexer_next(lx, src);
-        if (t.kind == TK_EOF) { break; }
-        if (t.kind == TK_LBRACE) {
+        if (t.kind == lex.TK_EOF) { break; }
+        if (t.kind == lex.TK_LBRACE) {
             let bstart: usize = t.span.byte_start;
             var depth: usize = 1;
             var bend: usize = bstart;
             while (depth > 0 && lx.idx < src.len) {
                 let t2: lex.Token = lex.lexer_next(lx, src);
-                if (t2.kind == TK_EOF) { break; }
-                if (t2.kind == TK_LBRACE) { depth = depth + 1; }
-                else if (t2.kind == TK_RBRACE) {
+                if (t2.kind == lex.TK_EOF) { break; }
+                if (t2.kind == lex.TK_LBRACE) { depth = depth + 1; }
+                else if (t2.kind == lex.TK_RBRACE) {
                     depth = depth - 1;
                     bend = t2.span.byte_end;
                 }
@@ -595,19 +559,19 @@ pub impl fn analyze_module(
             lx_c.idx = d.span.byte_start;
             while (lx_c.idx < src.len) {
                 let ct: lex.Token = lex.lexer_next(lx_c, src);
-                if (ct.kind == TK_EOF || ct.kind == TK_SEMICOLON) { break; }
+                if (ct.kind == lex.TK_EOF || ct.kind == lex.TK_SEMICOLON) { break; }
                 let ctlex: []const u8 = src[ct.lexeme.start..(ct.lexeme.start + ct.lexeme.len)];
                 if (diag.slices_equal(ctlex, "@embedFile")) {
                     let _lp: lex.Token = lex.lexer_next(lx_c, src);
                     let pt: lex.Token = lex.lexer_next(lx_c, src);
-                    if (pt.kind == TK_STRING_LIT && pt.lexeme.len >= 2) {
+                    if (pt.kind == lex.TK_STRING_LIT && pt.lexeme.len >= 2) {
                         let raw_p: []const u8 = src[(pt.lexeme.start + 1)..(pt.lexeme.start + pt.lexeme.len - 1)];
                         if (!pkg.is_safe_rel_path(raw_p)) {
                             return sema_err(DIAG_EMBED_PATH_ESCAPE, pt.span, decl_count);
                         }
                     }
                 }
-                if (ct.kind == TK_KW_COMPTIME) {
+                if (ct.kind == lex.TK_KW_COMPTIME) {
                     let b_sp: diag.SliceSpan = find_fn_body_bounds(src, ct.span.byte_start);
                     if (slice_contains(src[b_sp.start..(b_sp.start + b_sp.len)], "while (true)")
                         || slice_contains(src[b_sp.start..(b_sp.start + b_sp.len)], "while(true)")) {
@@ -824,11 +788,11 @@ pub impl fn analyze_module(
 
             while (lx.idx < body_end) {
                 let t: lex.Token = lex.lexer_next(lx, src);
-                if (t.kind == TK_EOF || t.span.byte_start >= body_end) { break; }
+                if (t.kind == lex.TK_EOF || t.span.byte_start >= body_end) { break; }
                 let tlex: []const u8 = src[t.lexeme.start..(t.lexeme.start + t.lexeme.len)];
 
-                if (t.kind == TK_LBRACE) { brace_depth = brace_depth + 1; }
-                else if (t.kind == TK_RBRACE) {
+                if (t.kind == lex.TK_LBRACE) { brace_depth = brace_depth + 1; }
+                else if (t.kind == lex.TK_RBRACE) {
                     if (brace_depth > 0) { brace_depth = brace_depth - 1; }
                     if (with_locked_var.len > 0 && brace_depth < with_brace_depth) {
                         with_locked_var = diag.slice_span_new(0, 0);
@@ -836,17 +800,17 @@ pub impl fn analyze_module(
                 }
 
                 // Hylo `with (inout g = proj(target)) { ... }` exclusivity lock (S47, S66)
-                if (t.kind == TK_KW_WITH) {
+                if (t.kind == lex.TK_KW_WITH) {
                     var wlx: lex.Lexer = lx;
                     var last_id_before_rp: diag.SliceSpan = diag.slice_span_new(0, 0);
                     var wd: usize = 0;
                     while (wlx.idx < body_end) {
                         let wt: lex.Token = lex.lexer_next(wlx, src);
-                        if (wt.kind == TK_EOF || wt.kind == TK_LBRACE) { break; }
-                        if (wt.kind == TK_LPAREN) { wd = wd + 1; }
-                        else if (wt.kind == TK_RPAREN) {
+                        if (wt.kind == lex.TK_EOF || wt.kind == lex.TK_LBRACE) { break; }
+                        if (wt.kind == lex.TK_LPAREN) { wd = wd + 1; }
+                        else if (wt.kind == lex.TK_RPAREN) {
                             if (wd > 0) { wd = wd - 1; }
-                        } else if (wt.kind == TK_IDENT && wd >= 2) {
+                        } else if (wt.kind == lex.TK_IDENT && wd >= 2) {
                             last_id_before_rp = wt.lexeme;
                         }
                     }
@@ -855,7 +819,7 @@ pub impl fn analyze_module(
                     // Advance lx to `{` so header itself doesn't trigger self-lock
                     while (lx.idx < body_end) {
                         let sk: lex.Token = lex.lexer_next(lx, src);
-                        if (sk.kind == TK_EOF || sk.kind == TK_LBRACE) {
+                        if (sk.kind == lex.TK_EOF || sk.kind == lex.TK_LBRACE) {
                             brace_depth = brace_depth + 1;
                             break;
                         }
@@ -864,7 +828,7 @@ pub impl fn analyze_module(
                     continue;
                 }
 
-                if (t.kind == TK_KW_UNSAFE) {
+                if (t.kind == lex.TK_KW_UNSAFE) {
                     if (forbid_unsafe) {
                         return sema_err(DIAG_UNSAFE_FORBIDDEN, t.span, decl_count);
                     }
@@ -872,32 +836,32 @@ pub impl fn analyze_module(
                 }
 
                 // Raw pointer deref `.*` outside unsafe (S57)
-                if (t.kind == TK_DOT) {
+                if (t.kind == lex.TK_DOT) {
                     var plx_star: lex.Lexer = lx;
                     let nxt_star: lex.Token = lex.lexer_next(plx_star, src);
-                    if (nxt_star.kind == TK_STAR && in_unsafe_depth == 0) {
+                    if (nxt_star.kind == lex.TK_STAR && in_unsafe_depth == 0) {
                         return sema_err(DIAG_UNSAFE_REQUIRED, t.span, decl_count);
                     }
                 }
 
                 // try outside error-returning function
-                if (t.kind == TK_KW_TRY && !fn_returns_err) {
+                if (t.kind == lex.TK_KW_TRY && !fn_returns_err) {
                     return sema_err(DIAG_TRY_OUTSIDE_ERROR_FN, t.span, decl_count);
                 }
 
                 // `for (x in expr)` non-slice check (40_for_non_slice)
-                if (t.kind == TK_KW_FOR) {
+                if (t.kind == lex.TK_KW_FOR) {
                     var flx: lex.Lexer = lx;
                     while (flx.idx < body_end) {
                         let ft: lex.Token = lex.lexer_next(flx, src);
-                        if (ft.kind == TK_EOF || ft.kind == TK_LBRACE) { break; }
+                        if (ft.kind == lex.TK_EOF || ft.kind == lex.TK_LBRACE) { break; }
                         let fts: []const u8 = src[ft.lexeme.start..(ft.lexeme.start + ft.lexeme.len)];
                         if (diag.slices_equal(fts, "in")) {
                             let target_t: lex.Token = lex.lexer_next(flx, src);
-                            if (target_t.kind == TK_INT_LIT) {
+                            if (target_t.kind == lex.TK_INT_LIT) {
                                 return sema_err(DIAG_TYPE_MISMATCH, target_t.span, decl_count);
                             }
-                            if (target_t.kind == TK_IDENT) {
+                            if (target_t.kind == lex.TK_IDENT) {
                                 let tns_f: []const u8 = src[target_t.lexeme.start..(target_t.lexeme.start + target_t.lexeme.len)];
                                 var fi: usize = 0;
                                 while (fi < loc_cnt) {
@@ -920,7 +884,7 @@ pub impl fn analyze_module(
                 if (diag.slices_equal(tlex, "@embedFile")) {
                     let _lp: lex.Token = lex.lexer_next(lx, src);
                     let pt: lex.Token = lex.lexer_next(lx, src);
-                    if (pt.kind == TK_STRING_LIT && pt.lexeme.len >= 2) {
+                    if (pt.kind == lex.TK_STRING_LIT && pt.lexeme.len >= 2) {
                         let raw_p: []const u8 = src[(pt.lexeme.start + 1)..(pt.lexeme.start + pt.lexeme.len - 1)];
                         if (!pkg.is_safe_rel_path(raw_p)) {
                             return sema_err(DIAG_EMBED_PATH_ESCAPE, pt.span, decl_count);
@@ -928,13 +892,13 @@ pub impl fn analyze_module(
                     }
                 }
 
-                if (t.kind == TK_KW_COMPTIME) {
+                if (t.kind == lex.TK_KW_COMPTIME) {
                     if (slice_contains(src[t.span.byte_start..body_end], "while (true)") || slice_contains(src[t.span.byte_start..body_end], "while(true)")) {
                         return sema_err(DIAG_COMPTIME_STEP_LIMIT, t.span, decl_count);
                     }
                     var ctlx: lex.Lexer = lx;
                     let ctn: lex.Token = lex.lexer_next(ctlx, src);
-                    if (ctn.kind == TK_IDENT) {
+                    if (ctn.kind == lex.TK_IDENT) {
                         let ctn_s: []const u8 = src[ctn.lexeme.start..(ctn.lexeme.start + ctn.lexeme.len)];
                         let cth: ?Handle(ast.DeclNode) = find_fn_decl(decl_head, ctn_s, src, decl_arena);
                         if (cth != null) {
@@ -950,9 +914,9 @@ pub impl fn analyze_module(
                     }
                 }
 
-                if (t.kind == TK_SHL || t.kind == TK_SHR) {
+                if (t.kind == lex.TK_LT_LT || t.kind == lex.TK_GT_GT) {
                     let nt: lex.Token = lex.lexer_next(lx, src);
-                    if (nt.kind == TK_INT_LIT) {
+                    if (nt.kind == lex.TK_INT_LIT) {
                         let shv: u64 = parse_uint_s(src[nt.lexeme.start..(nt.lexeme.start + nt.lexeme.len)]);
                         if (shv >= 64) {
                             return sema_err(DIAG_SHIFT_OUT_OF_RANGE, nt.span, decl_count);
@@ -961,8 +925,8 @@ pub impl fn analyze_module(
                 }
 
                 // let / var declaration tracking, type mismatch, literal overflow, borrow provenance
-                if (t.kind == TK_KW_LET || t.kind == TK_KW_VAR) {
-                    let is_m: bool = (t.kind == TK_KW_VAR);
+                if (t.kind == lex.TK_KW_LET || t.kind == lex.TK_KW_VAR) {
+                    let is_m: bool = (t.kind == lex.TK_KW_VAR);
                     let vn: lex.Token = lex.lexer_next(lx, src);
                     var vty_sp: diag.SliceSpan = diag.slice_span_new(0, 0);
                     var velem_sp: diag.SliceSpan = diag.slice_span_new(0, 0);
@@ -972,16 +936,16 @@ pub impl fn analyze_module(
                     var v_is_handle: bool = false;
 
                     let next1: lex.Token = lex.lexer_next(lx, src);
-                    if (next1.kind == TK_COLON) {
+                    if (next1.kind == lex.TK_COLON) {
                         let ty_t: lex.Token = lex.lexer_next(lx, src);
-                        if (ty_t.kind == TK_LBRACKET) {
+                        if (ty_t.kind == lex.TK_LBRACKET) {
                             let bt2: lex.Token = lex.lexer_next(lx, src);
-                            if (bt2.kind == TK_RBRACKET) {
+                            if (bt2.kind == lex.TK_RBRACKET) {
                                 v_is_slice = true;
                             } else {
                                 while (lx.idx < body_end) {
                                     let skb: lex.Token = lex.lexer_next(lx, src);
-                                    if (skb.kind == TK_EOF || skb.kind == TK_RBRACKET) { break; }
+                                    if (skb.kind == lex.TK_EOF || skb.kind == lex.TK_RBRACKET) { break; }
                                 }
                             }
                             let ety: lex.Token = lex.lexer_next(lx, src);
@@ -997,7 +961,7 @@ pub impl fn analyze_module(
                             if (diag.slices_equal(ty_s, "Handle")) { v_is_handle = true; }
                             var plx_g: lex.Lexer = lx;
                             let pg1: lex.Token = lex.lexer_next(plx_g, src);
-                            if (pg1.kind == TK_LPAREN) {
+                            if (pg1.kind == lex.TK_LPAREN) {
                                 let _consume_lp: lex.Token = lex.lexer_next(lx, src);
                                 let eg: lex.Token = lex.lexer_next(lx, src);
                                 velem_sp = eg.lexeme;
@@ -1006,31 +970,31 @@ pub impl fn analyze_module(
                         }
                         // Skip to `=`
                         var eq_t: lex.Token = lex.lexer_next(lx, src);
-                        while (eq_t.kind != TK_EOF && eq_t.kind != TK_EQ && eq_t.kind != TK_SEMICOLON) {
+                        while (eq_t.kind != lex.TK_EOF && eq_t.kind != lex.TK_EQ && eq_t.kind != lex.TK_SEMICOLON) {
                             eq_t = lex.lexer_next(lx, src);
                         }
-                        if (eq_t.kind == TK_EQ) {
+                        if (eq_t.kind == lex.TK_EQ) {
                             var val_lx: lex.Lexer = lx;
                             let val_t: lex.Token = lex.lexer_next(val_lx, src);
                             let val_after: lex.Token = lex.lexer_next(val_lx, src);
-                            if (val_t.kind == TK_KW_TRY && !fn_returns_err) {
+                            if (val_t.kind == lex.TK_KW_TRY && !fn_returns_err) {
                                 return sema_err(DIAG_TRY_OUTSIDE_ERROR_FN, val_t.span, decl_count);
                             }
                             let ty_s2: []const u8 = src[vty_sp.start..(vty_sp.start + vty_sp.len)];
-                            if (val_t.kind == TK_INT_LIT && diag.slices_equal(ty_s2, "u8")) {
+                            if (val_t.kind == lex.TK_INT_LIT && diag.slices_equal(ty_s2, "u8")) {
                                 let iv: u64 = parse_uint_s(src[val_t.lexeme.start..(val_t.lexeme.start + val_t.lexeme.len)]);
                                 if (iv > 255) {
                                     return sema_err(DIAG_INT_LITERAL_OVERFLOW, val_t.span, decl_count);
                                 }
                             }
-                            if ((val_t.kind == TK_KW_TRUE || val_t.kind == TK_KW_FALSE) && is_prim_scalar_name(ty_s2) && !diag.slices_equal(ty_s2, "bool")) {
+                            if ((val_t.kind == lex.TK_KW_TRUE || val_t.kind == lex.TK_KW_FALSE) && is_prim_scalar_name(ty_s2) && !diag.slices_equal(ty_s2, "bool")) {
                                 return sema_err(DIAG_TYPE_MISMATCH, val_t.span, decl_count);
                             }
-                            if (val_t.kind == TK_INT_LIT && diag.slices_equal(ty_s2, "bool")) {
+                            if (val_t.kind == lex.TK_INT_LIT && diag.slices_equal(ty_s2, "bool")) {
                                 return sema_err(DIAG_TYPE_MISMATCH, val_t.span, decl_count);
                             }
                             // Check primitive type mismatch on `let y: T2 = x;` (19, 20, 27)
-                            if (val_t.kind == TK_IDENT && val_after.kind == TK_SEMICOLON && is_prim_scalar_name(ty_s2)) {
+                            if (val_t.kind == lex.TK_IDENT && val_after.kind == lex.TK_SEMICOLON && is_prim_scalar_name(ty_s2)) {
                                 let rhs_name: []const u8 = src[val_t.lexeme.start..(val_t.lexeme.start + val_t.lexeme.len)];
                                 var ri: usize = 0;
                                 while (ri < loc_cnt) {
@@ -1045,16 +1009,16 @@ pub impl fn analyze_module(
                                 }
                             }
                             // Track slice borrow source (`let s: []T = arr[...]` or `vec_as_slice(v)`)
-                            if (v_is_slice && val_t.kind == TK_IDENT) {
-                                if (val_after.kind == TK_LPAREN) {
+                            if (v_is_slice && val_t.kind == lex.TK_IDENT) {
+                                if (val_after.kind == lex.TK_LPAREN) {
                                     let arg1_t: lex.Token = lex.lexer_next(val_lx, src);
-                                    if (arg1_t.kind == TK_IDENT) {
+                                    if (arg1_t.kind == lex.TK_IDENT) {
                                         vbsrc_sp = arg1_t.lexeme;
                                     }
                                 } else {
                                     vbsrc_sp = val_t.lexeme;
                                 }
-                            } else if (val_t.kind == TK_IDENT && val_after.kind == TK_SEMICOLON) {
+                            } else if (val_t.kind == lex.TK_IDENT && val_after.kind == lex.TK_SEMICOLON) {
                                 // Alias laundering from inout parameter (34_alias_launder_mut)
                                 let rhs_n2: []const u8 = src[val_t.lexeme.start..(val_t.lexeme.start + val_t.lexeme.len)];
                                 var ri2: usize = 0;
@@ -1068,16 +1032,16 @@ pub impl fn analyze_module(
                                 }
                             }
                         }
-                    } else if (next1.kind == TK_EQ) {
+                    } else if (next1.kind == lex.TK_EQ) {
                         var val_lx2: lex.Lexer = lx;
                         let val_t2: lex.Token = lex.lexer_next(val_lx2, src);
-                        if (val_t2.kind == TK_INT_LIT && loc_cnt < 32) {
+                        if (val_t2.kind == lex.TK_INT_LIT && loc_cnt < 32) {
                             loc_inf_kind[loc_cnt] = 1;
-                        } else if ((val_t2.kind == TK_KW_TRUE || val_t2.kind == TK_KW_FALSE) && loc_cnt < 32) {
+                        } else if ((val_t2.kind == lex.TK_KW_TRUE || val_t2.kind == lex.TK_KW_FALSE) && loc_cnt < 32) {
                             loc_inf_kind[loc_cnt] = 2;
                         }
                     }
-                    if (vn.kind == TK_IDENT && loc_cnt < 32) {
+                    if (vn.kind == lex.TK_IDENT && loc_cnt < 32) {
                         loc_names[loc_cnt] = vn.lexeme;
                         loc_types[loc_cnt] = vty_sp;
                         loc_elem_types[loc_cnt] = velem_sp;
@@ -1101,9 +1065,9 @@ pub impl fn analyze_module(
                     }
                 }
 
-                if (t.kind == TK_IDENT) {
+                if (t.kind == lex.TK_IDENT) {
                     // Check Hylo `with` locked variable direct touch (S47, S66)
-                    if (with_locked_var.len > 0 && prev_tok.kind != TK_DOT) {
+                    if (with_locked_var.len > 0 && prev_tok.kind != lex.TK_DOT) {
                         let wln: []const u8 = src[with_locked_var.start..(with_locked_var.start + with_locked_var.len)];
                         if (diag.slices_equal(tlex, wln)) {
                             return sema_err(DIAG_MUT_ALIAS, t.span, decl_count);
@@ -1125,14 +1089,14 @@ pub impl fn analyze_module(
                     let after_id: lex.Token = lex.lexer_next(probe_lx, src);
 
                     // `spawn(...)` slice escape check (S63b)
-                    if ((diag.slices_equal(tlex, "spawn") || diag.slices_equal(tlex, "thread_spawn")) && after_id.kind == TK_LPAREN) {
+                    if ((diag.slices_equal(tlex, "spawn") || diag.slices_equal(tlex, "thread_spawn")) && after_id.kind == lex.TK_LPAREN) {
                         var sp_d: usize = 1;
                         while (sp_d > 0 && probe_lx.idx < body_end) {
                             let spt: lex.Token = lex.lexer_next(probe_lx, src);
-                            if (spt.kind == TK_EOF) { break; }
-                            if (spt.kind == TK_LPAREN) { sp_d = sp_d + 1; }
-                            else if (spt.kind == TK_RPAREN) { sp_d = sp_d - 1; }
-                            else if (spt.kind == TK_IDENT) {
+                            if (spt.kind == lex.TK_EOF) { break; }
+                            if (spt.kind == lex.TK_LPAREN) { sp_d = sp_d + 1; }
+                            else if (spt.kind == lex.TK_RPAREN) { sp_d = sp_d - 1; }
+                            else if (spt.kind == lex.TK_IDENT) {
                                 let spn: []const u8 = src[spt.lexeme.start..(spt.lexeme.start + spt.lexeme.len)];
                                 var si: usize = 0;
                                 while (si < loc_cnt) {
@@ -1147,7 +1111,7 @@ pub impl fn analyze_module(
                     }
 
                     // Direct function call checks
-                    if (after_id.kind == TK_LPAREN) {
+                    if (after_id.kind == lex.TK_LPAREN) {
                         let callee_h: ?Handle(ast.DeclNode) = find_fn_decl(decl_head, tlex, src, decl_arena);
                         if (callee_h != null) {
                             let co_opt: ?ast.DeclNode = decl_arena.get(callee_h.?);
@@ -1168,7 +1132,7 @@ pub impl fn analyze_module(
                                         if (gpo == null) { break; }
                                         let gp: ast.GenericParamNode = gpo.?;
                                         let targ: lex.Token = lex.lexer_next(probe_lx, src);
-                                        if (targ.kind == TK_IDENT && gp.iface_name.len > 0) {
+                                        if (targ.kind == lex.TK_IDENT && gp.iface_name.len > 0) {
                                             let tn_s: []const u8 = src[targ.lexeme.start..(targ.lexeme.start + targ.lexeme.len)];
                                             let in_s: []const u8 = src[gp.iface_name.start..(gp.iface_name.start + gp.iface_name.len)];
                                             let sat_err: u16 = check_iface_satisfaction(decl_head, tn_s, in_s, src, decl_arena, types_arena, cap_arena, method_arena);
@@ -1177,7 +1141,7 @@ pub impl fn analyze_module(
                                             }
                                         }
                                         let sep: lex.Token = lex.lexer_next(probe_lx, src);
-                                        if (sep.kind != TK_COMMA) { break; }
+                                        if (sep.kind != lex.TK_COMMA) { break; }
                                         gpc = gp.next;
                                     }
                                 } else {
@@ -1189,15 +1153,15 @@ pub impl fn analyze_module(
                                     var cur_arg_start: bool = true;
                                     while (depth_c > 0 && probe_lx.idx < body_end) {
                                         let at: lex.Token = lex.lexer_next(probe_lx, src);
-                                        if (at.kind == TK_EOF) { break; }
-                                        if (at.kind == TK_LPAREN) { depth_c = depth_c + 1; }
-                                        else if (at.kind == TK_RPAREN) {
+                                        if (at.kind == lex.TK_EOF) { break; }
+                                        if (at.kind == lex.TK_LPAREN) { depth_c = depth_c + 1; }
+                                        else if (at.kind == lex.TK_RPAREN) {
                                             depth_c = depth_c - 1;
                                             if (depth_c == 0) { break; }
-                                        } else if (depth_c == 1 && at.kind == TK_COMMA) {
+                                        } else if (depth_c == 1 && at.kind == lex.TK_COMMA) {
                                             cur_arg_start = true;
                                         } else if (depth_c == 1 && cur_arg_start) {
-                                            if (arg_cnt < 8 && at.kind == TK_IDENT) {
+                                            if (arg_cnt < 8 && at.kind == lex.TK_IDENT) {
                                                 arg_ids[arg_cnt] = at.lexeme;
                                             }
                                             arg_cnt = arg_cnt + 1;
@@ -1302,9 +1266,9 @@ pub impl fn analyze_module(
                     }
 
                     // Binary op implicit widening check (19_no_implicit_widen)
-                    if ((after_id.kind == TK_PLUS || after_id.kind == TK_MINUS || after_id.kind == TK_STAR || after_id.kind == TK_SLASH) && prev_tok.kind != TK_DOT) {
+                    if ((after_id.kind == lex.TK_PLUS || after_id.kind == lex.TK_MINUS || after_id.kind == lex.TK_STAR || after_id.kind == lex.TK_SLASH) && prev_tok.kind != lex.TK_DOT) {
                         let rhs_bt: lex.Token = lex.lexer_next(probe_lx, src);
-                        if (rhs_bt.kind == TK_IDENT) {
+                        if (rhs_bt.kind == lex.TK_IDENT) {
                             let rbn: []const u8 = src[rhs_bt.lexeme.start..(rhs_bt.lexeme.start + rhs_bt.lexeme.len)];
                             var lta: diag.SliceSpan = diag.slice_span_new(0, 0);
                             var ltb: diag.SliceSpan = diag.slice_span_new(0, 0);
@@ -1328,7 +1292,7 @@ pub impl fn analyze_module(
                     }
 
                     // Immutable assignment & var type mismatch check (27_var_type_mismatch)
-                    if (after_id.kind == TK_EQ && prev_tok.kind != TK_KW_LET && prev_tok.kind != TK_KW_VAR && prev_tok.kind != TK_DOT) {
+                    if (after_id.kind == lex.TK_EQ && prev_tok.kind != lex.TK_KW_LET && prev_tok.kind != lex.TK_KW_VAR && prev_tok.kind != lex.TK_DOT) {
                         let rhs_at: lex.Token = lex.lexer_next(probe_lx, src);
                         var li2: usize = 0;
                         while (li2 < loc_cnt) {
@@ -1338,10 +1302,10 @@ pub impl fn analyze_module(
                                     return sema_err(DIAG_IMMUTABLE_ASSIGN, t.span, decl_count);
                                 }
                                 let lt2: []const u8 = src[loc_types[li2].start..(loc_types[li2].start + loc_types[li2].len)];
-                                if ((rhs_at.kind == TK_KW_TRUE || rhs_at.kind == TK_KW_FALSE) && (loc_inf_kind[li2] == 1 || (is_prim_scalar_name(lt2) && !diag.slices_equal(lt2, "bool")))) {
+                                if ((rhs_at.kind == lex.TK_KW_TRUE || rhs_at.kind == lex.TK_KW_FALSE) && (loc_inf_kind[li2] == 1 || (is_prim_scalar_name(lt2) && !diag.slices_equal(lt2, "bool")))) {
                                     return sema_err(DIAG_TYPE_MISMATCH, rhs_at.span, decl_count);
                                 }
-                                if (rhs_at.kind == TK_INT_LIT && (loc_inf_kind[li2] == 2 || diag.slices_equal(lt2, "bool"))) {
+                                if (rhs_at.kind == lex.TK_INT_LIT && (loc_inf_kind[li2] == 2 || diag.slices_equal(lt2, "bool"))) {
                                     return sema_err(DIAG_TYPE_MISMATCH, rhs_at.span, decl_count);
                                 }
                                 break;
@@ -1354,20 +1318,20 @@ pub impl fn analyze_module(
                     var li3: usize = 0;
                     while (li3 < loc_cnt) {
                         let ln3: []const u8 = src[loc_names[li3].start..(loc_names[li3].start + loc_names[li3].len)];
-                        if (diag.slices_equal(ln3, tlex) && loc_lin[li3].moved && prev_tok.kind != TK_DOT) {
+                        if (diag.slices_equal(ln3, tlex) && loc_lin[li3].moved && prev_tok.kind != lex.TK_DOT) {
                             return sema_err(DIAG_USE_AFTER_SINK, t.span, decl_count);
                         }
                         li3 = li3 + 1;
                     }
 
                     // Method/field access checks: `ident.member`
-                    if (after_id.kind == TK_DOT) {
+                    if (after_id.kind == lex.TK_DOT) {
                         let fld_t: lex.Token = lex.lexer_next(probe_lx, src);
                         let after_fld: lex.Token = lex.lexer_next(probe_lx, src);
-                        if (fld_t.kind == TK_IDENT) {
+                        if (fld_t.kind == lex.TK_IDENT) {
                             let fnm: []const u8 = src[fld_t.lexeme.start..(fld_t.lexeme.start + fld_t.lexeme.len)];
                             // Generic type param direct call: `T.nonexistent(x)` (28_generic_unpromised_method)
-                            if (after_fld.kind == TK_LPAREN && d.generic_params != null) {
+                            if (after_fld.kind == lex.TK_LPAREN && d.generic_params != null) {
                                 var gpc_d: ?Handle(ast.GenericParamNode) = d.generic_params;
                                 while (gpc_d != null) {
                                     let gpo_d: ?ast.GenericParamNode = gp_arena.get(gpc_d.?);
@@ -1400,12 +1364,12 @@ pub impl fn analyze_module(
                                 }
                             }
                             // Module-qualified `sync.chan_send(ch, msg)` moves 2nd arg (S64)
-                            if (diag.slices_equal(fnm, "chan_send") && after_fld.kind == TK_LPAREN) {
+                            if (diag.slices_equal(fnm, "chan_send") && after_fld.kind == lex.TK_LPAREN) {
                                 var cs_lx: lex.Lexer = probe_lx;
                                 let _ch_arg: lex.Token = lex.lexer_next(cs_lx, src);
                                 let _comma: lex.Token = lex.lexer_next(cs_lx, src);
                                 let msg_arg: lex.Token = lex.lexer_next(cs_lx, src);
-                                if (msg_arg.kind == TK_IDENT) {
+                                if (msg_arg.kind == lex.TK_IDENT) {
                                     let mnm: []const u8 = src[msg_arg.lexeme.start..(msg_arg.lexeme.start + msg_arg.lexeme.len)];
                                     var mi: usize = 0;
                                     while (mi < loc_cnt) {
@@ -1436,9 +1400,9 @@ pub impl fn analyze_module(
                                         }
                                     }
                                     // Arena(A).get(h: Handle(B)) mismatch (44)
-                                    if (loc_is_arena[li4] && (diag.slices_equal(fnm, "get") || diag.slices_equal(fnm, "isAlive") || diag.slices_equal(fnm, "free")) && after_fld.kind == TK_LPAREN) {
+                                    if (loc_is_arena[li4] && (diag.slices_equal(fnm, "get") || diag.slices_equal(fnm, "isAlive") || diag.slices_equal(fnm, "free")) && after_fld.kind == lex.TK_LPAREN) {
                                         let h_arg: lex.Token = lex.lexer_next(probe_lx, src);
-                                        if (h_arg.kind == TK_IDENT) {
+                                        if (h_arg.kind == lex.TK_IDENT) {
                                             let hnm: []const u8 = src[h_arg.lexeme.start..(h_arg.lexeme.start + h_arg.lexeme.len)];
                                             var hi: usize = 0;
                                             while (hi < loc_cnt) {
@@ -1455,9 +1419,9 @@ pub impl fn analyze_module(
                                         }
                                     }
                                     // Channel.send(val) moves val (S64)
-                                    if (diag.slices_equal(fnm, "send") && after_fld.kind == TK_LPAREN) {
+                                    if (diag.slices_equal(fnm, "send") && after_fld.kind == lex.TK_LPAREN) {
                                         let s_arg: lex.Token = lex.lexer_next(probe_lx, src);
-                                        if (s_arg.kind == TK_IDENT) {
+                                        if (s_arg.kind == lex.TK_IDENT) {
                                             let snm: []const u8 = src[s_arg.lexeme.start..(s_arg.lexeme.start + s_arg.lexeme.len)];
                                             var si2: usize = 0;
                                             while (si2 < loc_cnt) {
@@ -1483,7 +1447,7 @@ pub impl fn analyze_module(
                                         }
                                     }
                                     // Generic unpromised method call (28_generic_unpromised_method)
-                                    if (after_fld.kind == TK_LPAREN && d.generic_params != null && loc_types[li4].len > 0) {
+                                    if (after_fld.kind == lex.TK_LPAREN && d.generic_params != null && loc_types[li4].len > 0) {
                                         let ltn: []const u8 = src[loc_types[li4].start..(loc_types[li4].start + loc_types[li4].len)];
                                         var gpc2: ?Handle(ast.GenericParamNode) = d.generic_params;
                                         while (gpc2 != null) {
@@ -1517,7 +1481,7 @@ pub impl fn analyze_module(
                                         }
                                     }
                                     // Unknown struct field access
-                                    if (after_fld.kind != TK_LPAREN && loc_types[li4].len > 0) {
+                                    if (after_fld.kind != lex.TK_LPAREN && loc_types[li4].len > 0) {
                                         let tnm: []const u8 = src[loc_types[li4].start..(loc_types[li4].start + loc_types[li4].len)];
                                         let sh4: ?Handle(ast.DeclNode) = find_decl_by_kind(decl_head, DECL_STRUCT, tnm, src, decl_arena);
                                         if (sh4 != null && !struct_has_field(sh4.?, fnm, src, decl_arena, field_arena)) {
@@ -1531,7 +1495,7 @@ pub impl fn analyze_module(
                     }
 
                     // Struct literal missing field check
-                    if (after_id.kind == TK_LBRACE) {
+                    if (after_id.kind == lex.TK_LBRACE) {
                         let sh5: ?Handle(ast.DeclNode) = find_decl_by_kind(decl_head, DECL_STRUCT, tlex, src, decl_arena);
                         if (sh5 != null) {
                             let need_fields: usize = struct_field_count(sh5.?, decl_arena, field_arena);
@@ -1539,10 +1503,10 @@ pub impl fn analyze_module(
                             var d5: usize = 1;
                             while (d5 > 0 && probe_lx.idx < body_end) {
                                 let st5: lex.Token = lex.lexer_next(probe_lx, src);
-                                if (st5.kind == TK_EOF) { break; }
-                                if (st5.kind == TK_LBRACE) { d5 = d5 + 1; }
-                                else if (st5.kind == TK_RBRACE) { d5 = d5 - 1; }
-                                else if (d5 == 1 && st5.kind == TK_DOT) {
+                                if (st5.kind == lex.TK_EOF) { break; }
+                                if (st5.kind == lex.TK_LBRACE) { d5 = d5 + 1; }
+                                else if (st5.kind == lex.TK_RBRACE) { d5 = d5 - 1; }
+                                else if (d5 == 1 && st5.kind == lex.TK_DOT) {
                                     got_fields = got_fields + 1;
                                 }
                             }
@@ -1554,28 +1518,28 @@ pub impl fn analyze_module(
                 }
 
                 // Match exhaustiveness & unreachable arm check
-                if (t.kind == TK_KW_MATCH) {
+                if (t.kind == lex.TK_KW_MATCH) {
                     var mlx: lex.Lexer = lx;
                     var saw_wild: bool = false;
                     var wild_arm_done: bool = false;
                     var arm_count: usize = 0;
                     while (mlx.idx < body_end) {
                         let mt: lex.Token = lex.lexer_next(mlx, src);
-                        if (mt.kind == TK_EOF || mt.kind == TK_LBRACE) { break; }
+                        if (mt.kind == lex.TK_EOF || mt.kind == lex.TK_LBRACE) { break; }
                     }
                     var md: usize = 1;
                     while (md > 0 && mlx.idx < body_end) {
                         let mt2: lex.Token = lex.lexer_next(mlx, src);
-                        if (mt2.kind == TK_EOF) { break; }
-                        if (mt2.kind == TK_LBRACE) { md = md + 1; }
-                        else if (mt2.kind == TK_RBRACE) { md = md - 1; }
-                        else if (md == 1 && mt2.kind == TK_FAT_ARROW) {
+                        if (mt2.kind == lex.TK_EOF) { break; }
+                        if (mt2.kind == lex.TK_LBRACE) { md = md + 1; }
+                        else if (mt2.kind == lex.TK_RBRACE) { md = md - 1; }
+                        else if (md == 1 && mt2.kind == lex.TK_FAT_ARROW) {
                             if (wild_arm_done) {
                                 return sema_err(DIAG_UNREACHABLE_MATCH_ARM, mt2.span, decl_count);
                             }
                             if (saw_wild) { wild_arm_done = true; }
                             arm_count = arm_count + 1;
-                        } else if (md == 1 && mt2.kind == TK_IDENT && diag.slices_equal(src[mt2.lexeme.start..(mt2.lexeme.start + mt2.lexeme.len)], "_")) {
+                        } else if (md == 1 && mt2.kind == lex.TK_IDENT && diag.slices_equal(src[mt2.lexeme.start..(mt2.lexeme.start + mt2.lexeme.len)], "_")) {
                             saw_wild = true;
                         }
                     }
