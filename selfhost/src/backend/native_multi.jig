@@ -493,8 +493,8 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
     }
 
     var ce: CrossExports = ce_init();
-    var src_buf: [262144]u8 = [0; 262144];
-    var src_s: []u8 = src_buf[0..262144];
+    var src_buf: [524288]u8 = [0; 524288];
+    var src_s: []u8 = src_buf[0..524288];
 
     // Pass 1: collect pub const & pub enum exports across all modules
     var ti0: usize = 0;

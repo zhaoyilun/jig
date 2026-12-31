@@ -155,7 +155,11 @@ pub impl fn peep_matches_mov_reg_from_rax(in code: []const u8, in code_len: usiz
     if (r == 3) { return b0 == 0x49 && b1 == 0x89 && b2 == 0xC7; }
     if (r == 4) { return b0 == 0x48 && b1 == 0x89 && b2 == 0xC3; }
     if (r == 5) { return b0 == 0x48 && b1 == 0x89 && b2 == 0xC6; }
-    return b0 == 0x48 && b1 == 0x89 && b2 == 0xC7;
+    if (r == 6) { return b0 == 0x48 && b1 == 0x89 && b2 == 0xC7; }
+    if (r == 7) { return b0 == 0x49 && b1 == 0x89 && b2 == 0xC0; }
+    if (r == 8) { return b0 == 0x49 && b1 == 0x89 && b2 == 0xC1; }
+    if (r == 9) { return b0 == 0x49 && b1 == 0x89 && b2 == 0xC2; }
+    return false;
 }
 
 // Peephole matcher: did we just emit `mov [rbp - bp_off], rax` (disp8, 4 bytes) with no intervening label?
@@ -180,4 +184,80 @@ pub impl fn peep_matches_store_rbp32(in code: []const u8, in code_len: usize, in
            code[code_len - 3] == @as(u8, (u >> 8) & 0xFF) &&
            code[code_len - 2] == @as(u8, (u >> 16) & 0xFF) &&
            code[code_len - 1] == @as(u8, (u >> 24) & 0xFF);
+}
+
+// Phase H #9: Granlund-Montgomery signed 64-bit magic multiplier for positive non-pow2 d >= 3
+pub spec fn compute_signed_magic64(in d: i64, inout out_magic: u64, inout out_shift: u8, inout out_add: bool) -> bool caps(pure);
+pub impl fn compute_signed_magic64(in d: i64, inout out_magic: u64, inout out_shift: u8, inout out_add: bool) -> bool caps(pure) {
+    out_magic = 0; out_shift = 0; out_add = false;
+    if (d < 3 || d > 1000000000) {
+        return false;
+    }
+    var q: u64 = 0;
+    var r: i64 = 1;
+    var p: usize = 0;
+    // Advance p to 64: compute q = floor(2^64 / d), r = 2^64 mod d (100% signed-overflow-free!)
+    while (p < 64) {
+        r = r + r;
+        q = q + q;
+        if (r >= d) {
+            r = r - d;
+            q = q + 1;
+        }
+        p = p + 1;
+    }
+    var pow_p63: i64 = 2; // 2^(p - 63) for p = 64
+    var sh: u8 = 0;
+    while (sh < 60) {
+        let err_e: i64 = d - r;
+        if (err_e <= pow_p63) {
+            let m: u64 = q + 1;
+            out_magic = m;
+            out_shift = sh;
+            out_add = (@as(i64, m) < 0);
+            return true;
+        }
+        r = r + r;
+        q = q + q;
+        if (r >= d) {
+            r = r - d;
+            q = q + 1;
+        }
+        pow_p63 = pow_p63 + pow_p63;
+        sh = sh + 1;
+    }
+    return false;
+}
+
+// Phase H #8: Check if a 0-arg function body is `{ return <pure_const_expr>; }`
+pub spec fn scan_inl0(in src: []const u8, in bsp_start: usize, in bsp_len: usize, inout out_st: usize, inout out_ln: usize) -> void caps(pure);
+pub impl fn scan_inl0(in src: []const u8, in bsp_start: usize, in bsp_len: usize, inout out_st: usize, inout out_ln: usize) -> void caps(pure) {
+    out_st = 0; out_ln = 0;
+    if (bsp_len < 2 || bsp_len > 96) { return; }
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = bsp_start + 1;
+    let end_i: usize = bsp_start + bsp_len - 1;
+    let t0: lex.Token = lex.lexer_next(lx, src);
+    if (t0.kind != lex.TK_KW_RETURN) { return; }
+    let expr_st: usize = lx.idx;
+    var expr_toks: usize = 0;
+    var semi_pos: usize = 0;
+    while (lx.idx < end_i) {
+        let tk: lex.Token = lex.lexer_next(lx, src);
+        if (tk.kind == lex.TK_EOF || tk.span.byte_start >= end_i) { return; }
+        if (tk.kind == lex.TK_SEMICOLON) { semi_pos = tk.span.byte_start; break; }
+        if (tk.kind == lex.TK_INT_LIT || tk.kind == lex.TK_FLOAT_LIT || tk.kind == lex.TK_KW_TRUE || tk.kind == lex.TK_KW_FALSE ||
+            tk.kind == lex.TK_PLUS || tk.kind == lex.TK_MINUS || tk.kind == lex.TK_STAR || tk.kind == lex.TK_SLASH || tk.kind == lex.TK_PERCENT ||
+            tk.kind == lex.TK_PLUS_PCT || tk.kind == lex.TK_MINUS_PCT || tk.kind == lex.TK_STAR_PCT ||
+            tk.kind == lex.TK_LT_LT || tk.kind == lex.TK_GT_GT || tk.kind == lex.TK_AMP || tk.kind == lex.TK_PIPE || tk.kind == lex.TK_CARET || tk.kind == lex.TK_TILDE) {
+            expr_toks = expr_toks + 1;
+        } else {
+            return;
+        }
+    }
+    if (expr_toks == 0 || semi_pos <= expr_st) { return; }
+    let t_after: lex.Token = lex.lexer_next(lx, src);
+    if (t_after.kind != lex.TK_EOF && t_after.span.byte_start < end_i) { return; }
+    out_st = expr_st;
+    out_ln = semi_pos - expr_st;
 }
