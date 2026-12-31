@@ -89,7 +89,7 @@ const MAX_CONSTS: usize = 2048;
 
 
 pub struct ExprVal {
-    buf: [1536]u8,
+    buf: [3072]u8,
     len: usize,
     td: ct.CTypeDesc,
     is_ptr: bool,
@@ -98,7 +98,7 @@ pub struct ExprVal {
 pub spec fn expr_empty() -> ExprVal caps(pure);
 pub impl fn expr_empty() -> ExprVal caps(pure) {
     return ExprVal {
-        .buf = [0; 1536],
+        .buf = [0; 3072],
         .len = 0,
         .td = ct.ctype_void(),
         .is_ptr = false,
@@ -107,13 +107,13 @@ pub impl fn expr_empty() -> ExprVal caps(pure) {
 
 spec fn ev_str(inout ev: ExprVal, in s: []const u8) -> void caps(pure);
 impl fn ev_str(inout ev: ExprVal, in s: []const u8) -> void caps(pure) {
-    var bs: []u8 = ev.buf[0..1536];
+    var bs: []u8 = ev.buf[0..3072];
     let _ok: bool = diag.append_slice(bs, ev.len, s);
 }
 
 spec fn ev_byte(inout ev: ExprVal, in b: u8) -> void caps(pure);
 impl fn ev_byte(inout ev: ExprVal, in b: u8) -> void caps(pure) {
-    var bs: []u8 = ev.buf[0..1536];
+    var bs: []u8 = ev.buf[0..3072];
     let _ok: bool = diag.append_byte(bs, ev.len, b);
 }
 
@@ -141,8 +141,8 @@ pub impl fn coerce_expr(
     inout out: []u8,
     inout pos: usize,
 ) -> void caps(pure) {
-    var deref_b: [1536]u8 = [0; 1536];
-    var deref_s: []u8 = deref_b[0..1536];
+    var deref_b: [3072]u8 = [0; 3072];
+    var deref_s: []u8 = deref_b[0..3072];
     var deref_p: usize = 0;
     if (ev.is_ptr) {
         let _dp1: bool = diag.append_slice(deref_s, deref_p, "(*");
@@ -262,8 +262,8 @@ impl fn parse_call_args_and_emit(
     in src: []const u8,
     inout out: ExprVal,
 ) -> void caps(pure) {
-    var call_buf: [1536]u8 = [0; 1536];
-    var cs: []u8 = call_buf[0..1536];
+    var call_buf: [3072]u8 = [0; 3072];
+    var cs: []u8 = call_buf[0..3072];
     var cpos: usize = 0;
 
     let is_println_str: bool = diag.slices_equal(callee_name, "println_str");
@@ -431,8 +431,8 @@ impl fn emit_struct_lit(
     in src: []const u8,
     inout out: ExprVal,
 ) -> void caps(pure) {
-    var sb: [1536]u8 = [0; 1536];
-    var ss: []u8 = sb[0..1536];
+    var sb: [3072]u8 = [0; 3072];
+    var ss: []u8 = sb[0..3072];
     var sp: usize = 0;
     var arr_fnm: [64]u8 = [0; 64];
     var arr_fnm_ln: usize = 0;
@@ -515,8 +515,8 @@ impl fn emit_struct_lit(
     let _e: bool = diag.append_slice(ss, sp, " })");
     out = expr_empty();
     if (arr_fnm_ln > 0) {
-        var wb_a: [1536]u8 = [0; 1536];
-        var ws_a: []u8 = wb_a[0..1536];
+        var wb_a: [3072]u8 = [0; 3072];
+        var ws_a: []u8 = wb_a[0..3072];
         var wp_a: usize = 0;
         let _w1: bool = diag.append_slice(ws_a, wp_a, struct_c);
         let _w2: bool = diag.append_slice(ws_a, wp_a, "_with_");
@@ -553,8 +553,8 @@ impl fn parse_primary_and_postfix(
     if (t.kind == TK_BANG || t.kind == TK_MINUS || t.kind == TK_TILDE) {
         var sub: ExprVal = expr_empty();
         parse_primary_and_postfix(mg, st, lt, cur_mod, lx, src, sub);
-        var ub: [1536]u8 = [0; 1536];
-        var us: []u8 = ub[0..1536];
+        var ub: [3072]u8 = [0; 3072];
+        var us: []u8 = ub[0..3072];
         var up: usize = 0;
         let _u1: bool = diag.append_byte(us, up, 40);
         let _u2: bool = diag.append_slice(us, up, tlex);
@@ -577,8 +577,8 @@ impl fn parse_primary_and_postfix(
         var inner: ExprVal = expr_empty();
         parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, inner);
         let _rp: lex.Token = lex.lexer_next(lx, src);
-        var pb: [1536]u8 = [0; 1536];
-        var ps: []u8 = pb[0..1536];
+        var pb: [3072]u8 = [0; 3072];
+        var ps: []u8 = pb[0..3072];
         var pp: usize = 0;
         let _p1: bool = diag.append_byte(ps, pp, 40);
         let _p2: bool = diag.append_slice(ps, pp, inner.buf[0..inner.len]);
@@ -608,8 +608,8 @@ impl fn parse_primary_and_postfix(
         ev_set(out, "NULL");
         out.td.kind = CT_NULL;
     } else if (t.kind == TK_STRING_LIT) {
-        var sb: [1536]u8 = [0; 1536];
-        var ss: []u8 = sb[0..1536];
+        var sb: [3072]u8 = [0; 3072];
+        var ss: []u8 = sb[0..3072];
         var sp: usize = 0;
         let _s1: bool = diag.append_slice(ss, sp, "((jig_slice_u8_const){ (const uint8_t*)");
         let _s2: bool = diag.append_slice(ss, sp, tlex);
@@ -632,8 +632,8 @@ impl fn parse_primary_and_postfix(
         var val_ev: ExprVal = expr_empty();
         parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, val_ev);
         let _rp2: lex.Token = lex.lexer_next(lx, src);
-        var ab: [1536]u8 = [0; 1536];
-        var as_s: []u8 = ab[0..1536];
+        var ab: [3072]u8 = [0; 3072];
+        var as_s: []u8 = ab[0..3072];
         var ap: usize = 0;
         let _a1: bool = diag.append_slice(as_s, ap, "((");
         let _a2: bool = diag.append_slice(as_s, ap, dst_td.c_name[0..dst_td.c_name_len]);
@@ -809,8 +809,8 @@ impl fn parse_primary_and_postfix(
             if (nxt.kind == TK_QUESTION) {
                 // `.?` optional unwrap
                 lx = pk;
-                var wb: [1536]u8 = [0; 1536];
-                var ws: []u8 = wb[0..1536];
+                var wb: [3072]u8 = [0; 3072];
+                var ws: []u8 = wb[0..3072];
                 var wp: usize = 0;
                 let _w1: bool = diag.append_slice(ws, wp, out.td.c_name[0..out.td.c_name_len]);
                 let _w2: bool = diag.append_slice(ws, wp, "_unwrap(");
@@ -829,8 +829,8 @@ impl fn parse_primary_and_postfix(
                 // Arena methods: `.alloc(v)`, `.get(h)`, `.deinit()`
                 if (out.td.kind == CT_ARENA) {
                     let _lp_a: lex.Token = lex.lexer_next(lx, src);
-                    var ab2: [1536]u8 = [0; 1536];
-                    var as2: []u8 = ab2[0..1536];
+                    var ab2: [3072]u8 = [0; 3072];
+                    var as2: []u8 = ab2[0..3072];
                     var ap2: usize = 0;
                     let _a1: bool = diag.append_slice(as2, ap2, out.td.c_name[0..out.td.c_name_len]);
                     let _a2: bool = diag.append_byte(as2, ap2, 95);
@@ -883,8 +883,8 @@ impl fn parse_primary_and_postfix(
                         out.td = ct.ctype_void();
                     }
                 } else if (out.td.kind == CT_SLICE && diag.slices_equal(mnm, "len")) {
-                    var lb: [1536]u8 = [0; 1536];
-                    var ls: []u8 = lb[0..1536];
+                    var lb: [3072]u8 = [0; 3072];
+                    var ls: []u8 = lb[0..3072];
                     var lp: usize = 0;
                     if (out.is_ptr) {
                         let _l1: bool = diag.append_slice(ls, lp, out.buf[0..out.len]);
@@ -899,8 +899,8 @@ impl fn parse_primary_and_postfix(
                     out.td = ct.ctype_prim("size_t");
                 } else {
                     // Struct field access
-                    var fb: [1536]u8 = [0; 1536];
-                    var fs_b: []u8 = fb[0..1536];
+                    var fb: [3072]u8 = [0; 3072];
+                    var fs_b: []u8 = fb[0..3072];
                     var fp: usize = 0;
                     if (out.is_ptr) {
                         let _f1: bool = diag.append_slice(fs_b, fp, out.buf[0..out.len]);
@@ -944,8 +944,8 @@ impl fn parse_primary_and_postfix(
                 var idx2: ExprVal = expr_empty();
                 parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, idx2);
                 let _rb: lex.Token = lex.lexer_next(lx, src);
-                var slb: [1536]u8 = [0; 1536];
-                var sls: []u8 = slb[0..1536];
+                var slb: [3072]u8 = [0; 3072];
+                var sls: []u8 = slb[0..3072];
                 var slp: usize = 0;
                 if (out.td.kind == CT_SLICE) {
                     // `jig_subslice_<suf>[_const](base, lo, hi)`
@@ -997,8 +997,8 @@ impl fn parse_primary_and_postfix(
             } else {
                 // Element indexing `[idx]`
                 let _rb2: lex.Token = lex.lexer_next(lx, src);
-                var ib: [1536]u8 = [0; 1536];
-                var is_b: []u8 = ib[0..1536];
+                var ib: [3072]u8 = [0; 3072];
+                var is_b: []u8 = ib[0..3072];
                 var ip: usize = 0;
                 if (out.td.kind == CT_SLICE) {
                     if (out.is_ptr) {
@@ -1061,8 +1061,8 @@ impl fn parse_expr_prec(
         var rhs: ExprVal = expr_empty();
         parse_expr_prec(mg, st, lt, cur_mod, lx, src, prec + 1, rhs);
 
-        var bb: [1536]u8 = [0; 1536];
-        var bs: []u8 = bb[0..1536];
+        var bb: [3072]u8 = [0; 3072];
+        var bs: []u8 = bb[0..3072];
         var bp: usize = 0;
 
         // Special-case optional comparison against `null`

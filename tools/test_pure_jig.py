@@ -447,24 +447,24 @@ impl fn main() -> void caps(io.stdout, alloc) {
             assert m3c_lines == ["PURE_JIG_L3_M3C_OK", "2081", "2488", "100"], f"L3-M3C MISMATCH: {m3c_lines}"
             print(f"  [PASS L3-M3c-Nested] 112B cross-module nested struct/array + chained R/W + Arena(T) (ZERO CC/as/QBE/Zig): {m3c_lines}")
 
-            # Gate L3-M4: 41-module selfhost native x86-64 Stage 2 == Stage 3 bit-identical fixed point (default 8MB stack!)
+            # Gate L3-M8: 42-module selfhost pure static ELF64 Stage 2 == Stage 3 bit-identical fixed point (EMPTY PATH, ZERO ld/gcc/libc!)
             s2_bin = os.path.join(td, "jig_l3_stage2")
             s3_bin = os.path.join(td, "jig_l3_stage3")
-            run([os.path.join(BUILD, "jig"), "build", "--backend=native", "-o", s2_bin, "selfhost/src/main.jig"], env=l3_ld_env)
-            run([s2_bin, "build", "--backend=native", "-o", s3_bin, "selfhost/src/main.jig"], env=l3_ld_env)
+            run([os.path.join(BUILD, "jig"), "build", "--backend=native", "-o", s2_bin, "selfhost/src/main.jig"], env=empty_env)
+            run([s2_bin, "build", "--backend=native", "-o", s3_bin, "selfhost/src/main.jig"], env=empty_env)
             b2 = open(s2_bin, "rb").read()
             b3 = open(s3_bin, "rb").read()
             h2 = hashlib.sha256(b2).hexdigest()
             h3 = hashlib.sha256(b3).hexdigest()
-            assert b2 == b3, f"L3-M4 FIXED-POINT MISMATCH: {len(b2)}({h2[:12]}) != {len(b3)}({h3[:12]})"
-            # Verify Stage 3 independently compiles & executes m3c multi-module program
+            assert b2 == b3, f"L3-M8 FIXED-POINT MISMATCH: {len(b2)}({h2[:12]}) != {len(b3)}({h3[:12]})"
+            # Verify Stage 3 independently compiles & executes m3c multi-module program with EMPTY PATH
             s3_m3c = os.path.join(td, "m3c_by_s3")
-            run([s3_bin, "build", "--backend=native", "-o", s3_m3c, m3c_main], env=l3_ld_env)
+            run([s3_bin, "build", "--backend=native", "-o", s3_m3c, m3c_main], env=empty_env)
             r_s3 = run([s3_m3c], env=empty_env)
             assert r_s3.stdout.strip().splitlines() == ["PURE_JIG_L3_M3C_OK", "2081", "2488", "100"]
-            print(f"  [PASS L3-M4-Selfhost] 41-module L3 Native x86-64 Stage2 == Stage3 BIT-IDENTICAL ({len(b3):,} B, sha256={h3[:16]}..., ZERO CC/as/QBE/Zig)!")
+            print(f"  [PASS L3-M8-StaticSelfhost] 42-module static ELF64 Stage2 == Stage3 BIT-IDENTICAL ({len(b3):,} B, sha256={h3[:16]}..., EMPTY PATH / ZERO ld/gcc/libc)!")
 
-            # Gate L3-M5-WinCOFF: Windows x86-64 COFF .obj emission (single + multi + all 41 selfhost modules, EMPTY PATH!)
+            # Gate L3-M5/M7-WinPE: Windows x86-64 COFF .obj + built-in PE32+ static linker (42 modules, EMPTY PATH!)
             w_dir = os.path.join(td, "win_coff")
             os.mkdir(w_dir)
             w_multi = os.path.join(w_dir, "m3c")
@@ -473,14 +473,56 @@ impl fn main() -> void caps(io.stdout, alloc) {
                 wb = open(f"{w_multi}_m{mi}.obj", "rb").read()
                 assert wb[:2] == b"\x64\x86" and wb[2:4] == b"\x02\x00", f"bad COFF header in m{mi}"
                 assert b".text" in wb[:100] and b".rdata" in wb[:100]
-            w_sh = os.path.join(w_dir, "jig41")
-            run([s3_bin, "build", "--backend=native", "--target=windows", "--emit=obj", "-o", w_sh, "selfhost/src/main.jig"], env=empty_env)
-            w41 = [f for f in os.listdir(w_dir) if f.startswith("jig41_m") and f.endswith(".obj")]
-            assert len(w41) == 41, f"expected 41 COFF .obj files, got {len(w41)}"
-            for fn in ("jig41_m0.obj", "jig41_m18.obj"):
-                wb = open(os.path.join(w_dir, fn), "rb").read()
-                assert wb[:2] == b"\x64\x86", f"bad COFF magic in {fn}"
-            print(f"  [PASS L3-M5-WinCOFF] Stage3 emitted 41/41 valid pe-x86-64 COFF .obj modules with EMPTY PATH (ZERO external tools)!")
+            w_sh = os.path.join(w_dir, "jig42.exe")
+            run([s3_bin, "build", "--backend=native", "--target=windows", "-o", w_sh, "selfhost/src/main.jig"], env=empty_env)
+            w42 = [f for f in os.listdir(w_dir) if f.startswith("jig42.exe_m") and f.endswith(".obj")]
+            assert len(w42) == 42, f"expected 42 COFF .obj files, got {len(w42)}"
+            pe_b = open(w_sh, "rb").read()
+            assert pe_b[:2] == b"MZ" and pe_b[0x80:0x84] == b"PE\x00\x00", "bad PE32+ header"
+            print(f"  [PASS L3-M7-WinPE32+] Stage3 built 42-module Windows PE32+ .exe ({len(pe_b):,} B) with EMPTY PATH (ZERO link.exe/lld)!")
+
+            # Gate L3-M10-SIMD: Native L3 compilation & execution of full phase10_simd.jig (EMPTY PATH!)
+            simd_l3 = os.path.join(td, "simd_l3")
+            run([s3_bin, "build", "--backend=native", "-o", simd_l3, "tests/stdlib/phase10_simd.jig"], env=empty_env)
+            r_simd_l3 = run([simd_l3], env=empty_env)
+            assert r_simd_l3.stdout.strip().splitlines() == ["8822", "1794194", "3308346880", "1271058731", "61591"], f"L3 SIMD MISMATCH: {r_simd_l3.stdout}"
+            print(f"  [PASS L3-M10-NativeSIMD] phase10_simd.jig (F32x4+CRC32+SHA256) ran natively on L3 with EMPTY PATH!")
+
+            # Gate T1: Assert panic line diagnostic + ELF64 .symtab symbol table
+            t1_src = os.path.join(td, "t1_panic.jig")
+            t1_bin = os.path.join(td, "t1_panic")
+            open(t1_src, "w").write("spec fn main() -> i32 caps(io);\nimpl fn main() -> i32 caps(io) {\n    assert(1 == 2);\n    return 0;\n}\n")
+            run([s3_bin, "build", "--backend=native", "-o", t1_bin, t1_src], env=empty_env)
+            r_t1 = subprocess.run([t1_bin], capture_output=True, text=True, env=empty_env)
+            assert r_t1.returncode == 134 and "jig panic: assertion failed at line 3" in r_t1.stderr, f"T1 panic failed: rc={r_t1.returncode} err={r_t1.stderr}"
+            r_nm = subprocess.run(["nm", s3_bin], capture_output=True, text=True)
+            assert r_nm.returncode == 0 and "m41_native_link_link_elf64_to_exec" in r_nm.stdout, "T1 ELF64 .symtab missing"
+            print(f"  [PASS T1-DebugInfo] assert panic line-number diagnostic (rc=134) + ELF64 .symtab ({len(r_nm.stdout.splitlines())} symbols)!")
+
+            # Gate T2: jig fmt (--check/-w idempotent), jig test (native pass+fail), Z3 disk proof cache
+            t2_fmt = os.path.join(td, "t2_fmt.jig")
+            open(t2_fmt, "w").write("// keep comment\n\n\nspec fn f() -> i32 caps(pure);\nimpl fn f() -> i32 caps(pure) {\nlet x: i32 = 1;  \nreturn x;\n}\n")
+            assert '"formatted":false' in run([s3_bin, "fmt", "--check", t2_fmt], env=empty_env).stdout
+            assert '"written":true' in run([s3_bin, "fmt", "-w", t2_fmt], env=empty_env).stdout
+            assert '"formatted":true' in run([s3_bin, "fmt", "--check", t2_fmt], env=empty_env).stdout
+            assert "// keep comment" in open(t2_fmt).read() and "    let x: i32 = 1;" in open(t2_fmt).read()
+            t2_pass = os.path.join(td, "t2_pass.jig")
+            open(t2_pass, "w").write('test "ok1" { assert(2 + 2 == 4); }\ntest "ok2" { assert(6 * 7 == 42); }\n')
+            r_tp = run([s3_bin, "test", t2_pass], env=empty_env)
+            assert '"ok":true,"tests":2,"passed":2,"failed":0' in r_tp.stdout, f"T2 test pass failed: {r_tp.stdout}"
+            t2_fail = os.path.join(td, "t2_fail.jig")
+            open(t2_fail, "w").write('test "bad1" { assert(1 == 2); }\n')
+            r_tf = run([s3_bin, "test", t2_fail], env=empty_env)
+            assert '"ok":false,"tests":1,"passed":0,"failed":1,"exit_code":134' in r_tf.stdout, f"T2 test fail failed: {r_tf.stdout}"
+            cache_dir = os.path.join(ROOT, ".jig-cache")
+            if os.path.exists(cache_dir):
+                shutil.rmtree(cache_dir)
+            r_z1 = run([os.path.join(BUILD, "jig"), "verify", "tests/golden/pass/02_spec_impl_add.jig"])
+            r_z2 = run([os.path.join(BUILD, "jig"), "verify", "tests/golden/pass/02_spec_impl_add.jig"])
+            assert '"cache_hit":false' in r_z1.stdout and '"cache_hit":true' in r_z2.stdout, f"T2 Z3 cache failed: {r_z1.stdout} / {r_z2.stdout}"
+            if os.path.exists(cache_dir):
+                shutil.rmtree(cache_dir)
+            print("  [PASS T2-Toolchain] jig fmt (--check/-w idempotent) + jig test (L3 native pass/fail) + Z3 .jig-cache/vc/ proof cache!")
     finally:
         if jailed and os.path.exists(ZIG_OUT_JAILED):
             os.rename(ZIG_OUT_JAILED, ZIG_OUT)

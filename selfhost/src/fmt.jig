@@ -1,22 +1,106 @@
-// Self-Hosted Jig Compiler — Comment-Preserving Idempotent Formatter (Spec 19 §4.1, T52.1)
+// Self-Hosted Jig Compiler — Comment-Preserving Idempotent Formatter (Spec 19 §4.1, T2)
 
 import diag = "./diag.jig";
 
 pub spec fn format_source(in src: []const u8, inout out: []u8) -> usize caps(pure);
 pub impl fn format_source(in src: []const u8, inout out: []u8) -> usize caps(pure) {
-    // Idempotent pass: normalize CRLF -> LF, strip trailing spaces per line, ensure single trailing LF.
+    // Comment-preserving, idempotent canonical formatter:
+    // - Normalizes CRLF -> LF and strips trailing spaces/tabs
+    // - Collapses runs of >=2 blank lines to a single blank line (and strips leading blank lines)
+    // - Canonical 4-space indentation tracked by brace depth outside string literals & // comments
+    // - Preserves all // comments and string literals verbatim
     var pos: usize = 0;
     var i: usize = 0;
+    var indent: usize = 0;
+    var prev_blank: bool = true;
+
     while (i < src.len) {
         let line_st: usize = i;
         while (i < src.len && src[i] != 10) { i = i + 1; }
         var line_end: usize = i;
+        if (i < src.len && src[i] == 10) { i = i + 1; }
+
+        // Strip trailing spaces, tabs, CR
         while (line_end > line_st && (src[line_end - 1] == 32 || src[line_end - 1] == 13 || src[line_end - 1] == 9)) {
             line_end = line_end - 1;
         }
-        let _cp: bool = diag.append_slice(out, pos, src[line_st..line_end]);
+        // Strip leading spaces, tabs
+        var trim_st: usize = line_st;
+        while (trim_st < line_end && (src[trim_st] == 32 || src[trim_st] == 9)) {
+            trim_st = trim_st + 1;
+        }
+
+        if (trim_st == line_end) {
+            if (!prev_blank) {
+                let _nl0: bool = diag.append_byte(out, pos, 10);
+                prev_blank = true;
+            }
+            continue;
+        }
+        prev_blank = false;
+
+        // Count leading '}' on this line to dedent before emitting spaces
+        var lead_close: usize = 0;
+        var k_c: usize = trim_st;
+        while (k_c < line_end && src[k_c] == 125) {
+            lead_close = lead_close + 1;
+            k_c = k_c + 1;
+        }
+        var line_indent: usize = indent;
+        if (lead_close >= line_indent) {
+            line_indent = 0;
+        } else {
+            line_indent = line_indent - lead_close;
+        }
+
+        // Emit 4 * line_indent spaces
+        var sp: usize = 0;
+        while (sp < line_indent * 4) {
+            let _sp: bool = diag.append_byte(out, pos, 32);
+            sp = sp + 1;
+        }
+        let _cp: bool = diag.append_slice(out, pos, src[trim_st..line_end]);
         let _nl: bool = diag.append_byte(out, pos, 10);
-        if (i < src.len && src[i] == 10) { i = i + 1; }
+
+        // Update brace depth across the line (skipping string/char literals and // comments)
+        var in_str: bool = false;
+        var in_chr: bool = false;
+        var esc: bool = false;
+        var opens: usize = 0;
+        var closes: usize = 0;
+        var j: usize = trim_st;
+        while (j < line_end) {
+            let c: u8 = src[j];
+            if (esc) {
+                esc = false;
+            } else if (in_str) {
+                if (c == 92) { esc = true; }
+                else if (c == 34) { in_str = false; }
+            } else if (in_chr) {
+                if (c == 92) { esc = true; }
+                else if (c == 39) { in_chr = false; }
+            } else {
+                if (c == 47 && j + 1 < line_end && src[j + 1] == 47) {
+                    break; // // comment runs to end of line
+                } else if (c == 34) {
+                    in_str = true;
+                } else if (c == 39) {
+                    in_chr = true;
+                } else if (c == 123) {
+                    opens = opens + 1;
+                } else if (c == 125) {
+                    closes = closes + 1;
+                }
+            }
+            j = j + 1;
+        }
+        if (opens >= closes) {
+            indent = indent + (opens - closes);
+        } else {
+            let diff: usize = closes - opens;
+            if (diff >= indent) { indent = 0; }
+            else { indent = indent - diff; }
+        }
     }
     return pos;
 }

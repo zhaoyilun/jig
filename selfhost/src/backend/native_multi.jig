@@ -9,6 +9,7 @@ import parser = "../parser.jig";
 import mod_graph = "../mod_graph.jig";
 import nm2 = "./native_m2.jig";
 import be_native = "./native_x64.jig";
+import nlink = "./native_link.jig";
 import fs = "std/fs";
 import proc = "std/process";
 
@@ -67,10 +68,10 @@ struct CrossExports {
     sf_size: [1024]usize,
     sf_sub: [1024]i32,
     sf_cnt: usize,
-    f_mod: [512]usize,
-    f_st: [512]usize,
-    f_ln: [512]usize,
-    f_inout: [512]u32,
+    f_mod: [1024]usize,
+    f_st: [1024]usize,
+    f_ln: [1024]usize,
+    f_inout: [1024]u32,
     f_cnt: usize,
 }
 
@@ -83,7 +84,7 @@ impl fn ce_init() -> CrossExports caps(pure) {
         .e_vst = [0; 256], .e_vln = [0; 256], .e_val = [0; 256], .e_cnt = 0,
         .s_mod = [0; 128], .s_st = [0; 128], .s_ln = [0; 128], .s_fbase = [0; 128], .s_fcnt = [0; 128], .s_bytes = [0; 128], .s_cnt = 0,
         .sf_st = [0; 1024], .sf_ln = [0; 1024], .sf_kind = [0; 1024], .sf_size = [0; 1024], .sf_sub = [0; 1024], .sf_cnt = 0,
-        .f_mod = [0; 512], .f_st = [0; 512], .f_ln = [0; 512], .f_inout = [0; 512], .f_cnt = 0,
+        .f_mod = [0; 1024], .f_st = [0; 1024], .f_ln = [0; 1024], .f_inout = [0; 1024], .f_cnt = 0,
     };
 }
 
@@ -249,7 +250,7 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
                                         let t3: lex.Token = lex.lexer_next(lx, src);
                                         ew = src[t3.lexeme.start..t3.lexeme.start + t3.lexeme.len];
                                     }
-                                    if (diag.slices_equal(ew, "u8")) { fk = 4; } else { fk = 5; }
+                                    if (diag.slices_equal(ew, "u8")) { fk = 4; } else { fk = 5; if (diag.slices_equal(ew, "f32") || diag.slices_equal(ew, "f64")) { fsub = -2; } }
                                     fsz = 16;
                                 } else if (t1.kind == TK_INT_LIT) {
                                     let alen: usize = @as(usize, parse_i64_lit(src[t1.lexeme.start..t1.lexeme.start + t1.lexeme.len]));
@@ -285,6 +286,7 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
                                             } else {
                                                 fk = 2;
                                                 fsz = alen * 8;
+                                                if (diag.slices_equal(ew2, "f32") || diag.slices_equal(ew2, "f64")) { fsub = -2; }
                                             }
                                         }
                                     }
@@ -356,7 +358,7 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
             let fkt: lex.Token = lex.lexer_next(lx, src);
             if (fkt.kind == TK_KW_FN) {
                 let fnt: lex.Token = lex.lexer_next(lx, src);
-                if (fnt.kind == TK_IDENT && ce.f_cnt < 512) {
+                if (fnt.kind == TK_IDENT && ce.f_cnt < 1024) {
                     let fnm2: []const u8 = src[fnt.lexeme.start..fnt.lexeme.start + fnt.lexeme.len];
                     while (lx.idx < src.len) {
                         let lp: lex.Token = lex.lexer_next(lx, src);
@@ -647,8 +649,25 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         ti = ti + 1;
     }
 
-    if (emit_obj_only || target_win) {
+    if (emit_obj_only) {
         return @as(i64, mg.topo_count);
+    }
+
+    if (target_win) {
+        let pe_sz: i64 = nlink.link_coff64_to_pe64(out_path, mg.topo_order[0..mg.topo_count], mg.topo_count, out_path);
+        if (pe_sz <= 0) {
+            return pe_sz;
+        }
+        return @as(i64, mg.topo_count);
+    }
+
+    // L3-M8: Try built-in static ELF64 linker first (ZERO ld / crt1.o / libc / libjig_qbe_rt.a!)
+    let elf_sz: i64 = nlink.link_elf64_to_exec(out_path, mg.topo_order[0..mg.topo_count], mg.topo_count, out_path);
+    if (elf_sz > 0) {
+        return @as(i64, mg.topo_count);
+    }
+    if (elf_sz != -14) {
+        return elf_sz;
     }
 
     let _l9: bool = diag.append_slice(ld_s, ld_len, " build/libjig_qbe_rt.a -lc -lm -lpthread \"$CRTN\"\n");

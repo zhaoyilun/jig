@@ -1,6 +1,6 @@
-// Self-Hosted Jig Compiler — Persistent Z3 Pipe & VC Cache (Spec 19 §3.1, T51.2)
+// Self-Hosted Jig Compiler — Persistent Z3 Pipe & VC Cache (Spec 19 §3.1, T2)
 // Spawns `z3 -smt2 -in` via linear ChildProcess with deterministic (push 1)/(pop 1)
-// queries and SHA-256 `.jig-cache/vc/` caching.
+// queries and SHA-256 `.jig-cache/vc/<sha256>.res` disk-backed proof caching.
 
 import diag = "../diag.jig";
 import proc = "std/process";
@@ -37,9 +37,58 @@ pub impl fn vc_cache_key(in query: []const u8, inout hex_out: []u8) -> usize cap
     return pos;
 }
 
-// Run an SMT-LIB2 batch through persistent `z3 -smt2 -in` and tally unsat/sat/unknown lines.
+spec fn parse_u_dec(in s: []const u8, inout idx: usize) -> usize caps(pure);
+impl fn parse_u_dec(in s: []const u8, inout idx: usize) -> usize caps(pure) {
+    var v: usize = 0;
+    while (idx < s.len && s[idx] >= 48 && s[idx] <= 57) {
+        v = v * 10 + @as(usize, s[idx] - 48);
+        idx = idx + 1;
+    }
+    return v;
+}
+
+// Run an SMT-LIB2 batch through persistent `z3 -in` with `.jig-cache/vc/<sha256>.res` caching.
 pub spec fn run_z3_batch(in smt_script: []const u8) -> !Z3BatchResult caps(io.proc, io.fs, unsafe_ffi);
 pub impl fn run_z3_batch(in smt_script: []const u8) -> !Z3BatchResult caps(io.proc, io.fs, unsafe_ffi) {
+    // 1. Check disk-backed proof cache `.jig-cache/vc/<sha256>.res`
+    var hex_buf: [64]u8 = [0; 64];
+    var hex_s: []u8 = hex_buf[0..64];
+    let hlen: usize = vc_cache_key(smt_script, hex_s);
+    var cpath_buf: [128]u8 = [0; 128];
+    var cpath_s: []u8 = cpath_buf[0..128];
+    var cpos: usize = 0;
+    let _cp1: bool = diag.append_slice(cpath_s, cpos, ".jig-cache/vc/");
+    let _cp2: bool = diag.append_slice(cpath_s, cpos, hex_buf[0..hlen]);
+    let _cp3: bool = diag.append_slice(cpath_s, cpos, ".res");
+    let cpath: []const u8 = cpath_buf[0..cpos];
+
+    var cbuf: [128]u8 = [0; 128];
+    var cbs: []u8 = cbuf[0..128];
+    let cnr: i64 = fs.fs_read_into(cpath, cbs);
+    if (cnr >= 7 && cbuf[0] == 117 && cbuf[1] == 61) {
+        // Format: "u=<unsat> s=<sat> k=<unk> e=<err>\n"
+        let cs: []const u8 = cbuf[0..@as(usize, cnr)];
+        var ci: usize = 2;
+        let cu: usize = parse_u_dec(cs, ci);
+        while (ci < cs.len && cs[ci] != 61) { ci = ci + 1; }
+        if (ci < cs.len) { ci = ci + 1; }
+        let cs_v: usize = parse_u_dec(cs, ci);
+        while (ci < cs.len && cs[ci] != 61) { ci = ci + 1; }
+        if (ci < cs.len) { ci = ci + 1; }
+        let ck: usize = parse_u_dec(cs, ci);
+        while (ci < cs.len && cs[ci] != 61) { ci = ci + 1; }
+        if (ci < cs.len) { ci = ci + 1; }
+        let ce: usize = parse_u_dec(cs, ci);
+        return Z3BatchResult {
+            .unsat_count = cu,
+            .sat_count = cs_v,
+            .unknown_count = ck,
+            .error_count = ce,
+            .cache_hit = true,
+        };
+    }
+
+    // 2. Cache miss -> invoke z3 -in
     var child: proc.ChildProcess = try proc.proc_spawn2("z3", "-in");
     let _w: usize = try proc.proc_write_stdin(child, smt_script);
     let _w2: usize = try proc.proc_write_stdin(child, "\n(exit)\n");
@@ -77,6 +126,25 @@ pub impl fn run_z3_batch(in smt_script: []const u8) -> !Z3BatchResult caps(io.pr
             err_c = err_c + 1;
         }
         while (i < nread && (rbuf[i] == 10 || rbuf[i] == 13)) { i = i + 1; }
+    }
+
+    // 3. Persist verified result to `.jig-cache/vc/<sha256>.res` when error-free
+    if (err_c == 0) {
+        fs.fs_mkdir(".jig-cache");
+        fs.fs_mkdir(".jig-cache/vc");
+        var wbuf: [128]u8 = [0; 128];
+        var ws: []u8 = wbuf[0..128];
+        var wpos: usize = 0;
+        let _w1: bool = diag.append_slice(ws, wpos, "u=");
+        let _w2: bool = diag.append_usize(ws, wpos, unsat_c);
+        let _w3: bool = diag.append_slice(ws, wpos, " s=");
+        let _w4: bool = diag.append_usize(ws, wpos, sat_c);
+        let _w5: bool = diag.append_slice(ws, wpos, " k=");
+        let _w6: bool = diag.append_usize(ws, wpos, unk_c);
+        let _w7: bool = diag.append_slice(ws, wpos, " e=");
+        let _w8: bool = diag.append_usize(ws, wpos, err_c);
+        let _w9: bool = diag.append_byte(ws, wpos, 10);
+        let _wf: bool = fs.fs_write_file_str(cpath, wbuf[0..wpos]);
     }
 
     return Z3BatchResult {

@@ -100,11 +100,11 @@ pub const CT_HANDLE: u8 = 8;
 pub const CT_ENUM: u8 = 9;
 pub const CT_NULL: u8 = 10;
 
-pub const MAX_FNS: usize = 512;
-pub const MAX_FN_PARAMS: usize = 2048;
+pub const MAX_FNS: usize = 1024;
+pub const MAX_FN_PARAMS: usize = 4096;
 pub const MAX_STRUCTS: usize = 128;
 pub const MAX_FIELDS: usize = 1024;
-pub const MAX_CONSTS: usize = 2048;
+pub const MAX_CONSTS: usize = 4096;
 pub const MAX_ERRORS: usize = 64;
 pub const MAX_LOCALS: usize = 192;
 
@@ -597,30 +597,30 @@ pub impl fn resolve_type_from_lexer(
 }
 
 pub struct GlobalSymTable {
-    str_pool: [65536]u8,
+    str_pool: [131072]u8,
     str_len: usize,
 
-    fn_mod: [512]usize,
-    fn_name_st: [512]usize,
-    fn_name_ln: [512]usize,
-    fn_is_extern: [512]bool,
-    fn_ret_kind: [512]u8,
-    fn_ret_c_st: [512]usize,
-    fn_ret_c_ln: [512]usize,
-    fn_ret_inn_kind: [512]u8,
-    fn_ret_inn_st: [512]usize,
-    fn_ret_inn_ln: [512]usize,
-    fn_param_st: [512]usize,
-    fn_param_cnt: [512]usize,
-    fn_inout_mask: [512]u64,
-    fn_slice_mask: [512]u64,
-    fn_const_slice_mask: [512]u64,
-    fn_opt_mask: [512]u64,
+    fn_mod: [1024]usize,
+    fn_name_st: [1024]usize,
+    fn_name_ln: [1024]usize,
+    fn_is_extern: [1024]bool,
+    fn_ret_kind: [1024]u8,
+    fn_ret_c_st: [1024]usize,
+    fn_ret_c_ln: [1024]usize,
+    fn_ret_inn_kind: [1024]u8,
+    fn_ret_inn_st: [1024]usize,
+    fn_ret_inn_ln: [1024]usize,
+    fn_param_st: [1024]usize,
+    fn_param_cnt: [1024]usize,
+    fn_inout_mask: [1024]u64,
+    fn_slice_mask: [1024]u64,
+    fn_const_slice_mask: [1024]u64,
+    fn_opt_mask: [1024]u64,
     fn_count: usize,
 
-    param_c_st: [2048]usize,
-    param_c_ln: [2048]usize,
-    param_kind: [2048]u8,
+    param_c_st: [4096]usize,
+    param_c_ln: [4096]usize,
+    param_kind: [4096]u8,
     param_total: usize,
 
     fld_struct_st: [1024]usize,
@@ -635,10 +635,10 @@ pub struct GlobalSymTable {
     fld_inn_c_ln: [1024]usize,
     fld_count: usize,
 
-    const_mod: [2048]usize,
-    const_name_st: [2048]usize,
-    const_name_ln: [2048]usize,
-    const_kind: [2048]u8,
+    const_mod: [4096]usize,
+    const_name_st: [4096]usize,
+    const_name_ln: [4096]usize,
+    const_kind: [4096]u8,
     const_count: usize,
 
     err_name_st: [64]usize,
@@ -649,28 +649,28 @@ pub struct GlobalSymTable {
 pub spec fn sym_table_init() -> GlobalSymTable caps(pure);
 pub impl fn sym_table_init() -> GlobalSymTable caps(pure) {
     return GlobalSymTable {
-        .str_pool = [0; 65536],
+        .str_pool = [0; 131072],
         .str_len = 0,
-        .fn_mod = [0; 512],
-        .fn_name_st = [0; 512],
-        .fn_name_ln = [0; 512],
-        .fn_is_extern = [false; 512],
-        .fn_ret_kind = [0; 512],
-        .fn_ret_c_st = [0; 512],
-        .fn_ret_c_ln = [0; 512],
-        .fn_ret_inn_kind = [0; 512],
-        .fn_ret_inn_st = [0; 512],
-        .fn_ret_inn_ln = [0; 512],
-        .fn_param_st = [0; 512],
-        .fn_param_cnt = [0; 512],
-        .fn_inout_mask = [0; 512],
-        .fn_slice_mask = [0; 512],
-        .fn_const_slice_mask = [0; 512],
-        .fn_opt_mask = [0; 512],
+        .fn_mod = [0; 1024],
+        .fn_name_st = [0; 1024],
+        .fn_name_ln = [0; 1024],
+        .fn_is_extern = [false; 1024],
+        .fn_ret_kind = [0; 1024],
+        .fn_ret_c_st = [0; 1024],
+        .fn_ret_c_ln = [0; 1024],
+        .fn_ret_inn_kind = [0; 1024],
+        .fn_ret_inn_st = [0; 1024],
+        .fn_ret_inn_ln = [0; 1024],
+        .fn_param_st = [0; 1024],
+        .fn_param_cnt = [0; 1024],
+        .fn_inout_mask = [0; 1024],
+        .fn_slice_mask = [0; 1024],
+        .fn_const_slice_mask = [0; 1024],
+        .fn_opt_mask = [0; 1024],
         .fn_count = 0,
-        .param_c_st = [0; 2048],
-        .param_c_ln = [0; 2048],
-        .param_kind = [0; 2048],
+        .param_c_st = [0; 4096],
+        .param_c_ln = [0; 4096],
+        .param_kind = [0; 4096],
         .param_total = 0,
         .fld_struct_st = [0; 1024],
         .fld_struct_ln = [0; 1024],
@@ -683,10 +683,10 @@ pub impl fn sym_table_init() -> GlobalSymTable caps(pure) {
         .fld_inn_c_st = [0; 1024],
         .fld_inn_c_ln = [0; 1024],
         .fld_count = 0,
-        .const_mod = [0; 2048],
-        .const_name_st = [0; 2048],
-        .const_name_ln = [0; 2048],
-        .const_kind = [0; 2048],
+        .const_mod = [0; 4096],
+        .const_name_st = [0; 4096],
+        .const_name_ln = [0; 4096],
+        .const_kind = [0; 4096],
         .const_count = 0,
         .err_name_st = [0; 64],
         .err_name_ln = [0; 64],
@@ -697,7 +697,7 @@ pub impl fn sym_table_init() -> GlobalSymTable caps(pure) {
 pub spec fn sym_intern(inout st: GlobalSymTable, in s: []const u8) -> diag.SliceSpan caps(pure);
 pub impl fn sym_intern(inout st: GlobalSymTable, in s: []const u8) -> diag.SliceSpan caps(pure) {
     let start: usize = st.str_len;
-    var ps: []u8 = st.str_pool[0..65536];
+    var ps: []u8 = st.str_pool[0..131072];
     let _ok: bool = diag.append_slice(ps, st.str_len, s);
     return diag.slice_span_new(start, st.str_len - start);
 }

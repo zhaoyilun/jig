@@ -100,10 +100,10 @@ const CT_ARENA: u8 = 7;
 const CT_HANDLE: u8 = 8;
 const CT_ENUM: u8 = 9;
 const CT_NULL: u8 = 10;
-const MAX_FNS: usize = 512;
-const MAX_FN_PARAMS: usize = 2048;
+const MAX_FNS: usize = 1024;
+const MAX_FN_PARAMS: usize = 4096;
 const MAX_FIELDS: usize = 1024;
-const MAX_CONSTS: usize = 2048;
+const MAX_CONSTS: usize = 4096;
 
 
 spec fn emit_runtime_header(inout o: ct.C11Out, in freestanding: bool) -> void caps(io.fs, io.stdout, unsafe_ffi);
@@ -684,8 +684,8 @@ impl fn emit_block_stmts(
                     ct.w_str(o, ");\n");
                 } else {
                     if (tok_c.kind == TK_SEMICOLON) { lx = pk_c; }
-                    var cb: [1536]u8 = [0; 1536];
-                    var cs_b: []u8 = cb[0..1536];
+                    var cb: [3072]u8 = [0; 3072];
+                    var cs_b: []u8 = cb[0..3072];
                     var cp_b: usize = 0;
                     ce.coerce_expr(rhs, vtd.kind, vtd.c_name[0..vtd.c_name_len], vtd.is_const, cs_b, cp_b);
                     ct.w_str(o, "    ");
@@ -824,8 +824,8 @@ impl fn emit_block_stmts(
                 ce.parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, rev);
                 let _scr3: lex.Token = lex.lexer_next(lx, src);
                 if (fn_ret.kind == CT_RES && rev.td.kind != CT_RES) {
-                    var cb2: [1536]u8 = [0; 1536];
-                    var cs2: []u8 = cb2[0..1536];
+                    var cb2: [3072]u8 = [0; 3072];
+                    var cs2: []u8 = cb2[0..3072];
                     var cp2: usize = 0;
                     ce.coerce_expr(rev, fn_ret.inner_kind, fn_ret.inner_c_name[0..fn_ret.inner_c_name_len], false, cs2, cp2);
                     ct.w_str(o, "    return ((");
@@ -834,8 +834,8 @@ impl fn emit_block_stmts(
                     ct.w_str(o, cb2[0..cp2]);
                     ct.w_str(o, ") });\n");
                 } else {
-                    var cb3: [1536]u8 = [0; 1536];
-                    var cs3: []u8 = cb3[0..1536];
+                    var cb3: [3072]u8 = [0; 3072];
+                    var cs3: []u8 = cb3[0..3072];
                     var cp3: usize = 0;
                     ce.coerce_expr(rev, fn_ret.kind, fn_ret.c_name[0..fn_ret.c_name_len], fn_ret.is_const, cs3, cp3);
                     ct.w_str(o, "    return ");
@@ -893,8 +893,8 @@ impl fn emit_block_stmts(
                     var rhs2: ce.ExprVal = ce.expr_empty();
                     ce.parse_expr_prec(mg, st, lt, cur_mod, lx, src, 1, rhs2);
                     let _sca3: lex.Token = lex.lexer_next(lx, src);
-                    var cb4: [1536]u8 = [0; 1536];
-                    var cs4: []u8 = cb4[0..1536];
+                    var cb4: [3072]u8 = [0; 3072];
+                    var cs4: []u8 = cb4[0..3072];
                     var cp4: usize = 0;
                     ce.coerce_expr(rhs2, lhs.td.kind, lhs.td.c_name[0..lhs.td.c_name_len], lhs.td.is_const, cs4, cp4);
                     ct.w_str(o, "    ");

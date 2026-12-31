@@ -1,0 +1,1812 @@
+// Self-Hosted Jig Compiler — L3-M7/M8 Built-in Multi-Module Static Linker
+// Links emitted COFF64 (.obj) -> standalone Windows PE32+ (.exe) with pure Win32 kernel32.dll runtime
+// and ELF64 (.o) -> standalone Linux static ELF64 executable with pure x86-64 syscall runtime.
+// ZERO ld, ZERO gcc, ZERO zig, ZERO crt1.o, ZERO libc, ZERO jig_os.obj!
+
+import diag = "../diag.jig";
+import nobj = "./native_obj.jig";
+import fs = "std/fs";
+
+const MAX_LINK_SYMS: usize = 2048;
+const MAX_LINK_PATCHES: usize = 128;
+const MAX_LINK_MODS: usize = 64;
+
+// Win32 kernel32.dll IAT slots (16 functions)
+const IAT_GET_STD_HANDLE: u8 = 0;
+const IAT_WRITE_FILE: u8 = 1;
+const IAT_READ_FILE: u8 = 2;
+const IAT_EXIT_PROCESS: u8 = 3;
+const IAT_GET_CMD_LINE: u8 = 4;
+const IAT_CREATE_FILE: u8 = 5;
+const IAT_CLOSE_HANDLE: u8 = 6;
+const IAT_GET_FILE_SIZE_EX: u8 = 7;
+const IAT_GET_FILE_ATTR: u8 = 8;
+const IAT_CREATE_DIR: u8 = 9;
+const IAT_DELETE_FILE: u8 = 10;
+const IAT_GET_PROC_HEAP: u8 = 11;
+const IAT_HEAP_ALLOC: u8 = 12;
+const IAT_HEAP_REALLOC: u8 = 13;
+const IAT_HEAP_FREE: u8 = 14;
+const IAT_SET_FILE_PTR: u8 = 15;
+const IAT_COUNT: usize = 16;
+
+// Runtime .data offsets (relative to data_rva)
+const DATA_ARGC: usize = 0x0000;
+const DATA_ARGV_PTR: usize = 0x0008;
+const DATA_HEAP: usize = 0x0010;
+const DATA_ARGV_ARR: usize = 0x0020;   // [64]u64 (512B)
+const DATA_ARGV_STR: usize = 0x0220;   // [4096]u8
+const DATA_PATH_TMP: usize = 0x1220;   // [4096]u8
+const DATA_STAT_BUF: usize = 0x2220;   // [256]u8
+const DATA_TOTAL_SIZE: usize = 0x3000; // 12 KB RW .data/.bss
+
+struct LinkState {
+    sym_pool: [65536]u8,
+    sym_pool_len: usize,
+    sym_st: [2048]usize,
+    sym_ln: [2048]usize,
+    sym_off: [2048]usize,
+    sym_cnt: usize,
+
+    mod_text_off: [64]usize,
+    mod_rdata_off: [64]usize,
+    mod_text_len: [64]usize,
+    mod_rdata_len: [64]usize,
+
+    // Stub code buffer (runtime + entry point, max 16 KB)
+    stub: [16384]u8,
+    stub_len: usize,
+
+    // Patch lists inside stub[]
+    iat_pos: [128]usize,
+    iat_slot: [128]u8,
+    iat_cnt: usize,
+
+    dat_pos: [128]usize,
+    dat_off: [128]usize,
+    dat_cnt: usize,
+
+    main_patch_pos: usize,
+    has_main_patch: bool,
+    entry_stub_off: usize,
+}
+
+impl fn ls_init() -> LinkState caps(pure) {
+    return LinkState {
+        .sym_pool = [0; 65536], .sym_pool_len = 0,
+        .sym_st = [0; 2048], .sym_ln = [0; 2048], .sym_off = [0; 2048], .sym_cnt = 0,
+        .mod_text_off = [0; 64], .mod_rdata_off = [0; 64],
+        .mod_text_len = [0; 64], .mod_rdata_len = [0; 64],
+        .stub = [0; 16384], .stub_len = 0,
+        .iat_pos = [0; 128], .iat_slot = [0; 128], .iat_cnt = 0,
+        .dat_pos = [0; 128], .dat_off = [0; 128], .dat_cnt = 0,
+        .main_patch_pos = 0, .has_main_patch = false, .entry_stub_off = 0,
+    };
+}
+
+impl fn rd_u16(in b: []const u8, in off: usize) -> u16 caps(pure) {
+    if (off + 2 > b.len) { return 0; }
+    return @as(u16, b[off]) | (@as(u16, b[off + 1]) << 8);
+}
+
+impl fn rd_u32(in b: []const u8, in off: usize) -> u32 caps(pure) {
+    if (off + 4 > b.len) { return 0; }
+    return @as(u32, b[off]) | (@as(u32, b[off + 1]) << 8) | (@as(u32, b[off + 2]) << 16) | (@as(u32, b[off + 3]) << 24);
+}
+
+impl fn rd_u64(in b: []const u8, in off: usize) -> u64 caps(pure) {
+    let lo: u64 = @as(u64, rd_u32(b, off));
+    let hi: u64 = @as(u64, rd_u32(b, off + 4));
+    return lo | (hi << 32);
+}
+
+impl fn wr_i32_out(inout out: []u8, in off: usize, in v: i32) -> void caps(pure) {
+    nobj.wr_u32(out, off, @as(u32, v));
+}
+
+impl fn ls_add_sym(inout ls: LinkState, in name: []const u8, in text_off: usize) -> void caps(pure) {
+    if (ls.sym_cnt >= MAX_LINK_SYMS || ls.sym_pool_len + name.len >= 65536) { return; }
+    let idx: usize = ls.sym_cnt;
+    let st: usize = ls.sym_pool_len;
+    var i: usize = 0;
+    while (i < name.len) {
+        ls.sym_pool[st + i] = name[i];
+        i = i + 1;
+    }
+    ls.sym_pool_len = st + name.len;
+    ls.sym_st[idx] = st;
+    ls.sym_ln[idx] = name.len;
+    ls.sym_off[idx] = text_off;
+    ls.sym_cnt = idx + 1;
+}
+
+impl fn ls_find_sym(inout ls: LinkState, in name: []const u8) -> i64 caps(pure) {
+    var i: usize = 0;
+    while (i < ls.sym_cnt) {
+        if (ls.sym_ln[i] == name.len) {
+            let st: usize = ls.sym_st[i];
+            if (diag.slices_equal(ls.sym_pool[st..(st + name.len)], name)) {
+                return @as(i64, ls.sym_off[i]);
+            }
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// Stub code emitter helpers
+impl fn s1(inout ls: LinkState, in b0: u8) -> void caps(pure) {
+    if (ls.stub_len < 16384) { ls.stub[ls.stub_len] = b0; ls.stub_len = ls.stub_len + 1; }
+}
+impl fn s2(inout ls: LinkState, in b0: u8, in b1: u8) -> void caps(pure) { s1(ls, b0); s1(ls, b1); }
+impl fn s3(inout ls: LinkState, in b0: u8, in b1: u8, in b2: u8) -> void caps(pure) { s1(ls, b0); s1(ls, b1); s1(ls, b2); }
+impl fn s4(inout ls: LinkState, in b0: u8, in b1: u8, in b2: u8, in b3: u8) -> void caps(pure) { s1(ls, b0); s1(ls, b1); s1(ls, b2); s1(ls, b3); }
+impl fn s_u32(inout ls: LinkState, in v: u32) -> void caps(pure) {
+    s1(ls, @as(u8, v & 0xFF));
+    s1(ls, @as(u8, (v >> 8) & 0xFF));
+    s1(ls, @as(u8, (v >> 16) & 0xFF));
+    s1(ls, @as(u8, (v >> 24) & 0xFF));
+}
+impl fn s_patch_rel32(inout ls: LinkState, in pos: usize, in target: usize) -> void caps(pure) {
+    let disp: i32 = @as(i32, @as(i64, target) - @as(i64, pos + 4));
+    let u: u32 = @as(u32, disp);
+    ls.stub[pos + 0] = @as(u8, u & 0xFF);
+    ls.stub[pos + 1] = @as(u8, (u >> 8) & 0xFF);
+    ls.stub[pos + 2] = @as(u8, (u >> 16) & 0xFF);
+    ls.stub[pos + 3] = @as(u8, (u >> 24) & 0xFF);
+}
+impl fn s_call_iat(inout ls: LinkState, in slot: u8) -> void caps(pure) {
+    s2(ls, 0xFF, 0x15);
+    if (ls.iat_cnt < MAX_LINK_PATCHES) {
+        ls.iat_pos[ls.iat_cnt] = ls.stub_len;
+        ls.iat_slot[ls.iat_cnt] = slot;
+        ls.iat_cnt = ls.iat_cnt + 1;
+    }
+    s_u32(ls, 0);
+}
+impl fn s_rip_data(inout ls: LinkState, in op0: u8, in op1: u8, in op2: u8, in data_off: usize) -> void caps(pure) {
+    s3(ls, op0, op1, op2);
+    if (ls.dat_cnt < MAX_LINK_PATCHES) {
+        ls.dat_pos[ls.dat_cnt] = ls.stub_len;
+        ls.dat_off[ls.dat_cnt] = data_off;
+        ls.dat_cnt = ls.dat_cnt + 1;
+    }
+    s_u32(ls, 0);
+}
+impl fn s_align16(inout ls: LinkState) -> void caps(pure) {
+    while ((ls.stub_len & 15) != 0) { s1(ls, 0x90); }
+}
+
+// Helper: copy slice {ptr, len} in reg_sl (rcx on Win, rdi on Linux) to g_path_tmp + NUL, returns g_path_tmp in rax
+impl fn emit_copy_path_helper(inout ls: LinkState, in is_win: bool) -> usize caps(pure) {
+    s_align16(ls);
+    let off: usize = ls.stub_len;
+    // Input: arg0 (rcx on Win, rdi on Linux) = ptr to { const u8* ptr; usize len; }
+    // Clobbers: rax, rdx, r8, r9; preserves rbx, rbp, r12-r15, rsi (on Win) / rdi (on Win)
+    if (is_win) {
+        s3(ls, 0x4C, 0x8B, 0x01);       // mov r8, [rcx]      (src ptr)
+        s4(ls, 0x4C, 0x8B, 0x49, 0x08); // mov r9, [rcx + 8]  (len)
+    } else {
+        s3(ls, 0x4C, 0x8B, 0x07);       // mov r8, [rdi]
+        s4(ls, 0x4C, 0x8B, 0x4F, 0x08); // mov r9, [rdi + 8]
+    }
+    s3(ls, 0x49, 0x81, 0xF9); s_u32(ls, 4090); // cmp r9, 4090
+    s2(ls, 0x76, 0x07); // jbe +7
+    s3(ls, 0x41, 0xB9, 0xFA); s2(ls, 0x0F, 0x00); s1(ls, 0x00); // mov r9d, 4090 (6B? wait: 41 B9 FA 0F 00 00 = 6B!)
+    // Fix exact jump offset: 41 B9 FA 0F 00 00 is 6 bytes, so jbe +6!
+    ls.stub[ls.stub_len - 7] = 0x06;
+    // lea rax, [rip + DATA_PATH_TMP]
+    s_rip_data(ls, 0x48, 0x8D, 0x05, DATA_PATH_TMP);
+    s2(ls, 0x31, 0xD2); // xor edx, edx (i = 0)
+    let lp: usize = ls.stub_len;
+    s3(ls, 0x4C, 0x39, 0xCA); // cmp rdx, r9
+    s2(ls, 0x73, 0x0D); // jae done (+13)
+    s4(ls, 0x41, 0x0F, 0xB6, 0x0C); s1(ls, 0x10); // movzx ecx, byte [r8 + rdx] (5B)
+    // Wait: don't clobber rcx if caller needs it? Caller saves rcx if needed, or use r10b!
+    // Replace with r10: 43 0F B6 14 10 -> movzx edx? No: 45 0F B6 14 10 = movzx r10d, byte [r8+rdx] (5B)
+    ls.stub[ls.stub_len - 5] = 0x45; ls.stub[ls.stub_len - 4] = 0x0F; ls.stub[ls.stub_len - 3] = 0xB6; ls.stub[ls.stub_len - 2] = 0x14; ls.stub[ls.stub_len - 1] = 0x10;
+    s4(ls, 0x44, 0x88, 0x14, 0x10); // mov [rax + rdx], r10b (4B)
+    s3(ls, 0x48, 0xFF, 0xC2);       // inc rdx (3B)
+    s2(ls, 0xEB, 0x00); // jmp lp (2B) -> total body = 5+4+3+2 = 14B!
+    ls.stub[lp + 4] = 14; // patch jae +14
+    let rel_back: i32 = @as(i32, @as(i64, lp) - @as(i64, ls.stub_len));
+    ls.stub[ls.stub_len - 1] = @as(u8, rel_back & 0xFF);
+    s4(ls, 0xC6, 0x04, 0x10, 0x00); // mov byte [rax + rdx], 0
+    s1(ls, 0xC3); // ret
+    return off;
+}
+
+// ============================================================================
+// Pure Win32 Kernel32 Runtime Stubs (for L3-M7 PE32+ Multi-Module Linker)
+// ============================================================================
+impl fn emit_win32_runtime(inout ls: LinkState, in stub_base: usize) -> void caps(pure) {
+    let copy_path_off: usize = emit_copy_path_helper(ls, true);
+
+    // 1. _pe_entry: parse GetCommandLineA() -> g_argc, g_argv_arr, call main(g_argc, g_argv_arr), ExitProcess(eax)
+    s_align16(ls);
+    ls.entry_stub_off = ls.stub_len;
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5); // push rbp; mov rbp, rsp
+    s4(ls, 0x48, 0x83, 0xEC, 0x30); // sub rsp, 48 (16-aligned + 32B shadow)
+    s_call_iat(ls, IAT_GET_CMD_LINE); // rax = cmdline char*
+    // Parse cmdline into g_argv_arr (r12) and g_argv_str (r13), argc in r14
+    s3(ls, 0x48, 0x89, 0xC6); // mov rsi, rax (scan ptr)
+    s_rip_data(ls, 0x4C, 0x8D, 0x25, DATA_ARGV_ARR); // lea r12, [rip + DATA_ARGV_ARR]
+    s_rip_data(ls, 0x4C, 0x8D, 0x2D, DATA_ARGV_STR); // lea r13, [rip + DATA_ARGV_STR]
+    s3(ls, 0x45, 0x31, 0xF6); // xor r14d, r14d (argc = 0)
+    let p_loop: usize = ls.stub_len;
+    // Skip spaces/tabs
+    s3(ls, 0x0F, 0xB6, 0x06); // movzx eax, byte [rsi]
+    s2(ls, 0x84, 0xC0); // test al, al
+    s2(ls, 0x0F, 0x84); let j_done: usize = ls.stub_len; s_u32(ls, 0);
+    s2(ls, 0x3C, 0x20); s2(ls, 0x74, 0x04); // cmp al, ' '; je skip_sp
+    s2(ls, 0x3C, 0x09); s2(ls, 0x75, 0x05); // cmp al, '\t'; jne start_arg
+    // skip_sp:
+    s3(ls, 0x48, 0xFF, 0xC6); // inc rsi
+    s2(ls, 0xEB, 0x00);
+    ls.stub[ls.stub_len - 1] = @as(u8, @as(i32, @as(i64, p_loop) - @as(i64, ls.stub_len)) & 0xFF);
+    // start_arg: if argc >= 63 break
+    s4(ls, 0x41, 0x83, 0xFE, 0x3F); // cmp r14d, 63
+    s2(ls, 0x0F, 0x8D); let j_done2: usize = ls.stub_len; s_u32(ls, 0);
+    // g_argv_arr[r14] = r13
+    s4(ls, 0x4F, 0x89, 0x2C, 0xF4); // mov [r12 + r14*8], r13
+    s3(ls, 0x49, 0xFF, 0xC6); // inc r14
+    // Check quote
+    s2(ls, 0x31, 0xDB); // xor ebx, ebx (in_quote = 0)
+    s2(ls, 0x3C, 0x22); s2(ls, 0x75, 0x05); // cmp al, '"'; jne arg_ch
+    s2(ls, 0xB3, 0x01); // mov bl, 1 (2B)
+    s3(ls, 0x48, 0xFF, 0xC6); // inc rsi (3B)
+    let arg_ch: usize = ls.stub_len;
+    s3(ls, 0x0F, 0xB6, 0x06); // movzx eax, byte [rsi]
+    s2(ls, 0x84, 0xC0); // test al, al
+    s2(ls, 0x0F, 0x84); let j_end_arg: usize = ls.stub_len; s_u32(ls, 0);
+    s2(ls, 0x84, 0xDB); // test bl, bl
+    s2(ls, 0x74, 0x0C); // jz not_quoted (+12)
+    // quoted: if al == '"' { inc rsi; jmp end_arg }
+    s2(ls, 0x3C, 0x22); s2(ls, 0x75, 0x10); // cmp al, '"'; jne store_ch (+16: 3+5 + 8 = 16)
+    s3(ls, 0x48, 0xFF, 0xC6); // inc rsi (3B)
+    s1(ls, 0xE9); let j_end_arg2: usize = ls.stub_len; s_u32(ls, 0); // (5B)
+    // not_quoted (offset +10 from jz): if al == ' ' || al == '\t' jmp end_arg
+    s2(ls, 0x3C, 0x20); s2(ls, 0x74, 0x04); // cmp al, ' '; je +4 -> end_arg? wait use rel32:
+    // Simpler: let's just check space/tab with jz rel32!
+    ls.stub_len = ls.stub_len - 4;
+    s2(ls, 0x3C, 0x20); s2(ls, 0x0F, 0x84); let j_end_arg3: usize = ls.stub_len; s_u32(ls, 0);
+    s2(ls, 0x3C, 0x09); s2(ls, 0x0F, 0x84); let j_end_arg4: usize = ls.stub_len; s_u32(ls, 0);
+    // Patch the jne store_ch offset above (from quoted cmp al, '"')
+    // Let's compute exact distance: store_ch is right here!
+    let store_ch: usize = ls.stub_len;
+    // Fix jne at (j_end_arg2 - 5): j_end_arg2 is after E9, before E9 is inc rsi (3B), before that is 75 xx (2B)
+    let jne_imm: usize = j_end_arg2 - 5;
+    ls.stub[jne_imm] = @as(u8, store_ch - (jne_imm + 1));
+    // store_ch:
+    s3(ls, 0x41, 0x88, 0x45); s1(ls, 0x00); // mov [r13], al
+    s3(ls, 0x49, 0xFF, 0xC5); // inc r13
+    s3(ls, 0x48, 0xFF, 0xC6); // inc rsi
+    s1(ls, 0xE9); let j_arg_ch: usize = ls.stub_len; s_u32(ls, 0);
+    s_patch_rel32(ls, j_arg_ch, arg_ch);
+    // end_arg:
+    let end_arg: usize = ls.stub_len;
+    s_patch_rel32(ls, j_end_arg, end_arg);
+    s_patch_rel32(ls, j_end_arg2, end_arg);
+    s_patch_rel32(ls, j_end_arg3, end_arg);
+    s_patch_rel32(ls, j_end_arg4, end_arg);
+    s4(ls, 0x41, 0xC6, 0x45, 0x00); s1(ls, 0x00); // mov byte [r13], 0
+    s3(ls, 0x49, 0xFF, 0xC5); // inc r13
+    s1(ls, 0xE9); let j_ploop: usize = ls.stub_len; s_u32(ls, 0);
+    s_patch_rel32(ls, j_ploop, p_loop);
+    // done_parse:
+    let done_parse: usize = ls.stub_len;
+    s_patch_rel32(ls, j_done, done_parse);
+    s_patch_rel32(ls, j_done2, done_parse);
+    // Store g_argc and g_argv_ptr, also pass rcx=r14, rdx=r12 to main
+    s_rip_data(ls, 0x4C, 0x89, 0x35, DATA_ARGC);     // mov [rip + DATA_ARGC], r14
+    s_rip_data(ls, 0x4C, 0x89, 0x25, DATA_ARGV_PTR); // mov [rip + DATA_ARGV_PTR], r12
+    s3(ls, 0x4C, 0x89, 0xF1); // mov rcx, r14
+    s3(ls, 0x4C, 0x89, 0xE2); // mov rdx, r12
+    s1(ls, 0xE8);
+    ls.main_patch_pos = ls.stub_len;
+    ls.has_main_patch = true;
+    s_u32(ls, 0); // call main
+    s2(ls, 0x89, 0xC1); // mov ecx, eax
+    s_call_iat(ls, IAT_EXIT_PROCESS);
+    s1(ls, 0xCC);
+
+    // 2. jig_os_set_args(rcx=argc, rdx=argv)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_set_args", stub_base + ls.stub_len);
+    s_rip_data(ls, 0x48, 0x89, 0x0D, DATA_ARGC);
+    s_rip_data(ls, 0x48, 0x89, 0x15, DATA_ARGV_PTR);
+    s1(ls, 0xC3);
+
+    // 3. jig_os_args_count() & jig_os_cli_argc()
+    s_align16(ls);
+    let argc_off: usize = stub_base + ls.stub_len;
+    ls_add_sym(ls, "jig_os_args_count", argc_off);
+    ls_add_sym(ls, "jig_os_cli_argc", argc_off);
+    s_rip_data(ls, 0x48, 0x8B, 0x05, DATA_ARGC);
+    s1(ls, 0xC3);
+
+    // 4. jig_os_args_get_into(rcx=idx, rdx=out_sl) & jig_os_cli_argv_into
+    s_align16(ls);
+    let argv_off: usize = stub_base + ls.stub_len;
+    ls_add_sym(ls, "jig_os_args_get_into", argv_off);
+    ls_add_sym(ls, "jig_os_cli_argv_into", argv_off);
+    s_rip_data(ls, 0x48, 0x8B, 0x05, DATA_ARGC); // mov rax, [rip+DATA_ARGC]
+    s3(ls, 0x48, 0x39, 0xC1); // cmp rcx, rax
+    s2(ls, 0x72, 0x08); // jb ok (+8)
+    s3(ls, 0x48, 0xC7, 0xC0); s_u32(ls, 0xFFFFFFFF); // mov rax, -1 (7B)
+    s1(ls, 0xC3); // ret (1B)
+    s_rip_data(ls, 0x4C, 0x8B, 0x05, DATA_ARGV_PTR); // mov r8, [rip+DATA_ARGV_PTR]
+    s4(ls, 0x4D, 0x8B, 0x04, 0xC8); // mov r8, [r8 + rcx*8] (src char*)
+    s3(ls, 0x4C, 0x8B, 0x0A);       // mov r9, [rdx] (dst ptr)
+    s4(ls, 0x4C, 0x8B, 0x52, 0x08); // mov r10, [rdx + 8] (cap)
+    s2(ls, 0x31, 0xC0); // xor eax, eax (i = 0)
+    let av_lp: usize = ls.stub_len;
+    s3(ls, 0x4C, 0x39, 0xD0); // cmp rax, r10
+    s2(ls, 0x73, 0x12); // jae done
+    s4(ls, 0x45, 0x0F, 0xB6, 0x1C); s1(ls, 0x00); // movzx r11d, byte [r8 + rax] (5B)
+    s3(ls, 0x45, 0x84, 0xDB); // test r11b, r11b (3B)
+    s2(ls, 0x74, 0x09); // jz done (+9: 4+3+2)
+    s4(ls, 0x45, 0x88, 0x1C, 0x01); // mov [r9 + rax], r11b (4B)
+    s3(ls, 0x48, 0xFF, 0xC0); // inc rax (3B)
+    s2(ls, 0xEB, 0x00); // jmp av_lp (2B) -> total body = 5+3+2+4+3+2 = 19B
+    ls.stub[av_lp + 4] = 19;
+    ls.stub[ls.stub_len - 1] = @as(u8, @as(i32, @as(i64, av_lp) - @as(i64, ls.stub_len)) & 0xFF);
+    s1(ls, 0xC3);
+
+    // 5. jig_l3_write_stdout(rcx=ptr, rdx=len)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_l3_write_stdout", stub_base + ls.stub_len);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5);
+    s1(ls, 0x53); s2(ls, 0x41, 0x54); // push rbx; push r12 (16-aligned!)
+    s4(ls, 0x48, 0x83, 0xEC, 0x40);   // sub rsp, 64
+    s3(ls, 0x48, 0x89, 0xCB);         // mov rbx, rcx (ptr)
+    s3(ls, 0x49, 0x89, 0xD4);         // mov r12, rdx (len)
+    s1(ls, 0xB9); s_u32(ls, 0xFFFFFFF5); // mov ecx, -11 (STD_OUTPUT_HANDLE)
+    s_call_iat(ls, IAT_GET_STD_HANDLE);
+    s3(ls, 0x48, 0x89, 0xC1);         // mov rcx, rax
+    s3(ls, 0x48, 0x89, 0xDA);         // mov rdx, rbx
+    s3(ls, 0x4D, 0x89, 0xE0);         // mov r8, r12
+    s4(ls, 0x4C, 0x8D, 0x4D, 0xE8);   // lea r9, [rbp - 24]
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x20); s_u32(ls, 0); // mov qword [rsp+32], 0
+    s_call_iat(ls, IAT_WRITE_FILE);
+    s3(ls, 0x4C, 0x89, 0xE0);         // mov rax, r12
+    s4(ls, 0x48, 0x83, 0xC4, 0x40);
+    s2(ls, 0x41, 0x5C); s1(ls, 0x5B); s1(ls, 0x5D); s1(ls, 0xC3);
+
+    // 6. jig_os_stdout_write_bytes(rcx=sl) & jig_os_stderr_write_bytes(rcx=sl)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_stdout_write_bytes", stub_base + ls.stub_len);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5);
+    s1(ls, 0x53); s2(ls, 0x41, 0x54);
+    s4(ls, 0x48, 0x83, 0xEC, 0x40);
+    s3(ls, 0x48, 0x8B, 0x19);         // mov rbx, [rcx]
+    s4(ls, 0x4C, 0x8B, 0x61, 0x08);   // mov r12, [rcx + 8]
+    s1(ls, 0xB9); s_u32(ls, 0xFFFFFFF5); // -11
+    s_call_iat(ls, IAT_GET_STD_HANDLE);
+    s3(ls, 0x48, 0x89, 0xC1); s3(ls, 0x48, 0x89, 0xDA); s3(ls, 0x4D, 0x89, 0xE0);
+    s4(ls, 0x4C, 0x8D, 0x4D, 0xE8);
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x20); s_u32(ls, 0);
+    s_call_iat(ls, IAT_WRITE_FILE);
+    s3(ls, 0x4C, 0x89, 0xE0);
+    s4(ls, 0x48, 0x83, 0xC4, 0x40);
+    s2(ls, 0x41, 0x5C); s1(ls, 0x5B); s1(ls, 0x5D); s1(ls, 0xC3);
+
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_stderr_write_bytes", stub_base + ls.stub_len);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5);
+    s1(ls, 0x53); s2(ls, 0x41, 0x54);
+    s4(ls, 0x48, 0x83, 0xEC, 0x40);
+    s3(ls, 0x48, 0x8B, 0x19);
+    s4(ls, 0x4C, 0x8B, 0x61, 0x08);
+    s1(ls, 0xB9); s_u32(ls, 0xFFFFFFF4); // -12 (STD_ERROR_HANDLE)
+    s_call_iat(ls, IAT_GET_STD_HANDLE);
+    s3(ls, 0x48, 0x89, 0xC1); s3(ls, 0x48, 0x89, 0xDA); s3(ls, 0x4D, 0x89, 0xE0);
+    s4(ls, 0x4C, 0x8D, 0x4D, 0xE8);
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x20); s_u32(ls, 0);
+    s_call_iat(ls, IAT_WRITE_FILE);
+    s3(ls, 0x4C, 0x89, 0xE0);
+    s4(ls, 0x48, 0x83, 0xC4, 0x40);
+    s2(ls, 0x41, 0x5C); s1(ls, 0x5B); s1(ls, 0x5D); s1(ls, 0xC3);
+
+    // 7. jig_os_stdout_flush() & jig_os_fs_chmod_exec() -> no-op ret
+    s_align16(ls);
+    let nop_off: usize = stub_base + ls.stub_len;
+    ls_add_sym(ls, "jig_os_stdout_flush", nop_off);
+    ls_add_sym(ls, "jig_os_fs_chmod_exec", nop_off);
+    s1(ls, 0xC3);
+
+    // 8. jig_os_fs_read_into(rcx=path_sl, rdx=out_sl) -> i64 bytes read or -1
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_fs_read_into", stub_base + ls.stub_len);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5);
+    s1(ls, 0x53); s2(ls, 0x41, 0x54); s2(ls, 0x41, 0x55); s2(ls, 0x41, 0x56); // 4 pushes -> 16-aligned
+    s4(ls, 0x48, 0x83, 0xEC, 0x50); // 80B (7 args + shadow + local)
+    s3(ls, 0x4C, 0x8B, 0x22);       // mov r12, [rdx] (dst ptr)
+    s4(ls, 0x4C, 0x8B, 0x6A, 0x08); // mov r13, [rdx + 8] (cap)
+    s1(ls, 0xE8); let c_cp1: usize = ls.stub_len; s_u32(ls, 0);
+    s_patch_rel32(ls, c_cp1, copy_path_off);
+    // CreateFileA(rax, 0x80000000, 1, 0, 3, 0x80, 0)
+    s3(ls, 0x48, 0x89, 0xC1); // rcx = path
+    s1(ls, 0xBA); s_u32(ls, 0x80000000); // edx = GENERIC_READ
+    s2(ls, 0x41, 0xB8); s_u32(ls, 1);    // r8d = FILE_SHARE_READ
+    s3(ls, 0x45, 0x31, 0xC9);            // xor r9d, r9d
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x20); s_u32(ls, 3);    // OPEN_EXISTING
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x28); s_u32(ls, 0x80); // NORMAL
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x30); s_u32(ls, 0);    // NULL
+    s_call_iat(ls, IAT_CREATE_FILE);
+    s4(ls, 0x48, 0x83, 0xF8, 0xFF); // cmp rax, -1
+    s2(ls, 0x0F, 0x84); let j_rf_err: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x48, 0x89, 0xC3);       // mov rbx, rax (hFile)
+    s3(ls, 0x45, 0x31, 0xF6);       // xor r14d, r14d (total = 0)
+    let rf_lp: usize = ls.stub_len;
+    s3(ls, 0x4D, 0x39, 0xEE);       // cmp r14, r13
+    s2(ls, 0x0F, 0x83); let j_rf_done: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x48, 0x89, 0xD9);       // mov rcx, rbx
+    s4(ls, 0x4B, 0x8D, 0x14, 0x34); // lea rdx, [r12 + r14]
+    s3(ls, 0x4D, 0x89, 0xE8);       // mov r8, r13
+    s3(ls, 0x4D, 0x29, 0xF0);       // sub r8, r14 (remaining)
+    s4(ls, 0x4C, 0x8D, 0x4C, 0x24); s1(ls, 0x40); // lea r9, [rsp + 64] (&nread)
+    s4(ls, 0xC7, 0x44, 0x24, 0x40); s_u32(ls, 0); // nread = 0
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x20); s_u32(ls, 0); // lpOverlapped = 0
+    s_call_iat(ls, IAT_READ_FILE);
+    s2(ls, 0x85, 0xC0); // test eax, eax
+    s2(ls, 0x0F, 0x84); let j_rf_done2: usize = ls.stub_len; s_u32(ls, 0);
+    s4(ls, 0x8B, 0x44, 0x24, 0x40); // mov eax, [rsp + 64]
+    s2(ls, 0x85, 0xC0); // test eax, eax
+    s2(ls, 0x0F, 0x84); let j_rf_done3: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x49, 0x01, 0xC6); // add r14, rax
+    s1(ls, 0xE9); let j_rf_back: usize = ls.stub_len; s_u32(ls, 0);
+    s_patch_rel32(ls, j_rf_back, rf_lp);
+    let rf_done: usize = ls.stub_len;
+    s_patch_rel32(ls, j_rf_done, rf_done);
+    s_patch_rel32(ls, j_rf_done2, rf_done);
+    s_patch_rel32(ls, j_rf_done3, rf_done);
+    s3(ls, 0x48, 0x89, 0xD9); // mov rcx, rbx
+    s_call_iat(ls, IAT_CLOSE_HANDLE);
+    s3(ls, 0x4C, 0x89, 0xF0); // mov rax, r14
+    s1(ls, 0xE9); let j_rf_ret: usize = ls.stub_len; s_u32(ls, 0);
+    let rf_err: usize = ls.stub_len;
+    s_patch_rel32(ls, j_rf_err, rf_err);
+    s3(ls, 0x48, 0xC7, 0xC0); s_u32(ls, 0xFFFFFFFF); // mov rax, -1
+    let rf_ret: usize = ls.stub_len;
+    s_patch_rel32(ls, j_rf_ret, rf_ret);
+    s4(ls, 0x48, 0x83, 0xC4, 0x50);
+    s2(ls, 0x41, 0x5E); s2(ls, 0x41, 0x5D); s2(ls, 0x41, 0x5C); s1(ls, 0x5B); s1(ls, 0x5D); s1(ls, 0xC3);
+
+    // 9. jig_os_fs_write_file_str(rcx=path_sl, rdx=data_sl) -> bool (1/0)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_fs_write_file_str", stub_base + ls.stub_len);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5);
+    s1(ls, 0x53); s2(ls, 0x41, 0x54); s2(ls, 0x41, 0x55); s2(ls, 0x41, 0x56);
+    s4(ls, 0x48, 0x83, 0xEC, 0x50);
+    s3(ls, 0x4C, 0x8B, 0x22);       // r12 = data ptr
+    s4(ls, 0x4C, 0x8B, 0x6A, 0x08); // r13 = data len
+    s1(ls, 0xE8); let c_cp2: usize = ls.stub_len; s_u32(ls, 0);
+    s_patch_rel32(ls, c_cp2, copy_path_off);
+    s3(ls, 0x48, 0x89, 0xC1);
+    s1(ls, 0xBA); s_u32(ls, 0x40000000); // GENERIC_WRITE
+    s3(ls, 0x45, 0x31, 0xC0); // xor r8d, r8d
+    s3(ls, 0x45, 0x31, 0xC9); // xor r9d, r9d
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x20); s_u32(ls, 2);    // CREATE_ALWAYS
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x28); s_u32(ls, 0x80);
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x30); s_u32(ls, 0);
+    s_call_iat(ls, IAT_CREATE_FILE);
+    s4(ls, 0x48, 0x83, 0xF8, 0xFF);
+    s2(ls, 0x0F, 0x84); let j_wf_err: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x48, 0x89, 0xC3); // rbx = hFile
+    s3(ls, 0x45, 0x31, 0xF6); // r14 = written total
+    let wf_lp: usize = ls.stub_len;
+    s3(ls, 0x4D, 0x39, 0xEE);
+    s2(ls, 0x0F, 0x83); let j_wf_done: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x48, 0x89, 0xD9);
+    s4(ls, 0x4B, 0x8D, 0x14, 0x34);
+    s3(ls, 0x4D, 0x89, 0xE8);
+    s3(ls, 0x4D, 0x29, 0xF0);
+    s4(ls, 0x4C, 0x8D, 0x4C, 0x24); s1(ls, 0x40);
+    s4(ls, 0xC7, 0x44, 0x24, 0x40); s_u32(ls, 0);
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x20); s_u32(ls, 0);
+    s_call_iat(ls, IAT_WRITE_FILE);
+    s2(ls, 0x85, 0xC0);
+    s2(ls, 0x0F, 0x84); let j_wf_done2: usize = ls.stub_len; s_u32(ls, 0);
+    s4(ls, 0x8B, 0x44, 0x24, 0x40);
+    s3(ls, 0x49, 0x01, 0xC6);
+    s1(ls, 0xE9); let j_wf_back: usize = ls.stub_len; s_u32(ls, 0);
+    s_patch_rel32(ls, j_wf_back, wf_lp);
+    let wf_done: usize = ls.stub_len;
+    s_patch_rel32(ls, j_wf_done, wf_done);
+    s_patch_rel32(ls, j_wf_done2, wf_done);
+    s3(ls, 0x48, 0x89, 0xD9);
+    s_call_iat(ls, IAT_CLOSE_HANDLE);
+    s1(ls, 0xB8); s_u32(ls, 1); // return true
+    s1(ls, 0xE9); let j_wf_ret: usize = ls.stub_len; s_u32(ls, 0);
+    let wf_err: usize = ls.stub_len;
+    s_patch_rel32(ls, j_wf_err, wf_err);
+    s2(ls, 0x31, 0xC0); // return false
+    let wf_ret: usize = ls.stub_len;
+    s_patch_rel32(ls, j_wf_ret, wf_ret);
+    s4(ls, 0x48, 0x83, 0xC4, 0x50);
+    s2(ls, 0x41, 0x5E); s2(ls, 0x41, 0x5D); s2(ls, 0x41, 0x5C); s1(ls, 0x5B); s1(ls, 0x5D); s1(ls, 0xC3);
+
+    // 10. jig_os_fs_stat_is_dir(rcx=path_sl) -> i32 (1/0)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_fs_stat_is_dir", stub_base + ls.stub_len);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5); s4(ls, 0x48, 0x83, 0xEC, 0x30);
+    s1(ls, 0xE8); let c_cp3: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_cp3, copy_path_off);
+    s3(ls, 0x48, 0x89, 0xC1);
+    s_call_iat(ls, IAT_GET_FILE_ATTR);
+    s3(ls, 0x83, 0xF8, 0xFF); // cmp eax, -1
+    s2(ls, 0x74, 0x09); // je zero
+    s2(ls, 0xA8, 0x10); // test al, 0x10
+    s2(ls, 0x74, 0x05); // jz zero
+    s1(ls, 0xB8); s_u32(ls, 1); s2(ls, 0xEB, 0x02);
+    // fix jump offsets carefully:
+    ls.stub_len = ls.stub_len - 13;
+    s3(ls, 0x83, 0xF8, 0xFF); s2(ls, 0x74, 0x0D); // cmp eax, -1; je zero (+13: 2+2+5+2+2? wait 2+2+5+2=11!)
+    s2(ls, 0xA8, 0x10); s2(ls, 0x74, 0x07);       // test al, 0x10 (2B); jz zero (2B) -> skip 5+2=7B
+    s1(ls, 0xB8); s_u32(ls, 1);                   // mov eax, 1 (5B)
+    s2(ls, 0xEB, 0x02);                           // jmp done (2B)
+    s2(ls, 0x31, 0xC0);                           // xor eax, eax (2B)
+    ls.stub[ls.stub_len - 14] = 11;               // patch first je +11
+    s4(ls, 0x48, 0x83, 0xC4, 0x30); s1(ls, 0x5D); s1(ls, 0xC3);
+
+    // 11. jig_os_fs_mkdir(rcx=path_sl) -> i32 (0 ok, -1 err)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_fs_mkdir", stub_base + ls.stub_len);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5); s4(ls, 0x48, 0x83, 0xEC, 0x30);
+    s1(ls, 0xE8); let c_cp4: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_cp4, copy_path_off);
+    s3(ls, 0x48, 0x89, 0xC1); s2(ls, 0x31, 0xD2);
+    s_call_iat(ls, IAT_CREATE_DIR);
+    s2(ls, 0x85, 0xC0); s2(ls, 0x75, 0x07); // test eax, eax; jnz ok (+7)
+    s1(ls, 0xB8); s_u32(ls, 0xFFFFFFFF); s2(ls, 0xEB, 0x02);
+    s2(ls, 0x31, 0xC0);
+    s4(ls, 0x48, 0x83, 0xC4, 0x30); s1(ls, 0x5D); s1(ls, 0xC3);
+
+    // 12. jig_os_fs_unlink(rcx=path_sl) -> i32 (0 ok, -1 err)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_fs_unlink", stub_base + ls.stub_len);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5); s4(ls, 0x48, 0x83, 0xEC, 0x30);
+    s1(ls, 0xE8); let c_cp5: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_cp5, copy_path_off);
+    s3(ls, 0x48, 0x89, 0xC1);
+    s_call_iat(ls, IAT_DELETE_FILE);
+    s2(ls, 0x85, 0xC0); s2(ls, 0x75, 0x07);
+    s1(ls, 0xB8); s_u32(ls, 0xFFFFFFFF); s2(ls, 0xEB, 0x02);
+    s2(ls, 0x31, 0xC0);
+    s4(ls, 0x48, 0x83, 0xC4, 0x30); s1(ls, 0x5D); s1(ls, 0xC3);
+
+    // 13. jig_os_fs_stat_size(rcx=path_sl) & jig_os_fs_read_file_byte_count -> i64
+    s_align16(ls);
+    let stat_sz_off: usize = stub_base + ls.stub_len;
+    ls_add_sym(ls, "jig_os_fs_stat_size", stat_sz_off);
+    ls_add_sym(ls, "jig_os_fs_read_file_byte_count", stat_sz_off);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5); s1(ls, 0x53); s4(ls, 0x48, 0x83, 0xEC, 0x58); // 1 push + 88B -> 16-aligned!
+    s1(ls, 0xE8); let c_cp6: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_cp6, copy_path_off);
+    s3(ls, 0x48, 0x89, 0xC1);
+    s1(ls, 0xBA); s_u32(ls, 0x80000000);
+    s2(ls, 0x41, 0xB8); s_u32(ls, 1);
+    s3(ls, 0x45, 0x31, 0xC9);
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x20); s_u32(ls, 3);
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x28); s_u32(ls, 0x80);
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x30); s_u32(ls, 0);
+    s_call_iat(ls, IAT_CREATE_FILE);
+    s4(ls, 0x48, 0x83, 0xF8, 0xFF);
+    s2(ls, 0x0F, 0x84); let j_sz_err: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x48, 0x89, 0xC3); // rbx = hFile
+    s3(ls, 0x48, 0x89, 0xC1);
+    s4(ls, 0x48, 0x8D, 0x54, 0x24); s1(ls, 0x40); // lea rdx, [rsp+64]
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x40); s_u32(ls, 0);
+    s_call_iat(ls, IAT_GET_FILE_SIZE_EX);
+    s3(ls, 0x48, 0x89, 0xD9);
+    s_call_iat(ls, IAT_CLOSE_HANDLE);
+    s4(ls, 0x48, 0x8B, 0x44, 0x24); s1(ls, 0x40);
+    s1(ls, 0xE9); let j_sz_ret: usize = ls.stub_len; s_u32(ls, 0);
+    let sz_err: usize = ls.stub_len; s_patch_rel32(ls, j_sz_err, sz_err);
+    s3(ls, 0x48, 0xC7, 0xC0); s_u32(ls, 0xFFFFFFFF);
+    let sz_ret: usize = ls.stub_len; s_patch_rel32(ls, j_sz_ret, sz_ret);
+    s4(ls, 0x48, 0x83, 0xC4, 0x58); s1(ls, 0x5B); s1(ls, 0x5D); s1(ls, 0xC3);
+
+    // 14. jig_l3_arena_alloc(rcx=a, rdx=elem_size, r8=val_ptr) -> u64 handle
+    // Layout: [a+0]=slots, [a+8]=free_list, [a+16]=len, [a+24]=cap, [a+32]=free_len, [a+40]=free_cap, [a+48]=live
+    s_align16(ls);
+    ls_add_sym(ls, "jig_l3_arena_alloc", stub_base + ls.stub_len);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5);
+    s1(ls, 0x53); s2(ls, 0x41, 0x54); s2(ls, 0x41, 0x55); s2(ls, 0x41, 0x56);
+    s2(ls, 0x41, 0x57); s1(ls, 0x56); // 6 pushes -> 16-aligned!
+    s4(ls, 0x48, 0x83, 0xEC, 0x30);   // 48B shadow
+    s3(ls, 0x48, 0x89, 0xCB);         // rbx = a
+    s3(ls, 0x49, 0x89, 0xD4);         // r12 = elem_size
+    s3(ls, 0x4D, 0x89, 0xC5);         // r13 = val_ptr
+    s4(ls, 0x4D, 0x8D, 0x74, 0x24); s1(ls, 0x08); // r14 = stride = elem_size + 8
+    // Check a->len == a->cap
+    s4(ls, 0x48, 0x8B, 0x43, 0x10); // rax = a->len
+    s4(ls, 0x48, 0x3B, 0x43, 0x18); // cmp rax, a->cap
+    s2(ls, 0x0F, 0x82); let j_have_cap: usize = ls.stub_len; s_u32(ls, 0);
+    // Grow: nc = cap ? cap*2 : 16
+    s4(ls, 0x4C, 0x8B, 0x7B, 0x18); // r15 = a->cap
+    s3(ls, 0x4D, 0x85, 0xFF);       // test r15, r15
+    s2(ls, 0x75, 0x09);             // jnz dbl (+9: 49 C7 C7 10 00 00 00 = 7B + EB 04 = 9B)
+    s3(ls, 0x49, 0xC7, 0xC7); s_u32(ls, 16); // mov r15, 16 (7B)
+    s2(ls, 0xEB, 0x03);             // jmp got_nc (+3: 49 D1 E7 = 3B)
+    s3(ls, 0x49, 0xD1, 0xE7);       // shl r15, 1 (3B)
+    // GetProcessHeap() -> rax
+    s_call_iat(ls, IAT_GET_PROC_HEAP);
+    s3(ls, 0x48, 0x89, 0xC1);       // rcx = hHeap
+    s2(ls, 0x31, 0xD2);             // edx = 0 (dwFlags)
+    s3(ls, 0x4D, 0x89, 0xF8);       // r8 = r15 (nc)
+    s4(ls, 0x4D, 0x0F, 0xAF, 0xC6); // imul r8, r14 (nc * stride)
+    s3(ls, 0x48, 0x8B, 0x33);       // rsi = a->slots
+    s3(ls, 0x48, 0x85, 0xF6);       // test rsi, rsi
+    s2(ls, 0x0F, 0x85); let j_realloc: usize = ls.stub_len; s_u32(ls, 0);
+    // HeapAlloc(hHeap, 0, bytes)
+    s_call_iat(ls, IAT_HEAP_ALLOC);
+    s1(ls, 0xE9); let j_after_alloc: usize = ls.stub_len; s_u32(ls, 0);
+    let do_realloc: usize = ls.stub_len; s_patch_rel32(ls, j_realloc, do_realloc);
+    // HeapReAlloc(hHeap, 0, rsi, r8) -> r9=r8, r8=rsi
+    s3(ls, 0x4D, 0x89, 0xC1); // mov r9, r8
+    s3(ls, 0x49, 0x89, 0xF0); // mov r8, rsi
+    s_call_iat(ls, IAT_HEAP_REALLOC);
+    let after_alloc: usize = ls.stub_len; s_patch_rel32(ls, j_after_alloc, after_alloc);
+    s3(ls, 0x48, 0x89, 0x03);       // a->slots = rax
+    s4(ls, 0x4C, 0x89, 0x7B, 0x18); // a->cap = r15
+    let have_cap: usize = ls.stub_len; s_patch_rel32(ls, j_have_cap, have_cap);
+    // idx = a->len++
+    s4(ls, 0x4C, 0x8B, 0x7B, 0x10); // r15 = idx
+    s4(ls, 0x48, 0xFF, 0x43, 0x10); // inc qword [rbx + 16]
+    s4(ls, 0x48, 0xFF, 0x43, 0x30); // inc qword [rbx + 48] (live++)
+    // s = a->slots + idx * stride
+    s3(ls, 0x4C, 0x89, 0xF8);       // rax = idx
+    s4(ls, 0x49, 0x0F, 0xAF, 0xC6); // imul rax, r14
+    s3(ls, 0x48, 0x03, 0x03);       // add rax, [rbx] (s)
+    // *(u32*)(s) = 1 (gen), *(u32*)(s+4) = 1 (alive)
+    s2(ls, 0xC7, 0x00); s_u32(ls, 1);
+    s3(ls, 0xC7, 0x40, 0x04); s_u32(ls, 1);
+    // memcpy(s + 8, r13, r12)
+    s4(ls, 0x48, 0x8D, 0x70, 0x08); // rsi = s + 8 (dst)
+    s2(ls, 0x31, 0xC9); // xor ecx, ecx
+    let mc_lp: usize = ls.stub_len;
+    s3(ls, 0x4C, 0x39, 0xE1); // cmp rcx, r12
+    s2(ls, 0x73, 0x0D); // jae mc_done
+    s4(ls, 0x41, 0x0F, 0xB6, 0x54); s2(ls, 0x0D, 0x00); // movzx edx, byte [r13 + rcx + 0] (6B)
+    s3(ls, 0x88, 0x14, 0x0E); // mov [rsi + rcx], dl (3B)
+    s3(ls, 0x48, 0xFF, 0xC1); // inc rcx (3B)
+    s2(ls, 0xEB, 0x00); // jmp mc_lp (2B) -> total = 6+3+3+2 = 14B
+    ls.stub[mc_lp + 4] = 14;
+    ls.stub[ls.stub_len - 1] = @as(u8, @as(i32, @as(i64, mc_lp) - @as(i64, ls.stub_len)) & 0xFF);
+    // return (1ULL << 32) | idx
+    s3(ls, 0x48, 0xB8, 0x00); s1(ls, 0x00); s1(ls, 0x00); s1(ls, 0x00); s1(ls, 0x01); s1(ls, 0x00); s1(ls, 0x00); s1(ls, 0x00); // mov rax, 0x100000000
+    s3(ls, 0x4C, 0x09, 0xF8); // or rax, r15
+    s4(ls, 0x48, 0x83, 0xC4, 0x30);
+    s1(ls, 0x5E); s2(ls, 0x41, 0x5F); s2(ls, 0x41, 0x5E); s2(ls, 0x41, 0x5D); s2(ls, 0x41, 0x5C); s1(ls, 0x5B); s1(ls, 0x5D); s1(ls, 0xC3);
+
+    // 15. jig_l3_arena_get(rcx=a, rdx=elem_size, r8=handle, r9=out_ptr) -> i64 (1/0)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_l3_arena_get", stub_base + ls.stub_len);
+    s3(ls, 0x4D, 0x85, 0xC0); // test r8, r8
+    s2(ls, 0x74, 0x2F); let j_ag_fail1: usize = ls.stub_len - 1;
+    s3(ls, 0x44, 0x89, 0xC0); // mov eax, r8d (idx = low 32b)
+    s4(ls, 0x48, 0x3B, 0x41, 0x10); // cmp rax, [rcx + 16] (a->len)
+    s2(ls, 0x73, 0x25); let j_ag_fail2: usize = ls.stub_len - 1;
+    s4(ls, 0x4C, 0x8D, 0x52, 0x08); // lea r10, [rdx + 8] (stride)
+    s4(ls, 0x49, 0x0F, 0xAF, 0xC2); // imul rax, r10
+    s3(ls, 0x48, 0x03, 0x01);       // add rax, [rcx] (s)
+    s3(ls, 0x83, 0x38, 0x00);       // cmp dword [rax], 0
+    s2(ls, 0x74, 0x00); let j_ag_fail3: usize = ls.stub_len - 1;
+    // copy elem_size bytes from s+8 to r9
+    s4(ls, 0x48, 0x83, 0xC0, 0x08); // add rax, 8
+    s3(ls, 0x45, 0x31, 0xD2);       // xor r10d, r10d
+    let ag_lp: usize = ls.stub_len;
+    s3(ls, 0x49, 0x39, 0xD2); // cmp r10, rdx
+    s2(ls, 0x73, 0x0D);
+    s4(ls, 0x46, 0x0F, 0xB6, 0x1C); s1(ls, 0x10); // movzx r11d, byte [rax + r10] (5B)
+    s4(ls, 0x47, 0x88, 0x1C, 0x11); // mov [r9 + r10], r11b (4B)
+    s3(ls, 0x49, 0xFF, 0xC2); // inc r10 (3B)
+    s2(ls, 0xEB, 0x00); // jmp ag_lp (2B) -> 14B
+    ls.stub[ag_lp + 4] = 14;
+    ls.stub[ls.stub_len - 1] = @as(u8, @as(i32, @as(i64, ag_lp) - @as(i64, ls.stub_len)) & 0xFF);
+    s1(ls, 0xB8); s_u32(ls, 1); s1(ls, 0xC3);
+    let ag_fail: usize = ls.stub_len;
+    ls.stub[j_ag_fail1] = @as(u8, ag_fail - (j_ag_fail1 + 1));
+    ls.stub[j_ag_fail2] = @as(u8, ag_fail - (j_ag_fail2 + 1));
+    ls.stub[j_ag_fail3] = @as(u8, ag_fail - (j_ag_fail3 + 1));
+    s2(ls, 0x31, 0xC0); s1(ls, 0xC3);
+
+    // 16. jig_l3_arena_set(rcx=a, rdx=elem_size, r8=handle, r9=val_ptr) -> i64 (1/0)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_l3_arena_set", stub_base + ls.stub_len);
+    s3(ls, 0x4D, 0x85, 0xC0);
+    s2(ls, 0x74, 0x00); let j_as_fail1: usize = ls.stub_len - 1;
+    s3(ls, 0x44, 0x89, 0xC0);
+    s4(ls, 0x48, 0x3B, 0x41, 0x10);
+    s2(ls, 0x73, 0x00); let j_as_fail2: usize = ls.stub_len - 1;
+    s4(ls, 0x4C, 0x8D, 0x52, 0x08);
+    s4(ls, 0x49, 0x0F, 0xAF, 0xC2);
+    s3(ls, 0x48, 0x03, 0x01);
+    s4(ls, 0x48, 0x83, 0xC0, 0x08);
+    s3(ls, 0x45, 0x31, 0xD2);
+    let as_lp: usize = ls.stub_len;
+    s3(ls, 0x49, 0x39, 0xD2);
+    s2(ls, 0x73, 14);
+    s4(ls, 0x47, 0x0F, 0xB6, 0x1C); s1(ls, 0x11); // movzx r11d, byte [r9 + r10] (5B)
+    s4(ls, 0x46, 0x88, 0x1C, 0x10); // mov [rax + r10], r11b (4B)
+    s3(ls, 0x49, 0xFF, 0xC2); // inc r10 (3B)
+    s2(ls, 0xEB, 0x00); // jmp as_lp (2B)
+    ls.stub[ls.stub_len - 1] = @as(u8, @as(i32, @as(i64, as_lp) - @as(i64, ls.stub_len)) & 0xFF);
+    s1(ls, 0xB8); s_u32(ls, 1); s1(ls, 0xC3);
+    let as_fail: usize = ls.stub_len;
+    ls.stub[j_as_fail1] = @as(u8, as_fail - (j_as_fail1 + 1));
+    ls.stub[j_as_fail2] = @as(u8, as_fail - (j_as_fail2 + 1));
+    s2(ls, 0x31, 0xC0); s1(ls, 0xC3);
+
+    // 17. jig_l3_arena_deinit(rcx=a)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_l3_arena_deinit", stub_base + ls.stub_len);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5); s1(ls, 0x53); s4(ls, 0x48, 0x83, 0xEC, 0x28);
+    s3(ls, 0x48, 0x89, 0xCB); // rbx = a
+    s3(ls, 0x48, 0x85, 0xDB); s2(ls, 0x74, 0x2A); let j_ad_done: usize = ls.stub_len - 1;
+    s3(ls, 0x48, 0x8B, 0x03); s3(ls, 0x48, 0x85, 0xC0); s2(ls, 0x74, 0x16); let j_ad_no: usize = ls.stub_len - 1;
+    s_call_iat(ls, IAT_GET_PROC_HEAP);
+    s3(ls, 0x48, 0x89, 0xC1); s2(ls, 0x31, 0xD2); s3(ls, 0x4C, 0x8B, 0x03);
+    s_call_iat(ls, IAT_HEAP_FREE);
+    let ad_no: usize = ls.stub_len;
+    ls.stub[j_ad_no] = @as(u8, ad_no - (j_ad_no + 1));
+    s3(ls, 0x48, 0xC7, 0x03); s_u32(ls, 0);
+    s4(ls, 0x48, 0xC7, 0x43, 0x10); s_u32(ls, 0);
+    s4(ls, 0x48, 0xC7, 0x43, 0x18); s_u32(ls, 0);
+    let ad_done: usize = ls.stub_len;
+    ls.stub[j_ad_done] = @as(u8, ad_done - (j_ad_done + 1));
+    s4(ls, 0x48, 0x83, 0xC4, 0x28); s1(ls, 0x5B); s1(ls, 0x5D); s1(ls, 0xC3);
+
+    // 18. Fallback stubs for unused/secondary runtime symbols (return -1)
+    s_align16(ls);
+    let ret_m1: usize = stub_base + ls.stub_len;
+    s3(ls, 0x48, 0xC7, 0xC0); s_u32(ls, 0xFFFFFFFF); s1(ls, 0xC3);
+    ls_add_sym(ls, "jig_os_fs_append_str", ret_m1);
+    ls_add_sym(ls, "jig_os_fs_close", ret_m1);
+    ls_add_sym(ls, "jig_os_fs_dir_close", ret_m1);
+    ls_add_sym(ls, "jig_os_fs_next_dir_into", ret_m1);
+    ls_add_sym(ls, "jig_os_fs_open", ret_m1);
+    ls_add_sym(ls, "jig_os_fs_open_dir", ret_m1);
+    ls_add_sym(ls, "jig_os_fs_read", ret_m1);
+    ls_add_sym(ls, "jig_os_fs_seek", ret_m1);
+    ls_add_sym(ls, "jig_os_fs_write_all", ret_m1);
+    ls_add_sym(ls, "jig_os_proc_close_fd", ret_m1);
+    ls_add_sym(ls, "jig_os_proc_kill_and_wait", ret_m1);
+    ls_add_sym(ls, "jig_os_proc_read_fd", ret_m1);
+    ls_add_sym(ls, "jig_os_proc_spawn", ret_m1);
+    ls_add_sym(ls, "jig_os_proc_spawn1", ret_m1);
+    ls_add_sym(ls, "jig_os_proc_spawn2", ret_m1);
+    ls_add_sym(ls, "jig_os_proc_wait", ret_m1);
+    ls_add_sym(ls, "jig_os_proc_write_fd", ret_m1);
+    ls_add_sym(ls, "jig_os_stdin_read_line_into", ret_m1);
+    s_align16(ls);
+    ls_add_sym(ls, "jig_l3_arena_remove", stub_base + ls.stub_len);
+    s3(ls, 0x4D, 0x85, 0xC0); s2(ls, 0x74, 0x00); let j_wr_f1: usize = ls.stub_len - 1;
+    s3(ls, 0x44, 0x89, 0xC0); // eax = r8d (idx)
+    s4(ls, 0x48, 0x3B, 0x41, 0x10); s2(ls, 0x73, 0x00); let j_wr_f2: usize = ls.stub_len - 1;
+    s4(ls, 0x4C, 0x8D, 0x52, 0x08); // r10 = rdx + 8
+    s4(ls, 0x49, 0x0F, 0xAF, 0xC2);
+    s3(ls, 0x48, 0x03, 0x01); // rax = s
+    s3(ls, 0x83, 0x38, 0x00); s2(ls, 0x74, 0x00); let j_wr_f3: usize = ls.stub_len - 1;
+    s2(ls, 0xC7, 0x00); s_u32(ls, 0); // mov dword [rax], 0 (mark dead)
+    s1(ls, 0xB8); s_u32(ls, 1); s1(ls, 0xC3);
+    let wr_f: usize = ls.stub_len;
+    ls.stub[j_wr_f1] = @as(u8, wr_f - (j_wr_f1 + 1));
+    ls.stub[j_wr_f2] = @as(u8, wr_f - (j_wr_f2 + 1));
+    ls.stub[j_wr_f3] = @as(u8, wr_f - (j_wr_f3 + 1));
+    s2(ls, 0x31, 0xC0); s1(ls, 0xC3);
+}
+
+// ============================================================================
+// Pure Linux x86-64 Syscall Runtime Stubs (for L3-M8 ELF64 Multi-Module Linker)
+// ============================================================================
+impl fn emit_linux_runtime(inout ls: LinkState, in stub_base: usize) -> void caps(pure) {
+    let copy_path_off: usize = emit_copy_path_helper(ls, false);
+
+    // 1. _start: rdi = [rsp] (argc), rsi = rsp + 8 (argv), align rsp, call main, exit_group(eax)
+    s_align16(ls);
+    ls.entry_stub_off = ls.stub_len;
+    s3(ls, 0x48, 0x8B, 0x3C); s1(ls, 0x24);       // mov rdi, [rsp]
+    s4(ls, 0x48, 0x8D, 0x74, 0x24); s1(ls, 0x08); // lea rsi, [rsp + 8]
+    s4(ls, 0x48, 0x83, 0xE4, 0xF0);               // and rsp, -16
+    s1(ls, 0xE8);
+    ls.main_patch_pos = ls.stub_len;
+    ls.has_main_patch = true;
+    s_u32(ls, 0);
+    s2(ls, 0x89, 0xC7); // mov edi, eax
+    s1(ls, 0xB8); s_u32(ls, 231); // exit_group
+    s2(ls, 0x0F, 0x05);
+
+    // 2. jig_os_set_args(rdi=argc, rsi=argv)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_set_args", stub_base + ls.stub_len);
+    s_rip_data(ls, 0x48, 0x89, 0x3D, DATA_ARGC);
+    s_rip_data(ls, 0x48, 0x89, 0x35, DATA_ARGV_PTR);
+    s1(ls, 0xC3);
+
+    // 3. jig_os_args_count / jig_os_cli_argc
+    s_align16(ls);
+    let argc_off: usize = stub_base + ls.stub_len;
+    ls_add_sym(ls, "jig_os_args_count", argc_off);
+    ls_add_sym(ls, "jig_os_cli_argc", argc_off);
+    s_rip_data(ls, 0x48, 0x8B, 0x05, DATA_ARGC);
+    s1(ls, 0xC3);
+
+    // 4. jig_os_args_get_into(rdi=idx, rsi=out_sl) / jig_os_cli_argv_into
+    s_align16(ls);
+    let argv_off: usize = stub_base + ls.stub_len;
+    ls_add_sym(ls, "jig_os_args_get_into", argv_off);
+    ls_add_sym(ls, "jig_os_cli_argv_into", argv_off);
+    s_rip_data(ls, 0x48, 0x8B, 0x05, DATA_ARGC);
+    s3(ls, 0x48, 0x39, 0xC7); // cmp rdi, rax
+    s2(ls, 0x72, 0x08);
+    s3(ls, 0x48, 0xC7, 0xC0); s_u32(ls, 0xFFFFFFFF); s1(ls, 0xC3);
+    s_rip_data(ls, 0x4C, 0x8B, 0x05, DATA_ARGV_PTR);
+    s4(ls, 0x4D, 0x8B, 0x04, 0xF8); // mov r8, [r8 + rdi*8]
+    s3(ls, 0x4C, 0x8B, 0x0E);       // mov r9, [rsi]
+    s4(ls, 0x4C, 0x8B, 0x56, 0x08); // mov r10, [rsi + 8]
+    s2(ls, 0x31, 0xC0);
+    let lv_lp: usize = ls.stub_len;
+    s3(ls, 0x4C, 0x39, 0xD0);
+    s2(ls, 0x73, 19);
+    s4(ls, 0x45, 0x0F, 0xB6, 0x1C); s1(ls, 0x00);
+    s3(ls, 0x45, 0x84, 0xDB);
+    s2(ls, 0x74, 9);
+    s4(ls, 0x45, 0x88, 0x1C, 0x01);
+    s3(ls, 0x48, 0xFF, 0xC0);
+    s2(ls, 0xEB, 0x00);
+    ls.stub[ls.stub_len - 1] = @as(u8, @as(i32, @as(i64, lv_lp) - @as(i64, ls.stub_len)) & 0xFF);
+    s1(ls, 0xC3);
+
+    // 5. jig_l3_write_stdout(rdi=ptr, rsi=len)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_l3_write_stdout", stub_base + ls.stub_len);
+    s3(ls, 0x48, 0x89, 0xF2); // mov rdx, rsi
+    s3(ls, 0x48, 0x89, 0xFE); // mov rsi, rdi
+    s1(ls, 0xBF); s_u32(ls, 1);
+    s1(ls, 0xB8); s_u32(ls, 1);
+    s2(ls, 0x0F, 0x05); s1(ls, 0xC3);
+
+    // 6. jig_os_stdout_write_bytes / jig_os_stderr_write_bytes
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_stdout_write_bytes", stub_base + ls.stub_len);
+    s3(ls, 0x48, 0x8B, 0x37);       // rsi = [rdi]
+    s4(ls, 0x48, 0x8B, 0x57, 0x08); // rdx = [rdi+8]
+    s1(ls, 0xBF); s_u32(ls, 1);
+    s1(ls, 0xB8); s_u32(ls, 1);
+    s2(ls, 0x0F, 0x05); s1(ls, 0xC3);
+
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_stderr_write_bytes", stub_base + ls.stub_len);
+    s3(ls, 0x48, 0x8B, 0x37);
+    s4(ls, 0x48, 0x8B, 0x57, 0x08);
+    s1(ls, 0xBF); s_u32(ls, 2);
+    s1(ls, 0xB8); s_u32(ls, 1);
+    s2(ls, 0x0F, 0x05); s1(ls, 0xC3);
+
+    // 7. jig_os_stdout_flush
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_stdout_flush", stub_base + ls.stub_len);
+    s1(ls, 0xC3);
+
+    // 8. jig_os_fs_read_into(rdi=path_sl, rsi=out_sl) -> i64
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_fs_read_into", stub_base + ls.stub_len);
+    s1(ls, 0x53); s2(ls, 0x41, 0x54); s2(ls, 0x41, 0x55); s2(ls, 0x41, 0x56);
+    s3(ls, 0x4C, 0x8B, 0x26);       // r12 = dst ptr
+    s4(ls, 0x4C, 0x8B, 0x6E, 0x08); // r13 = cap
+    s1(ls, 0xE8); let c_l1: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_l1, copy_path_off);
+    // openat(-100, rax, 0, 0)
+    s3(ls, 0x48, 0x89, 0xC6); // rsi = path
+    s3(ls, 0x48, 0xC7, 0xC7); s_u32(ls, 0xFFFFFF9C); // rdi = -100
+    s2(ls, 0x31, 0xD2); s3(ls, 0x45, 0x31, 0xD2);
+    s1(ls, 0xB8); s_u32(ls, 257); s2(ls, 0x0F, 0x05);
+    s3(ls, 0x48, 0x85, 0xC0); s2(ls, 0x0F, 0x88); let j_lr_err: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x48, 0x89, 0xC3); // rbx = fd
+    s3(ls, 0x45, 0x31, 0xF6); // r14 = total
+    let lr_lp: usize = ls.stub_len;
+    s3(ls, 0x4D, 0x39, 0xEE); s2(ls, 0x0F, 0x83); let j_lr_done: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x48, 0x89, 0xDF); // rdi = fd
+    s4(ls, 0x4B, 0x8D, 0x34, 0x34); // lea rsi, [r12 + r14]
+    s3(ls, 0x4C, 0x89, 0xEA); s3(ls, 0x4C, 0x29, 0xF2); // rdx = r13 - r14
+    s2(ls, 0x31, 0xC0); s2(ls, 0x0F, 0x05); // syscall 0 (read)
+    s3(ls, 0x48, 0x85, 0xC0); s2(ls, 0x0F, 0x8E); let j_lr_done2: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x49, 0x01, 0xC6);
+    s1(ls, 0xE9); let j_lr_back: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, j_lr_back, lr_lp);
+    let lr_done: usize = ls.stub_len;
+    s_patch_rel32(ls, j_lr_done, lr_done); s_patch_rel32(ls, j_lr_done2, lr_done);
+    s3(ls, 0x48, 0x89, 0xDF); s1(ls, 0xB8); s_u32(ls, 3); s2(ls, 0x0F, 0x05); // close
+    s3(ls, 0x4C, 0x89, 0xF0);
+    s1(ls, 0xE9); let j_lr_ret: usize = ls.stub_len; s_u32(ls, 0);
+    let lr_err: usize = ls.stub_len; s_patch_rel32(ls, j_lr_err, lr_err);
+    s3(ls, 0x48, 0xC7, 0xC0); s_u32(ls, 0xFFFFFFFF);
+    let lr_ret: usize = ls.stub_len; s_patch_rel32(ls, j_lr_ret, lr_ret);
+    s2(ls, 0x41, 0x5E); s2(ls, 0x41, 0x5D); s2(ls, 0x41, 0x5C); s1(ls, 0x5B); s1(ls, 0xC3);
+
+    // 9. jig_os_fs_write_file_str(rdi=path_sl, rsi=data_sl) -> bool
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_fs_write_file_str", stub_base + ls.stub_len);
+    s1(ls, 0x53); s2(ls, 0x41, 0x54); s2(ls, 0x41, 0x55); s2(ls, 0x41, 0x56);
+    s3(ls, 0x4C, 0x8B, 0x26); s4(ls, 0x4C, 0x8B, 0x6E, 0x08);
+    s1(ls, 0xE8); let c_l2: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_l2, copy_path_off);
+    s3(ls, 0x48, 0x89, 0xC6);
+    s3(ls, 0x48, 0xC7, 0xC7); s_u32(ls, 0xFFFFFF9C);
+    s1(ls, 0xBA); s_u32(ls, 0x241); // O_WRONLY|O_CREAT|O_TRUNC
+    s2(ls, 0x41, 0xBA); s_u32(ls, 0x1A4); // 0644
+    s1(ls, 0xB8); s_u32(ls, 257); s2(ls, 0x0F, 0x05);
+    s3(ls, 0x48, 0x85, 0xC0); s2(ls, 0x0F, 0x88); let j_lw_err: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x48, 0x89, 0xC3); s3(ls, 0x45, 0x31, 0xF6);
+    let lw_lp: usize = ls.stub_len;
+    s3(ls, 0x4D, 0x39, 0xEE); s2(ls, 0x0F, 0x83); let j_lw_done: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x48, 0x89, 0xDF);
+    s4(ls, 0x4B, 0x8D, 0x34, 0x34);
+    s3(ls, 0x4C, 0x89, 0xEA); s3(ls, 0x4C, 0x29, 0xF2);
+    s1(ls, 0xB8); s_u32(ls, 1); s2(ls, 0x0F, 0x05);
+    s3(ls, 0x48, 0x85, 0xC0); s2(ls, 0x0F, 0x8E); let j_lw_done2: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x49, 0x01, 0xC6);
+    s1(ls, 0xE9); let j_lw_back: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, j_lw_back, lw_lp);
+    let lw_done: usize = ls.stub_len;
+    s_patch_rel32(ls, j_lw_done, lw_done); s_patch_rel32(ls, j_lw_done2, lw_done);
+    s3(ls, 0x48, 0x89, 0xDF); s1(ls, 0xB8); s_u32(ls, 3); s2(ls, 0x0F, 0x05);
+    s1(ls, 0xB8); s_u32(ls, 1);
+    s1(ls, 0xE9); let j_lw_ret: usize = ls.stub_len; s_u32(ls, 0);
+    let lw_err: usize = ls.stub_len; s_patch_rel32(ls, j_lw_err, lw_err);
+    s2(ls, 0x31, 0xC0);
+    let lw_ret: usize = ls.stub_len; s_patch_rel32(ls, j_lw_ret, lw_ret);
+    s2(ls, 0x41, 0x5E); s2(ls, 0x41, 0x5D); s2(ls, 0x41, 0x5C); s1(ls, 0x5B); s1(ls, 0xC3);
+
+    // 10. jig_os_fs_chmod_exec / mkdir / unlink / stat_is_dir / stat_size
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_fs_chmod_exec", stub_base + ls.stub_len);
+    s1(ls, 0xE8); let c_l3: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_l3, copy_path_off);
+    s3(ls, 0x48, 0x89, 0xC7); s1(ls, 0xBE); s_u32(ls, 0x1ED); s1(ls, 0xB8); s_u32(ls, 90); s2(ls, 0x0F, 0x05); s1(ls, 0xC3);
+
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_fs_mkdir", stub_base + ls.stub_len);
+    s1(ls, 0xE8); let c_l4: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_l4, copy_path_off);
+    s3(ls, 0x48, 0x89, 0xC7); s1(ls, 0xBE); s_u32(ls, 0x1ED); s1(ls, 0xB8); s_u32(ls, 83); s2(ls, 0x0F, 0x05); s1(ls, 0xC3);
+
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_fs_unlink", stub_base + ls.stub_len);
+    s1(ls, 0xE8); let c_l5: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_l5, copy_path_off);
+    s3(ls, 0x48, 0x89, 0xC7); s1(ls, 0xB8); s_u32(ls, 87); s2(ls, 0x0F, 0x05); s1(ls, 0xC3);
+
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_fs_stat_is_dir", stub_base + ls.stub_len);
+    s1(ls, 0xE8); let c_l6: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_l6, copy_path_off);
+    s3(ls, 0x48, 0x89, 0xC6);
+    s3(ls, 0x48, 0xC7, 0xC7); s_u32(ls, 0xFFFFFF9C);
+    s_rip_data(ls, 0x48, 0x8D, 0x15, DATA_STAT_BUF);
+    s3(ls, 0x45, 0x31, 0xD2);
+    s1(ls, 0xB8); s_u32(ls, 262); s2(ls, 0x0F, 0x05);
+    s3(ls, 0x48, 0x85, 0xC0); s2(ls, 0x78, 0x18); let j_sd_z1: usize = ls.stub_len - 1;
+    s_rip_data(ls, 0x48, 0x8D, 0x15, DATA_STAT_BUF);
+    s3(ls, 0x8B, 0x42, 0x18); // eax = st_mode
+    s1(ls, 0x25); s_u32(ls, 0xF000);
+    s1(ls, 0x3D); s_u32(ls, 0x4000);
+    s2(ls, 0x75, 0x06); let j_sd_z2: usize = ls.stub_len - 1;
+    s1(ls, 0xB8); s_u32(ls, 1); s1(ls, 0xC3);
+    let sd_z: usize = ls.stub_len;
+    ls.stub[j_sd_z1] = @as(u8, sd_z - (j_sd_z1 + 1));
+    ls.stub[j_sd_z2] = @as(u8, sd_z - (j_sd_z2 + 1));
+    s2(ls, 0x31, 0xC0); s1(ls, 0xC3);
+
+    s_align16(ls);
+    let lsz_off: usize = stub_base + ls.stub_len;
+    ls_add_sym(ls, "jig_os_fs_stat_size", lsz_off);
+    ls_add_sym(ls, "jig_os_fs_read_file_byte_count", lsz_off);
+    s1(ls, 0xE8); let c_l7: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_l7, copy_path_off);
+    s3(ls, 0x48, 0x89, 0xC6);
+    s3(ls, 0x48, 0xC7, 0xC7); s_u32(ls, 0xFFFFFF9C);
+    s_rip_data(ls, 0x48, 0x8D, 0x15, DATA_STAT_BUF);
+    s3(ls, 0x45, 0x31, 0xD2);
+    s1(ls, 0xB8); s_u32(ls, 262); s2(ls, 0x0F, 0x05);
+    s3(ls, 0x48, 0x85, 0xC0); s2(ls, 0x78, 0x0C); let j_lsz_e: usize = ls.stub_len - 1;
+    s_rip_data(ls, 0x48, 0x8D, 0x15, DATA_STAT_BUF);
+    s4(ls, 0x48, 0x8B, 0x42, 0x30); // rax = st_size (+48)
+    s1(ls, 0xC3);
+    let lsz_e: usize = ls.stub_len;
+    ls.stub[j_lsz_e] = @as(u8, lsz_e - (j_lsz_e + 1));
+    s3(ls, 0x48, 0xC7, 0xC0); s_u32(ls, 0xFFFFFFFF); s1(ls, 0xC3);
+
+    // 11. Linux Arena via mmap(9)/munmap(11): jig_l3_arena_alloc(rdi=a, rsi=elem_size, rdx=val_ptr)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_l3_arena_alloc", stub_base + ls.stub_len);
+    s1(ls, 0x53); s2(ls, 0x41, 0x54); s2(ls, 0x41, 0x55); s2(ls, 0x41, 0x56); s2(ls, 0x41, 0x57);
+    s3(ls, 0x48, 0x89, 0xFB); // rbx = a
+    s3(ls, 0x49, 0x89, 0xF4); // r12 = elem_size
+    s3(ls, 0x49, 0x89, 0xD5); // r13 = val_ptr
+    s4(ls, 0x4D, 0x8D, 0x74, 0x24); s1(ls, 0x08); // r14 = stride
+    s4(ls, 0x48, 0x8B, 0x43, 0x10); // rax = a->len
+    s4(ls, 0x48, 0x3B, 0x43, 0x18); // cmp rax, a->cap
+    s2(ls, 0x0F, 0x82); let j_lcap: usize = ls.stub_len; s_u32(ls, 0);
+    s4(ls, 0x4C, 0x8B, 0x7B, 0x18); // r15 = old_cap
+    s3(ls, 0x4D, 0x85, 0xFF);
+    s2(ls, 0x75, 9);
+    s3(ls, 0x49, 0xC7, 0xC7); s_u32(ls, 16);
+    s2(ls, 0xEB, 3);
+    s3(ls, 0x49, 0xD1, 0xE7); // r15 = new_cap
+    // mmap(0, r15*r14, 3, 0x22, -1, 0)
+    s2(ls, 0x31, 0xFF); // rdi = 0
+    s3(ls, 0x4C, 0x89, 0xFE); s4(ls, 0x49, 0x0F, 0xAF, 0xF6); // rsi = r15 * r14
+    s1(ls, 0xBA); s_u32(ls, 3);
+    s2(ls, 0x41, 0xBA); s_u32(ls, 0x22);
+    s3(ls, 0x49, 0xC7, 0xC0); s_u32(ls, 0xFFFFFFFF);
+    s3(ls, 0x45, 0x31, 0xC9);
+    s1(ls, 0xB8); s_u32(ls, 9); s2(ls, 0x0F, 0x05); // rax = new_slots
+    // If old slots != NULL: copy old_cap * stride bytes and munmap old
+    s3(ls, 0x48, 0x8B, 0x3B); // rdi = old_slots
+    s3(ls, 0x48, 0x85, 0xFF); s2(ls, 0x0F, 0x84); let j_noold: usize = ls.stub_len; s_u32(ls, 0);
+    s4(ls, 0x48, 0x8B, 0x73, 0x18); // rsi = old_cap
+    s4(ls, 0x49, 0x0F, 0xAF, 0xF6); // rsi = old_bytes
+    s2(ls, 0x31, 0xC9);
+    let lm_lp: usize = ls.stub_len;
+    s3(ls, 0x48, 0x39, 0xF1); s2(ls, 0x73, 12);
+    s4(ls, 0x0F, 0xB6, 0x14, 0x0F); // movzx edx, byte [rdi+rcx] (4B)
+    s3(ls, 0x88, 0x14, 0x08);       // mov [rax+rcx], dl (3B)
+    s3(ls, 0x48, 0xFF, 0xC1);       // inc rcx (3B)
+    s2(ls, 0xEB, 0x00);             // jmp (2B) -> 12B
+    ls.stub[ls.stub_len - 1] = @as(u8, @as(i32, @as(i64, lm_lp) - @as(i64, ls.stub_len)) & 0xFF);
+    s1(ls, 0x50); // push rax (new_slots)
+    s1(ls, 0xB8); s_u32(ls, 11); s2(ls, 0x0F, 0x05); // munmap(rdi=old, rsi=old_bytes)
+    s1(ls, 0x58); // pop rax
+    let noold: usize = ls.stub_len; s_patch_rel32(ls, j_noold, noold);
+    s3(ls, 0x48, 0x89, 0x03);
+    s4(ls, 0x4C, 0x89, 0x7B, 0x18);
+    let lcap: usize = ls.stub_len; s_patch_rel32(ls, j_lcap, lcap);
+    s4(ls, 0x4C, 0x8B, 0x7B, 0x10); // r15 = idx
+    s4(ls, 0x48, 0xFF, 0x43, 0x10);
+    s4(ls, 0x48, 0xFF, 0x43, 0x30);
+    s3(ls, 0x4C, 0x89, 0xF8); s4(ls, 0x49, 0x0F, 0xAF, 0xC6); s3(ls, 0x48, 0x03, 0x03);
+    s2(ls, 0xC7, 0x00); s_u32(ls, 1);
+    s3(ls, 0xC7, 0x40, 0x04); s_u32(ls, 1);
+    s4(ls, 0x48, 0x8D, 0x70, 0x08); // rsi = s + 8
+    s2(ls, 0x31, 0xC9);
+    let lmc_lp: usize = ls.stub_len;
+    s3(ls, 0x4C, 0x39, 0xE1); s2(ls, 0x73, 14);
+    s4(ls, 0x41, 0x0F, 0xB6, 0x54); s2(ls, 0x0D, 0x00);
+    s3(ls, 0x88, 0x14, 0x0E);
+    s3(ls, 0x48, 0xFF, 0xC1);
+    s2(ls, 0xEB, 0x00);
+    ls.stub[ls.stub_len - 1] = @as(u8, @as(i32, @as(i64, lmc_lp) - @as(i64, ls.stub_len)) & 0xFF);
+    s3(ls, 0x48, 0xB8, 0x00); s1(ls, 0x00); s1(ls, 0x00); s1(ls, 0x00); s1(ls, 0x01); s1(ls, 0x00); s1(ls, 0x00); s1(ls, 0x00);
+    s3(ls, 0x4C, 0x09, 0xF8);
+    s2(ls, 0x41, 0x5F); s2(ls, 0x41, 0x5E); s2(ls, 0x41, 0x5D); s2(ls, 0x41, 0x5C); s1(ls, 0x5B); s1(ls, 0xC3);
+
+    // 12. Linux jig_l3_arena_get(rdi=a, rsi=elem_size, rdx=handle, rcx=out_ptr)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_l3_arena_get", stub_base + ls.stub_len);
+    s3(ls, 0x48, 0x85, 0xD2); s2(ls, 0x74, 0x00); let j_lg_f1: usize = ls.stub_len - 1;
+    s2(ls, 0x89, 0xD0); // eax = edx (idx)
+    s4(ls, 0x48, 0x3B, 0x47, 0x10); s2(ls, 0x73, 0x00); let j_lg_f2: usize = ls.stub_len - 1;
+    s4(ls, 0x4C, 0x8D, 0x56, 0x08); // r10 = rsi + 8
+    s4(ls, 0x49, 0x0F, 0xAF, 0xC2);
+    s3(ls, 0x48, 0x03, 0x07);
+    s3(ls, 0x83, 0x38, 0x00);
+    s2(ls, 0x74, 0x00); let j_lg_f3: usize = ls.stub_len - 1;
+    s4(ls, 0x48, 0x83, 0xC0, 0x08);
+    s3(ls, 0x45, 0x31, 0xD2);
+    let lg_lp: usize = ls.stub_len;
+    s3(ls, 0x49, 0x39, 0xF2); s2(ls, 0x73, 14);
+    s4(ls, 0x46, 0x0F, 0xB6, 0x1C); s1(ls, 0x10);
+    s4(ls, 0x46, 0x88, 0x1C, 0x11);
+    s3(ls, 0x49, 0xFF, 0xC2);
+    s2(ls, 0xEB, 0x00);
+    ls.stub[ls.stub_len - 1] = @as(u8, @as(i32, @as(i64, lg_lp) - @as(i64, ls.stub_len)) & 0xFF);
+    s1(ls, 0xB8); s_u32(ls, 1); s1(ls, 0xC3);
+    let lg_f: usize = ls.stub_len;
+    ls.stub[j_lg_f1] = @as(u8, lg_f - (j_lg_f1 + 1));
+    ls.stub[j_lg_f2] = @as(u8, lg_f - (j_lg_f2 + 1));
+    ls.stub[j_lg_f3] = @as(u8, lg_f - (j_lg_f3 + 1));
+    s2(ls, 0x31, 0xC0); s1(ls, 0xC3);
+
+    // 13. Linux jig_l3_arena_set(rdi=a, rsi=elem_size, rdx=handle, rcx=val_ptr)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_l3_arena_set", stub_base + ls.stub_len);
+    s3(ls, 0x48, 0x85, 0xD2); s2(ls, 0x74, 0x00); let j_ls_f1: usize = ls.stub_len - 1;
+    s2(ls, 0x89, 0xD0);
+    s4(ls, 0x48, 0x3B, 0x47, 0x10); s2(ls, 0x73, 0x00); let j_ls_f2: usize = ls.stub_len - 1;
+    s4(ls, 0x4C, 0x8D, 0x56, 0x08);
+    s4(ls, 0x49, 0x0F, 0xAF, 0xC2);
+    s3(ls, 0x48, 0x03, 0x07);
+    s4(ls, 0x48, 0x83, 0xC0, 0x08);
+    s3(ls, 0x45, 0x31, 0xD2);
+    let ls_lp: usize = ls.stub_len;
+    s3(ls, 0x49, 0x39, 0xF2); s2(ls, 0x73, 14);
+    s4(ls, 0x46, 0x0F, 0xB6, 0x1C); s1(ls, 0x11);
+    s4(ls, 0x46, 0x88, 0x1C, 0x10);
+    s3(ls, 0x49, 0xFF, 0xC2);
+    s2(ls, 0xEB, 0x00);
+    ls.stub[ls.stub_len - 1] = @as(u8, @as(i32, @as(i64, ls_lp) - @as(i64, ls.stub_len)) & 0xFF);
+    s1(ls, 0xB8); s_u32(ls, 1); s1(ls, 0xC3);
+    let ls_f: usize = ls.stub_len;
+    ls.stub[j_ls_f1] = @as(u8, ls_f - (j_ls_f1 + 1));
+    ls.stub[j_ls_f2] = @as(u8, ls_f - (j_ls_f2 + 1));
+    s2(ls, 0x31, 0xC0); s1(ls, 0xC3);
+
+    // 14. Linux jig_l3_arena_deinit(rdi=a) (zero header; safe for short-lived CLI arenas)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_l3_arena_deinit", stub_base + ls.stub_len);
+    s3(ls, 0x48, 0x85, 0xFF); s2(ls, 0x74, 15);
+    s3(ls, 0x48, 0xC7, 0x07); s_u32(ls, 0);
+    s4(ls, 0x48, 0xC7, 0x47, 0x10); s_u32(ls, 0);
+    s4(ls, 0x48, 0xC7, 0x47, 0x18); s_u32(ls, 0);
+    s1(ls, 0xC3);
+
+    // 15. Secondary stubs
+    s_align16(ls);
+    let lret_m1: usize = stub_base + ls.stub_len;
+    s3(ls, 0x48, 0xC7, 0xC0); s_u32(ls, 0xFFFFFFFF); s1(ls, 0xC3);
+    ls_add_sym(ls, "jig_os_fs_append_str", lret_m1);
+    ls_add_sym(ls, "jig_os_fs_close", lret_m1);
+    ls_add_sym(ls, "jig_os_fs_dir_close", lret_m1);
+    ls_add_sym(ls, "jig_os_fs_next_dir_into", lret_m1);
+    ls_add_sym(ls, "jig_os_fs_open", lret_m1);
+    ls_add_sym(ls, "jig_os_fs_open_dir", lret_m1);
+    ls_add_sym(ls, "jig_os_fs_read", lret_m1);
+    ls_add_sym(ls, "jig_os_fs_seek", lret_m1);
+    ls_add_sym(ls, "jig_os_fs_write_all", lret_m1);
+    ls_add_sym(ls, "jig_os_proc_close_fd", lret_m1);
+    ls_add_sym(ls, "jig_os_proc_kill_and_wait", lret_m1);
+    ls_add_sym(ls, "jig_os_proc_read_fd", lret_m1);
+    ls_add_sym(ls, "jig_os_proc_spawn", lret_m1);
+    // Real Linux jig_os_proc_spawn1(rdi=prog_sl, rsi=fds_sl) -> i32 via fork(57)+execve(59)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_proc_spawn1", stub_base + ls.stub_len);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5); s2(ls, 0x41, 0x54); s2(ls, 0x41, 0x55);
+    s3(ls, 0x4C, 0x8B, 0x2E); // mov r13, [rsi] (fds.ptr)
+    s1(ls, 0xE8); let c_lcp_p1: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_lcp_p1, copy_path_off);
+    s3(ls, 0x49, 0x89, 0xC4); // mov r12, rax (NUL-terminated path)
+    s1(ls, 0xB8); s_u32(ls, 57); s2(ls, 0x0F, 0x05); // SYS_fork
+    s3(ls, 0x48, 0x85, 0xC0);
+    s2(ls, 0x0F, 0x88); let j_p1_err: usize = ls.stub_len; s_u32(ls, 0);
+    s2(ls, 0x0F, 0x85); let j_p1_par: usize = ls.stub_len; s_u32(ls, 0);
+    // Child process:
+    s2(ls, 0x6A, 0x00); // push 0
+    s2(ls, 0x41, 0x54); // push r12
+    s3(ls, 0x4C, 0x89, 0xE7); // mov rdi, r12
+    s3(ls, 0x48, 0x89, 0xE6); // mov rsi, rsp
+    s4(ls, 0x48, 0x8D, 0x54, 0x24); s1(ls, 0x08); // lea rdx, [rsp+8]
+    s1(ls, 0xB8); s_u32(ls, 59); s2(ls, 0x0F, 0x05); // SYS_execve
+    s1(ls, 0xBF); s_u32(ls, 127);
+    s1(ls, 0xB8); s_u32(ls, 231); s2(ls, 0x0F, 0x05); // SYS_exit_group(127)
+    // Parent process:
+    let l_p1_par: usize = ls.stub_len; s_patch_rel32(ls, j_p1_par, l_p1_par);
+    s3(ls, 0x41, 0x89, 0x45); s1(ls, 0x00); // mov [r13+0], eax (pid)
+    s4(ls, 0x41, 0xC7, 0x45, 0x04); s_u32(ls, 0xFFFFFFFF);
+    s4(ls, 0x41, 0xC7, 0x45, 0x08); s_u32(ls, 0xFFFFFFFF);
+    s4(ls, 0x41, 0xC7, 0x45, 0x0C); s_u32(ls, 0xFFFFFFFF);
+    s2(ls, 0x31, 0xC0); // return 0
+    s2(ls, 0x41, 0x5D); s2(ls, 0x41, 0x5C); s1(ls, 0x5D); s1(ls, 0xC3);
+    // Error:
+    let l_p1_err: usize = ls.stub_len; s_patch_rel32(ls, j_p1_err, l_p1_err);
+    s3(ls, 0x48, 0xC7, 0xC0); s_u32(ls, 0xFFFFFFFF);
+    s2(ls, 0x41, 0x5D); s2(ls, 0x41, 0x5C); s1(ls, 0x5D); s1(ls, 0xC3);
+
+    ls_add_sym(ls, "jig_os_proc_spawn2", lret_m1);
+
+    // Real Linux jig_os_proc_wait(edi=pid, ...) -> i32 via wait4(61)
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_proc_wait", stub_base + ls.stub_len);
+    s4(ls, 0x48, 0x83, 0xEC, 0x18); // sub rsp, 24
+    s4(ls, 0xC7, 0x04, 0x24, 0x00); s1(ls, 0x00); s1(ls, 0x00); s1(ls, 0x00); // mov dword [rsp], 0
+    s3(ls, 0x48, 0x89, 0xE6); // mov rsi, rsp
+    s2(ls, 0x31, 0xD2); // xor edx, edx
+    s3(ls, 0x45, 0x31, 0xD2); // xor r10d, r10d
+    s1(ls, 0xB8); s_u32(ls, 61); s2(ls, 0x0F, 0x05); // SYS_wait4
+    s3(ls, 0x8B, 0x04, 0x24); // mov eax, [rsp]
+    s2(ls, 0x89, 0xC1); // mov ecx, eax
+    s3(ls, 0x83, 0xE1, 0x7F); // and ecx, 0x7F
+    s2(ls, 0x85, 0xC9); // test ecx, ecx
+    s2(ls, 0x0F, 0x85); let j_wsig: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0xC1, 0xE8, 0x08); // shr eax, 8
+    s2(ls, 0x25, 0xFF); s1(ls, 0x00); s1(ls, 0x00); s1(ls, 0x00); // and eax, 0xFF
+    s4(ls, 0x48, 0x83, 0xC4, 0x18); s1(ls, 0xC3);
+    let l_wsig: usize = ls.stub_len; s_patch_rel32(ls, j_wsig, l_wsig);
+    s3(ls, 0x8D, 0x81, 0x80); s1(ls, 0x00); s1(ls, 0x00); s1(ls, 0x00); // lea eax, [rcx+128]
+    s4(ls, 0x48, 0x83, 0xC4, 0x18); s1(ls, 0xC3);
+    ls_add_sym(ls, "jig_os_proc_write_fd", lret_m1);
+    ls_add_sym(ls, "jig_os_stdin_read_line_into", lret_m1);
+    s_align16(ls);
+    ls_add_sym(ls, "jig_l3_arena_remove", stub_base + ls.stub_len);
+    s3(ls, 0x48, 0x85, 0xD2); s2(ls, 0x74, 0x00); let j_lr_f1: usize = ls.stub_len - 1;
+    s2(ls, 0x89, 0xD0); // eax = edx (idx)
+    s4(ls, 0x48, 0x3B, 0x47, 0x10); s2(ls, 0x73, 0x00); let j_lr_f2: usize = ls.stub_len - 1;
+    s4(ls, 0x4C, 0x8D, 0x56, 0x08); // r10 = rsi + 8
+    s4(ls, 0x49, 0x0F, 0xAF, 0xC2);
+    s3(ls, 0x48, 0x03, 0x07); // rax = s
+    s3(ls, 0x83, 0x38, 0x00); s2(ls, 0x74, 0x00); let j_lr_f3: usize = ls.stub_len - 1;
+    s2(ls, 0xC7, 0x00); s_u32(ls, 0); // mov dword [rax], 0 (mark dead)
+    s1(ls, 0xB8); s_u32(ls, 1); s1(ls, 0xC3);
+    let lr_f: usize = ls.stub_len;
+    ls.stub[j_lr_f1] = @as(u8, lr_f - (j_lr_f1 + 1));
+    ls.stub[j_lr_f2] = @as(u8, lr_f - (j_lr_f2 + 1));
+    ls.stub[j_lr_f3] = @as(u8, lr_f - (j_lr_f3 + 1));
+    s2(ls, 0x31, 0xC0); s1(ls, 0xC3);
+}
+
+impl fn build_obj_path(in base_path: []const u8, in mid: usize, in is_win: bool, inout buf: []u8) -> usize caps(pure) {
+    var pos: usize = 0;
+    let _a: bool = diag.append_slice(buf, pos, base_path);
+    let _b: bool = diag.append_slice(buf, pos, "_m");
+    let _c: bool = diag.append_usize(buf, pos, mid);
+    if (is_win) { let _d: bool = diag.append_slice(buf, pos, ".obj"); }
+    else { let _e: bool = diag.append_slice(buf, pos, ".o"); }
+    return pos;
+}
+
+impl fn coff_sym_name(in obj: []const u8, in sym_off: usize, in strtab_off: usize, inout nbuf: []u8) -> usize caps(pure) {
+    let z: u32 = rd_u32(obj, sym_off);
+    if (z == 0) {
+        let so: usize = strtab_off + @as(usize, rd_u32(obj, sym_off + 4));
+        var k: usize = 0;
+        while (so + k < obj.len && obj[so + k] != 0 && k < nbuf.len) {
+            nbuf[k] = obj[so + k];
+            k = k + 1;
+        }
+        return k;
+    }
+    var k2: usize = 0;
+    while (k2 < 8 && sym_off + k2 < obj.len && obj[sym_off + k2] != 0 && k2 < nbuf.len) {
+        nbuf[k2] = obj[sym_off + k2];
+        k2 = k2 + 1;
+    }
+    return k2;
+}
+
+// ============================================================================
+// L3-M7: Built-in Multi-Module COFF64 (.obj) -> Windows PE32+ (.exe) Linker
+// ============================================================================
+pub spec fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const usize, in mod_count: usize, in out_path: []const u8) -> i64 caps(io.fs);
+pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const usize, in mod_count: usize, in out_path: []const u8) -> i64 caps(io.fs) {
+    var ls: LinkState = ls_init();
+    var obj_buf: [524288]u8 = [0; 524288];
+    var obj_s: []u8 = obj_buf[0..524288];
+    var path_b: [560]u8 = [0; 560];
+    var path_s: []u8 = path_b[0..560];
+    var nm_b: [256]u8 = [0; 256];
+    var nm_s: []u8 = nm_b[0..256];
+
+    // Pass 1: Scan all .obj files, assign merged .text / .rdata offsets, collect global symbols
+    var cur_text: usize = 0;
+    var cur_rdata: usize = 0;
+    var ti: usize = 0;
+    while (ti < mod_count && ti < MAX_LINK_MODS) {
+        let mid: usize = topo_order[ti];
+        let pl: usize = build_obj_path(base_path, mid, true, path_s);
+        let nr: i64 = fs.fs_read_into(path_b[0..pl], obj_s);
+        if (nr <= 100) { return -10; }
+        let ob: []const u8 = obj_buf[0..@as(usize, nr)];
+        let symtab_off: usize = @as(usize, rd_u32(ob, 8));
+        let total_syms: usize = @as(usize, rd_u32(ob, 12));
+        let strtab_off: usize = symtab_off + total_syms * 18;
+        let code_len: usize = @as(usize, rd_u32(ob, 20 + 16));
+        let rdata_sz: usize = @as(usize, rd_u32(ob, 60 + 16));
+
+        ls.mod_text_off[ti] = cur_text;
+        ls.mod_text_len[ti] = code_len;
+        ls.mod_rdata_off[ti] = cur_rdata;
+        ls.mod_rdata_len[ti] = rdata_sz;
+
+        var si: usize = 0;
+        while (si < total_syms) {
+            let so: usize = symtab_off + si * 18;
+            let sec: u16 = rd_u16(ob, so + 12);
+            let scls: u8 = ob[so + 16];
+            if (sec == 1 && scls == 2) {
+                let nl: usize = coff_sym_name(ob, so, strtab_off, nm_s);
+                let val: usize = @as(usize, rd_u32(ob, so + 8));
+                ls_add_sym(ls, nm_b[0..nl], cur_text + val);
+            }
+            si = si + 1;
+        }
+        cur_text = nobj.align_up(cur_text + code_len, 16);
+        cur_rdata = nobj.align_up(cur_rdata + rdata_sz, 8);
+        ti = ti + 1;
+    }
+
+    // Emit pure Win32 runtime stubs right after merged module .text
+    let stub_base: usize = cur_text;
+    emit_win32_runtime(ls, stub_base);
+    let total_text_len: usize = stub_base + ls.stub_len;
+
+    // Resolve main symbol for _pe_entry
+    let main_off: i64 = ls_find_sym(ls, "main");
+    if (main_off < 0) { return -11; }
+
+    // PE32+ layout: 3 sections (.text, .rdata, .data)
+    let hdr_raw: usize = 0x400;
+    let text_rva: usize = 0x1000;
+    let text_raw_size: usize = nobj.align_up(total_text_len, 0x200);
+    let rdata_rva: usize = text_rva + nobj.align_up(total_text_len, 0x1000);
+    let rdata_file_off: usize = hdr_raw + text_raw_size;
+
+    // .rdata layout:
+    //   0x000..0x028: IDT (2 entries = 40B)
+    //   0x030..0x0B8: ILT (17 * 8 = 136B)
+    //   0x0C0..0x148: IAT (17 * 8 = 136B)
+    //   0x150..0x160: "kernel32.dll\0"
+    //   0x160..0x300: 16 Hint/Name entries (24B each = 384B -> ends at 0x2E0)
+    //   0x300..     : merged module .rdata
+    let idt_off: usize = 0x000;
+    let ilt_off: usize = 0x030;
+    let iat_off: usize = 0x0C0;
+    let dll_off: usize = 0x150;
+    let hn_base: usize = 0x160;
+    let str_base_off: usize = 0x300;
+
+    let rdata_vsize: usize = str_base_off + cur_rdata;
+    let rdata_raw_size: usize = nobj.align_up(rdata_vsize, 0x200);
+    let data_rva: usize = rdata_rva + nobj.align_up(rdata_vsize, 0x1000);
+    let total_file_size: usize = rdata_file_off + rdata_raw_size;
+    let image_size: usize = data_rva + nobj.align_up(DATA_TOTAL_SIZE, 0x1000);
+
+    var out_buf: [2097152]u8 = [0; 2097152];
+    if (total_file_size > 2097152) { return -12; }
+    var out_s: []u8 = out_buf[0..2097152];
+
+    // Copy stub into out_buf and patch stub relocs (main, IAT, .data)
+    var sb_i: usize = 0;
+    while (sb_i < ls.stub_len) {
+        out_buf[hdr_raw + stub_base + sb_i] = ls.stub[sb_i];
+        sb_i = sb_i + 1;
+    }
+    if (ls.has_main_patch) {
+        let ppos: usize = stub_base + ls.main_patch_pos;
+        let disp: i64 = main_off - @as(i64, ppos + 4);
+        wr_i32_out(out_s, hdr_raw + ppos, @as(i32, disp));
+    }
+    var ii: usize = 0;
+    while (ii < ls.iat_cnt) {
+        let ppos: usize = stub_base + ls.iat_pos[ii];
+        let target_rva: usize = rdata_rva + iat_off + @as(usize, ls.iat_slot[ii]) * 8;
+        let disp: i64 = @as(i64, target_rva) - @as(i64, text_rva + ppos + 4);
+        wr_i32_out(out_s, hdr_raw + ppos, @as(i32, disp));
+        ii = ii + 1;
+    }
+    var di: usize = 0;
+    while (di < ls.dat_cnt) {
+        let ppos: usize = stub_base + ls.dat_pos[di];
+        let target_rva: usize = data_rva + ls.dat_off[di];
+        let disp: i64 = @as(i64, target_rva) - @as(i64, text_rva + ppos + 4);
+        wr_i32_out(out_s, hdr_raw + ppos, @as(i32, disp));
+        di = di + 1;
+    }
+
+    // Pass 2: Copy each module's .text and .rdata and apply all IMAGE_REL_AMD64_REL32 relocations
+    ti = 0;
+    while (ti < mod_count && ti < MAX_LINK_MODS) {
+        let mid: usize = topo_order[ti];
+        let pl: usize = build_obj_path(base_path, mid, true, path_s);
+        let nr: i64 = fs.fs_read_into(path_b[0..pl], obj_s);
+        if (nr <= 100) { return -13; }
+        let ob: []const u8 = obj_buf[0..@as(usize, nr)];
+        let symtab_off: usize = @as(usize, rd_u32(ob, 8));
+        let total_syms: usize = @as(usize, rd_u32(ob, 12));
+        let strtab_off: usize = symtab_off + total_syms * 18;
+        let code_len: usize = @as(usize, rd_u32(ob, 20 + 16));
+        let text_off: usize = @as(usize, rd_u32(ob, 20 + 20));
+        let reloc_off: usize = @as(usize, rd_u32(ob, 20 + 24));
+        let n_relocs: usize = @as(usize, rd_u16(ob, 20 + 32));
+        let rdata_sz: usize = @as(usize, rd_u32(ob, 60 + 16));
+        let rdata_off: usize = @as(usize, rd_u32(ob, 60 + 20));
+
+        let dst_t: usize = hdr_raw + ls.mod_text_off[ti];
+        var ci: usize = 0;
+        while (ci < code_len) { out_buf[dst_t + ci] = ob[text_off + ci]; ci = ci + 1; }
+        let dst_r: usize = rdata_file_off + str_base_off + ls.mod_rdata_off[ti];
+        var ri: usize = 0;
+        while (ri < rdata_sz) { out_buf[dst_r + ri] = ob[rdata_off + ri]; ri = ri + 1; }
+
+        var rli: usize = 0;
+        while (rli < n_relocs) {
+            let ro: usize = reloc_off + rli * 10;
+            let ppos: usize = @as(usize, rd_u32(ob, ro + 0));
+            let sym_i: usize = @as(usize, rd_u32(ob, ro + 4));
+            let next_rip_rva: usize = text_rva + ls.mod_text_off[ti] + ppos + 4;
+            if (sym_i == 1) {
+                let addend: usize = @as(usize, rd_u32(ob, text_off + ppos));
+                let target_rva: usize = rdata_rva + str_base_off + ls.mod_rdata_off[ti] + addend;
+                wr_i32_out(out_s, dst_t + ppos, @as(i32, @as(i64, target_rva) - @as(i64, next_rip_rva)));
+            } else if (sym_i < total_syms) {
+                let nl: usize = coff_sym_name(ob, symtab_off + sym_i * 18, strtab_off, nm_s);
+                let toff: i64 = ls_find_sym(ls, nm_b[0..nl]);
+                if (toff < 0) { return -14; }
+                let target_rva: usize = text_rva + @as(usize, toff);
+                wr_i32_out(out_s, dst_t + ppos, @as(i32, @as(i64, target_rva) - @as(i64, next_rip_rva)));
+            }
+            rli = rli + 1;
+        }
+        ti = ti + 1;
+    }
+
+    // Write PE32+ Headers
+    out_buf[0] = 77; out_buf[1] = 90; // MZ
+    nobj.wr_u32(out_s, 0x3C, 0x80);
+    out_buf[0x80] = 80; out_buf[0x81] = 69; // PE\0\0
+    nobj.wr_u16(out_s, 0x84, 0x8664); // AMD64
+    nobj.wr_u16(out_s, 0x86, 3);      // 3 sections (.text, .rdata, .data)
+    nobj.wr_u16(out_s, 0x94, 240);    // SizeOfOptionalHeader
+    nobj.wr_u16(out_s, 0x96, 0x0022); // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+
+    let opt: usize = 0x98;
+    nobj.wr_u16(out_s, opt + 0, 0x020B);
+    nobj.wr_u32(out_s, opt + 4, @as(u32, text_raw_size));
+    nobj.wr_u32(out_s, opt + 8, @as(u32, rdata_raw_size));
+    nobj.wr_u32(out_s, opt + 16, @as(u32, text_rva + stub_base + ls.entry_stub_off)); // EntryPoint = _pe_entry
+    nobj.wr_u32(out_s, opt + 20, @as(u32, text_rva));
+    nobj.wr_u64(out_s, opt + 24, 0x140000000);
+    nobj.wr_u32(out_s, opt + 32, 0x1000);
+    nobj.wr_u32(out_s, opt + 36, 0x200);
+    nobj.wr_u16(out_s, opt + 40, 6);
+    nobj.wr_u16(out_s, opt + 48, 6);
+    nobj.wr_u32(out_s, opt + 56, @as(u32, image_size));
+    nobj.wr_u32(out_s, opt + 60, @as(u32, hdr_raw));
+    nobj.wr_u16(out_s, opt + 68, 3);      // CONSOLE
+    nobj.wr_u16(out_s, opt + 70, 0x0100); // NX_COMPAT
+    nobj.wr_u64(out_s, opt + 72, 0x1000000); // SizeOfStackReserve = 16 MB!
+    nobj.wr_u64(out_s, opt + 80, 0x10000);   // SizeOfStackCommit = 64 KB
+    nobj.wr_u64(out_s, opt + 88, 0x100000);
+    nobj.wr_u64(out_s, opt + 96, 0x1000);
+    nobj.wr_u32(out_s, opt + 108, 16);
+    nobj.wr_u32(out_s, opt + 112 + 8, @as(u32, rdata_rva + idt_off));
+    nobj.wr_u32(out_s, opt + 112 + 12, 40);
+    nobj.wr_u32(out_s, opt + 112 + 96, @as(u32, rdata_rva + iat_off));
+    nobj.wr_u32(out_s, opt + 112 + 100, @as(u32, (IAT_COUNT + 1) * 8));
+
+    // Section 0: .text
+    let sh0: usize = 0x188;
+    nobj.wr_bytes(out_s, sh0, ".text");
+    nobj.wr_u32(out_s, sh0 + 8, @as(u32, total_text_len));
+    nobj.wr_u32(out_s, sh0 + 12, @as(u32, text_rva));
+    nobj.wr_u32(out_s, sh0 + 16, @as(u32, text_raw_size));
+    nobj.wr_u32(out_s, sh0 + 20, @as(u32, hdr_raw));
+    nobj.wr_u32(out_s, sh0 + 36, 0x60000020);
+
+    // Section 1: .rdata (RW so Windows loader can patch IAT)
+    let sh1: usize = 0x1B0;
+    nobj.wr_bytes(out_s, sh1, ".rdata");
+    nobj.wr_u32(out_s, sh1 + 8, @as(u32, rdata_vsize));
+    nobj.wr_u32(out_s, sh1 + 12, @as(u32, rdata_rva));
+    nobj.wr_u32(out_s, sh1 + 16, @as(u32, rdata_raw_size));
+    nobj.wr_u32(out_s, sh1 + 20, @as(u32, rdata_file_off));
+    nobj.wr_u32(out_s, sh1 + 36, 0xC0000040);
+
+    // Section 2: .bss (zero-initialized RW runtime data, SizeOfRawData = 0)
+    let sh2: usize = 0x1D8;
+    nobj.wr_bytes(out_s, sh2, ".bss");
+    nobj.wr_u32(out_s, sh2 + 8, @as(u32, DATA_TOTAL_SIZE));
+    nobj.wr_u32(out_s, sh2 + 12, @as(u32, data_rva));
+    nobj.wr_u32(out_s, sh2 + 16, 0);
+    nobj.wr_u32(out_s, sh2 + 20, 0);
+    nobj.wr_u32(out_s, sh2 + 36, 0xC0000080); // CNT_UNINITIALIZED_DATA | MEM_READ | MEM_WRITE
+
+    // Write kernel32.dll Import Table (IDT + ILT + IAT + Hint/Names)
+    let rb: usize = rdata_file_off;
+    nobj.wr_u32(out_s, rb + idt_off + 0, @as(u32, rdata_rva + ilt_off));
+    nobj.wr_u32(out_s, rb + idt_off + 12, @as(u32, rdata_rva + dll_off));
+    nobj.wr_u32(out_s, rb + idt_off + 16, @as(u32, rdata_rva + iat_off));
+    nobj.wr_bytes(out_s, rb + dll_off, "kernel32.dll");
+
+    var k: usize = 0;
+    while (k < IAT_COUNT) {
+        let hno: usize = hn_base + k * 24;
+        nobj.wr_u64(out_s, rb + ilt_off + k * 8, @as(u64, rdata_rva + hno));
+        nobj.wr_u64(out_s, rb + iat_off + k * 8, @as(u64, rdata_rva + hno));
+        k = k + 1;
+    }
+    nobj.wr_bytes(out_s, rb + hn_base + 0 * 24 + 2, "GetStdHandle");
+    nobj.wr_bytes(out_s, rb + hn_base + 1 * 24 + 2, "WriteFile");
+    nobj.wr_bytes(out_s, rb + hn_base + 2 * 24 + 2, "ReadFile");
+    nobj.wr_bytes(out_s, rb + hn_base + 3 * 24 + 2, "ExitProcess");
+    nobj.wr_bytes(out_s, rb + hn_base + 4 * 24 + 2, "GetCommandLineA");
+    nobj.wr_bytes(out_s, rb + hn_base + 5 * 24 + 2, "CreateFileA");
+    nobj.wr_bytes(out_s, rb + hn_base + 6 * 24 + 2, "CloseHandle");
+    nobj.wr_bytes(out_s, rb + hn_base + 7 * 24 + 2, "GetFileSizeEx");
+    nobj.wr_bytes(out_s, rb + hn_base + 8 * 24 + 2, "GetFileAttributesA");
+    nobj.wr_bytes(out_s, rb + hn_base + 9 * 24 + 2, "CreateDirectoryA");
+    nobj.wr_bytes(out_s, rb + hn_base + 10 * 24 + 2, "DeleteFileA");
+    nobj.wr_bytes(out_s, rb + hn_base + 11 * 24 + 2, "GetProcessHeap");
+    nobj.wr_bytes(out_s, rb + hn_base + 12 * 24 + 2, "HeapAlloc");
+    nobj.wr_bytes(out_s, rb + hn_base + 13 * 24 + 2, "HeapReAlloc");
+    nobj.wr_bytes(out_s, rb + hn_base + 14 * 24 + 2, "HeapFree");
+    nobj.wr_bytes(out_s, rb + hn_base + 15 * 24 + 2, "SetFilePointerEx");
+
+    let ok_w: bool = fs.fs_write_file_str(out_path, out_buf[0..total_file_size]);
+    if (!ok_w) { return -15; }
+    return @as(i64, total_file_size);
+}
+
+// ============================================================================
+// L3-M8: Built-in Multi-Module ELF64 (.o) -> Static Linux ELF64 Linker
+// Returns > 0 (file size) on success, -14 if external C FFI symbol needs `ld` fallback.
+// ============================================================================
+pub spec fn link_elf64_to_exec(in base_path: []const u8, in topo_order: []const usize, in mod_count: usize, in out_path: []const u8) -> i64 caps(io.fs);
+pub impl fn link_elf64_to_exec(in base_path: []const u8, in topo_order: []const usize, in mod_count: usize, in out_path: []const u8) -> i64 caps(io.fs) {
+    var ls: LinkState = ls_init();
+    var obj_buf: [524288]u8 = [0; 524288];
+    var obj_s: []u8 = obj_buf[0..524288];
+    var path_b: [560]u8 = [0; 560];
+    var path_s: []u8 = path_b[0..560];
+    var nm_b: [256]u8 = [0; 256];
+    var nm_s: []u8 = nm_b[0..256];
+
+    var cur_text: usize = 0;
+    var cur_rdata: usize = 0;
+    var ti: usize = 0;
+    while (ti < mod_count && ti < MAX_LINK_MODS) {
+        let mid: usize = topo_order[ti];
+        let pl: usize = build_obj_path(base_path, mid, false, path_s);
+        let nr: i64 = fs.fs_read_into(path_b[0..pl], obj_s);
+        if (nr <= 64) { return -20; }
+        let ob: []const u8 = obj_buf[0..@as(usize, nr)];
+        let shdr_off: usize = @as(usize, rd_u64(ob, 40));
+        let h1: usize = shdr_off + 64;
+        let h2: usize = shdr_off + 128;
+        let h3: usize = shdr_off + 192;
+        let h4: usize = shdr_off + 256;
+        let code_len: usize = @as(usize, rd_u64(ob, h1 + 32));
+        let ro_len: usize = @as(usize, rd_u64(ob, h2 + 32));
+        let sym_off: usize = @as(usize, rd_u64(ob, h3 + 24));
+        let sym_sz: usize = @as(usize, rd_u64(ob, h3 + 32));
+        let str_off: usize = @as(usize, rd_u64(ob, h4 + 24));
+
+        ls.mod_text_off[ti] = cur_text;
+        ls.mod_text_len[ti] = code_len;
+        ls.mod_rdata_off[ti] = cur_rdata;
+        ls.mod_rdata_len[ti] = ro_len;
+
+        let nsyms: usize = sym_sz / 24;
+        var si: usize = 3;
+        while (si < nsyms) {
+            let so: usize = sym_off + si * 24;
+            let shndx: u16 = rd_u16(ob, so + 6);
+            if (shndx == 1) {
+                let noff: usize = str_off + @as(usize, rd_u32(ob, so + 0));
+                var nl: usize = 0;
+                while (noff + nl < ob.len && ob[noff + nl] != 0 && nl < 256) {
+                    nm_b[nl] = ob[noff + nl];
+                    nl = nl + 1;
+                }
+                let val: usize = @as(usize, rd_u64(ob, so + 8));
+                ls_add_sym(ls, nm_b[0..nl], cur_text + val);
+            }
+            si = si + 1;
+        }
+        cur_text = nobj.align_up(cur_text + code_len, 16);
+        cur_rdata = nobj.align_up(cur_rdata + ro_len, 8);
+        ti = ti + 1;
+    }
+
+    let stub_base: usize = cur_text;
+    emit_linux_runtime(ls, stub_base);
+    let total_text_len: usize = stub_base + ls.stub_len;
+    let main_off: i64 = ls_find_sym(ls, "main");
+    if (main_off < 0) { return -21; }
+
+    // Static ELF64 layout (2 PT_LOAD segments: RX .text+.rodata at 0x400000, RW .bss at next page)
+    let base_va: usize = 0x400000;
+    let text_file_off: usize = 0x1000;
+    let text_va: usize = base_va + text_file_off;
+    let ro_file_off: usize = nobj.align_up(text_file_off + total_text_len, 16);
+    let ro_va: usize = base_va + ro_file_off;
+    let total_file_size: usize = ro_file_off + cur_rdata;
+    let data_va: usize = nobj.align_up(base_va + total_file_size, 0x1000);
+
+    var out_buf: [2097152]u8 = [0; 2097152];
+    if (total_file_size > 2097152) { return -22; }
+    var out_s: []u8 = out_buf[0..2097152];
+
+    var sb_i: usize = 0;
+    while (sb_i < ls.stub_len) {
+        out_buf[text_file_off + stub_base + sb_i] = ls.stub[sb_i];
+        sb_i = sb_i + 1;
+    }
+    if (ls.has_main_patch) {
+        let ppos: usize = stub_base + ls.main_patch_pos;
+        wr_i32_out(out_s, text_file_off + ppos, @as(i32, main_off - @as(i64, ppos + 4)));
+    }
+    var di: usize = 0;
+    while (di < ls.dat_cnt) {
+        let ppos: usize = stub_base + ls.dat_pos[di];
+        let target_va: usize = data_va + ls.dat_off[di];
+        wr_i32_out(out_s, text_file_off + ppos, @as(i32, @as(i64, target_va) - @as(i64, text_va + ppos + 4)));
+        di = di + 1;
+    }
+
+    ti = 0;
+    while (ti < mod_count && ti < MAX_LINK_MODS) {
+        let mid: usize = topo_order[ti];
+        let pl: usize = build_obj_path(base_path, mid, false, path_s);
+        let nr: i64 = fs.fs_read_into(path_b[0..pl], obj_s);
+        if (nr <= 64) { return -23; }
+        let ob: []const u8 = obj_buf[0..@as(usize, nr)];
+        let shdr_off: usize = @as(usize, rd_u64(ob, 40));
+        let h1: usize = shdr_off + 64;
+        let h2: usize = shdr_off + 128;
+        let h3: usize = shdr_off + 192;
+        let h4: usize = shdr_off + 256;
+        let h6: usize = shdr_off + 384;
+        let t_off: usize = @as(usize, rd_u64(ob, h1 + 24));
+        let code_len: usize = @as(usize, rd_u64(ob, h1 + 32));
+        let r_off: usize = @as(usize, rd_u64(ob, h2 + 24));
+        let ro_len: usize = @as(usize, rd_u64(ob, h2 + 32));
+        let sym_off: usize = @as(usize, rd_u64(ob, h3 + 24));
+        let str_off: usize = @as(usize, rd_u64(ob, h4 + 24));
+        let rela_off: usize = @as(usize, rd_u64(ob, h6 + 24));
+        let rela_cnt: usize = @as(usize, rd_u64(ob, h6 + 32)) / 24;
+
+        let dst_t: usize = text_file_off + ls.mod_text_off[ti];
+        var ci: usize = 0;
+        while (ci < code_len) { out_buf[dst_t + ci] = ob[t_off + ci]; ci = ci + 1; }
+        let dst_r: usize = ro_file_off + ls.mod_rdata_off[ti];
+        var ri: usize = 0;
+        while (ri < ro_len) { out_buf[dst_r + ri] = ob[r_off + ri]; ri = ri + 1; }
+
+        var rli: usize = 0;
+        while (rli < rela_cnt) {
+            let ro: usize = rela_off + rli * 24;
+            let ppos: usize = @as(usize, rd_u64(ob, ro + 0));
+            let info: u64 = rd_u64(ob, ro + 8);
+            let sym_i: usize = @as(usize, info >> 32);
+            let addend: i64 = @as(i64, rd_u64(ob, ro + 16));
+            let p_va: i64 = @as(i64, text_va + ls.mod_text_off[ti] + ppos);
+            if (sym_i == 2) {
+                let s_va: i64 = @as(i64, ro_va + ls.mod_rdata_off[ti]);
+                wr_i32_out(out_s, dst_t + ppos, @as(i32, s_va + addend - p_va));
+            } else {
+                let so: usize = sym_off + sym_i * 24;
+                let noff: usize = str_off + @as(usize, rd_u32(ob, so + 0));
+                var nl: usize = 0;
+                while (noff + nl < ob.len && ob[noff + nl] != 0 && nl < 256) {
+                    nm_b[nl] = ob[noff + nl];
+                    nl = nl + 1;
+                }
+                let toff: i64 = ls_find_sym(ls, nm_b[0..nl]);
+                if (toff < 0) { return -14; } // external C FFI symbol -> caller falls back to ld
+                let s_va: i64 = @as(i64, text_va + @as(usize, toff));
+                wr_i32_out(out_s, dst_t + ppos, @as(i32, s_va + addend - p_va));
+            }
+            rli = rli + 1;
+        }
+        ti = ti + 1;
+    }
+
+    // ELF64 Header (64B) + 2 Program Headers (112B)
+    out_buf[0] = 0x7F; out_buf[1] = 0x45; out_buf[2] = 0x4C; out_buf[3] = 0x46;
+    out_buf[4] = 2; out_buf[5] = 1; out_buf[6] = 1;
+    nobj.wr_u16(out_s, 16, 2);  // ET_EXEC
+    nobj.wr_u16(out_s, 18, 62); // EM_X86_64
+    nobj.wr_u32(out_s, 20, 1);
+    nobj.wr_u64(out_s, 24, @as(u64, text_va + stub_base + ls.entry_stub_off)); // e_entry = _start
+    nobj.wr_u64(out_s, 32, 64); // e_phoff
+    nobj.wr_u16(out_s, 52, 64);
+    nobj.wr_u16(out_s, 54, 56);
+    nobj.wr_u16(out_s, 56, 2);  // 2 PT_LOAD
+
+    // PT_LOAD 0: RX (whole file: headers + .text + .rodata)
+    let p0: usize = 64;
+    nobj.wr_u32(out_s, p0 + 0, 1); // PT_LOAD
+    nobj.wr_u32(out_s, p0 + 4, 5); // PF_R | PF_X
+    nobj.wr_u64(out_s, p0 + 8, 0);
+    nobj.wr_u64(out_s, p0 + 16, @as(u64, base_va));
+    nobj.wr_u64(out_s, p0 + 24, @as(u64, base_va));
+    nobj.wr_u64(out_s, p0 + 32, @as(u64, total_file_size));
+    nobj.wr_u64(out_s, p0 + 40, @as(u64, total_file_size));
+    nobj.wr_u64(out_s, p0 + 48, 0x1000);
+
+    // PT_LOAD 1: RW (.bss zero-initialized runtime state, filesz = 0, memsz = DATA_TOTAL_SIZE)
+    let p1: usize = 120;
+    nobj.wr_u32(out_s, p1 + 0, 1); // PT_LOAD
+    nobj.wr_u32(out_s, p1 + 4, 6); // PF_R | PF_W
+    nobj.wr_u64(out_s, p1 + 8, 0);
+    nobj.wr_u64(out_s, p1 + 16, @as(u64, data_va));
+    nobj.wr_u64(out_s, p1 + 24, @as(u64, data_va));
+    nobj.wr_u64(out_s, p1 + 32, 0);
+    nobj.wr_u64(out_s, p1 + 40, @as(u64, DATA_TOTAL_SIZE));
+    nobj.wr_u64(out_s, p1 + 48, 0x1000);
+
+    // T1: Append non-loaded ELF64 section table (.text, .rodata, .symtab, .strtab, .shstrtab)
+    // so nm / readelf -s / gdb / objdump resolve every Jig symbol name & address.
+    var cur_off: usize = (total_file_size + 7) & (~@as(usize, 7));
+    let symtab_off: usize = cur_off;
+    let sym_entries: usize = ls.sym_cnt + 1;
+    let symtab_sz: usize = sym_entries * 24;
+    let strtab_off: usize = symtab_off + symtab_sz;
+    var str_cur: usize = 1; // index 0 = empty string ""
+    var si_d: usize = 0;
+    while (si_d < ls.sym_cnt) {
+        let s_name_off: usize = str_cur;
+        let sln: usize = ls.sym_ln[si_d];
+        let sst: usize = ls.sym_st[si_d];
+        if (strtab_off + str_cur + sln + 1 < 2097152) {
+            var k_n: usize = 0;
+            while (k_n < sln) {
+                out_buf[strtab_off + str_cur + k_n] = ls.sym_pool[sst + k_n];
+                k_n = k_n + 1;
+            }
+            out_buf[strtab_off + str_cur + sln] = 0;
+        }
+        let ent: usize = symtab_off + (si_d + 1) * 24;
+        if (ent + 24 < 2097152) {
+            nobj.wr_u32(out_s, ent + 0, @as(u32, s_name_off));
+            out_buf[ent + 4] = 0x12; // STB_GLOBAL (1<<4) | STT_FUNC (2)
+            out_buf[ent + 5] = 0;
+            nobj.wr_u16(out_s, ent + 6, 1); // shndx = 1 (.text)
+            nobj.wr_u64(out_s, ent + 8, @as(u64, text_va + ls.sym_off[si_d]));
+            nobj.wr_u64(out_s, ent + 16, 0);
+        }
+        str_cur = str_cur + sln + 1;
+        si_d = si_d + 1;
+    }
+    let strtab_sz: usize = str_cur;
+    let shstrtab_off: usize = strtab_off + strtab_sz;
+    let shstr: []const u8 = "\0.text\0.rodata\0.symtab\0.strtab\0.shstrtab\0";
+    // Write shstrtab bytes directly (avoiding \0 escape ambiguity)
+    let sh_names: []const u8 = "_.text_.rodata_.symtab_.strtab_.shstrtab_";
+    var sh_i: usize = 0;
+    while (sh_i < sh_names.len && shstrtab_off + sh_i < 2097152) {
+        let ch: u8 = sh_names[sh_i];
+        if (ch == 95) { out_buf[shstrtab_off + sh_i] = 0; }
+        else { out_buf[shstrtab_off + sh_i] = ch; }
+        sh_i = sh_i + 1;
+    }
+    let shstrtab_sz: usize = sh_names.len;
+    let shdr_off: usize = (shstrtab_off + shstrtab_sz + 7) & (~@as(usize, 7));
+    let final_file_size: usize = shdr_off + 6 * 64;
+    if (final_file_size < 2097152) {
+        // Section 1: .text (name off 1)
+        let s1o: usize = shdr_off + 1 * 64;
+        nobj.wr_u32(out_s, s1o + 0, 1);
+        nobj.wr_u32(out_s, s1o + 4, 1); // SHT_PROGBITS
+        nobj.wr_u64(out_s, s1o + 8, 6); // SHF_ALLOC | SHF_EXECINSTR
+        nobj.wr_u64(out_s, s1o + 16, @as(u64, text_va));
+        nobj.wr_u64(out_s, s1o + 24, @as(u64, text_file_off));
+        nobj.wr_u64(out_s, s1o + 32, @as(u64, total_text_len));
+        nobj.wr_u64(out_s, s1o + 48, 16);
+        // Section 2: .rodata (name off 7)
+        let s2o: usize = shdr_off + 2 * 64;
+        nobj.wr_u32(out_s, s2o + 0, 7);
+        nobj.wr_u32(out_s, s2o + 4, 1); // SHT_PROGBITS
+        nobj.wr_u64(out_s, s2o + 8, 2); // SHF_ALLOC
+        nobj.wr_u64(out_s, s2o + 16, @as(u64, ro_va));
+        nobj.wr_u64(out_s, s2o + 24, @as(u64, ro_file_off));
+        nobj.wr_u64(out_s, s2o + 32, @as(u64, cur_rdata));
+        nobj.wr_u64(out_s, s2o + 48, 16);
+        // Section 3: .symtab (name off 15)
+        let s3o: usize = shdr_off + 3 * 64;
+        nobj.wr_u32(out_s, s3o + 0, 15);
+        nobj.wr_u32(out_s, s3o + 4, 2); // SHT_SYMTAB
+        nobj.wr_u64(out_s, s3o + 24, @as(u64, symtab_off));
+        nobj.wr_u64(out_s, s3o + 32, @as(u64, symtab_sz));
+        nobj.wr_u32(out_s, s3o + 40, 4); // sh_link = 4 (.strtab)
+        nobj.wr_u32(out_s, s3o + 44, 1); // sh_info = 1 (first non-local)
+        nobj.wr_u64(out_s, s3o + 48, 8);
+        nobj.wr_u64(out_s, s3o + 56, 24); // sh_entsize
+        // Section 4: .strtab (name off 23)
+        let s4o: usize = shdr_off + 4 * 64;
+        nobj.wr_u32(out_s, s4o + 0, 23);
+        nobj.wr_u32(out_s, s4o + 4, 3); // SHT_STRTAB
+        nobj.wr_u64(out_s, s4o + 24, @as(u64, strtab_off));
+        nobj.wr_u64(out_s, s4o + 32, @as(u64, strtab_sz));
+        nobj.wr_u64(out_s, s4o + 48, 1);
+        // Section 5: .shstrtab (name off 31)
+        let s5o: usize = shdr_off + 5 * 64;
+        nobj.wr_u32(out_s, s5o + 0, 31);
+        nobj.wr_u32(out_s, s5o + 4, 3); // SHT_STRTAB
+        nobj.wr_u64(out_s, s5o + 24, @as(u64, shstrtab_off));
+        nobj.wr_u64(out_s, s5o + 32, @as(u64, shstrtab_sz));
+        nobj.wr_u64(out_s, s5o + 48, 1);
+        // Patch ELF64 header e_shoff, e_shentsize, e_shnum, e_shstrndx
+        nobj.wr_u64(out_s, 40, @as(u64, shdr_off));
+        nobj.wr_u16(out_s, 58, 64);
+        nobj.wr_u16(out_s, 60, 6);
+        nobj.wr_u16(out_s, 62, 5);
+        let ok_w: bool = fs.fs_write_file_str(out_path, out_buf[0..final_file_size]);
+        if (!ok_w) { return -25; }
+        fs.fs_chmod_exec(out_path);
+        return @as(i64, final_file_size);
+    }
+    let ok_w: bool = fs.fs_write_file_str(out_path, out_buf[0..total_file_size]);
+    if (!ok_w) { return -25; }
+    fs.fs_chmod_exec(out_path);
+    return @as(i64, total_file_size);
+}

@@ -290,6 +290,45 @@ impl fn starts_with(in s: []const u8, in prefix: []const u8) -> bool caps(pure) 
     return diag.slices_equal(s[0..prefix.len], prefix);
 }
 
+spec fn run_native_test_harness(in harness_src: []const u8, in target_win: bool) -> !i32 caps(alloc, io.stdout, io.fs, io.proc, unsafe_ffi);
+impl fn run_native_test_harness(in harness_src: []const u8, in target_win: bool) -> !i32 caps(alloc, io.stdout, io.fs, io.proc, unsafe_ffi) {
+    var t_decl: Arena(ast.DeclNode) = Arena(ast.DeclNode).init();
+    var t_type: Arena(ast.TypeNode) = Arena(ast.TypeNode).init();
+    var t_gp: Arena(ast.GenericParamNode) = Arena(ast.GenericParamNode).init();
+    var t_param: Arena(ast.ParamNode) = Arena(ast.ParamNode).init();
+    var t_cap: Arena(ast.CapNode) = Arena(ast.CapNode).init();
+    var t_ct: Arena(ast.ContractNode) = Arena(ast.ContractNode).init();
+    var t_fld: Arena(ast.FieldNode) = Arena(ast.FieldNode).init();
+    var t_var: Arena(ast.VariantNode) = Arena(ast.VariantNode).init();
+    var t_mth: Arena(ast.MethodNode) = Arena(ast.MethodNode).init();
+    var t_ps: parser.ParseState = parser.parse_state_init();
+    let t_head: ?Handle(ast.DeclNode) = try parser.parse_module(
+        t_ps, harness_src, t_decl, t_type, t_gp, t_param, t_cap, t_ct, t_fld, t_var, t_mth,
+    );
+    if (t_ps.had_error || t_head == null) { return -2; }
+    var bin_buf: [262144]u8 = [0; 262144];
+    var bin_s: []u8 = bin_buf[0..262144];
+    let nlen: usize = be_native.emit_native_x64_full(t_head, harness_src, t_decl, t_param, target_win, false, bin_s);
+    if (nlen == 0) { return -3; }
+    let bin_path: []const u8 = "./.jig-test-runner-bin";
+    let ok_w: bool = fs.fs_write_file_str(bin_path, bin_buf[0..nlen]);
+    if (!ok_w) { return -4; }
+    fs.fs_chmod_exec(bin_path);
+    var child: proc.ChildProcess = try proc.proc_spawn1(bin_path);
+    if (child.stdout_fd >= 0) {
+        var rbuf: [16384]u8 = [0; 16384];
+        while (true) {
+            var rs: []u8 = rbuf[0..16384];
+            let nr: usize = proc.proc_read_stdout(child, rs) catch 0;
+            if (nr == 0) { break; }
+            print_str(rbuf[0..nr]);
+        }
+    }
+    let rc: i32 = proc.proc_wait(child) catch -6;
+    fs.fs_unlink(bin_path);
+    return rc;
+}
+
 impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, unsafe_ffi) {
     let argc: usize = args.args_count();
     if (argc < 2) {
@@ -370,6 +409,8 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
     var target_win: bool = false;
     var emit_obj: bool = false;
     var backend_llvm: bool = false;
+    var fmt_check: bool = false;
+    var fmt_write: bool = false;
     var lock_specs_buf: [512]u8 = [0; 512];
     var lock_specs_len: usize = 0;
     var lock_specs_auto: bool = false;
@@ -415,7 +456,11 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 emit_obj = true;
             } else if (diag.slices_equal(av, "--backend=llvm")) {
                 backend_llvm = true;
-            } else if (diag.slices_equal(av, "--backend=c11") || diag.slices_equal(av, "--format=json") || diag.slices_equal(av, "--check")) {
+            } else if (diag.slices_equal(av, "--check")) {
+                fmt_check = true;
+            } else if (diag.slices_equal(av, "-w") || diag.slices_equal(av, "--write")) {
+                fmt_write = true;
+            } else if (diag.slices_equal(av, "--backend=c11") || diag.slices_equal(av, "--format=json")) {
                 // recognized flags
             } else if (diag.slices_equal(av, "--lock-specs")) {
                 lock_specs_auto = true;
@@ -507,7 +552,22 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
     } else if (diag.slices_equal(cmd, "fmt")) {
         var os_f: []u8 = out_buf[0..131072];
         let flen: usize = fmt_mod.format_source(src, os_f);
-        print_str(out_buf[0..flen]);
+        if (fmt_check) {
+            if (diag.slices_equal(src, out_buf[0..flen])) {
+                println_str("{\"ok\":true,\"formatted\":true}");
+            } else {
+                println_str("{\"ok\":false,\"formatted\":false}");
+            }
+        } else if (fmt_write) {
+            let ok_fw: bool = fs.fs_write_file_str(file_path, out_buf[0..flen]);
+            if (ok_fw) {
+                println_str("{\"ok\":true,\"written\":true}");
+            } else {
+                println_str("{\"ok\":false,\"written\":false}");
+            }
+        } else {
+            print_str(out_buf[0..flen]);
+        }
     } else if (diag.slices_equal(cmd, "doc")) {
         let stem_d: diag.SliceSpan = loader.path_stem_span(file_path);
         let mod_d: []const u8 = file_path[stem_d.start..(stem_d.start + stem_d.len)];
@@ -516,14 +576,47 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
         print_str(out_buf[0..dlen]);
     } else if (diag.slices_equal(cmd, "test") || diag.slices_equal(cmd, "bench")) {
         let rs_tb: tr_mod.RunnerSummary = tr_mod.scan_test_and_bench_decls(head, decl_arena);
-        var jpos_tb: usize = 0;
-        var jos_tb: []u8 = out_buf[0..131072];
-        let _tb1: bool = diag.append_slice(jos_tb, jpos_tb, "{\"ok\":true,\"tests\":");
-        let _tb2: bool = diag.append_usize(jos_tb, jpos_tb, rs_tb.tests_found);
-        let _tb3: bool = diag.append_slice(jos_tb, jpos_tb, ",\"benches\":");
-        let _tb4: bool = diag.append_usize(jos_tb, jpos_tb, rs_tb.benches_found);
-        let _tb5: bool = diag.append_byte(jos_tb, jpos_tb, 125);
-        println_str(out_buf[0..jpos_tb]);
+        if (diag.slices_equal(cmd, "test") && rs_tb.tests_found > 0) {
+            var h_out: []u8 = out_buf[0..131072];
+            var t_cnt_run: usize = 0;
+            let hlen: usize = tr_mod.emit_test_harness(src, h_out, t_cnt_run);
+            let trc: i32 = run_native_test_harness(out_buf[0..hlen], target_win) catch -5;
+            var jpos_tr: usize = 0;
+            var jos_tr: []u8 = canon_buf[0..65536];
+            if (trc == 0) {
+                let _r1: bool = diag.append_slice(jos_tr, jpos_tr, "{\"ok\":true,\"tests\":");
+                let _r2: bool = diag.append_usize(jos_tr, jpos_tr, t_cnt_run);
+                let _r3: bool = diag.append_slice(jos_tr, jpos_tr, ",\"passed\":");
+                let _r4: bool = diag.append_usize(jos_tr, jpos_tr, t_cnt_run);
+                let _r5: bool = diag.append_slice(jos_tr, jpos_tr, ",\"failed\":0,\"benches\":");
+                let _r6: bool = diag.append_usize(jos_tr, jpos_tr, rs_tb.benches_found);
+                let _r7: bool = diag.append_byte(jos_tr, jpos_tr, 125);
+            } else {
+                let _r1b: bool = diag.append_slice(jos_tr, jpos_tr, "{\"ok\":false,\"tests\":");
+                let _r2b: bool = diag.append_usize(jos_tr, jpos_tr, t_cnt_run);
+                let _r3b: bool = diag.append_slice(jos_tr, jpos_tr, ",\"passed\":0,\"failed\":");
+                let _r4b: bool = diag.append_usize(jos_tr, jpos_tr, t_cnt_run);
+                let _r5b: bool = diag.append_slice(jos_tr, jpos_tr, ",\"exit_code\":");
+                if (trc >= 0) {
+                    let _r6b: bool = diag.append_usize(jos_tr, jpos_tr, @as(usize, trc));
+                } else {
+                    let _r6c: bool = diag.append_slice(jos_tr, jpos_tr, "1");
+                }
+                let _r7b: bool = diag.append_slice(jos_tr, jpos_tr, ",\"benches\":");
+                let _r8b: bool = diag.append_usize(jos_tr, jpos_tr, rs_tb.benches_found);
+                let _r9b: bool = diag.append_byte(jos_tr, jpos_tr, 125);
+            }
+            println_str(canon_buf[0..jpos_tr]);
+        } else {
+            var jpos_tb: usize = 0;
+            var jos_tb: []u8 = out_buf[0..131072];
+            let _tb1: bool = diag.append_slice(jos_tb, jpos_tb, "{\"ok\":true,\"tests\":");
+            let _tb2: bool = diag.append_usize(jos_tb, jpos_tb, rs_tb.tests_found);
+            let _tb3: bool = diag.append_slice(jos_tb, jpos_tb, ",\"benches\":");
+            let _tb4: bool = diag.append_usize(jos_tb, jpos_tb, rs_tb.benches_found);
+            let _tb5: bool = diag.append_byte(jos_tb, jpos_tb, 125);
+            println_str(out_buf[0..jpos_tb]);
+        }
     } else if (diag.slices_equal(cmd, "check")) {
         var jpos: usize = 0;
         var jos: []u8 = out_buf[0..131072];
@@ -614,12 +707,14 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 var refuted_cnt: usize = 0;
                 var unknown_cnt: usize = 0;
                 var error_cnt: usize = 0;
+                var z3_cache_hit: bool = false;
                 if (bs.obligations_emitted > 0) {
                     let zr: z3_pipe.Z3BatchResult = try z3_pipe.run_z3_batch(smt_buf[0..smt_pos]);
                     proved_cnt = zr.unsat_count;
                     refuted_cnt = zr.sat_count;
                     unknown_cnt = zr.unknown_count;
                     error_cnt = zr.error_count;
+                    z3_cache_hit = zr.cache_hit;
                 }
                 let ok_v: bool = (refuted_cnt == 0 && unknown_cnt == 0 && error_cnt == 0 && proved_cnt == bs.obligations_emitted);
                 let _o1: bool = diag.append_slice(jos_v, jpos_v, "{\"protocol_version\":\"0.1.0\",\"command\":\"verify\",\"ok\":");
@@ -639,6 +734,9 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 let _o7c: bool = diag.append_usize(jos_v, jpos_v, unknown_cnt);
                 let _o7d: bool = diag.append_slice(jos_v, jpos_v, ",\"smt_errors\":");
                 let _o7e: bool = diag.append_usize(jos_v, jpos_v, error_cnt);
+                let _o7f: bool = diag.append_slice(jos_v, jpos_v, ",\"cache_hit\":");
+                if (z3_cache_hit) { let _o7g: bool = diag.append_slice(jos_v, jpos_v, "true"); }
+                else { let _o7h: bool = diag.append_slice(jos_v, jpos_v, "false"); }
                 let _o8: bool = diag.append_slice(jos_v, jpos_v, "}}");
                 println_str(out_buf[0..jpos_v]);
             }
