@@ -4668,3 +4668,7 @@ void jig_l3_arena_deinit(JigL3Arena* a) {
     free(a->free_list);
     memset(a, 0, sizeof(JigL3Arena));
 }
+
+void jig_l3_write_stdout(const uint8_t* ptr, size_t len) {
+    if (ptr && len > 0) { fwrite(ptr, 1, len, stdout); fflush(stdout); }
+}

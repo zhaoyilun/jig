@@ -117,6 +117,7 @@ struct BodySpan { start: usize, len: usize }
 struct NativeState {
     target_win: bool,
     emit_obj: bool,
+    win_coff: bool,
     code: [262144]u8,
     code_len: usize,
     rodata: [65536]u8,
@@ -506,7 +507,12 @@ impl fn emit_runtime_stubs(inout st: NativeState) -> usize caps(pure) {
 
     // 2. `__rt_write_bytes` (Linux: rdi=ptr, rsi=len | Win64: rcx=ptr, rdx=len)
     st.rt_write_off = st.code_len;
-    if (st.target_win) {
+    if (st.win_coff) {
+        em1(st, 0x55); em3(st, 0x48, 0x89, 0xE5);
+        let ws_idx: usize = nm2.m2_get_or_add_ext(st.m2, "jig_l3_write_stdout");
+        nx_emit_aligned_call_ext_idx(st, ws_idx);
+        em1(st, 0x5D); em1(st, 0xC3);
+    } else if (st.target_win) {
         em1(st, 0x55); em3(st, 0x48, 0x89, 0xE5);
         em2(st, 0x41, 0x54); em2(st, 0x41, 0x55);
         em4(st, 0x48, 0x83, 0xEC, 0x40);
@@ -1091,18 +1097,67 @@ impl fn nx_emit_aligned_call_off(inout st: NativeState, in target_off: usize) ->
     em3(st, 0x48, 0x89, 0xDC); em1(st, 0x5B);
 }
 
+impl fn is_win_c_ffi_sym(inout st: NativeState, in sym_idx: usize) -> bool caps(pure) {
+    if (!st.win_coff) { return false; }
+    if (sym_idx >= st.m2.ext_cnt) { return false; }
+    let es: usize = st.m2.ext_starts[sym_idx];
+    let el: usize = st.m2.ext_lens[sym_idx];
+    if (el >= 3 && st.m2.sym_pool[es] == 109 && st.m2.sym_pool[es + 1] >= 48 && st.m2.sym_pool[es + 1] <= 57) {
+        return false; // Jig cross-module symbol m<digit>_...
+    }
+    let sn: []const u8 = st.m2.sym_pool[es..(es + el)];
+    if (diag.slices_equal(sn, "jig_os_set_args")) { return false; }
+    return true;
+}
+
+impl fn em_sub_rsp_probe(inout st: NativeState, in sub_bytes: usize) -> void caps(pure) {
+    if ((st.win_coff || st.target_win) && sub_bytes >= 4096) {
+        // Windows x64 4KB guard-page stack probe (preserves rdi,rsi,rdx,rcx,r8,r9,r10)
+        em1(st, 0xB8); em_u32_le(st, @as(u32, sub_bytes)); // mov eax, sub_bytes
+        let lp: usize = st.code_len;
+        em2(st, 0x48, 0x3D); em_u32_le(st, 4096); // cmp rax, 4096
+        em2(st, 0x0F, 0x86); // jbe done
+        let j_done: usize = st.code_len;
+        em_i32_le(st, 0);
+        em3(st, 0x48, 0x81, 0xEC); em_u32_le(st, 4096); // sub rsp, 4096
+        em3(st, 0x85, 0x04, 0x24); // test [rsp], eax
+        em2(st, 0x48, 0x2D); em_u32_le(st, 4096); // sub rax, 4096
+        let j_back: usize = em_jmp_placeholder(st);
+        patch_rel32_to(st, j_back, lp);
+        patch_rel32_to(st, j_done, st.code_len);
+        em3(st, 0x48, 0x29, 0xC4); // sub rsp, rax
+        em3(st, 0x85, 0x04, 0x24); // test [rsp], eax
+    } else {
+        em3(st, 0x48, 0x81, 0xEC); em_u32_le(st, @as(u32, sub_bytes));
+    }
+}
+
+impl fn em_sysv_to_win64_regs(inout st: NativeState) -> void caps(pure) {
+    // Shuffle SysV (rdi,rsi,rdx,rcx,r8,r9) -> Win64 (rcx,rdx,r8,r9,[rsp+32],[rsp+40])
+    em4(st, 0x4C, 0x89, 0x44, 0x24); em1(st, 0x20); // mov [rsp+32], r8
+    em4(st, 0x4C, 0x89, 0x4C, 0x24); em1(st, 0x28); // mov [rsp+40], r9
+    em3(st, 0x49, 0x89, 0xC9); // mov r9, rcx
+    em3(st, 0x49, 0x89, 0xD0); // mov r8, rdx
+    em3(st, 0x48, 0x89, 0xF2); // mov rdx, rsi
+    em3(st, 0x48, 0x89, 0xF9); // mov rcx, rdi
+}
+
 impl fn nx_emit_aligned_call_ext_idx_n(inout st: NativeState, in sym_idx: usize, in argc: usize) -> void caps(pure) {
+    let win_c: bool = is_win_c_ffi_sym(st, sym_idx);
     em1(st, 0x53); em3(st, 0x48, 0x89, 0xE3);
     em4(st, 0x48, 0x83, 0xE4, 0xF0); em3(st, 0x48, 0x81, 0xEC); em_u32_le(st, 160);
     if (argc > 6) {
         var sk: usize = 0;
+        var base_off_s: usize = 0;
+        if (win_c) { base_off_s = 48; }
         while (6 + sk < argc && sk < 18) {
             em_load_rbp(st, 184 + sk * 8);
             em4(st, 0x48, 0x89, 0x84, 0x24);
-            em_u32_le(st, @as(u32, sk * 8));
+            em_u32_le(st, @as(u32, base_off_s + sk * 8));
             sk = sk + 1;
         }
     }
+    if (win_c) { em_sysv_to_win64_regs(st); }
     em1(st, 0xE8);
     if (st.ext_reloc_cnt < MAX_EXT_RELOCS) {
         st.ext_patch_pos[st.ext_reloc_cnt] = st.code_len;
@@ -1114,8 +1169,10 @@ impl fn nx_emit_aligned_call_ext_idx_n(inout st: NativeState, in sym_idx: usize,
 }
 
 impl fn nx_emit_aligned_call_ext_idx(inout st: NativeState, in sym_idx: usize) -> void caps(pure) {
+    let win_c: bool = is_win_c_ffi_sym(st, sym_idx);
     em1(st, 0x53); em3(st, 0x48, 0x89, 0xE3);
-    em4(st, 0x48, 0x83, 0xE4, 0xF0); em4(st, 0x48, 0x83, 0xEC, 0x20);
+    em4(st, 0x48, 0x83, 0xE4, 0xF0); em4(st, 0x48, 0x83, 0xEC, 0x40);
+    if (win_c) { em_sysv_to_win64_regs(st); }
     em1(st, 0xE8);
     if (st.ext_reloc_cnt < MAX_EXT_RELOCS) {
         st.ext_patch_pos[st.ext_reloc_cnt] = st.code_len;
@@ -3232,6 +3289,7 @@ pub impl fn emit_native_x64_full(
     var st: NativeState = NativeState {
         .target_win = target_win,
         .emit_obj = emit_obj,
+        .win_coff = (emit_obj && target_win),
         .code = [0; 262144],
         .code_len = 0,
         .rodata = [0; 65536],
@@ -3554,7 +3612,7 @@ pub impl fn emit_native_x64_full(
             if (st.used_regs >= 3) { em2(st, 0x41, 0x56); } // push r14 -> [rbp-24]
             if (st.used_regs >= 4) { em2(st, 0x41, 0x57); } // push r15 -> [rbp-32]
             let sub_bytes: usize = nobj.align_up(st.frame_bytes - st.used_regs * 8 + 16, 16);
-            em3(st, 0x48, 0x81, 0xEC); em_u32_le(st, @as(u32, sub_bytes));
+            em_sub_rsp_probe(st, sub_bytes);
             em4(st, 0x4C, 0x89, 0x55, 0xD8); // mov [rbp - 40], r10 (sret ptr)
 
             // Spill ABI arg registers into parameter slots (or directly into r12..r15!)
@@ -3676,7 +3734,7 @@ pub impl fn emit_native_x64_mod_obj(
     inout out: []u8
 ) -> usize caps(pure) {
     var st: NativeState = NativeState {
-        .target_win = false, .emit_obj = true,
+        .target_win = false, .emit_obj = true, .win_coff = target_win,
         .code = [0; 262144], .code_len = 0,
         .rodata = [0; 65536], .rodata_len = 0,
         .rt_write_off = 0, .rt_println_str_off = 0,
@@ -3919,7 +3977,7 @@ pub impl fn emit_native_x64_mod_obj(
             if (st.used_regs >= 3) { em2(st, 0x41, 0x56); }
             if (st.used_regs >= 4) { em2(st, 0x41, 0x57); }
             let sub_bytes: usize = nobj.align_up(st.frame_bytes - st.used_regs * 8 + 16, 16);
-            em3(st, 0x48, 0x81, 0xEC); em_u32_le(st, @as(u32, sub_bytes));
+            em_sub_rsp_probe(st, sub_bytes);
             em4(st, 0x4C, 0x89, 0x55, 0xD8); // mov [rbp - 40], r10 (sret ptr)
             if (st.m2.is_entry_mod && diag.slices_equal(fn_nm, "main")) {
                 let sa_idx: usize = nm2.m2_get_or_add_ext(st.m2, "jig_os_set_args");

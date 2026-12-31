@@ -2217,6 +2217,7 @@ JIG_DEFINE_STRUCT_HELPERS(m18_native_x64_BodySpan)
 typedef struct m18_native_x64_NativeState {
     bool target_win;
     bool emit_obj;
+    bool win_coff;
     uint8_t code[262144];
     size_t code_len;
     uint8_t rodata[65536];
@@ -2374,6 +2375,9 @@ static int64_t m18_native_x64_parse_u64_lit(jig_slice_u8_const src, size_t start
 static m18_native_x64_BodySpan m18_native_x64_find_body_span(jig_slice_u8_const src, size_t from_b);
 static void m18_native_x64_parse_type_hint(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src, m2_lexer_Lexer* restrict lx, uint8_t* restrict out_kind, int32_t* restrict out_sid, size_t* restrict out_arr_len);
 static void m18_native_x64_nx_emit_aligned_call_off(m18_native_x64_NativeState* restrict st, size_t target_off);
+static bool m18_native_x64_is_win_c_ffi_sym(m18_native_x64_NativeState* restrict st, size_t sym_idx);
+static void m18_native_x64_em_sub_rsp_probe(m18_native_x64_NativeState* restrict st, size_t sub_bytes);
+static void m18_native_x64_em_sysv_to_win64_regs(m18_native_x64_NativeState* restrict st);
 static void m18_native_x64_nx_emit_aligned_call_ext_idx_n(m18_native_x64_NativeState* restrict st, size_t sym_idx, size_t argc);
 static void m18_native_x64_nx_emit_aligned_call_ext_idx(m18_native_x64_NativeState* restrict st, size_t sym_idx);
 static void m18_native_x64_nx_emit_aligned_call_ext_name(m18_native_x64_NativeState* restrict st, jig_slice_u8_const sym_name);
@@ -14684,7 +14688,15 @@ static size_t m18_native_x64_emit_runtime_stubs(m18_native_x64_NativeState* rest
     }
     }
     st->rt_write_off = st->code_len;
-    if (st->target_win) {
+    if (st->win_coff) {
+    m18_native_x64_em1(st, 0x55);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xE5);
+    size_t ws_idx = m40_native_m2_m2_get_or_add_ext(&(st->m2), ((jig_slice_u8_const){ (const uint8_t*)"jig_l3_write_stdout", sizeof("jig_l3_write_stdout") - 1 }));
+    m18_native_x64_nx_emit_aligned_call_ext_idx(st, ws_idx);
+    m18_native_x64_em1(st, 0x5D);
+    m18_native_x64_em1(st, 0xC3);
+    }
+    else     if (st->target_win) {
     m18_native_x64_em1(st, 0x55);
     m18_native_x64_em3(st, 0x48, 0x89, 0xE5);
     m18_native_x64_em2(st, 0x41, 0x54);
@@ -15426,7 +15438,65 @@ static void m18_native_x64_nx_emit_aligned_call_off(m18_native_x64_NativeState* 
     m18_native_x64_em1(st, 0x5B);
 }
 
+static bool m18_native_x64_is_win_c_ffi_sym(m18_native_x64_NativeState* restrict st, size_t sym_idx) {
+    if ((!st->win_coff)) {
+    return false;
+    }
+    if ((sym_idx >= (st->m2).ext_cnt)) {
+    return false;
+    }
+    size_t es = (st->m2).ext_starts[(size_t)(sym_idx)];
+    size_t el = (st->m2).ext_lens[(size_t)(sym_idx)];
+    if (((((el >= 3) && ((st->m2).sym_pool[(size_t)(es)] == 109)) && ((st->m2).sym_pool[(size_t)(jig_add_u64((uint64_t)(es), (uint64_t)(1)))] >= 48)) && ((st->m2).sym_pool[(size_t)(jig_add_u64((uint64_t)(es), (uint64_t)(1)))] <= 57))) {
+    return false;
+    }
+    jig_slice_u8_const sn = ((jig_slice_u8_const){ (jig_arr_subslice_u8(((st->m2).sym_pool), (sizeof((st->m2).sym_pool) / sizeof(((st->m2).sym_pool)[0])), (size_t)(es), (size_t)((jig_add_u64((uint64_t)(es), (uint64_t)(el)))))).ptr, (jig_arr_subslice_u8(((st->m2).sym_pool), (sizeof((st->m2).sym_pool) / sizeof(((st->m2).sym_pool)[0])), (size_t)(es), (size_t)((jig_add_u64((uint64_t)(es), (uint64_t)(el)))))).len });
+    if (m1_diag_slices_equal(sn, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_set_args", sizeof("jig_os_set_args") - 1 }))) {
+    return false;
+    }
+    return true;
+}
+
+static void m18_native_x64_em_sub_rsp_probe(m18_native_x64_NativeState* restrict st, size_t sub_bytes) {
+    if ((((st->win_coff || st->target_win)) && (sub_bytes >= 4096))) {
+    m18_native_x64_em1(st, 0xB8);
+    m18_native_x64_em_u32_le(st, ((uint32_t)(sub_bytes)));
+    size_t lp = st->code_len;
+    m18_native_x64_em2(st, 0x48, 0x3D);
+    m18_native_x64_em_u32_le(st, 4096);
+    m18_native_x64_em2(st, 0x0F, 0x86);
+    size_t j_done = st->code_len;
+    m18_native_x64_em_i32_le(st, 0);
+    m18_native_x64_em3(st, 0x48, 0x81, 0xEC);
+    m18_native_x64_em_u32_le(st, 4096);
+    m18_native_x64_em3(st, 0x85, 0x04, 0x24);
+    m18_native_x64_em2(st, 0x48, 0x2D);
+    m18_native_x64_em_u32_le(st, 4096);
+    size_t j_back = m18_native_x64_em_jmp_placeholder(st);
+    m18_native_x64_patch_rel32_to(st, j_back, lp);
+    m18_native_x64_patch_rel32_to(st, j_done, st->code_len);
+    m18_native_x64_em3(st, 0x48, 0x29, 0xC4);
+    m18_native_x64_em3(st, 0x85, 0x04, 0x24);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x81, 0xEC);
+    m18_native_x64_em_u32_le(st, ((uint32_t)(sub_bytes)));
+    }
+}
+
+static void m18_native_x64_em_sysv_to_win64_regs(m18_native_x64_NativeState* restrict st) {
+    m18_native_x64_em4(st, 0x4C, 0x89, 0x44, 0x24);
+    m18_native_x64_em1(st, 0x20);
+    m18_native_x64_em4(st, 0x4C, 0x89, 0x4C, 0x24);
+    m18_native_x64_em1(st, 0x28);
+    m18_native_x64_em3(st, 0x49, 0x89, 0xC9);
+    m18_native_x64_em3(st, 0x49, 0x89, 0xD0);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xF2);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xF9);
+}
+
 static void m18_native_x64_nx_emit_aligned_call_ext_idx_n(m18_native_x64_NativeState* restrict st, size_t sym_idx, size_t argc) {
+    bool win_c = m18_native_x64_is_win_c_ffi_sym(st, sym_idx);
     m18_native_x64_em1(st, 0x53);
     m18_native_x64_em3(st, 0x48, 0x89, 0xE3);
     m18_native_x64_em4(st, 0x48, 0x83, 0xE4, 0xF0);
@@ -15434,12 +15504,19 @@ static void m18_native_x64_nx_emit_aligned_call_ext_idx_n(m18_native_x64_NativeS
     m18_native_x64_em_u32_le(st, 160);
     if ((argc > 6)) {
     size_t sk = 0;
+    size_t base_off_s = 0;
+    if (win_c) {
+    base_off_s = 48;
+    }
     while (((jig_add_i64((int64_t)(6), (int64_t)(sk)) < argc) && (sk < 18))) {
     m18_native_x64_em_load_rbp(st, jig_add_i64((int64_t)(184), (int64_t)(jig_mul_u64((uint64_t)(sk), (uint64_t)(8)))));
     m18_native_x64_em4(st, 0x48, 0x89, 0x84, 0x24);
-    m18_native_x64_em_u32_le(st, ((uint32_t)(jig_mul_u64((uint64_t)(sk), (uint64_t)(8)))));
+    m18_native_x64_em_u32_le(st, ((uint32_t)(jig_add_u64((uint64_t)(base_off_s), (uint64_t)(jig_mul_u64((uint64_t)(sk), (uint64_t)(8)))))));
     sk = jig_add_u64((uint64_t)(sk), (uint64_t)(1));
     }
+    }
+    if (win_c) {
+    m18_native_x64_em_sysv_to_win64_regs(st);
     }
     m18_native_x64_em1(st, 0xE8);
     if ((st->ext_reloc_cnt < m18_native_x64_MAX_EXT_RELOCS)) {
@@ -15453,10 +15530,14 @@ static void m18_native_x64_nx_emit_aligned_call_ext_idx_n(m18_native_x64_NativeS
 }
 
 static void m18_native_x64_nx_emit_aligned_call_ext_idx(m18_native_x64_NativeState* restrict st, size_t sym_idx) {
+    bool win_c = m18_native_x64_is_win_c_ffi_sym(st, sym_idx);
     m18_native_x64_em1(st, 0x53);
     m18_native_x64_em3(st, 0x48, 0x89, 0xE3);
     m18_native_x64_em4(st, 0x48, 0x83, 0xE4, 0xF0);
-    m18_native_x64_em4(st, 0x48, 0x83, 0xEC, 0x20);
+    m18_native_x64_em4(st, 0x48, 0x83, 0xEC, 0x40);
+    if (win_c) {
+    m18_native_x64_em_sysv_to_win64_regs(st);
+    }
     m18_native_x64_em1(st, 0xE8);
     if ((st->ext_reloc_cnt < m18_native_x64_MAX_EXT_RELOCS)) {
     st->ext_patch_pos[(size_t)(st->ext_reloc_cnt)] = st->code_len;
@@ -18197,7 +18278,7 @@ static size_t m18_native_x64_emit_native_x64_executable(jig_opt_handle head, jig
 }
 
 static size_t m18_native_x64_emit_native_x64_full(jig_opt_handle head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, bool target_win, bool emit_obj, jig_slice_u8* restrict out) {
-    m18_native_x64_NativeState st = ((m18_native_x64_NativeState){ .target_win = target_win, .emit_obj = emit_obj, .code = {0}, .code_len = 0, .rodata = {0}, .rodata_len = 0, .rt_write_off = 0, .rt_println_str_off = 0, .rt_print_i64_off = 0, .rt_println_i64_off = 0, .rt_println_f64_off = 0, .st_name_starts = {0}, .st_name_lens = {0}, .st_field_base = {0}, .st_field_cnt = {0}, .st_bytes = {0}, .st_cnt = 0, .fld_name_starts = {0}, .fld_name_lens = {0}, .fld_kind = {0}, .fld_off = {0}, .fld_size = {0}, .fld_sub_sid = {0}, .fld_total = 0, .fn_name_starts = {0}, .fn_name_lens = {0}, .fn_offs = {0}, .fn_param_inout = {0}, .fn_ret_f64 = {0}, .fn_ret_sbytes = {0}, .fn_ret_sid1 = {0}, .fn_cnt = 0, .main_off = 0, .has_main = false, .ext_name_starts = {0}, .ext_name_lens = {0}, .ext_cnt = 0, .call_patch_pos = {0}, .call_name_starts = {0}, .call_name_lens = {0}, .call_reloc_cnt = 0, .str_patch_pos = {0}, .str_ro_offs = {0}, .str_reloc_cnt = 0, .ext_patch_pos = {0}, .ext_patch_sym = {0}, .ext_reloc_cnt = 0, .iat_patch_pos = {0}, .iat_slot = {0}, .iat_reloc_cnt = 0, .lx_idx = 0, .end_b = 0, .var_starts = {0}, .var_lens = {0}, .var_bp_offs = {0}, .var_kind = {0}, .var_struct_id = {0}, .var_arr_len = {0}, .var_is_ref = {0}, .var_reg = {0}, .var_cnt = 0, .used_regs = 0, .frame_bytes = 0, .last_is_f64 = false, .cur_fn_ret_sbytes = 0, .loop_hdr_off = 0, .break_patches = {0}, .break_cnt = 0, .in_loop = false, .ok = true });
+    m18_native_x64_NativeState st = ((m18_native_x64_NativeState){ .target_win = target_win, .emit_obj = emit_obj, .win_coff = ((emit_obj && target_win)), .code = {0}, .code_len = 0, .rodata = {0}, .rodata_len = 0, .rt_write_off = 0, .rt_println_str_off = 0, .rt_print_i64_off = 0, .rt_println_i64_off = 0, .rt_println_f64_off = 0, .st_name_starts = {0}, .st_name_lens = {0}, .st_field_base = {0}, .st_field_cnt = {0}, .st_bytes = {0}, .st_cnt = 0, .fld_name_starts = {0}, .fld_name_lens = {0}, .fld_kind = {0}, .fld_off = {0}, .fld_size = {0}, .fld_sub_sid = {0}, .fld_total = 0, .fn_name_starts = {0}, .fn_name_lens = {0}, .fn_offs = {0}, .fn_param_inout = {0}, .fn_ret_f64 = {0}, .fn_ret_sbytes = {0}, .fn_ret_sid1 = {0}, .fn_cnt = 0, .main_off = 0, .has_main = false, .ext_name_starts = {0}, .ext_name_lens = {0}, .ext_cnt = 0, .call_patch_pos = {0}, .call_name_starts = {0}, .call_name_lens = {0}, .call_reloc_cnt = 0, .str_patch_pos = {0}, .str_ro_offs = {0}, .str_reloc_cnt = 0, .ext_patch_pos = {0}, .ext_patch_sym = {0}, .ext_reloc_cnt = 0, .iat_patch_pos = {0}, .iat_slot = {0}, .iat_reloc_cnt = 0, .lx_idx = 0, .end_b = 0, .var_starts = {0}, .var_lens = {0}, .var_bp_offs = {0}, .var_kind = {0}, .var_struct_id = {0}, .var_arr_len = {0}, .var_is_ref = {0}, .var_reg = {0}, .var_cnt = 0, .used_regs = 0, .frame_bytes = 0, .last_is_f64 = false, .cur_fn_ret_sbytes = 0, .loop_hdr_off = 0, .break_patches = {0}, .break_cnt = 0, .in_loop = false, .ok = true });
     jig_opt_handle cur0 = head;
     while (((cur0).is_some)) {
     jig_opt_m3_ast_DeclNode do0 = jig_arena_m3_ast_DeclNode_get(&decl_arena, jig_opt_handle_unwrap(cur0));
@@ -18503,8 +18584,7 @@ static size_t m18_native_x64_emit_native_x64_full(jig_opt_handle head, jig_slice
     m18_native_x64_em2(&(st), 0x41, 0x57);
     }
     size_t sub_bytes = m39_native_obj_align_up(jig_add_u64((uint64_t)(jig_sub_u64((uint64_t)((st).frame_bytes), (uint64_t)(jig_mul_u64((uint64_t)((st).used_regs), (uint64_t)(8))))), (uint64_t)(16)), 16);
-    m18_native_x64_em3(&(st), 0x48, 0x81, 0xEC);
-    m18_native_x64_em_u32_le(&(st), ((uint32_t)(sub_bytes)));
+    m18_native_x64_em_sub_rsp_probe(&(st), sub_bytes);
     m18_native_x64_em4(&(st), 0x4C, 0x89, 0x55, 0xD8);
     size_t pi = 0;
     while ((pi < param_cnt)) {
@@ -18619,7 +18699,7 @@ static size_t m18_native_x64_emit_native_x64_full(jig_opt_handle head, jig_slice
 }
 
 static size_t m18_native_x64_emit_native_x64_mod_obj(jig_opt_handle head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, jig_slice_u8_const mod_pfx, bool is_entry_mod, bool target_win, m40_native_m2_M2Meta* restrict m2_pre, jig_slice_u8* restrict out) {
-    m18_native_x64_NativeState st = ((m18_native_x64_NativeState){ .target_win = false, .emit_obj = true, .code = {0}, .code_len = 0, .rodata = {0}, .rodata_len = 0, .rt_write_off = 0, .rt_println_str_off = 0, .rt_print_i64_off = 0, .rt_println_i64_off = 0, .rt_println_f64_off = 0, .st_name_starts = {0}, .st_name_lens = {0}, .st_field_base = {0}, .st_field_cnt = {0}, .st_bytes = {0}, .st_cnt = 0, .fld_name_starts = {0}, .fld_name_lens = {0}, .fld_kind = {0}, .fld_off = {0}, .fld_size = {0}, .fld_sub_sid = {0}, .fld_total = 0, .fn_name_starts = {0}, .fn_name_lens = {0}, .fn_offs = {0}, .fn_param_inout = {0}, .fn_ret_f64 = {0}, .fn_ret_sbytes = {0}, .fn_ret_sid1 = {0}, .fn_cnt = 0, .main_off = 0, .has_main = false, .ext_name_starts = {0}, .ext_name_lens = {0}, .ext_cnt = 0, .call_patch_pos = {0}, .call_name_starts = {0}, .call_name_lens = {0}, .call_reloc_cnt = 0, .str_patch_pos = {0}, .str_ro_offs = {0}, .str_reloc_cnt = 0, .ext_patch_pos = {0}, .ext_patch_sym = {0}, .ext_reloc_cnt = 0, .iat_patch_pos = {0}, .iat_slot = {0}, .iat_reloc_cnt = 0, .lx_idx = 0, .end_b = 0, .var_starts = {0}, .var_lens = {0}, .var_bp_offs = {0}, .var_kind = {0}, .var_struct_id = {0}, .var_arr_len = {0}, .var_is_ref = {0}, .var_reg = {0}, .var_cnt = 0, .used_regs = 0, .frame_bytes = 0, .last_is_f64 = false, .cur_fn_ret_sbytes = 0, .loop_hdr_off = 0, .break_patches = {0}, .break_cnt = 0, .in_loop = false, .ok = true, .m2 = (*m2_pre) });
+    m18_native_x64_NativeState st = ((m18_native_x64_NativeState){ .target_win = false, .emit_obj = true, .win_coff = target_win, .code = {0}, .code_len = 0, .rodata = {0}, .rodata_len = 0, .rt_write_off = 0, .rt_println_str_off = 0, .rt_print_i64_off = 0, .rt_println_i64_off = 0, .rt_println_f64_off = 0, .st_name_starts = {0}, .st_name_lens = {0}, .st_field_base = {0}, .st_field_cnt = {0}, .st_bytes = {0}, .st_cnt = 0, .fld_name_starts = {0}, .fld_name_lens = {0}, .fld_kind = {0}, .fld_off = {0}, .fld_size = {0}, .fld_sub_sid = {0}, .fld_total = 0, .fn_name_starts = {0}, .fn_name_lens = {0}, .fn_offs = {0}, .fn_param_inout = {0}, .fn_ret_f64 = {0}, .fn_ret_sbytes = {0}, .fn_ret_sid1 = {0}, .fn_cnt = 0, .main_off = 0, .has_main = false, .ext_name_starts = {0}, .ext_name_lens = {0}, .ext_cnt = 0, .call_patch_pos = {0}, .call_name_starts = {0}, .call_name_lens = {0}, .call_reloc_cnt = 0, .str_patch_pos = {0}, .str_ro_offs = {0}, .str_reloc_cnt = 0, .ext_patch_pos = {0}, .ext_patch_sym = {0}, .ext_reloc_cnt = 0, .iat_patch_pos = {0}, .iat_slot = {0}, .iat_reloc_cnt = 0, .lx_idx = 0, .end_b = 0, .var_starts = {0}, .var_lens = {0}, .var_bp_offs = {0}, .var_kind = {0}, .var_struct_id = {0}, .var_arr_len = {0}, .var_is_ref = {0}, .var_reg = {0}, .var_cnt = 0, .used_regs = 0, .frame_bytes = 0, .last_is_f64 = false, .cur_fn_ret_sbytes = 0, .loop_hdr_off = 0, .break_patches = {0}, .break_cnt = 0, .in_loop = false, .ok = true, .m2 = (*m2_pre) });
     size_t mpi = 0;
     while (((mpi < (mod_pfx).len) && (mpi < 64))) {
     ((st).m2).mod_pfx[(size_t)(mpi)] = (mod_pfx).ptr[jig_check_idx((size_t)(mpi), (mod_pfx).len, "jig", __LINE__)];
@@ -18930,8 +19010,7 @@ static size_t m18_native_x64_emit_native_x64_mod_obj(jig_opt_handle head, jig_sl
     m18_native_x64_em2(&(st), 0x41, 0x57);
     }
     size_t sub_bytes = m39_native_obj_align_up(jig_add_u64((uint64_t)(jig_sub_u64((uint64_t)((st).frame_bytes), (uint64_t)(jig_mul_u64((uint64_t)((st).used_regs), (uint64_t)(8))))), (uint64_t)(16)), 16);
-    m18_native_x64_em3(&(st), 0x48, 0x81, 0xEC);
-    m18_native_x64_em_u32_le(&(st), ((uint32_t)(sub_bytes)));
+    m18_native_x64_em_sub_rsp_probe(&(st), sub_bytes);
     m18_native_x64_em4(&(st), 0x4C, 0x89, 0x55, 0xD8);
     if ((((st).m2).is_entry_mod && m1_diag_slices_equal(fn_nm, ((jig_slice_u8_const){ (const uint8_t*)"main", sizeof("main") - 1 })))) {
     size_t sa_idx = m40_native_m2_m2_get_or_add_ext(&((st).m2), ((jig_slice_u8_const){ (const uint8_t*)"jig_os_set_args", sizeof("jig_os_set_args") - 1 }));
