@@ -68,13 +68,13 @@ pub impl fn normalize_path(in raw: []const u8, inout out: []u8) -> usize caps(pu
     var seg_starts: [32]usize = [0; 32];
     var seg_lens: [32]usize = [0; 32];
     var seg_cnt: usize = 0;
-    let is_abs: bool = (raw.len > 0 && raw[0] == 47);
+    let is_abs: bool = (raw.len > 0 && (raw[0] == 47 || raw[0] == 92));
 
     var i: usize = 0;
     while (i < raw.len) {
-        while (i < raw.len && raw[i] == 47) { i = i + 1; }
+        while (i < raw.len && (raw[i] == 47 || raw[i] == 92)) { i = i + 1; }
         let st: usize = i;
-        while (i < raw.len && raw[i] != 47) { i = i + 1; }
+        while (i < raw.len && raw[i] != 47 && raw[i] != 92) { i = i + 1; }
         let ln: usize = i - st;
         if (ln == 0) { break; }
         if (ln == 1 && raw[st] == 46) {
@@ -134,7 +134,7 @@ pub impl fn resolve_import_path(in base_file: []const u8, in imp: []const u8, in
     var has_slash: bool = false;
     var i: usize = 0;
     while (i < base_file.len) {
-        if (base_file[i] == 47) {
+        if (base_file[i] == 47 || base_file[i] == 92) {
             last_slash = i;
             has_slash = true;
         }

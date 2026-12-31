@@ -306,14 +306,35 @@ impl fn run_native_test_harness(in harness_src: []const u8, in target_win: bool)
         t_ps, harness_src, t_decl, t_type, t_gp, t_param, t_cap, t_ct, t_fld, t_var, t_mth,
     );
     if (t_ps.had_error || t_head == null) { return -2; }
+    var use_win: bool = target_win;
+    if (!use_win) {
+        var a0_buf: [256]u8 = [0; 256];
+        var a0_s: []u8 = a0_buf[0..256];
+        let a0_len: i64 = args.args_get_into(0, a0_s);
+        if (a0_len > 0) {
+            let ul: usize = @as(usize, a0_len);
+            var ai_w: usize = 0;
+            while (ai_w < ul) {
+                if (a0_buf[ai_w] == 92) { use_win = true; break; }
+                ai_w = ai_w + 1;
+            }
+            if (!use_win && ul >= 4 && a0_buf[ul - 4] == 46 &&
+                (a0_buf[ul - 3] == 101 || a0_buf[ul - 3] == 69) &&
+                (a0_buf[ul - 2] == 120 || a0_buf[ul - 2] == 88) &&
+                (a0_buf[ul - 1] == 101 || a0_buf[ul - 1] == 69)) {
+                use_win = true;
+            }
+        }
+    }
     var bin_buf: [262144]u8 = [0; 262144];
     var bin_s: []u8 = bin_buf[0..262144];
-    let nlen: usize = be_native.emit_native_x64_full(t_head, harness_src, t_decl, t_param, target_win, false, bin_s);
+    let nlen: usize = be_native.emit_native_x64_full(t_head, harness_src, t_decl, t_param, use_win, false, bin_s);
     if (nlen == 0) { return -3; }
-    let bin_path: []const u8 = "./.jig-test-runner-bin";
+    var bin_path: []const u8 = "./.jig-test-runner-bin";
+    if (use_win) { bin_path = ".jig-test-runner-bin.exe"; }
     let ok_w: bool = fs.fs_write_file_str(bin_path, bin_buf[0..nlen]);
     if (!ok_w) { return -4; }
-    fs.fs_chmod_exec(bin_path);
+    if (!use_win) { fs.fs_chmod_exec(bin_path); }
     var child: proc.ChildProcess = try proc.proc_spawn1(bin_path);
     if (child.stdout_fd >= 0) {
         var rbuf: [16384]u8 = [0; 16384];

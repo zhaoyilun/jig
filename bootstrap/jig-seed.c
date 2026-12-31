@@ -2398,6 +2398,8 @@ static void m18_native_x64_nx_emit_aligned_call_named(m18_native_x64_NativeState
 static void m18_native_x64_nx_emit_struct_lit_body(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src, int32_t sid);
 static void m18_native_x64_nx_primary(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
 static void m18_native_x64_nx_unary(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static bool m18_native_x64_nx_is_lower_or_eq_prec(uint16_t k, uint8_t prec);
+static uint8_t m18_native_x64_nx_try_simple_rhs(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src, uint8_t prec, int64_t* restrict out_imm, int8_t* restrict out_reg);
 static void m18_native_x64_nx_mul(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
 static void m18_native_x64_nx_add(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
 static void m18_native_x64_nx_shift(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
@@ -2409,6 +2411,8 @@ static void m18_native_x64_nx_logand(m18_native_x64_NativeState* restrict st, ji
 static void m18_native_x64_nx_expr(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
 static void m18_native_x64_nx_emit_epilogue(m18_native_x64_NativeState* restrict st);
 static void m18_native_x64_nx_skip_to_semi(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
+static size_t m18_native_x64_nx_emit_jcc_inv_placeholder(m18_native_x64_NativeState* restrict st, uint16_t cmp_kind);
+static size_t m18_native_x64_nx_emit_cond_jfalse(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
 static void m18_native_x64_nx_stmt(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
 static void m18_native_x64_nx_block(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src);
 static size_t m18_native_x64_emit_native_x64_executable(jig_opt_handle head, jig_slice_u8_const src, jig_arena_m3_ast_DeclNode decl_arena, jig_arena_m3_ast_ParamNode param_arena, bool target_win, jig_slice_u8* restrict out);
@@ -2434,7 +2438,13 @@ static size_t m18_native_x64_emit_native_x64_mod_obj(jig_opt_handle head, jig_sl
 #define m41_native_link_IAT_HEAP_REALLOC ((uint8_t)(13))
 #define m41_native_link_IAT_HEAP_FREE ((uint8_t)(14))
 #define m41_native_link_IAT_SET_FILE_PTR ((uint8_t)(15))
-#define m41_native_link_IAT_COUNT ((size_t)(16))
+#define m41_native_link_IAT_CREATE_PIPE ((uint8_t)(16))
+#define m41_native_link_IAT_SET_HND_INFO ((uint8_t)(17))
+#define m41_native_link_IAT_CREATE_PROC ((uint8_t)(18))
+#define m41_native_link_IAT_WAIT_SINGLE ((uint8_t)(19))
+#define m41_native_link_IAT_GET_EXIT_CODE ((uint8_t)(20))
+#define m41_native_link_IAT_TERM_PROC ((uint8_t)(21))
+#define m41_native_link_IAT_COUNT ((size_t)(22))
 #define m41_native_link_DATA_ARGC ((size_t)(0x0000))
 #define m41_native_link_DATA_ARGV_PTR ((size_t)(0x0008))
 #define m41_native_link_DATA_HEAP ((size_t)(0x0010))
@@ -2442,6 +2452,8 @@ static size_t m18_native_x64_emit_native_x64_mod_obj(jig_opt_handle head, jig_sl
 #define m41_native_link_DATA_ARGV_STR ((size_t)(0x0220))
 #define m41_native_link_DATA_PATH_TMP ((size_t)(0x1220))
 #define m41_native_link_DATA_STAT_BUF ((size_t)(0x2220))
+#define m41_native_link_DATA_HND_TAB ((size_t)(0x2400))
+#define m41_native_link_DATA_CMD_BUF ((size_t)(0x2600))
 #define m41_native_link_DATA_TOTAL_SIZE ((size_t)(0x3000))
 typedef struct m41_native_link_LinkState {
     uint8_t sym_pool[65536];
@@ -4769,14 +4781,14 @@ static size_t m6_mod_graph_normalize_path(jig_slice_u8_const raw, jig_slice_u8* 
     size_t seg_starts[32] = {0};
     size_t seg_lens[32] = {0};
     size_t seg_cnt = 0;
-    bool is_abs = ((((raw).len > 0) && ((raw).ptr[jig_check_idx((size_t)(0), (raw).len, "jig", __LINE__)] == 47)));
+    bool is_abs = ((((raw).len > 0) && ((((raw).ptr[jig_check_idx((size_t)(0), (raw).len, "jig", __LINE__)] == 47) || ((raw).ptr[jig_check_idx((size_t)(0), (raw).len, "jig", __LINE__)] == 92)))));
     size_t i = 0;
     while ((i < (raw).len)) {
-    while (((i < (raw).len) && ((raw).ptr[jig_check_idx((size_t)(i), (raw).len, "jig", __LINE__)] == 47))) {
+    while (((i < (raw).len) && ((((raw).ptr[jig_check_idx((size_t)(i), (raw).len, "jig", __LINE__)] == 47) || ((raw).ptr[jig_check_idx((size_t)(i), (raw).len, "jig", __LINE__)] == 92))))) {
     i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
     }
     size_t st = i;
-    while (((i < (raw).len) && ((raw).ptr[jig_check_idx((size_t)(i), (raw).len, "jig", __LINE__)] != 47))) {
+    while ((((i < (raw).len) && ((raw).ptr[jig_check_idx((size_t)(i), (raw).len, "jig", __LINE__)] != 47)) && ((raw).ptr[jig_check_idx((size_t)(i), (raw).len, "jig", __LINE__)] != 92))) {
     i = jig_add_u64((uint64_t)(i), (uint64_t)(1));
     }
     size_t ln = jig_sub_u64((uint64_t)(i), (uint64_t)(st));
@@ -4839,7 +4851,7 @@ static size_t m6_mod_graph_resolve_import_path(jig_slice_u8_const base_file, jig
     bool has_slash = false;
     size_t i = 0;
     while ((i < (base_file).len)) {
-    if (((base_file).ptr[jig_check_idx((size_t)(i), (base_file).len, "jig", __LINE__)] == 47)) {
+    if ((((base_file).ptr[jig_check_idx((size_t)(i), (base_file).len, "jig", __LINE__)] == 47) || ((base_file).ptr[jig_check_idx((size_t)(i), (base_file).len, "jig", __LINE__)] == 92))) {
     last_slash = i;
     has_slash = true;
     }
@@ -14620,8 +14632,11 @@ static void m18_native_x64_em_mov_rax_from_reg(m18_native_x64_NativeState* restr
     else     if ((r == 2)) {
     m18_native_x64_em3(st, 0x4C, 0x89, 0xF0);
     }
-    else {
+    else     if ((r == 3)) {
     m18_native_x64_em3(st, 0x4C, 0x89, 0xF8);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xD8);
     }
 }
 
@@ -14635,8 +14650,11 @@ static void m18_native_x64_em_mov_reg_from_rax(m18_native_x64_NativeState* restr
     else     if ((r == 2)) {
     m18_native_x64_em3(st, 0x49, 0x89, 0xC6);
     }
-    else {
+    else     if ((r == 3)) {
     m18_native_x64_em3(st, 0x49, 0x89, 0xC7);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC3);
     }
 }
 
@@ -15427,7 +15445,7 @@ static size_t m18_native_x64_nx_add_var(m18_native_x64_NativeState* restrict st,
     }
     }
     int8_t assigned_reg = (-1);
-    if ((((allow_reg && (!is_ref)) && (((kind == m18_native_x64_VK_INT) || (kind == m18_native_x64_VK_HANDLE)))) && (st->used_regs < 4))) {
+    if ((((allow_reg && (!is_ref)) && (((kind == m18_native_x64_VK_INT) || (kind == m18_native_x64_VK_HANDLE)))) && (st->used_regs < 5))) {
     assigned_reg = ((int8_t)(st->used_regs));
     st->used_regs = jig_add_u64((uint64_t)(st->used_regs), (uint64_t)(1));
     }
@@ -15800,6 +15818,17 @@ static void m18_native_x64_nx_emit_aligned_call_named_n(m18_native_x64_NativeSta
     if ((ext_i >= 0)) {
     size_t idx = m40_native_m2_m2_get_or_add_ext(&(st->m2), jig_subslice_u8_const(src, (size_t)(name_start), (size_t)(jig_add_u64((uint64_t)(name_start), (uint64_t)(name_len)))));
     m18_native_x64_nx_emit_aligned_call_ext_idx_n(st, idx, argc);
+    return;
+    }
+    if (((((!st->target_win) && (argc <= 6))) || ((st->target_win && (argc <= 4))))) {
+    m18_native_x64_em1(st, 0xE8);
+    if ((st->call_reloc_cnt < m18_native_x64_MAX_CALL_RELOCS)) {
+    st->call_patch_pos[(size_t)(st->call_reloc_cnt)] = st->code_len;
+    st->call_name_starts[(size_t)(st->call_reloc_cnt)] = name_start;
+    st->call_name_lens[(size_t)(st->call_reloc_cnt)] = name_len;
+    st->call_reloc_cnt = jig_add_u64((uint64_t)(st->call_reloc_cnt), (uint64_t)(1));
+    }
+    m18_native_x64_em_i32_le(st, 0);
     return;
     }
     m18_native_x64_em1(st, 0x53);
@@ -16443,6 +16472,16 @@ static void m18_native_x64_nx_primary(m18_native_x64_NativeState* restrict st, j
     else {
     m18_native_x64_nx_expr(st, src);
     }
+    if (((argc == 0) && ((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_RPAREN))) {
+    if (st->target_win) {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC7);
+    }
+    argc = 1;
+    break;
+    }
     m18_native_x64_em1(st, 0x50);
     argc = jig_add_u64((uint64_t)(argc), (uint64_t)(1));
     if (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_COMMA)) {
@@ -16455,6 +16494,9 @@ static void m18_native_x64_nx_primary(m18_native_x64_NativeState* restrict st, j
     }
     m2_lexer_Token _rp3 = m18_native_x64_nx_next(st, src);
     size_t ai = argc;
+    if ((((((argc == 1) && (st->code_len >= 3)) && (st->code[(size_t)(jig_sub_u64((uint64_t)(st->code_len), (uint64_t)(3)))] == 0x48)) && (st->code[(size_t)(jig_sub_u64((uint64_t)(st->code_len), (uint64_t)(2)))] == 0x89)) && (((st->code[(size_t)(jig_sub_u64((uint64_t)(st->code_len), (uint64_t)(1)))] == 0xC7) || (st->code[(size_t)(jig_sub_u64((uint64_t)(st->code_len), (uint64_t)(1)))] == 0xC1))))) {
+    ai = 0;
+    }
     while ((ai > 0)) {
     ai = jig_sub_u64((uint64_t)(ai), (uint64_t)(1));
     if (st->target_win) {
@@ -16890,6 +16932,78 @@ static void m18_native_x64_nx_primary(m18_native_x64_NativeState* restrict st, j
     cur_k = m18_native_x64_VK_SLICE_U8;
     break;
     }
+    bool did_fast_idx = false;
+    if ((cur_k != m18_native_x64_VK_ARR_STRUCT)) {
+    size_t sv_fi = st->lx_idx;
+    m2_lexer_Token t_fi = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_RBRACKET)) {
+    if (((t_fi).kind == m18_native_x64_TK_INT_LIT)) {
+    int64_t iv_fi = m18_native_x64_parse_u64_lit(src, ((t_fi).lexeme).start, ((t_fi).lexeme).len);
+    if (((iv_fi >= 0) && (iv_fi <= 268435455))) {
+    m2_lexer_Token _crb1 = m18_native_x64_nx_next(st, src);
+    if (((cur_k == m18_native_x64_VK_ARR_U8) || (cur_k == m18_native_x64_VK_SLICE_U8))) {
+    if ((iv_fi > 0)) {
+    if ((iv_fi <= 127)) {
+    m18_native_x64_em4(st, 0x48, 0x83, 0xC0, ((uint8_t)(iv_fi)));
+    }
+    else {
+    m18_native_x64_em2(st, 0x48, 0x05);
+    m18_native_x64_em_u32_le(st, ((uint32_t)(iv_fi)));
+    }
+    }
+    cur_k = 200;
+    }
+    else {
+    int64_t boff_fi = jig_mul_i64((int64_t)(iv_fi), (int64_t)(8));
+    if ((boff_fi > 0)) {
+    if ((boff_fi <= 127)) {
+    m18_native_x64_em4(st, 0x48, 0x83, 0xC0, ((uint8_t)(boff_fi)));
+    }
+    else {
+    m18_native_x64_em2(st, 0x48, 0x05);
+    m18_native_x64_em_u32_le(st, ((uint32_t)(boff_fi)));
+    }
+    }
+    if ((cur_sub == (-2))) {
+    cur_k = m18_native_x64_VK_F64;
+    }
+    else {
+    cur_k = m18_native_x64_VK_INT;
+    }
+    }
+    did_fast_idx = true;
+    }
+    }
+    else     if (((t_fi).kind == m18_native_x64_TK_IDENT)) {
+    int64_t ivi = m18_native_x64_nx_find_var(st, src, ((t_fi).lexeme).start, ((t_fi).lexeme).len);
+    if ((ivi >= 0)) {
+    size_t uivi = ((size_t)(ivi));
+    int8_t ir = st->var_reg[(size_t)(uivi)];
+    if (((((ir >= 0) && (ir <= 3)) && (!st->var_is_ref[(size_t)(uivi)])) && (((st->var_kind[(size_t)(uivi)] == m18_native_x64_VK_INT) || (st->var_kind[(size_t)(uivi)] == m18_native_x64_VK_HANDLE))))) {
+    m2_lexer_Token _crb2 = m18_native_x64_nx_next(st, src);
+    if (((cur_k == m18_native_x64_VK_ARR_U8) || (cur_k == m18_native_x64_VK_SLICE_U8))) {
+    m18_native_x64_em3(st, 0x4C, 0x01, ((uint8_t)(jig_add_i64((int64_t)(0xE0), (int64_t)(jig_mul_u64((uint64_t)(((uint8_t)(ir))), (uint64_t)(8)))))));
+    cur_k = 200;
+    }
+    else {
+    m18_native_x64_em4(st, 0x4A, 0x8D, 0x04, ((uint8_t)(jig_add_i64((int64_t)(0xE0), (int64_t)(jig_mul_u64((uint64_t)(((uint8_t)(ir))), (uint64_t)(8)))))));
+    if ((cur_sub == (-2))) {
+    cur_k = m18_native_x64_VK_F64;
+    }
+    else {
+    cur_k = m18_native_x64_VK_INT;
+    }
+    }
+    did_fast_idx = true;
+    }
+    }
+    }
+    }
+    if ((!did_fast_idx)) {
+    st->lx_idx = sv_fi;
+    }
+    }
+    if ((!did_fast_idx)) {
     m18_native_x64_em1(st, 0x50);
     m18_native_x64_nx_expr(st, src);
     if (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_RBRACKET)) {
@@ -16916,6 +17030,7 @@ static void m18_native_x64_nx_primary(m18_native_x64_NativeState* restrict st, j
     }
     else {
     cur_k = m18_native_x64_VK_INT;
+    }
     }
     }
     }
@@ -17320,6 +17435,64 @@ static void m18_native_x64_nx_unary(m18_native_x64_NativeState* restrict st, jig
     m18_native_x64_nx_primary(st, src);
 }
 
+static bool m18_native_x64_nx_is_lower_or_eq_prec(uint16_t k, uint8_t prec) {
+    if (((((((((k == m18_native_x64_TK_RPAREN) || (k == m18_native_x64_TK_SEMICOLON)) || (k == m18_native_x64_TK_COMMA)) || (k == m18_native_x64_TK_RBRACKET)) || (k == m18_native_x64_TK_RBRACE)) || (k == m18_native_x64_TK_AMP_AMP)) || (k == m18_native_x64_TK_PIPE_PIPE)) || (k == m18_native_x64_TK_EOF))) {
+    return true;
+    }
+    if (((((((k == m18_native_x64_TK_EQ_EQ) || (k == m18_native_x64_TK_BANG_EQ)) || (k == m18_native_x64_TK_LT)) || (k == m18_native_x64_TK_LT_EQ)) || (k == m18_native_x64_TK_GT)) || (k == m18_native_x64_TK_GT_EQ))) {
+    return (prec <= 7);
+    }
+    if ((k == m18_native_x64_TK_PIPE)) {
+    return (prec <= 6);
+    }
+    if ((k == m18_native_x64_TK_CARET)) {
+    return (prec <= 5);
+    }
+    if ((k == m18_native_x64_TK_AMP)) {
+    return (prec <= 4);
+    }
+    if (((k == m18_native_x64_TK_LT_LT) || (k == m18_native_x64_TK_GT_GT))) {
+    return (prec <= 3);
+    }
+    if (((((k == m18_native_x64_TK_PLUS) || (k == m18_native_x64_TK_PLUS_PCT)) || (k == m18_native_x64_TK_MINUS)) || (k == m18_native_x64_TK_MINUS_PCT))) {
+    return (prec <= 2);
+    }
+    if (((((k == m18_native_x64_TK_STAR) || (k == m18_native_x64_TK_STAR_PCT)) || (k == m18_native_x64_TK_SLASH)) || (k == m18_native_x64_TK_PERCENT))) {
+    return (prec <= 1);
+    }
+    return false;
+}
+
+static uint8_t m18_native_x64_nx_try_simple_rhs(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src, uint8_t prec, int64_t* restrict out_imm, int8_t* restrict out_reg) {
+    size_t sv = st->lx_idx;
+    m2_lexer_Token t1 = m18_native_x64_nx_next(st, src);
+    m2_lexer_Token t2 = m18_native_x64_nx_peek(st, src);
+    if ((!m18_native_x64_nx_is_lower_or_eq_prec((t2).kind, prec))) {
+    st->lx_idx = sv;
+    return 0;
+    }
+    if (((t1).kind == m18_native_x64_TK_INT_LIT)) {
+    int64_t v = m18_native_x64_parse_u64_lit(src, ((t1).lexeme).start, ((t1).lexeme).len);
+    if (((v >= (-2147483648)) && (v <= 2147483647))) {
+    *out_imm = v;
+    return 1;
+    }
+    }
+    else     if (((t1).kind == m18_native_x64_TK_IDENT)) {
+    int64_t vi = m18_native_x64_nx_find_var(st, src, ((t1).lexeme).start, ((t1).lexeme).len);
+    if ((vi >= 0)) {
+    size_t uvi = ((size_t)(vi));
+    int8_t r = st->var_reg[(size_t)(uvi)];
+    if (((((r >= 0) && (r <= 3)) && (!st->var_is_ref[(size_t)(uvi)])) && (((st->var_kind[(size_t)(uvi)] == m18_native_x64_VK_INT) || (st->var_kind[(size_t)(uvi)] == m18_native_x64_VK_HANDLE))))) {
+    *out_reg = r;
+    return 2;
+    }
+    }
+    }
+    st->lx_idx = sv;
+    return 0;
+}
+
 static void m18_native_x64_nx_mul(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
     m18_native_x64_nx_unary(st, src);
     while (true) {
@@ -17327,6 +17500,37 @@ static void m18_native_x64_nx_mul(m18_native_x64_NativeState* restrict st, jig_s
     if ((((((pk).kind == m18_native_x64_TK_STAR) || ((pk).kind == m18_native_x64_TK_STAR_PCT)) || ((pk).kind == m18_native_x64_TK_SLASH)) || ((pk).kind == m18_native_x64_TK_PERCENT))) {
     bool lhs_f = st->last_is_f64;
     m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    if (((!lhs_f) && ((((pk).kind == m18_native_x64_TK_STAR) || ((pk).kind == m18_native_x64_TK_STAR_PCT))))) {
+    int64_t rimm = 0;
+    int8_t rreg = (-1);
+    uint8_t sk = m18_native_x64_nx_try_simple_rhs(st, src, 1, &(rimm), &(rreg));
+    if ((sk == 1)) {
+    if ((rimm == 2)) {
+    m18_native_x64_em4(st, 0x48, 0xC1, 0xE0, 1);
+    }
+    else     if ((rimm == 4)) {
+    m18_native_x64_em4(st, 0x48, 0xC1, 0xE0, 2);
+    }
+    else     if ((rimm == 8)) {
+    m18_native_x64_em4(st, 0x48, 0xC1, 0xE0, 3);
+    }
+    else     if ((rimm == 16)) {
+    m18_native_x64_em4(st, 0x48, 0xC1, 0xE0, 4);
+    }
+    else     if (((rimm >= (-128)) && (rimm <= 127))) {
+    m18_native_x64_em4(st, 0x48, 0x6B, 0xC0, ((uint8_t)((rimm & 0xFF))));
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0x69, 0xC0);
+    m18_native_x64_em_i32_le(st, ((int32_t)(rimm)));
+    }
+    continue;
+    }
+    else     if ((sk == 2)) {
+    m18_native_x64_em4(st, 0x49, 0x0F, 0xAF, ((uint8_t)(jig_add_i64((int64_t)(0xC4), (int64_t)(((uint8_t)(rreg)))))));
+    continue;
+    }
+    }
     m18_native_x64_em1(st, 0x50);
     m18_native_x64_nx_unary(st, src);
     bool is_f = (lhs_f || st->last_is_f64);
@@ -17373,6 +17577,42 @@ static void m18_native_x64_nx_add(m18_native_x64_NativeState* restrict st, jig_s
     if ((((((pk).kind == m18_native_x64_TK_PLUS) || ((pk).kind == m18_native_x64_TK_PLUS_PCT)) || ((pk).kind == m18_native_x64_TK_MINUS)) || ((pk).kind == m18_native_x64_TK_MINUS_PCT))) {
     bool lhs_f = st->last_is_f64;
     m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    if ((!lhs_f)) {
+    int64_t rimm = 0;
+    int8_t rreg = (-1);
+    uint8_t sk = m18_native_x64_nx_try_simple_rhs(st, src, 2, &(rimm), &(rreg));
+    if ((sk == 1)) {
+    if ((((pk).kind == m18_native_x64_TK_PLUS) || ((pk).kind == m18_native_x64_TK_PLUS_PCT))) {
+    if (((rimm >= (-128)) && (rimm <= 127))) {
+    m18_native_x64_em4(st, 0x48, 0x83, 0xC0, ((uint8_t)((rimm & 0xFF))));
+    }
+    else {
+    m18_native_x64_em2(st, 0x48, 0x05);
+    m18_native_x64_em_i32_le(st, ((int32_t)(rimm)));
+    }
+    }
+    else {
+    if (((rimm >= (-128)) && (rimm <= 127))) {
+    m18_native_x64_em4(st, 0x48, 0x83, 0xE8, ((uint8_t)((rimm & 0xFF))));
+    }
+    else {
+    m18_native_x64_em2(st, 0x48, 0x2D);
+    m18_native_x64_em_i32_le(st, ((int32_t)(rimm)));
+    }
+    }
+    continue;
+    }
+    else     if ((sk == 2)) {
+    uint8_t mrm = ((uint8_t)(jig_add_i64((int64_t)(0xE0), (int64_t)(jig_mul_u64((uint64_t)(((uint8_t)(rreg))), (uint64_t)(8))))));
+    if ((((pk).kind == m18_native_x64_TK_PLUS) || ((pk).kind == m18_native_x64_TK_PLUS_PCT))) {
+    m18_native_x64_em3(st, 0x4C, 0x01, mrm);
+    }
+    else {
+    m18_native_x64_em3(st, 0x4C, 0x29, mrm);
+    }
+    continue;
+    }
+    }
     m18_native_x64_em1(st, 0x50);
     m18_native_x64_nx_mul(st, src);
     bool is_f = (lhs_f || st->last_is_f64);
@@ -17412,6 +17652,30 @@ static void m18_native_x64_nx_shift(m18_native_x64_NativeState* restrict st, jig
     m2_lexer_Token pk = m18_native_x64_nx_peek(st, src);
     if ((((pk).kind == m18_native_x64_TK_LT_LT) || ((pk).kind == m18_native_x64_TK_GT_GT))) {
     m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    int64_t rimm = 0;
+    int8_t rreg = (-1);
+    uint8_t sk = m18_native_x64_nx_try_simple_rhs(st, src, 3, &(rimm), &(rreg));
+    if ((((sk == 1) && (rimm >= 0)) && (rimm <= 63))) {
+    if (((pk).kind == m18_native_x64_TK_LT_LT)) {
+    m18_native_x64_em4(st, 0x48, 0xC1, 0xE0, ((uint8_t)(rimm)));
+    }
+    else {
+    m18_native_x64_em4(st, 0x48, 0xC1, 0xF8, ((uint8_t)(rimm)));
+    }
+    st->last_is_f64 = false;
+    continue;
+    }
+    else     if ((sk == 2)) {
+    m18_native_x64_em3(st, 0x4C, 0x89, ((uint8_t)(jig_add_i64((int64_t)(0xE1), (int64_t)(jig_mul_u64((uint64_t)(((uint8_t)(rreg))), (uint64_t)(8)))))));
+    if (((pk).kind == m18_native_x64_TK_LT_LT)) {
+    m18_native_x64_em3(st, 0x48, 0xD3, 0xE0);
+    }
+    else {
+    m18_native_x64_em3(st, 0x48, 0xD3, 0xF8);
+    }
+    st->last_is_f64 = false;
+    continue;
+    }
     m18_native_x64_em1(st, 0x50);
     m18_native_x64_nx_add(st, src);
     m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
@@ -17434,6 +17698,25 @@ static void m18_native_x64_nx_bitand(m18_native_x64_NativeState* restrict st, ji
     m18_native_x64_nx_shift(st, src);
     while (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_AMP)) {
     m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    int64_t rimm = 0;
+    int8_t rreg = (-1);
+    uint8_t sk = m18_native_x64_nx_try_simple_rhs(st, src, 4, &(rimm), &(rreg));
+    if ((sk == 1)) {
+    if (((rimm >= (-128)) && (rimm <= 127))) {
+    m18_native_x64_em4(st, 0x48, 0x83, 0xE0, ((uint8_t)((rimm & 0xFF))));
+    }
+    else {
+    m18_native_x64_em2(st, 0x48, 0x25);
+    m18_native_x64_em_i32_le(st, ((int32_t)(rimm)));
+    }
+    st->last_is_f64 = false;
+    continue;
+    }
+    else     if ((sk == 2)) {
+    m18_native_x64_em3(st, 0x4C, 0x21, ((uint8_t)(jig_add_i64((int64_t)(0xE0), (int64_t)(jig_mul_u64((uint64_t)(((uint8_t)(rreg))), (uint64_t)(8)))))));
+    st->last_is_f64 = false;
+    continue;
+    }
     m18_native_x64_em1(st, 0x50);
     m18_native_x64_nx_shift(st, src);
     m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
@@ -17447,6 +17730,25 @@ static void m18_native_x64_nx_bitxor(m18_native_x64_NativeState* restrict st, ji
     m18_native_x64_nx_bitand(st, src);
     while (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_CARET)) {
     m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    int64_t rimm = 0;
+    int8_t rreg = (-1);
+    uint8_t sk = m18_native_x64_nx_try_simple_rhs(st, src, 5, &(rimm), &(rreg));
+    if ((sk == 1)) {
+    if (((rimm >= (-128)) && (rimm <= 127))) {
+    m18_native_x64_em4(st, 0x48, 0x83, 0xF0, ((uint8_t)((rimm & 0xFF))));
+    }
+    else {
+    m18_native_x64_em2(st, 0x48, 0x35);
+    m18_native_x64_em_i32_le(st, ((int32_t)(rimm)));
+    }
+    st->last_is_f64 = false;
+    continue;
+    }
+    else     if ((sk == 2)) {
+    m18_native_x64_em3(st, 0x4C, 0x31, ((uint8_t)(jig_add_i64((int64_t)(0xE0), (int64_t)(jig_mul_u64((uint64_t)(((uint8_t)(rreg))), (uint64_t)(8)))))));
+    st->last_is_f64 = false;
+    continue;
+    }
     m18_native_x64_em1(st, 0x50);
     m18_native_x64_nx_bitand(st, src);
     m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
@@ -17460,6 +17762,25 @@ static void m18_native_x64_nx_bitor(m18_native_x64_NativeState* restrict st, jig
     m18_native_x64_nx_bitxor(st, src);
     while (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_PIPE)) {
     m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    int64_t rimm = 0;
+    int8_t rreg = (-1);
+    uint8_t sk = m18_native_x64_nx_try_simple_rhs(st, src, 6, &(rimm), &(rreg));
+    if ((sk == 1)) {
+    if (((rimm >= (-128)) && (rimm <= 127))) {
+    m18_native_x64_em4(st, 0x48, 0x83, 0xC8, ((uint8_t)((rimm & 0xFF))));
+    }
+    else {
+    m18_native_x64_em2(st, 0x48, 0x0D);
+    m18_native_x64_em_i32_le(st, ((int32_t)(rimm)));
+    }
+    st->last_is_f64 = false;
+    continue;
+    }
+    else     if ((sk == 2)) {
+    m18_native_x64_em3(st, 0x4C, 0x09, ((uint8_t)(jig_add_i64((int64_t)(0xE0), (int64_t)(jig_mul_u64((uint64_t)(((uint8_t)(rreg))), (uint64_t)(8)))))));
+    st->last_is_f64 = false;
+    continue;
+    }
     m18_native_x64_em1(st, 0x50);
     m18_native_x64_nx_bitxor(st, src);
     m18_native_x64_em3(st, 0x48, 0x89, 0xC1);
@@ -17475,6 +17796,49 @@ static void m18_native_x64_nx_cmp(m18_native_x64_NativeState* restrict st, jig_s
     if ((((((((pk).kind == m18_native_x64_TK_EQ_EQ) || ((pk).kind == m18_native_x64_TK_BANG_EQ)) || ((pk).kind == m18_native_x64_TK_LT)) || ((pk).kind == m18_native_x64_TK_LT_EQ)) || ((pk).kind == m18_native_x64_TK_GT)) || ((pk).kind == m18_native_x64_TK_GT_EQ))) {
     bool lhs_f = st->last_is_f64;
     m2_lexer_Token _op = m18_native_x64_nx_next(st, src);
+    bool did_fast_cmp = false;
+    if ((!lhs_f)) {
+    int64_t rimm = 0;
+    int8_t rreg = (-1);
+    uint8_t sk = m18_native_x64_nx_try_simple_rhs(st, src, 7, &(rimm), &(rreg));
+    if ((sk == 1)) {
+    if (((rimm >= (-128)) && (rimm <= 127))) {
+    m18_native_x64_em4(st, 0x48, 0x83, 0xF8, ((uint8_t)((rimm & 0xFF))));
+    }
+    else {
+    m18_native_x64_em2(st, 0x48, 0x3D);
+    m18_native_x64_em_i32_le(st, ((int32_t)(rimm)));
+    }
+    did_fast_cmp = true;
+    }
+    else     if ((sk == 2)) {
+    m18_native_x64_em3(st, 0x4C, 0x39, ((uint8_t)(jig_add_i64((int64_t)(0xE0), (int64_t)(jig_mul_u64((uint64_t)(((uint8_t)(rreg))), (uint64_t)(8)))))));
+    did_fast_cmp = true;
+    }
+    }
+    if (did_fast_cmp) {
+    if (((pk).kind == m18_native_x64_TK_EQ_EQ)) {
+    m18_native_x64_em3(st, 0x0F, 0x94, 0xC0);
+    }
+    else     if (((pk).kind == m18_native_x64_TK_BANG_EQ)) {
+    m18_native_x64_em3(st, 0x0F, 0x95, 0xC0);
+    }
+    else     if (((pk).kind == m18_native_x64_TK_LT)) {
+    m18_native_x64_em3(st, 0x0F, 0x9C, 0xC0);
+    }
+    else     if (((pk).kind == m18_native_x64_TK_LT_EQ)) {
+    m18_native_x64_em3(st, 0x0F, 0x9E, 0xC0);
+    }
+    else     if (((pk).kind == m18_native_x64_TK_GT)) {
+    m18_native_x64_em3(st, 0x0F, 0x9F, 0xC0);
+    }
+    else {
+    m18_native_x64_em3(st, 0x0F, 0x9D, 0xC0);
+    }
+    m18_native_x64_em4(st, 0x48, 0x0F, 0xB6, 0xC0);
+    st->last_is_f64 = false;
+    return;
+    }
     m18_native_x64_em1(st, 0x50);
     m18_native_x64_nx_bitor(st, src);
     bool is_f = (lhs_f || st->last_is_f64);
@@ -17580,6 +17944,9 @@ static void m18_native_x64_nx_emit_epilogue(m18_native_x64_NativeState* restrict
     int32_t reg_bytes = jig_sub_i64((int64_t)(0), (int64_t)(((int32_t)(jig_mul_u64((uint64_t)(st->used_regs), (uint64_t)(8))))));
     m18_native_x64_em3(st, 0x48, 0x8D, 0xA5);
     m18_native_x64_em_i32_le(st, reg_bytes);
+    if ((st->used_regs >= 5)) {
+    m18_native_x64_em1(st, 0x5B);
+    }
     if ((st->used_regs >= 4)) {
     m18_native_x64_em2(st, 0x41, 0x5F);
     }
@@ -17607,6 +17974,77 @@ static void m18_native_x64_nx_skip_to_semi(m18_native_x64_NativeState* restrict 
     break;
     }
     }
+}
+
+static size_t m18_native_x64_nx_emit_jcc_inv_placeholder(m18_native_x64_NativeState* restrict st, uint16_t cmp_kind) {
+    if ((cmp_kind == m18_native_x64_TK_EQ_EQ)) {
+    m18_native_x64_em2(st, 0x0F, 0x85);
+    }
+    else     if ((cmp_kind == m18_native_x64_TK_BANG_EQ)) {
+    m18_native_x64_em2(st, 0x0F, 0x84);
+    }
+    else     if ((cmp_kind == m18_native_x64_TK_LT)) {
+    m18_native_x64_em2(st, 0x0F, 0x8D);
+    }
+    else     if ((cmp_kind == m18_native_x64_TK_LT_EQ)) {
+    m18_native_x64_em2(st, 0x0F, 0x8F);
+    }
+    else     if ((cmp_kind == m18_native_x64_TK_GT)) {
+    m18_native_x64_em2(st, 0x0F, 0x8E);
+    }
+    else {
+    m18_native_x64_em2(st, 0x0F, 0x8C);
+    }
+    size_t p = st->code_len;
+    m18_native_x64_em_i32_le(st, 0);
+    return p;
+}
+
+static size_t m18_native_x64_nx_emit_cond_jfalse(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
+    size_t sv = st->lx_idx;
+    m2_lexer_Token t1 = m18_native_x64_nx_next(st, src);
+    if (((t1).kind == m18_native_x64_TK_IDENT)) {
+    int64_t lvi = m18_native_x64_nx_find_var(st, src, ((t1).lexeme).start, ((t1).lexeme).len);
+    if ((lvi >= 0)) {
+    size_t ulvi = ((size_t)(lvi));
+    int8_t lr = st->var_reg[(size_t)(ulvi)];
+    if (((((lr >= 0) && (lr <= 3)) && (!st->var_is_ref[(size_t)(ulvi)])) && (((st->var_kind[(size_t)(ulvi)] == m18_native_x64_VK_INT) || (st->var_kind[(size_t)(ulvi)] == m18_native_x64_VK_HANDLE))))) {
+    m2_lexer_Token op = m18_native_x64_nx_next(st, src);
+    if ((((((((op).kind == m18_native_x64_TK_EQ_EQ) || ((op).kind == m18_native_x64_TK_BANG_EQ)) || ((op).kind == m18_native_x64_TK_LT)) || ((op).kind == m18_native_x64_TK_LT_EQ)) || ((op).kind == m18_native_x64_TK_GT)) || ((op).kind == m18_native_x64_TK_GT_EQ))) {
+    m2_lexer_Token t2 = m18_native_x64_nx_next(st, src);
+    if (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_RPAREN)) {
+    if (((t2).kind == m18_native_x64_TK_INT_LIT)) {
+    int64_t v = m18_native_x64_parse_u64_lit(src, ((t2).lexeme).start, ((t2).lexeme).len);
+    if (((v >= (-128)) && (v <= 127))) {
+    m18_native_x64_em4(st, 0x49, 0x83, ((uint8_t)(jig_add_i64((int64_t)(0xFC), (int64_t)(((uint8_t)(lr)))))), ((uint8_t)((v & 0xFF))));
+    return m18_native_x64_nx_emit_jcc_inv_placeholder(st, (op).kind);
+    }
+    else     if (((v >= (-2147483648)) && (v <= 2147483647))) {
+    m18_native_x64_em3(st, 0x49, 0x81, ((uint8_t)(jig_add_i64((int64_t)(0xFC), (int64_t)(((uint8_t)(lr)))))));
+    m18_native_x64_em_i32_le(st, ((int32_t)(v)));
+    return m18_native_x64_nx_emit_jcc_inv_placeholder(st, (op).kind);
+    }
+    }
+    else     if (((t2).kind == m18_native_x64_TK_IDENT)) {
+    int64_t rvi = m18_native_x64_nx_find_var(st, src, ((t2).lexeme).start, ((t2).lexeme).len);
+    if ((rvi >= 0)) {
+    size_t urvi = ((size_t)(rvi));
+    int8_t rr = st->var_reg[(size_t)(urvi)];
+    if (((((rr >= 0) && (rr <= 3)) && (!st->var_is_ref[(size_t)(urvi)])) && (((st->var_kind[(size_t)(urvi)] == m18_native_x64_VK_INT) || (st->var_kind[(size_t)(urvi)] == m18_native_x64_VK_HANDLE))))) {
+    m18_native_x64_em3(st, 0x4D, 0x39, ((uint8_t)(jig_add_i64((int64_t)(jig_add_i64((int64_t)(0xE4), (int64_t)(jig_mul_u64((uint64_t)(((uint8_t)(rr))), (uint64_t)(8))))), (int64_t)(((uint8_t)(lr)))))));
+    return m18_native_x64_nx_emit_jcc_inv_placeholder(st, (op).kind);
+    }
+    }
+    }
+    }
+    }
+    }
+    }
+    }
+    st->lx_idx = sv;
+    m18_native_x64_nx_expr(st, src);
+    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
+    return m18_native_x64_em_je_placeholder(st);
 }
 
 static void m18_native_x64_nx_stmt(m18_native_x64_NativeState* restrict st, jig_slice_u8_const src) {
@@ -17926,17 +18364,17 @@ static void m18_native_x64_nx_stmt(m18_native_x64_NativeState* restrict st, jig_
     int64_t r_vi = m18_native_x64_nx_find_var(st, src, ((rt_id).lexeme).start, ((rt_id).lexeme).len);
     if (((r_sid >= 0) && ((rt_aft).kind == m18_native_x64_TK_LBRACE))) {
     m2_lexer_Token _lb_r = m18_native_x64_nx_next(st, src);
-    m18_native_x64_em4(st, 0x48, 0x8B, 0x45, 0xD8);
+    m18_native_x64_em4(st, 0x48, 0x8B, 0x45, 0xD0);
     m18_native_x64_em1(st, 0x50);
     m18_native_x64_nx_emit_struct_lit_body(st, src, r_sid);
-    m18_native_x64_em4(st, 0x48, 0x8B, 0x45, 0xD8);
+    m18_native_x64_em4(st, 0x48, 0x8B, 0x45, 0xD0);
     m18_native_x64_em2(st, 0x31, 0xD2);
     }
     else     if ((((r_vi >= 0) && (st->var_kind[(size_t)(((size_t)(r_vi)))] == m18_native_x64_VK_STRUCT)) && ((rt_aft).kind == m18_native_x64_TK_SEMICOLON))) {
     size_t urv = ((size_t)(r_vi));
     size_t qcp_r = jig_div_u64((uint64_t)((jig_add_u64((uint64_t)(m18_native_x64_struct_byte_size(st, st->var_struct_id[(size_t)(urv)])), (uint64_t)(7)))), (uint64_t)(8));
     if ((qcp_r > 0)) {
-    m18_native_x64_em4(st, 0x48, 0x8B, 0x7D, 0xD8);
+    m18_native_x64_em4(st, 0x48, 0x8B, 0x7D, 0xD0);
     if (st->var_is_ref[(size_t)(urv)]) {
     m18_native_x64_em_load_rbp(st, st->var_bp_offs[(size_t)(urv)]);
     m18_native_x64_em3(st, 0x48, 0x89, 0xC6);
@@ -17949,18 +18387,18 @@ static void m18_native_x64_nx_stmt(m18_native_x64_NativeState* restrict st, jig_
     m18_native_x64_em_u32_le(st, ((uint32_t)(qcp_r)));
     m18_native_x64_em4(st, 0xFC, 0xF3, 0x48, 0xA5);
     }
-    m18_native_x64_em4(st, 0x48, 0x8B, 0x45, 0xD8);
+    m18_native_x64_em4(st, 0x48, 0x8B, 0x45, 0xD0);
     m18_native_x64_em2(st, 0x31, 0xD2);
     }
     else {
     st->lx_idx = save_ret;
     if ((st->cur_fn_ret_sbytes > 0)) {
-    m18_native_x64_em4(st, 0x4C, 0x8B, 0x55, 0xD8);
+    m18_native_x64_em4(st, 0x4C, 0x8B, 0x55, 0xD0);
     }
     m18_native_x64_nx_expr(st, src);
     if ((st->cur_fn_ret_sbytes > 0)) {
     size_t qcp_rf = jig_div_u64((uint64_t)((jig_add_u64((uint64_t)(st->cur_fn_ret_sbytes), (uint64_t)(7)))), (uint64_t)(8));
-    m18_native_x64_em4(st, 0x48, 0x8B, 0x7D, 0xD8);
+    m18_native_x64_em4(st, 0x48, 0x8B, 0x7D, 0xD0);
     m18_native_x64_em3(st, 0x48, 0x39, 0xF8);
     size_t j_eq_rf = m18_native_x64_em_je_placeholder(st);
     m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
@@ -17971,7 +18409,7 @@ static void m18_native_x64_nx_stmt(m18_native_x64_NativeState* restrict st, jig_
     m18_native_x64_em4(st, 0xFC, 0xF3, 0x48, 0xA5);
     m18_native_x64_patch_rel32_to(st, j_eq_rf, st->code_len);
     m18_native_x64_patch_rel32_to(st, j_nl_rf, st->code_len);
-    m18_native_x64_em4(st, 0x48, 0x8B, 0x45, 0xD8);
+    m18_native_x64_em4(st, 0x48, 0x8B, 0x45, 0xD0);
     }
     if ((st->m2).cur_fn_is_err) {
     m18_native_x64_em2(st, 0x31, 0xD2);
@@ -18064,12 +18502,10 @@ static void m18_native_x64_nx_stmt(m18_native_x64_NativeState* restrict st, jig_
     if (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_LPAREN)) {
     m2_lexer_Token _lp = m18_native_x64_nx_next(st, src);
     }
-    m18_native_x64_nx_expr(st, src);
+    size_t j_else = m18_native_x64_nx_emit_cond_jfalse(st, src);
     if (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_RPAREN)) {
     m2_lexer_Token _rp = m18_native_x64_nx_next(st, src);
     }
-    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
-    size_t j_else = m18_native_x64_em_je_placeholder(st);
     m18_native_x64_nx_block(st, src);
     if (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_KW_ELSE)) {
     m2_lexer_Token _el = m18_native_x64_nx_next(st, src);
@@ -18099,15 +18535,13 @@ static void m18_native_x64_nx_stmt(m18_native_x64_NativeState* restrict st, jig_
     if (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_LPAREN)) {
     m2_lexer_Token _lp = m18_native_x64_nx_next(st, src);
     }
-    m18_native_x64_nx_expr(st, src);
+    size_t j_exit = m18_native_x64_nx_emit_cond_jfalse(st, src);
     if (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_RPAREN)) {
     m2_lexer_Token _rp = m18_native_x64_nx_next(st, src);
     }
     while (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_KW_INVARIANT)) {
     m18_native_x64_nx_skip_to_semi(st, src);
     }
-    m18_native_x64_em3(st, 0x48, 0x85, 0xC0);
-    size_t j_exit = m18_native_x64_em_je_placeholder(st);
     m18_native_x64_nx_block(st, src);
     size_t j_back = m18_native_x64_em_jmp_placeholder(st);
     m18_native_x64_patch_rel32_to(st, j_back, hdr_off);
@@ -18237,6 +18671,13 @@ static void m18_native_x64_nx_stmt(m18_native_x64_NativeState* restrict st, jig_
     m18_native_x64_em_u32_le(st, 231);
     m18_native_x64_em2(st, 0x0F, 0x05);
     }
+    else     if (st->win_coff) {
+    m18_native_x64_em_lea_rax_rodata(st, msg_ro);
+    m18_native_x64_em3(st, 0x48, 0x89, 0xC7);
+    m18_native_x64_em1(st, 0xBE);
+    m18_native_x64_em_u32_le(st, ((uint32_t)(msg_len)));
+    m18_native_x64_nx_emit_aligned_call_ext_name(st, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_panic_assert", sizeof("jig_os_panic_assert") - 1 }));
+    }
     else {
     m18_native_x64_em2(st, 0x0F, 0x0B);
     }
@@ -18363,9 +18804,83 @@ static void m18_native_x64_nx_stmt(m18_native_x64_NativeState* restrict st, jig_
     m18_native_x64_patch_rel32_to(st, j_nl_st2, st->code_len);
     }
     else {
+    bool did_self_upd = false;
+    if ((vi >= 0)) {
+    size_t uvi_su = ((size_t)(vi));
+    int8_t r_su = st->var_reg[(size_t)(uvi_su)];
+    if (((((r_su >= 0) && (r_su <= 3)) && (!st->var_is_ref[(size_t)(uvi_su)])) && (((st->var_kind[(size_t)(uvi_su)] == m18_native_x64_VK_INT) || (st->var_kind[(size_t)(uvi_su)] == m18_native_x64_VK_HANDLE))))) {
+    size_t sv_su = st->lx_idx;
+    m2_lexer_Token r1_su = m18_native_x64_nx_next(st, src);
+    if (((((r1_su).kind == m18_native_x64_TK_IDENT) && (((r1_su).lexeme).len == ((id_tk).lexeme).len)) && m1_diag_slices_equal(jig_subslice_u8_const(src, (size_t)(((r1_su).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((r1_su).lexeme).start), (uint64_t)(((r1_su).lexeme).len)))), jig_subslice_u8_const(src, (size_t)(((id_tk).lexeme).start), (size_t)(jig_add_u64((uint64_t)(((id_tk).lexeme).start), (uint64_t)(((id_tk).lexeme).len))))))) {
+    m2_lexer_Token op_su = m18_native_x64_nx_next(st, src);
+    if ((((((op_su).kind == m18_native_x64_TK_PLUS) || ((op_su).kind == m18_native_x64_TK_PLUS_PCT)) || ((op_su).kind == m18_native_x64_TK_MINUS)) || ((op_su).kind == m18_native_x64_TK_MINUS_PCT))) {
+    bool is_add_su = ((((op_su).kind == m18_native_x64_TK_PLUS) || ((op_su).kind == m18_native_x64_TK_PLUS_PCT)));
+    size_t sv_rhs = st->lx_idx;
+    m2_lexer_Token r2_su = m18_native_x64_nx_next(st, src);
+    if ((((r2_su).kind == m18_native_x64_TK_INT_LIT) && ((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_SEMICOLON))) {
+    int64_t dv = m18_native_x64_parse_u64_lit(src, ((r2_su).lexeme).start, ((r2_su).lexeme).len);
+    if ((dv == 1)) {
+    if (is_add_su) {
+    m18_native_x64_em3(st, 0x49, 0xFF, ((uint8_t)(jig_add_i64((int64_t)(0xC4), (int64_t)(((uint8_t)(r_su)))))));
+    }
+    else {
+    m18_native_x64_em3(st, 0x49, 0xFF, ((uint8_t)(jig_add_i64((int64_t)(0xCC), (int64_t)(((uint8_t)(r_su)))))));
+    }
+    did_self_upd = true;
+    }
+    else     if (((dv >= (-128)) && (dv <= 127))) {
+    if (is_add_su) {
+    m18_native_x64_em4(st, 0x49, 0x83, ((uint8_t)(jig_add_i64((int64_t)(0xC4), (int64_t)(((uint8_t)(r_su)))))), ((uint8_t)((dv & 0xFF))));
+    }
+    else {
+    m18_native_x64_em4(st, 0x49, 0x83, ((uint8_t)(jig_add_i64((int64_t)(0xEC), (int64_t)(((uint8_t)(r_su)))))), ((uint8_t)((dv & 0xFF))));
+    }
+    did_self_upd = true;
+    }
+    }
+    else     if (((r2_su).kind == m18_native_x64_TK_LPAREN)) {
+    size_t pdepth = 1;
+    m2_lexer_Lexer lx_p = m2_lexer_lexer_init();
+    (lx_p).idx = st->lx_idx;
+    while ((((lx_p).idx < st->end_b) && (pdepth > 0))) {
+    m2_lexer_Token tp = m2_lexer_lexer_next(&(lx_p), src);
+    if (((tp).kind == m18_native_x64_TK_EOF)) {
+    break;
+    }
+    if (((tp).kind == m18_native_x64_TK_LPAREN)) {
+    pdepth = jig_add_u64((uint64_t)(pdepth), (uint64_t)(1));
+    }
+    else     if (((tp).kind == m18_native_x64_TK_RPAREN)) {
+    pdepth = jig_sub_u64((uint64_t)(pdepth), (uint64_t)(1));
+    }
+    }
+    m2_lexer_Token after_rp = m2_lexer_lexer_next(&(lx_p), src);
+    if (((pdepth == 0) && ((after_rp).kind == m18_native_x64_TK_SEMICOLON))) {
+    st->lx_idx = sv_rhs;
+    m18_native_x64_nx_primary(st, src);
+    if ((!st->last_is_f64)) {
+    if (is_add_su) {
+    m18_native_x64_em3(st, 0x49, 0x01, ((uint8_t)(jig_add_i64((int64_t)(0xC4), (int64_t)(((uint8_t)(r_su)))))));
+    }
+    else {
+    m18_native_x64_em3(st, 0x49, 0x29, ((uint8_t)(jig_add_i64((int64_t)(0xC4), (int64_t)(((uint8_t)(r_su)))))));
+    }
+    did_self_upd = true;
+    }
+    }
+    }
+    }
+    }
+    if ((!did_self_upd)) {
+    st->lx_idx = sv_su;
+    }
+    }
+    }
+    if ((!did_self_upd)) {
     m18_native_x64_nx_expr(st, src);
     if ((vi >= 0)) {
     m18_native_x64_em_store_var_scalar(st, ((size_t)(vi)));
+    }
     }
     }
     if (((m18_native_x64_nx_peek(st, src)).kind == m18_native_x64_TK_SEMICOLON)) {
@@ -19081,9 +19596,12 @@ static size_t m18_native_x64_emit_native_x64_full(jig_opt_handle head, jig_slice
     if (((st).used_regs >= 4)) {
     m18_native_x64_em2(&(st), 0x41, 0x57);
     }
+    if (((st).used_regs >= 5)) {
+    m18_native_x64_em1(&(st), 0x53);
+    }
     size_t sub_bytes = m39_native_obj_align_up(jig_add_u64((uint64_t)(jig_sub_u64((uint64_t)((st).frame_bytes), (uint64_t)(jig_mul_u64((uint64_t)((st).used_regs), (uint64_t)(8))))), (uint64_t)(16)), 16);
     m18_native_x64_em_sub_rsp_probe(&(st), sub_bytes);
-    m18_native_x64_em4(&(st), 0x4C, 0x89, 0x55, 0xD8);
+    m18_native_x64_em4(&(st), 0x4C, 0x89, 0x55, 0xD0);
     size_t pi = 0;
     while ((pi < param_cnt)) {
     if (target_win) {
@@ -19588,9 +20106,12 @@ static size_t m18_native_x64_emit_native_x64_mod_obj(jig_opt_handle head, jig_sl
     if (((st).used_regs >= 4)) {
     m18_native_x64_em2(&(st), 0x41, 0x57);
     }
+    if (((st).used_regs >= 5)) {
+    m18_native_x64_em1(&(st), 0x53);
+    }
     size_t sub_bytes = m39_native_obj_align_up(jig_add_u64((uint64_t)(jig_sub_u64((uint64_t)((st).frame_bytes), (uint64_t)(jig_mul_u64((uint64_t)((st).used_regs), (uint64_t)(8))))), (uint64_t)(16)), 16);
     m18_native_x64_em_sub_rsp_probe(&(st), sub_bytes);
-    m18_native_x64_em4(&(st), 0x4C, 0x89, 0x55, 0xD8);
+    m18_native_x64_em4(&(st), 0x4C, 0x89, 0x55, 0xD0);
     if ((((st).m2).is_entry_mod && m1_diag_slices_equal(fn_nm, ((jig_slice_u8_const){ (const uint8_t*)"main", sizeof("main") - 1 })))) {
     size_t sa_idx = m40_native_m2_m2_get_or_add_ext(&((st).m2), ((jig_slice_u8_const){ (const uint8_t*)"jig_os_set_args", sizeof("jig_os_set_args") - 1 }));
     m18_native_x64_nx_emit_aligned_call_ext_idx(&(st), sa_idx);
@@ -20579,15 +21100,623 @@ static void m41_native_link_emit_win32_runtime(m41_native_link_LinkState* restri
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_fs_read", sizeof("jig_os_fs_read") - 1 }), ret_m1);
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_fs_seek", sizeof("jig_os_fs_seek") - 1 }), ret_m1);
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_fs_write_all", sizeof("jig_os_fs_write_all") - 1 }), ret_m1);
-    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_close_fd", sizeof("jig_os_proc_close_fd") - 1 }), ret_m1);
-    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_kill_and_wait", sizeof("jig_os_proc_kill_and_wait") - 1 }), ret_m1);
-    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_read_fd", sizeof("jig_os_proc_read_fd") - 1 }), ret_m1);
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_spawn", sizeof("jig_os_proc_spawn") - 1 }), ret_m1);
-    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_spawn1", sizeof("jig_os_proc_spawn1") - 1 }), ret_m1);
-    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_spawn2", sizeof("jig_os_proc_spawn2") - 1 }), ret_m1);
-    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_wait", sizeof("jig_os_proc_wait") - 1 }), ret_m1);
-    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_write_fd", sizeof("jig_os_proc_write_fd") - 1 }), ret_m1);
+    m41_native_link_s_align16(ls);
+    size_t win_alloc_hnd_off = ls->stub_len;
+    m41_native_link_s_rip_data(ls, 0x48, 0x8D, 0x15, m41_native_link_DATA_HND_TAB);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 1);
+    size_t l_ah_loop = ls->stub_len;
+    m41_native_link_s3(ls, 0x83, 0xF8, 64);
+    m41_native_link_s2(ls, 0x0F, 0x8D);
+    size_t j_ah_fail = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0x83, 0x3C, 0xC2);
+    m41_native_link_s1(ls, 0x00);
+    m41_native_link_s2(ls, 0x0F, 0x84);
+    size_t j_ah_ok = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s2(ls, 0xFF, 0xC0);
+    m41_native_link_s1(ls, 0xE9);
+    size_t j_ah_back = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, j_ah_back, l_ah_loop);
+    size_t l_ah_ok = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_ah_ok, l_ah_ok);
+    m41_native_link_s4(ls, 0x48, 0x89, 0x0C, 0xC2);
+    m41_native_link_s1(ls, 0xC3);
+    size_t l_ah_fail = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_ah_fail, l_ah_fail);
+    m41_native_link_s3(ls, 0x48, 0xC7, 0xC0);
+    m41_native_link_s_u32(ls, 0xFFFFFFFF);
+    m41_native_link_s1(ls, 0xC3);
+    m41_native_link_s_align16(ls);
+    size_t win_close_fd_off = ls->stub_len;
+    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_close_fd", sizeof("jig_os_proc_close_fd") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(win_close_fd_off)));
+    m41_native_link_s1(ls, 0x55);
+    m41_native_link_s3(ls, 0x48, 0x89, 0xE5);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xEC, 0x20);
+    m41_native_link_s3(ls, 0x83, 0xF9, 1);
+    m41_native_link_s2(ls, 0x0F, 0x8C);
+    size_t j_cf_done1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s3(ls, 0x83, 0xF9, 64);
+    m41_native_link_s2(ls, 0x0F, 0x8D);
+    size_t j_cf_done2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s3(ls, 0x48, 0x63, 0xC1);
+    m41_native_link_s_rip_data(ls, 0x48, 0x8D, 0x15, m41_native_link_DATA_HND_TAB);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x0C, 0xC2);
+    m41_native_link_s3(ls, 0x48, 0x85, 0xC9);
+    m41_native_link_s2(ls, 0x0F, 0x84);
+    size_t j_cf_done3 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0xC7, 0x04, 0xC2);
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_CLOSE_HANDLE);
+    size_t l_cf_done = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_cf_done1, l_cf_done);
+    m41_native_link_s_patch_rel32(ls, j_cf_done2, l_cf_done);
+    m41_native_link_s_patch_rel32(ls, j_cf_done3, l_cf_done);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xC4, 0x20);
+    m41_native_link_s1(ls, 0x5D);
+    m41_native_link_s1(ls, 0xC3);
+    m41_native_link_s_align16(ls);
+    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_read_fd", sizeof("jig_os_proc_read_fd") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
+    m41_native_link_s1(ls, 0x55);
+    m41_native_link_s3(ls, 0x48, 0x89, 0xE5);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xEC, 0x40);
+    m41_native_link_s3(ls, 0x83, 0xF9, 1);
+    m41_native_link_s2(ls, 0x0F, 0x8C);
+    size_t j_rf_z1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s3(ls, 0x83, 0xF9, 64);
+    m41_native_link_s2(ls, 0x0F, 0x8D);
+    size_t j_rf_z2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s3(ls, 0x48, 0x63, 0xC1);
+    m41_native_link_s_rip_data(ls, 0x4C, 0x8D, 0x15, m41_native_link_DATA_HND_TAB);
+    m41_native_link_s4(ls, 0x49, 0x8B, 0x0C, 0xC2);
+    m41_native_link_s3(ls, 0x48, 0x85, 0xC9);
+    m41_native_link_s2(ls, 0x0F, 0x84);
+    size_t j_rf_z3 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x4C, 0x8B, 0x42, 0x08);
+    m41_native_link_s3(ls, 0x48, 0x8B, 0x12);
+    m41_native_link_s4(ls, 0xC7, 0x44, 0x24, 0x30);
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x4C, 0x8D, 0x4C, 0x24);
+    m41_native_link_s1(ls, 0x30);
+    m41_native_link_s4(ls, 0x48, 0xC7, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x20);
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_READ_FILE);
+    m41_native_link_s2(ls, 0x85, 0xC0);
+    m41_native_link_s2(ls, 0x0F, 0x84);
+    size_t j_rf_z4 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x8B, 0x44, 0x24, 0x30);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xC4, 0x40);
+    m41_native_link_s1(ls, 0x5D);
+    m41_native_link_s1(ls, 0xC3);
+    size_t l_rf_z = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_rf_z1, l_rf_z);
+    m41_native_link_s_patch_rel32(ls, j_rf_z2, l_rf_z);
+    m41_native_link_s_patch_rel32(ls, j_rf_z3, l_rf_z);
+    m41_native_link_s_patch_rel32(ls, j_rf_z4, l_rf_z);
+    m41_native_link_s2(ls, 0x31, 0xC0);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xC4, 0x40);
+    m41_native_link_s1(ls, 0x5D);
+    m41_native_link_s1(ls, 0xC3);
+    m41_native_link_s_align16(ls);
+    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_write_fd", sizeof("jig_os_proc_write_fd") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
+    m41_native_link_s1(ls, 0x55);
+    m41_native_link_s3(ls, 0x48, 0x89, 0xE5);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xEC, 0x40);
+    m41_native_link_s3(ls, 0x83, 0xF9, 1);
+    m41_native_link_s2(ls, 0x0F, 0x8C);
+    size_t j_wf_e1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s3(ls, 0x83, 0xF9, 64);
+    m41_native_link_s2(ls, 0x0F, 0x8D);
+    size_t j_wf_e2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s3(ls, 0x48, 0x63, 0xC1);
+    m41_native_link_s_rip_data(ls, 0x4C, 0x8D, 0x15, m41_native_link_DATA_HND_TAB);
+    m41_native_link_s4(ls, 0x49, 0x8B, 0x0C, 0xC2);
+    m41_native_link_s3(ls, 0x48, 0x85, 0xC9);
+    m41_native_link_s2(ls, 0x0F, 0x84);
+    size_t j_wf_e3 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x4C, 0x8B, 0x42, 0x08);
+    m41_native_link_s3(ls, 0x48, 0x8B, 0x12);
+    m41_native_link_s4(ls, 0xC7, 0x44, 0x24, 0x30);
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x4C, 0x8D, 0x4C, 0x24);
+    m41_native_link_s1(ls, 0x30);
+    m41_native_link_s4(ls, 0x48, 0xC7, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x20);
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_WRITE_FILE);
+    m41_native_link_s2(ls, 0x85, 0xC0);
+    m41_native_link_s2(ls, 0x0F, 0x84);
+    size_t j_wf_e4 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x8B, 0x44, 0x24, 0x30);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xC4, 0x40);
+    m41_native_link_s1(ls, 0x5D);
+    m41_native_link_s1(ls, 0xC3);
+    size_t l_wf_e = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_wf_e1, l_wf_e);
+    m41_native_link_s_patch_rel32(ls, j_wf_e2, l_wf_e);
+    m41_native_link_s_patch_rel32(ls, j_wf_e3, l_wf_e);
+    m41_native_link_s_patch_rel32(ls, j_wf_e4, l_wf_e);
+    m41_native_link_s3(ls, 0x48, 0xC7, 0xC0);
+    m41_native_link_s_u32(ls, 0xFFFFFFFF);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xC4, 0x40);
+    m41_native_link_s1(ls, 0x5D);
+    m41_native_link_s1(ls, 0xC3);
+    m41_native_link_s_align16(ls);
+    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_wait", sizeof("jig_os_proc_wait") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
+    m41_native_link_s1(ls, 0x55);
+    m41_native_link_s3(ls, 0x48, 0x89, 0xE5);
+    m41_native_link_s2(ls, 0x41, 0x54);
+    m41_native_link_s2(ls, 0x41, 0x55);
+    m41_native_link_s2(ls, 0x41, 0x56);
+    m41_native_link_s2(ls, 0x41, 0x57);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xEC, 0x30);
+    m41_native_link_s3(ls, 0x41, 0x89, 0xCC);
+    m41_native_link_s3(ls, 0x41, 0x89, 0xD5);
+    m41_native_link_s3(ls, 0x45, 0x89, 0xC6);
+    m41_native_link_s3(ls, 0x45, 0x89, 0xCF);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xE9);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_wc1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_wc1, win_close_fd_off);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xF1);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_wc2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_wc2, win_close_fd_off);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xF9);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_wc3 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_wc3, win_close_fd_off);
+    m41_native_link_s4(ls, 0x41, 0x83, 0xFC, 1);
+    m41_native_link_s2(ls, 0x0F, 0x8C);
+    size_t j_pw_e1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x41, 0x83, 0xFC, 64);
+    m41_native_link_s2(ls, 0x0F, 0x8D);
+    size_t j_pw_e2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s3(ls, 0x49, 0x63, 0xC4);
+    m41_native_link_s_rip_data(ls, 0x48, 0x8D, 0x15, m41_native_link_DATA_HND_TAB);
+    m41_native_link_s4(ls, 0x4C, 0x8B, 0x2C, 0xC2);
+    m41_native_link_s3(ls, 0x4D, 0x85, 0xED);
+    m41_native_link_s2(ls, 0x0F, 0x84);
+    size_t j_pw_e3 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0xC7, 0x04, 0xC2);
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s3(ls, 0x4C, 0x89, 0xE9);
+    m41_native_link_s1(ls, 0xBA);
+    m41_native_link_s_u32(ls, 0xFFFFFFFF);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_WAIT_SINGLE);
+    m41_native_link_s4(ls, 0xC7, 0x44, 0x24, 0x20);
+    m41_native_link_s_u32(ls, 1);
+    m41_native_link_s3(ls, 0x4C, 0x89, 0xE9);
+    m41_native_link_s4(ls, 0x48, 0x8D, 0x54, 0x24);
+    m41_native_link_s1(ls, 0x20);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_GET_EXIT_CODE);
+    m41_native_link_s4(ls, 0x44, 0x8B, 0x74, 0x24);
+    m41_native_link_s1(ls, 0x20);
+    m41_native_link_s3(ls, 0x4C, 0x89, 0xE9);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_CLOSE_HANDLE);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xF0);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xC4, 0x30);
+    m41_native_link_s2(ls, 0x41, 0x5F);
+    m41_native_link_s2(ls, 0x41, 0x5E);
+    m41_native_link_s2(ls, 0x41, 0x5D);
+    m41_native_link_s2(ls, 0x41, 0x5C);
+    m41_native_link_s1(ls, 0x5D);
+    m41_native_link_s1(ls, 0xC3);
+    size_t l_pw_e = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_pw_e1, l_pw_e);
+    m41_native_link_s_patch_rel32(ls, j_pw_e2, l_pw_e);
+    m41_native_link_s_patch_rel32(ls, j_pw_e3, l_pw_e);
+    m41_native_link_s3(ls, 0x48, 0xC7, 0xC0);
+    m41_native_link_s_u32(ls, 0xFFFFFFFF);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xC4, 0x30);
+    m41_native_link_s2(ls, 0x41, 0x5F);
+    m41_native_link_s2(ls, 0x41, 0x5E);
+    m41_native_link_s2(ls, 0x41, 0x5D);
+    m41_native_link_s2(ls, 0x41, 0x5C);
+    m41_native_link_s1(ls, 0x5D);
+    m41_native_link_s1(ls, 0xC3);
+    m41_native_link_s_align16(ls);
+    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_kill_and_wait", sizeof("jig_os_proc_kill_and_wait") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
+    m41_native_link_s1(ls, 0x55);
+    m41_native_link_s3(ls, 0x48, 0x89, 0xE5);
+    m41_native_link_s2(ls, 0x41, 0x54);
+    m41_native_link_s2(ls, 0x41, 0x55);
+    m41_native_link_s2(ls, 0x41, 0x56);
+    m41_native_link_s2(ls, 0x41, 0x57);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xEC, 0x30);
+    m41_native_link_s3(ls, 0x41, 0x89, 0xCC);
+    m41_native_link_s3(ls, 0x41, 0x89, 0xD5);
+    m41_native_link_s3(ls, 0x45, 0x89, 0xC6);
+    m41_native_link_s3(ls, 0x45, 0x89, 0xCF);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xE9);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_kc1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_kc1, win_close_fd_off);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xF1);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_kc2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_kc2, win_close_fd_off);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xF9);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_kc3 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_kc3, win_close_fd_off);
+    m41_native_link_s4(ls, 0x41, 0x83, 0xFC, 1);
+    m41_native_link_s2(ls, 0x0F, 0x8C);
+    size_t j_pk_d1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x41, 0x83, 0xFC, 64);
+    m41_native_link_s2(ls, 0x0F, 0x8D);
+    size_t j_pk_d2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s3(ls, 0x49, 0x63, 0xC4);
+    m41_native_link_s_rip_data(ls, 0x48, 0x8D, 0x15, m41_native_link_DATA_HND_TAB);
+    m41_native_link_s4(ls, 0x4C, 0x8B, 0x2C, 0xC2);
+    m41_native_link_s3(ls, 0x4D, 0x85, 0xED);
+    m41_native_link_s2(ls, 0x0F, 0x84);
+    size_t j_pk_d3 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0xC7, 0x04, 0xC2);
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s3(ls, 0x4C, 0x89, 0xE9);
+    m41_native_link_s1(ls, 0xBA);
+    m41_native_link_s_u32(ls, 1);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_TERM_PROC);
+    m41_native_link_s3(ls, 0x4C, 0x89, 0xE9);
+    m41_native_link_s1(ls, 0xBA);
+    m41_native_link_s_u32(ls, 0xFFFFFFFF);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_WAIT_SINGLE);
+    m41_native_link_s3(ls, 0x4C, 0x89, 0xE9);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_CLOSE_HANDLE);
+    size_t l_pk_d = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_pk_d1, l_pk_d);
+    m41_native_link_s_patch_rel32(ls, j_pk_d2, l_pk_d);
+    m41_native_link_s_patch_rel32(ls, j_pk_d3, l_pk_d);
+    m41_native_link_s2(ls, 0x31, 0xC0);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xC4, 0x30);
+    m41_native_link_s2(ls, 0x41, 0x5F);
+    m41_native_link_s2(ls, 0x41, 0x5E);
+    m41_native_link_s2(ls, 0x41, 0x5D);
+    m41_native_link_s2(ls, 0x41, 0x5C);
+    m41_native_link_s1(ls, 0x5D);
+    m41_native_link_s1(ls, 0xC3);
+    m41_native_link_s_align16(ls);
+    size_t win_spawn_cmd_off = ls->stub_len;
+    m41_native_link_s1(ls, 0x55);
+    m41_native_link_s3(ls, 0x48, 0x89, 0xE5);
+    m41_native_link_s1(ls, 0x53);
+    m41_native_link_s1(ls, 0x56);
+    m41_native_link_s1(ls, 0x57);
+    m41_native_link_s2(ls, 0x41, 0x54);
+    m41_native_link_s2(ls, 0x41, 0x55);
+    m41_native_link_s2(ls, 0x41, 0x56);
+    m41_native_link_s2(ls, 0x41, 0x57);
+    m41_native_link_s3(ls, 0x48, 0x81, 0xEC);
+    m41_native_link_s_u32(ls, 0x128);
+    m41_native_link_s3(ls, 0x49, 0x89, 0xCC);
+    m41_native_link_s3(ls, 0x49, 0x89, 0xD5);
+    m41_native_link_s4(ls, 0xC7, 0x44, 0x24, 0x60);
+    m41_native_link_s_u32(ls, 24);
+    m41_native_link_s4(ls, 0x48, 0xC7, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x68);
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0xC7, 0x44, 0x24, 0x70);
+    m41_native_link_s_u32(ls, 1);
+    m41_native_link_s4(ls, 0x48, 0x8D, 0x4C, 0x24);
+    m41_native_link_s1(ls, 0x78);
+    m41_native_link_s4(ls, 0x48, 0x8D, 0x54, 0x24);
+    m41_native_link_s1(ls, 0x80);
+    m41_native_link_s4(ls, 0x4C, 0x8D, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x60);
+    m41_native_link_s3(ls, 0x45, 0x31, 0xC9);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_CREATE_PIPE);
+    m41_native_link_s2(ls, 0x85, 0xC0);
+    m41_native_link_s2(ls, 0x0F, 0x84);
+    size_t j_sp_f0 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x8C, 0x24);
+    m41_native_link_s_u32(ls, 0x80);
+    m41_native_link_s1(ls, 0xBA);
+    m41_native_link_s_u32(ls, 1);
+    m41_native_link_s3(ls, 0x45, 0x31, 0xC0);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_SET_HND_INFO);
+    m41_native_link_s4(ls, 0x48, 0x8D, 0x8C, 0x24);
+    m41_native_link_s_u32(ls, 0x88);
+    m41_native_link_s4(ls, 0x48, 0x8D, 0x94, 0x24);
+    m41_native_link_s_u32(ls, 0x90);
+    m41_native_link_s4(ls, 0x4C, 0x8D, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x60);
+    m41_native_link_s3(ls, 0x45, 0x31, 0xC9);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_CREATE_PIPE);
+    m41_native_link_s2(ls, 0x85, 0xC0);
+    m41_native_link_s2(ls, 0x0F, 0x84);
+    size_t j_sp_f1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x8C, 0x24);
+    m41_native_link_s_u32(ls, 0x88);
+    m41_native_link_s1(ls, 0xBA);
+    m41_native_link_s_u32(ls, 1);
+    m41_native_link_s3(ls, 0x45, 0x31, 0xC0);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_SET_HND_INFO);
+    m41_native_link_s4(ls, 0x48, 0x8D, 0xBC, 0x24);
+    m41_native_link_s_u32(ls, 0x98);
+    m41_native_link_s2(ls, 0x31, 0xC0);
+    m41_native_link_s1(ls, 0xB9);
+    m41_native_link_s_u32(ls, 16);
+    m41_native_link_s4(ls, 0xFC, 0xF3, 0x48, 0xAB);
+    m41_native_link_s4(ls, 0xC7, 0x84, 0x24, 0x98);
+    m41_native_link_s1(ls, 0x00);
+    m41_native_link_s1(ls, 0x00);
+    m41_native_link_s1(ls, 0x00);
+    m41_native_link_s_u32(ls, 104);
+    m41_native_link_s4(ls, 0xC7, 0x84, 0x24, 0xD4);
+    m41_native_link_s1(ls, 0x00);
+    m41_native_link_s1(ls, 0x00);
+    m41_native_link_s1(ls, 0x00);
+    m41_native_link_s_u32(ls, 0x100);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x78);
+    m41_native_link_s4(ls, 0x48, 0x89, 0x84, 0x24);
+    m41_native_link_s_u32(ls, 0xE8);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x84, 0x24);
+    m41_native_link_s_u32(ls, 0x90);
+    m41_native_link_s4(ls, 0x48, 0x89, 0x84, 0x24);
+    m41_native_link_s_u32(ls, 0xF0);
+    m41_native_link_s1(ls, 0xB9);
+    m41_native_link_s_u32(ls, 0xFFFFFFF4);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_GET_STD_HANDLE);
+    m41_native_link_s4(ls, 0x48, 0x89, 0x84, 0x24);
+    m41_native_link_s_u32(ls, 0xF8);
+    m41_native_link_s2(ls, 0x31, 0xC9);
+    m41_native_link_s3(ls, 0x4C, 0x89, 0xE2);
+    m41_native_link_s3(ls, 0x45, 0x31, 0xC0);
+    m41_native_link_s3(ls, 0x45, 0x31, 0xC9);
+    m41_native_link_s4(ls, 0x48, 0xC7, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x20);
+    m41_native_link_s_u32(ls, 1);
+    m41_native_link_s4(ls, 0x48, 0xC7, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x28);
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0xC7, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x30);
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0xC7, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x38);
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0x8D, 0x84, 0x24);
+    m41_native_link_s_u32(ls, 0x98);
+    m41_native_link_s4(ls, 0x48, 0x89, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x40);
+    m41_native_link_s4(ls, 0x48, 0x8D, 0x84, 0x24);
+    m41_native_link_s_u32(ls, 0x100);
+    m41_native_link_s4(ls, 0x48, 0x89, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x48);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_CREATE_PROC);
+    m41_native_link_s2(ls, 0x89, 0xC3);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x4C, 0x24);
+    m41_native_link_s1(ls, 0x78);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_CLOSE_HANDLE);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x8C, 0x24);
+    m41_native_link_s_u32(ls, 0x90);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_CLOSE_HANDLE);
+    m41_native_link_s2(ls, 0x85, 0xDB);
+    m41_native_link_s2(ls, 0x0F, 0x84);
+    size_t j_sp_f2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x8C, 0x24);
+    m41_native_link_s_u32(ls, 0x108);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_CLOSE_HANDLE);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x8C, 0x24);
+    m41_native_link_s_u32(ls, 0x100);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_ah1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_ah1, win_alloc_hnd_off);
+    m41_native_link_s3(ls, 0x48, 0x63, 0xC0);
+    m41_native_link_s4(ls, 0x49, 0x89, 0x45, 0x00);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x8C, 0x24);
+    m41_native_link_s_u32(ls, 0x80);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_ah2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_ah2, win_alloc_hnd_off);
+    m41_native_link_s3(ls, 0x48, 0x63, 0xC0);
+    m41_native_link_s4(ls, 0x49, 0x89, 0x45, 0x08);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x8C, 0x24);
+    m41_native_link_s_u32(ls, 0x88);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_ah3 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_ah3, win_alloc_hnd_off);
+    m41_native_link_s3(ls, 0x48, 0x63, 0xC0);
+    m41_native_link_s4(ls, 0x49, 0x89, 0x45, 0x10);
+    m41_native_link_s4(ls, 0x49, 0xC7, 0x45, 0x18);
+    m41_native_link_s_u32(ls, 0xFFFFFFFF);
+    m41_native_link_s2(ls, 0x31, 0xC0);
+    m41_native_link_s1(ls, 0xE9);
+    size_t j_sp_ret = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    size_t l_sp_f2 = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_sp_f2, l_sp_f2);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x8C, 0x24);
+    m41_native_link_s_u32(ls, 0x80);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_CLOSE_HANDLE);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x8C, 0x24);
+    m41_native_link_s_u32(ls, 0x88);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_CLOSE_HANDLE);
+    m41_native_link_s1(ls, 0xE9);
+    size_t j_sp_f2_0 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    size_t l_sp_f1 = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_sp_f1, l_sp_f1);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x4C, 0x24);
+    m41_native_link_s1(ls, 0x78);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_CLOSE_HANDLE);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x8C, 0x24);
+    m41_native_link_s_u32(ls, 0x80);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_CLOSE_HANDLE);
+    size_t l_sp_f0 = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_sp_f0, l_sp_f0);
+    m41_native_link_s_patch_rel32(ls, j_sp_f2_0, l_sp_f0);
+    m41_native_link_s3(ls, 0x48, 0xC7, 0xC0);
+    m41_native_link_s_u32(ls, 0xFFFFFFFF);
+    size_t l_sp_ret = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_sp_ret, l_sp_ret);
+    m41_native_link_s3(ls, 0x48, 0x81, 0xC4);
+    m41_native_link_s_u32(ls, 0x128);
+    m41_native_link_s2(ls, 0x41, 0x5F);
+    m41_native_link_s2(ls, 0x41, 0x5E);
+    m41_native_link_s2(ls, 0x41, 0x5D);
+    m41_native_link_s2(ls, 0x41, 0x5C);
+    m41_native_link_s1(ls, 0x5F);
+    m41_native_link_s1(ls, 0x5E);
+    m41_native_link_s1(ls, 0x5B);
+    m41_native_link_s1(ls, 0x5D);
+    m41_native_link_s1(ls, 0xC3);
+    m41_native_link_s_align16(ls);
+    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_spawn1", sizeof("jig_os_proc_spawn1") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
+    m41_native_link_s3(ls, 0x4C, 0x8B, 0x01);
+    m41_native_link_s4(ls, 0x4C, 0x8B, 0x49, 0x08);
+    m41_native_link_s3(ls, 0x48, 0x8B, 0x12);
+    m41_native_link_s_rip_data(ls, 0x48, 0x8D, 0x0D, m41_native_link_DATA_CMD_BUF);
+    m41_native_link_s2(ls, 0x31, 0xC0);
+    size_t l_s1_cp = ls->stub_len;
+    m41_native_link_s3(ls, 0x4C, 0x39, 0xC8);
+    m41_native_link_s2(ls, 0x0F, 0x83);
+    size_t j_s1_dn = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s2(ls, 0x48, 0x3D);
+    m41_native_link_s_u32(ls, 2040);
+    m41_native_link_s2(ls, 0x0F, 0x83);
+    size_t j_s1_dn2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x45, 0x0F, 0xB6, 0x14);
+    m41_native_link_s1(ls, 0x00);
+    m41_native_link_s4(ls, 0x44, 0x88, 0x14, 0x01);
+    m41_native_link_s3(ls, 0x48, 0xFF, 0xC0);
+    m41_native_link_s1(ls, 0xE9);
+    size_t j_s1_bk = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, j_s1_bk, l_s1_cp);
+    size_t l_s1_dn = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_s1_dn, l_s1_dn);
+    m41_native_link_s_patch_rel32(ls, j_s1_dn2, l_s1_dn);
+    m41_native_link_s4(ls, 0xC6, 0x04, 0x01, 0x00);
+    m41_native_link_s1(ls, 0xE9);
+    size_t j_s1_go = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, j_s1_go, win_spawn_cmd_off);
+    m41_native_link_s_align16(ls);
+    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_spawn2", sizeof("jig_os_proc_spawn2") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
+    m41_native_link_s3(ls, 0x4C, 0x8B, 0x11);
+    m41_native_link_s4(ls, 0x4C, 0x8B, 0x59, 0x08);
+    m41_native_link_s3(ls, 0x4C, 0x8B, 0x0A);
+    m41_native_link_s3(ls, 0x49, 0x89, 0xD1);
+    m41_native_link_s3(ls, 0x49, 0x8B, 0x10);
+    m41_native_link_s_rip_data(ls, 0x48, 0x8D, 0x0D, m41_native_link_DATA_CMD_BUF);
+    m41_native_link_s2(ls, 0x31, 0xC0);
+    size_t l_s2_p1 = ls->stub_len;
+    m41_native_link_s3(ls, 0x4C, 0x39, 0xD8);
+    m41_native_link_s2(ls, 0x0F, 0x83);
+    size_t j_s2_d1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s2(ls, 0x48, 0x3D);
+    m41_native_link_s_u32(ls, 1020);
+    m41_native_link_s2(ls, 0x0F, 0x83);
+    size_t j_s2_d1b = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x45, 0x0F, 0xB6, 0x04);
+    m41_native_link_s1(ls, 0x02);
+    m41_native_link_s4(ls, 0x44, 0x88, 0x04, 0x01);
+    m41_native_link_s3(ls, 0x48, 0xFF, 0xC0);
+    m41_native_link_s1(ls, 0xE9);
+    size_t j_s2_b1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, j_s2_b1, l_s2_p1);
+    size_t l_s2_d1 = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_s2_d1, l_s2_d1);
+    m41_native_link_s_patch_rel32(ls, j_s2_d1b, l_s2_d1);
+    m41_native_link_s4(ls, 0xC6, 0x04, 0x01, 0x20);
+    m41_native_link_s3(ls, 0x48, 0xFF, 0xC0);
+    m41_native_link_s3(ls, 0x4D, 0x8B, 0x11);
+    m41_native_link_s4(ls, 0x4D, 0x8B, 0x59, 0x08);
+    m41_native_link_s3(ls, 0x45, 0x31, 0xC9);
+    size_t l_s2_p2 = ls->stub_len;
+    m41_native_link_s3(ls, 0x4D, 0x39, 0xD9);
+    m41_native_link_s2(ls, 0x0F, 0x83);
+    size_t j_s2_d2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s2(ls, 0x48, 0x3D);
+    m41_native_link_s_u32(ls, 2040);
+    m41_native_link_s2(ls, 0x0F, 0x83);
+    size_t j_s2_d2b = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x47, 0x0F, 0xB6, 0x04);
+    m41_native_link_s1(ls, 0x0A);
+    m41_native_link_s4(ls, 0x44, 0x88, 0x04, 0x01);
+    m41_native_link_s3(ls, 0x48, 0xFF, 0xC0);
+    m41_native_link_s3(ls, 0x49, 0xFF, 0xC1);
+    m41_native_link_s1(ls, 0xE9);
+    size_t j_s2_b2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, j_s2_b2, l_s2_p2);
+    size_t l_s2_d2 = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_s2_d2, l_s2_d2);
+    m41_native_link_s_patch_rel32(ls, j_s2_d2b, l_s2_d2);
+    m41_native_link_s4(ls, 0xC6, 0x04, 0x01, 0x00);
+    m41_native_link_s1(ls, 0xE9);
+    size_t j_s2_go = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, j_s2_go, win_spawn_cmd_off);
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_stdin_read_line_into", sizeof("jig_os_stdin_read_line_into") - 1 }), ret_m1);
+    m41_native_link_s_align16(ls);
+    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_panic_assert", sizeof("jig_os_panic_assert") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
+    m41_native_link_s1(ls, 0x55);
+    m41_native_link_s3(ls, 0x48, 0x89, 0xE5);
+    m41_native_link_s2(ls, 0x41, 0x54);
+    m41_native_link_s2(ls, 0x41, 0x55);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xEC, 0x40);
+    m41_native_link_s3(ls, 0x49, 0x89, 0xCC);
+    m41_native_link_s3(ls, 0x49, 0x89, 0xD5);
+    m41_native_link_s1(ls, 0xB9);
+    m41_native_link_s_u32(ls, 0xFFFFFFF4);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_GET_STD_HANDLE);
+    m41_native_link_s3(ls, 0x48, 0x89, 0xC1);
+    m41_native_link_s3(ls, 0x4C, 0x89, 0xE2);
+    m41_native_link_s3(ls, 0x4D, 0x89, 0xE8);
+    m41_native_link_s4(ls, 0x4C, 0x8D, 0x4C, 0x24);
+    m41_native_link_s1(ls, 0x30);
+    m41_native_link_s4(ls, 0x48, 0xC7, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x20);
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_WRITE_FILE);
+    m41_native_link_s1(ls, 0xB9);
+    m41_native_link_s_u32(ls, 134);
+    m41_native_link_s_call_iat(ls, m41_native_link_IAT_EXIT_PROCESS);
+    m41_native_link_s1(ls, 0xC3);
     m41_native_link_s_align16(ls);
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_l3_arena_remove", sizeof("jig_l3_arena_remove") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
     m41_native_link_s3(ls, 0x4D, 0x85, 0xC0);
@@ -21131,73 +22260,304 @@ static void m41_native_link_emit_linux_runtime(m41_native_link_LinkState* restri
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_fs_read", sizeof("jig_os_fs_read") - 1 }), lret_m1);
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_fs_seek", sizeof("jig_os_fs_seek") - 1 }), lret_m1);
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_fs_write_all", sizeof("jig_os_fs_write_all") - 1 }), lret_m1);
-    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_close_fd", sizeof("jig_os_proc_close_fd") - 1 }), lret_m1);
-    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_kill_and_wait", sizeof("jig_os_proc_kill_and_wait") - 1 }), lret_m1);
-    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_read_fd", sizeof("jig_os_proc_read_fd") - 1 }), lret_m1);
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_spawn", sizeof("jig_os_proc_spawn") - 1 }), lret_m1);
+    m41_native_link_s_align16(ls);
+    size_t lin_close_fd_off = ls->stub_len;
+    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_close_fd", sizeof("jig_os_proc_close_fd") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(lin_close_fd_off)));
+    m41_native_link_s2(ls, 0x85, 0xFF);
+    m41_native_link_s2(ls, 0x0F, 0x88);
+    size_t j_lcf_done = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 3);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    size_t l_lcf_done = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_lcf_done, l_lcf_done);
+    m41_native_link_s1(ls, 0xC3);
+    m41_native_link_s_align16(ls);
+    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_read_fd", sizeof("jig_os_proc_read_fd") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
+    m41_native_link_s2(ls, 0x85, 0xFF);
+    m41_native_link_s2(ls, 0x0F, 0x88);
+    size_t j_lrf_z = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x56, 0x08);
+    m41_native_link_s3(ls, 0x48, 0x8B, 0x36);
+    m41_native_link_s2(ls, 0x31, 0xC0);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s3(ls, 0x48, 0x85, 0xC0);
+    m41_native_link_s2(ls, 0x0F, 0x88);
+    size_t j_lrf_z2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s1(ls, 0xC3);
+    size_t l_lrf_z = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_lrf_z, l_lrf_z);
+    m41_native_link_s_patch_rel32(ls, j_lrf_z2, l_lrf_z);
+    m41_native_link_s2(ls, 0x31, 0xC0);
+    m41_native_link_s1(ls, 0xC3);
+    m41_native_link_s_align16(ls);
+    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_write_fd", sizeof("jig_os_proc_write_fd") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
+    m41_native_link_s2(ls, 0x85, 0xFF);
+    m41_native_link_s2(ls, 0x0F, 0x88);
+    size_t j_lwf_e = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0x8B, 0x56, 0x08);
+    m41_native_link_s3(ls, 0x48, 0x8B, 0x36);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 1);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s1(ls, 0xC3);
+    size_t l_lwf_e = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_lwf_e, l_lwf_e);
+    m41_native_link_s3(ls, 0x48, 0xC7, 0xC0);
+    m41_native_link_s_u32(ls, 0xFFFFFFFF);
+    m41_native_link_s1(ls, 0xC3);
+    m41_native_link_s_align16(ls);
+    size_t lin_spawn_core_off = ls->stub_len;
+    m41_native_link_s4(ls, 0x48, 0x83, 0xEC, 0x20);
+    m41_native_link_s3(ls, 0x48, 0x89, 0xE7);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 22);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s3(ls, 0x48, 0x85, 0xC0);
+    m41_native_link_s2(ls, 0x0F, 0x88);
+    size_t j_lsc_e0 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0x8D, 0x7C, 0x24);
+    m41_native_link_s1(ls, 0x08);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 22);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s3(ls, 0x48, 0x85, 0xC0);
+    m41_native_link_s2(ls, 0x0F, 0x88);
+    size_t j_lsc_e1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 57);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s3(ls, 0x48, 0x85, 0xC0);
+    m41_native_link_s2(ls, 0x0F, 0x88);
+    size_t j_lsc_e2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s2(ls, 0x0F, 0x85);
+    size_t j_lsc_par = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s3(ls, 0x8B, 0x3C, 0x24);
+    m41_native_link_s2(ls, 0x31, 0xF6);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 33);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s4(ls, 0x8B, 0x7C, 0x24, 0x0C);
+    m41_native_link_s1(ls, 0xBE);
+    m41_native_link_s_u32(ls, 1);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 33);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s3(ls, 0x8B, 0x3C, 0x24);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 3);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s4(ls, 0x8B, 0x7C, 0x24, 0x04);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 3);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s4(ls, 0x8B, 0x7C, 0x24, 0x08);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 3);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s4(ls, 0x8B, 0x7C, 0x24, 0x0C);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 3);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s2(ls, 0x6A, 0x00);
+    m41_native_link_s2(ls, 0x41, 0x56);
+    m41_native_link_s2(ls, 0x41, 0x54);
+    m41_native_link_s3(ls, 0x4C, 0x89, 0xE7);
+    m41_native_link_s3(ls, 0x48, 0x89, 0xE6);
+    m41_native_link_s4(ls, 0x48, 0x8D, 0x54, 0x24);
+    m41_native_link_s1(ls, 0x10);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 59);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s4(ls, 0x41, 0x80, 0x3C, 0x24);
+    m41_native_link_s1(ls, 122);
+    m41_native_link_s2(ls, 0x0F, 0x85);
+    size_t j_lsc_ex = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xEC, 0x10);
+    m41_native_link_s3(ls, 0xC7, 0x04, 0x24);
+    m41_native_link_s_u32(ls, 0x7273752F);
+    m41_native_link_s4(ls, 0xC7, 0x44, 0x24, 0x04);
+    m41_native_link_s_u32(ls, 0x6E69622F);
+    m41_native_link_s4(ls, 0xC7, 0x44, 0x24, 0x08);
+    m41_native_link_s_u32(ls, 0x00337A2F);
+    m41_native_link_s3(ls, 0x48, 0x89, 0xE7);
+    m41_native_link_s4(ls, 0x48, 0x8D, 0x74, 0x24);
+    m41_native_link_s1(ls, 0x10);
+    m41_native_link_s4(ls, 0x48, 0x8D, 0x54, 0x24);
+    m41_native_link_s1(ls, 0x20);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 59);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    size_t l_lsc_ex = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_lsc_ex, l_lsc_ex);
+    m41_native_link_s1(ls, 0xBF);
+    m41_native_link_s_u32(ls, 127);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 231);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    size_t l_lsc_par = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_lsc_par, l_lsc_par);
+    m41_native_link_s3(ls, 0x49, 0x89, 0xC7);
+    m41_native_link_s3(ls, 0x8B, 0x3C, 0x24);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 3);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s4(ls, 0x8B, 0x7C, 0x24, 0x0C);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 3);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s4(ls, 0x4D, 0x89, 0x7D, 0x00);
+    m41_native_link_s4(ls, 0x48, 0x63, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x04);
+    m41_native_link_s4(ls, 0x49, 0x89, 0x45, 0x08);
+    m41_native_link_s4(ls, 0x48, 0x63, 0x44, 0x24);
+    m41_native_link_s1(ls, 0x08);
+    m41_native_link_s4(ls, 0x49, 0x89, 0x45, 0x10);
+    m41_native_link_s4(ls, 0x49, 0xC7, 0x45, 0x18);
+    m41_native_link_s_u32(ls, 0xFFFFFFFF);
+    m41_native_link_s2(ls, 0x31, 0xC0);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xC4, 0x20);
+    m41_native_link_s1(ls, 0xC3);
+    size_t l_lsc_e2 = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_lsc_e2, l_lsc_e2);
+    m41_native_link_s4(ls, 0x8B, 0x7C, 0x24, 0x08);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 3);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s4(ls, 0x8B, 0x7C, 0x24, 0x0C);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 3);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    size_t l_lsc_e1 = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_lsc_e1, l_lsc_e1);
+    m41_native_link_s3(ls, 0x8B, 0x3C, 0x24);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 3);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s4(ls, 0x8B, 0x7C, 0x24, 0x04);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 3);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    size_t l_lsc_e0 = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_lsc_e0, l_lsc_e0);
+    m41_native_link_s3(ls, 0x48, 0xC7, 0xC0);
+    m41_native_link_s_u32(ls, 0xFFFFFFFF);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xC4, 0x20);
+    m41_native_link_s1(ls, 0xC3);
     m41_native_link_s_align16(ls);
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_spawn1", sizeof("jig_os_proc_spawn1") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
     m41_native_link_s1(ls, 0x55);
     m41_native_link_s3(ls, 0x48, 0x89, 0xE5);
     m41_native_link_s2(ls, 0x41, 0x54);
     m41_native_link_s2(ls, 0x41, 0x55);
+    m41_native_link_s2(ls, 0x41, 0x56);
+    m41_native_link_s2(ls, 0x41, 0x57);
     m41_native_link_s3(ls, 0x4C, 0x8B, 0x2E);
     m41_native_link_s1(ls, 0xE8);
     size_t c_lcp_p1 = ls->stub_len;
     m41_native_link_s_u32(ls, 0);
     m41_native_link_s_patch_rel32(ls, c_lcp_p1, copy_path_off);
     m41_native_link_s3(ls, 0x49, 0x89, 0xC4);
-    m41_native_link_s1(ls, 0xB8);
-    m41_native_link_s_u32(ls, 57);
-    m41_native_link_s2(ls, 0x0F, 0x05);
-    m41_native_link_s3(ls, 0x48, 0x85, 0xC0);
-    m41_native_link_s2(ls, 0x0F, 0x88);
-    size_t j_p1_err = ls->stub_len;
+    m41_native_link_s3(ls, 0x45, 0x31, 0xF6);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_lsc1 = ls->stub_len;
     m41_native_link_s_u32(ls, 0);
-    m41_native_link_s2(ls, 0x0F, 0x85);
-    size_t j_p1_par = ls->stub_len;
-    m41_native_link_s_u32(ls, 0);
-    m41_native_link_s2(ls, 0x6A, 0x00);
+    m41_native_link_s_patch_rel32(ls, c_lsc1, lin_spawn_core_off);
+    m41_native_link_s2(ls, 0x41, 0x5F);
+    m41_native_link_s2(ls, 0x41, 0x5E);
+    m41_native_link_s2(ls, 0x41, 0x5D);
+    m41_native_link_s2(ls, 0x41, 0x5C);
+    m41_native_link_s1(ls, 0x5D);
+    m41_native_link_s1(ls, 0xC3);
+    m41_native_link_s_align16(ls);
+    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_spawn2", sizeof("jig_os_proc_spawn2") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
+    m41_native_link_s1(ls, 0x55);
+    m41_native_link_s3(ls, 0x48, 0x89, 0xE5);
     m41_native_link_s2(ls, 0x41, 0x54);
-    m41_native_link_s3(ls, 0x4C, 0x89, 0xE7);
-    m41_native_link_s3(ls, 0x48, 0x89, 0xE6);
-    m41_native_link_s4(ls, 0x48, 0x8D, 0x54, 0x24);
-    m41_native_link_s1(ls, 0x08);
-    m41_native_link_s1(ls, 0xB8);
-    m41_native_link_s_u32(ls, 59);
-    m41_native_link_s2(ls, 0x0F, 0x05);
-    m41_native_link_s1(ls, 0xBF);
-    m41_native_link_s_u32(ls, 127);
-    m41_native_link_s1(ls, 0xB8);
-    m41_native_link_s_u32(ls, 231);
-    m41_native_link_s2(ls, 0x0F, 0x05);
-    size_t l_p1_par = ls->stub_len;
-    m41_native_link_s_patch_rel32(ls, j_p1_par, l_p1_par);
-    m41_native_link_s3(ls, 0x41, 0x89, 0x45);
-    m41_native_link_s1(ls, 0x00);
-    m41_native_link_s4(ls, 0x41, 0xC7, 0x45, 0x04);
-    m41_native_link_s_u32(ls, 0xFFFFFFFF);
-    m41_native_link_s4(ls, 0x41, 0xC7, 0x45, 0x08);
-    m41_native_link_s_u32(ls, 0xFFFFFFFF);
-    m41_native_link_s4(ls, 0x41, 0xC7, 0x45, 0x0C);
-    m41_native_link_s_u32(ls, 0xFFFFFFFF);
+    m41_native_link_s2(ls, 0x41, 0x55);
+    m41_native_link_s2(ls, 0x41, 0x56);
+    m41_native_link_s2(ls, 0x41, 0x57);
+    m41_native_link_s3(ls, 0x4C, 0x8B, 0x2A);
+    m41_native_link_s3(ls, 0x49, 0x89, 0xF6);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_lcp_p2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_lcp_p2, copy_path_off);
+    m41_native_link_s3(ls, 0x49, 0x89, 0xC4);
+    m41_native_link_s3(ls, 0x4D, 0x8B, 0x06);
+    m41_native_link_s4(ls, 0x4D, 0x8B, 0x4E, 0x08);
+    m41_native_link_s_rip_data(ls, 0x4C, 0x8D, 0x35, m41_native_link_DATA_CMD_BUF);
     m41_native_link_s2(ls, 0x31, 0xC0);
+    size_t l_ls2_cp = ls->stub_len;
+    m41_native_link_s3(ls, 0x4C, 0x39, 0xC8);
+    m41_native_link_s2(ls, 0x0F, 0x83);
+    size_t j_ls2_dn = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s2(ls, 0x48, 0x3D);
+    m41_native_link_s_u32(ls, 2040);
+    m41_native_link_s2(ls, 0x0F, 0x83);
+    size_t j_ls2_dn2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s4(ls, 0x45, 0x0F, 0xB6, 0x14);
+    m41_native_link_s1(ls, 0x00);
+    m41_native_link_s4(ls, 0x45, 0x88, 0x14, 0x06);
+    m41_native_link_s3(ls, 0x48, 0xFF, 0xC0);
+    m41_native_link_s1(ls, 0xE9);
+    size_t j_ls2_bk = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, j_ls2_bk, l_ls2_cp);
+    size_t l_ls2_dn = ls->stub_len;
+    m41_native_link_s_patch_rel32(ls, j_ls2_dn, l_ls2_dn);
+    m41_native_link_s_patch_rel32(ls, j_ls2_dn2, l_ls2_dn);
+    m41_native_link_s4(ls, 0x41, 0xC6, 0x04, 0x06);
+    m41_native_link_s1(ls, 0x00);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_lsc2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_lsc2, lin_spawn_core_off);
+    m41_native_link_s2(ls, 0x41, 0x5F);
+    m41_native_link_s2(ls, 0x41, 0x5E);
     m41_native_link_s2(ls, 0x41, 0x5D);
     m41_native_link_s2(ls, 0x41, 0x5C);
     m41_native_link_s1(ls, 0x5D);
     m41_native_link_s1(ls, 0xC3);
-    size_t l_p1_err = ls->stub_len;
-    m41_native_link_s_patch_rel32(ls, j_p1_err, l_p1_err);
-    m41_native_link_s3(ls, 0x48, 0xC7, 0xC0);
-    m41_native_link_s_u32(ls, 0xFFFFFFFF);
-    m41_native_link_s2(ls, 0x41, 0x5D);
-    m41_native_link_s2(ls, 0x41, 0x5C);
-    m41_native_link_s1(ls, 0x5D);
-    m41_native_link_s1(ls, 0xC3);
-    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_spawn2", sizeof("jig_os_proc_spawn2") - 1 }), lret_m1);
     m41_native_link_s_align16(ls);
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_wait", sizeof("jig_os_proc_wait") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
+    m41_native_link_s2(ls, 0x41, 0x54);
+    m41_native_link_s2(ls, 0x41, 0x55);
+    m41_native_link_s2(ls, 0x41, 0x56);
+    m41_native_link_s2(ls, 0x41, 0x57);
     m41_native_link_s4(ls, 0x48, 0x83, 0xEC, 0x18);
+    m41_native_link_s3(ls, 0x41, 0x89, 0xFC);
+    m41_native_link_s3(ls, 0x41, 0x89, 0xF5);
+    m41_native_link_s3(ls, 0x41, 0x89, 0xD6);
+    m41_native_link_s3(ls, 0x41, 0x89, 0xCF);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xEF);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_lwc1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_lwc1, lin_close_fd_off);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xF7);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_lwc2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_lwc2, lin_close_fd_off);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xFF);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_lwc3 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_lwc3, lin_close_fd_off);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xE7);
     m41_native_link_s4(ls, 0xC7, 0x04, 0x24, 0x00);
     m41_native_link_s1(ls, 0x00);
     m41_native_link_s1(ls, 0x00);
@@ -21221,6 +22581,10 @@ static void m41_native_link_emit_linux_runtime(m41_native_link_LinkState* restri
     m41_native_link_s1(ls, 0x00);
     m41_native_link_s1(ls, 0x00);
     m41_native_link_s4(ls, 0x48, 0x83, 0xC4, 0x18);
+    m41_native_link_s2(ls, 0x41, 0x5F);
+    m41_native_link_s2(ls, 0x41, 0x5E);
+    m41_native_link_s2(ls, 0x41, 0x5D);
+    m41_native_link_s2(ls, 0x41, 0x5C);
     m41_native_link_s1(ls, 0xC3);
     size_t l_wsig = ls->stub_len;
     m41_native_link_s_patch_rel32(ls, j_wsig, l_wsig);
@@ -21229,8 +22593,56 @@ static void m41_native_link_emit_linux_runtime(m41_native_link_LinkState* restri
     m41_native_link_s1(ls, 0x00);
     m41_native_link_s1(ls, 0x00);
     m41_native_link_s4(ls, 0x48, 0x83, 0xC4, 0x18);
+    m41_native_link_s2(ls, 0x41, 0x5F);
+    m41_native_link_s2(ls, 0x41, 0x5E);
+    m41_native_link_s2(ls, 0x41, 0x5D);
+    m41_native_link_s2(ls, 0x41, 0x5C);
     m41_native_link_s1(ls, 0xC3);
-    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_write_fd", sizeof("jig_os_proc_write_fd") - 1 }), lret_m1);
+    m41_native_link_s_align16(ls);
+    m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_proc_kill_and_wait", sizeof("jig_os_proc_kill_and_wait") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
+    m41_native_link_s2(ls, 0x41, 0x54);
+    m41_native_link_s2(ls, 0x41, 0x55);
+    m41_native_link_s2(ls, 0x41, 0x56);
+    m41_native_link_s2(ls, 0x41, 0x57);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xEC, 0x18);
+    m41_native_link_s3(ls, 0x41, 0x89, 0xFC);
+    m41_native_link_s3(ls, 0x41, 0x89, 0xF5);
+    m41_native_link_s3(ls, 0x41, 0x89, 0xD6);
+    m41_native_link_s3(ls, 0x41, 0x89, 0xCF);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xEF);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_lkc1 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_lkc1, lin_close_fd_off);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xF7);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_lkc2 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_lkc2, lin_close_fd_off);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xFF);
+    m41_native_link_s1(ls, 0xE8);
+    size_t c_lkc3 = ls->stub_len;
+    m41_native_link_s_u32(ls, 0);
+    m41_native_link_s_patch_rel32(ls, c_lkc3, lin_close_fd_off);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xE7);
+    m41_native_link_s1(ls, 0xBE);
+    m41_native_link_s_u32(ls, 9);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 62);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s3(ls, 0x44, 0x89, 0xE7);
+    m41_native_link_s3(ls, 0x48, 0x89, 0xE6);
+    m41_native_link_s2(ls, 0x31, 0xD2);
+    m41_native_link_s3(ls, 0x45, 0x31, 0xD2);
+    m41_native_link_s1(ls, 0xB8);
+    m41_native_link_s_u32(ls, 61);
+    m41_native_link_s2(ls, 0x0F, 0x05);
+    m41_native_link_s4(ls, 0x48, 0x83, 0xC4, 0x18);
+    m41_native_link_s2(ls, 0x41, 0x5F);
+    m41_native_link_s2(ls, 0x41, 0x5E);
+    m41_native_link_s2(ls, 0x41, 0x5D);
+    m41_native_link_s2(ls, 0x41, 0x5C);
+    m41_native_link_s1(ls, 0xC3);
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_os_stdin_read_line_into", sizeof("jig_os_stdin_read_line_into") - 1 }), lret_m1);
     m41_native_link_s_align16(ls);
     m41_native_link_ls_add_sym(ls, ((jig_slice_u8_const){ (const uint8_t*)"jig_l3_arena_remove", sizeof("jig_l3_arena_remove") - 1 }), jig_add_u64((uint64_t)(stub_base), (uint64_t)(ls->stub_len)));
@@ -21351,10 +22763,10 @@ static int64_t m41_native_link_link_coff64_to_pe64(jig_slice_u8_const base_path,
     size_t rdata_file_off = jig_add_u64((uint64_t)(hdr_raw), (uint64_t)(text_raw_size));
     size_t idt_off = 0x000;
     size_t ilt_off = 0x030;
-    size_t iat_off = 0x0C0;
-    size_t dll_off = 0x150;
-    size_t hn_base = 0x160;
-    size_t str_base_off = 0x300;
+    size_t iat_off = 0x0F0;
+    size_t dll_off = 0x1B0;
+    size_t hn_base = 0x1C0;
+    size_t str_base_off = 0x400;
     size_t rdata_vsize = jig_add_u64((uint64_t)(str_base_off), (uint64_t)(cur_rdata));
     size_t rdata_raw_size = m39_native_obj_align_up(rdata_vsize, 0x200);
     size_t data_rva = jig_add_u64((uint64_t)(rdata_rva), (uint64_t)(m39_native_obj_align_up(rdata_vsize, 0x1000)));
@@ -21527,6 +22939,12 @@ static int64_t m41_native_link_link_coff64_to_pe64(jig_slice_u8_const base_path,
     m39_native_obj_wr_bytes(&(out_s), jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(hn_base))), (uint64_t)(jig_mul_i64((int64_t)(13), (int64_t)(24))))), (uint64_t)(2)), ((jig_slice_u8_const){ (const uint8_t*)"HeapReAlloc", sizeof("HeapReAlloc") - 1 }));
     m39_native_obj_wr_bytes(&(out_s), jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(hn_base))), (uint64_t)(jig_mul_i64((int64_t)(14), (int64_t)(24))))), (uint64_t)(2)), ((jig_slice_u8_const){ (const uint8_t*)"HeapFree", sizeof("HeapFree") - 1 }));
     m39_native_obj_wr_bytes(&(out_s), jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(hn_base))), (uint64_t)(jig_mul_i64((int64_t)(15), (int64_t)(24))))), (uint64_t)(2)), ((jig_slice_u8_const){ (const uint8_t*)"SetFilePointerEx", sizeof("SetFilePointerEx") - 1 }));
+    m39_native_obj_wr_bytes(&(out_s), jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(hn_base))), (uint64_t)(jig_mul_i64((int64_t)(16), (int64_t)(24))))), (uint64_t)(2)), ((jig_slice_u8_const){ (const uint8_t*)"CreatePipe", sizeof("CreatePipe") - 1 }));
+    m39_native_obj_wr_bytes(&(out_s), jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(hn_base))), (uint64_t)(jig_mul_i64((int64_t)(17), (int64_t)(24))))), (uint64_t)(2)), ((jig_slice_u8_const){ (const uint8_t*)"SetHandleInformation", sizeof("SetHandleInformation") - 1 }));
+    m39_native_obj_wr_bytes(&(out_s), jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(hn_base))), (uint64_t)(jig_mul_i64((int64_t)(18), (int64_t)(24))))), (uint64_t)(2)), ((jig_slice_u8_const){ (const uint8_t*)"CreateProcessA", sizeof("CreateProcessA") - 1 }));
+    m39_native_obj_wr_bytes(&(out_s), jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(hn_base))), (uint64_t)(jig_mul_i64((int64_t)(19), (int64_t)(24))))), (uint64_t)(2)), ((jig_slice_u8_const){ (const uint8_t*)"WaitForSingleObject", sizeof("WaitForSingleObject") - 1 }));
+    m39_native_obj_wr_bytes(&(out_s), jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(hn_base))), (uint64_t)(jig_mul_i64((int64_t)(20), (int64_t)(24))))), (uint64_t)(2)), ((jig_slice_u8_const){ (const uint8_t*)"GetExitCodeProcess", sizeof("GetExitCodeProcess") - 1 }));
+    m39_native_obj_wr_bytes(&(out_s), jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(jig_add_u64((uint64_t)(rb), (uint64_t)(hn_base))), (uint64_t)(jig_mul_i64((int64_t)(21), (int64_t)(24))))), (uint64_t)(2)), ((jig_slice_u8_const){ (const uint8_t*)"TerminateProcess", sizeof("TerminateProcess") - 1 }));
     bool ok_w = m28_fs_fs_write_file_str(out_path, ((jig_slice_u8_const){ (jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(total_file_size))).ptr, (jig_arr_subslice_u8((out_buf), (sizeof(out_buf) / sizeof((out_buf)[0])), (size_t)(0), (size_t)(total_file_size))).len }));
     if ((!ok_w)) {
     return (-15);
@@ -23150,18 +24568,43 @@ static jig_res_i32 m0_main_run_native_test_harness(jig_slice_u8_const harness_sr
     if (((t_ps).had_error || (!(t_head).is_some))) {
     return ((jig_res_i32){ .err = 0, .val = ((-2)) });
     }
+    bool use_win = target_win;
+    if ((!use_win)) {
+    uint8_t a0_buf[256] = {0};
+    jig_slice_u8 a0_s = jig_arr_subslice_u8((a0_buf), (sizeof(a0_buf) / sizeof((a0_buf)[0])), (size_t)(0), (size_t)(256));
+    int64_t a0_len = m29_args_args_get_into(0, a0_s);
+    if ((a0_len > 0)) {
+    size_t ul = ((size_t)(a0_len));
+    size_t ai_w = 0;
+    while ((ai_w < ul)) {
+    if ((a0_buf[(size_t)(ai_w)] == 92)) {
+    use_win = true;
+    break;
+    }
+    ai_w = jig_add_u64((uint64_t)(ai_w), (uint64_t)(1));
+    }
+    if (((((((!use_win) && (ul >= 4)) && (a0_buf[(size_t)(jig_sub_u64((uint64_t)(ul), (uint64_t)(4)))] == 46)) && (((a0_buf[(size_t)(jig_sub_u64((uint64_t)(ul), (uint64_t)(3)))] == 101) || (a0_buf[(size_t)(jig_sub_u64((uint64_t)(ul), (uint64_t)(3)))] == 69)))) && (((a0_buf[(size_t)(jig_sub_u64((uint64_t)(ul), (uint64_t)(2)))] == 120) || (a0_buf[(size_t)(jig_sub_u64((uint64_t)(ul), (uint64_t)(2)))] == 88)))) && (((a0_buf[(size_t)(jig_sub_u64((uint64_t)(ul), (uint64_t)(1)))] == 101) || (a0_buf[(size_t)(jig_sub_u64((uint64_t)(ul), (uint64_t)(1)))] == 69))))) {
+    use_win = true;
+    }
+    }
+    }
     uint8_t bin_buf[262144] = {0};
     jig_slice_u8 bin_s = jig_arr_subslice_u8((bin_buf), (sizeof(bin_buf) / sizeof((bin_buf)[0])), (size_t)(0), (size_t)(262144));
-    size_t nlen = m18_native_x64_emit_native_x64_full(t_head, harness_src, t_decl, t_param, target_win, false, &(bin_s));
+    size_t nlen = m18_native_x64_emit_native_x64_full(t_head, harness_src, t_decl, t_param, use_win, false, &(bin_s));
     if ((nlen == 0)) {
     return ((jig_res_i32){ .err = 0, .val = ((-3)) });
     }
     jig_slice_u8_const bin_path = ((jig_slice_u8_const){ (const uint8_t*)"./.jig-test-runner-bin", sizeof("./.jig-test-runner-bin") - 1 });
+    if (use_win) {
+    bin_path = ((jig_slice_u8_const){ (const uint8_t*)".jig-test-runner-bin.exe", sizeof(".jig-test-runner-bin.exe") - 1 });
+    }
     bool ok_w = m28_fs_fs_write_file_str(bin_path, ((jig_slice_u8_const){ (jig_arr_subslice_u8((bin_buf), (sizeof(bin_buf) / sizeof((bin_buf)[0])), (size_t)(0), (size_t)(nlen))).ptr, (jig_arr_subslice_u8((bin_buf), (sizeof(bin_buf) / sizeof((bin_buf)[0])), (size_t)(0), (size_t)(nlen))).len }));
     if ((!ok_w)) {
     return ((jig_res_i32){ .err = 0, .val = ((-4)) });
     }
+    if ((!use_win)) {
     m28_fs_fs_chmod_exec(bin_path);
+    }
     jig_res_m30_process_ChildProcess _try_1 = m30_process_proc_spawn1(bin_path);
     if (_try_1.err != 0) return ((jig_res_i32){ .err = _try_1.err });
     m30_process_ChildProcess child = _try_1.val;
