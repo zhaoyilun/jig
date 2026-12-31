@@ -412,8 +412,33 @@ impl fn append_usize_dec(inout buf: []u8, inout pos: usize, in v: usize) -> void
     }
 }
 
-pub spec fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool, in target_win: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi);
-pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool, in target_win: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi) {
+spec fn fnv64_mix(in h: u64, in data: []const u8) -> u64 caps(pure);
+impl fn fnv64_mix(in h: u64, in data: []const u8) -> u64 caps(pure) {
+    var x: u64 = h;
+    var i: usize = 0;
+    while (i < data.len) {
+        x = (x ^ @as(u64, data[i])) * 1099511628211;
+        i = i + 1;
+    }
+    return x;
+}
+
+spec fn append_hex64(inout buf: []u8, inout pos: usize, in v: u64) -> void caps(pure);
+impl fn append_hex64(inout buf: []u8, inout pos: usize, in v: u64) -> void caps(pure) {
+    var shift: u64 = 60;
+    var k: usize = 0;
+    while (k < 16) {
+        let nib: u8 = @as(u8, (v >> shift) & 15);
+        var ch: u8 = 48 + nib;
+        if (nib >= 10) { ch = 87 + nib; }
+        if (pos < buf.len) { buf[pos] = ch; pos = pos + 1; }
+        if (shift >= 4) { shift = shift - 4; }
+        k = k + 1;
+    }
+}
+
+pub spec fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool, in target_win: bool, in use_cache: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi);
+pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool, in target_win: bool, in use_cache: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi) {
     var mg: mod_graph.ModuleGraph = mod_graph.graph_init();
     let ok_g: bool = mod_graph.load_module_graph(mg, entry_path);
     if (!ok_g || mg.mod_count == 0) {
@@ -457,6 +482,14 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
 
     var obj_buf: [524288]u8 = [0; 524288];
     var obj_s: []u8 = obj_buf[0..524288];
+    if (use_cache) { let _mk: bool = fs.fs_mkdir(".jig-cache"); }
+    var ce_fp: u64 = 14695981039346656037;
+    if (use_cache) {
+        ce_fp = fnv64_mix(ce_fp, ce.pool[0..ce.pool_len]);
+        ce_fp = (ce_fp ^ @as(u64, ce.c_cnt)) * 1099511628211;
+        ce_fp = (ce_fp ^ @as(u64, ce.s_cnt)) * 1099511628211;
+        ce_fp = (ce_fp ^ @as(u64, ce.f_cnt)) * 1099511628211;
+    }
 
     var ti: usize = 0;
     while (ti < mg.topo_count) {
@@ -614,9 +647,32 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         let _mp2: bool = diag.append_slice(mpfx_s, mpfx_len, "_");
 
         let is_entry: bool = (mid == 0);
-        let olen: usize = be_native.emit_native_x64_mod_obj(
-            head, msrc, decl_arena, param_arena, mpfx_b[0..mpfx_len], is_entry, target_win, m2_pre, obj_s,
-        );
+        var cache_p: [128]u8 = [0; 128];
+        var cache_ps: []u8 = cache_p[0..128];
+        var cache_pl: usize = 0;
+        var olen: usize = 0;
+        if (use_cache) {
+            var mh: u64 = ce_fp;
+            if (target_win) { mh = (mh ^ 1) * 1099511628211; }
+            if (is_entry) { mh = (mh ^ 2) * 1099511628211; }
+            mh = fnv64_mix(mh, mpfx_b[0..mpfx_len]);
+            mh = fnv64_mix(mh, msrc);
+            let _c1: bool = diag.append_slice(cache_ps, cache_pl, ".jig-cache/m_");
+            append_hex64(cache_ps, cache_pl, mh);
+            let _c2: bool = diag.append_slice(cache_ps, cache_pl, ".obj");
+            let cnr: i64 = fs.fs_read_into(cache_p[0..cache_pl], obj_s);
+            if (cnr > 100) {
+                olen = @as(usize, cnr);
+            }
+        }
+        if (olen == 0) {
+            olen = be_native.emit_native_x64_mod_obj(
+                head, msrc, decl_arena, param_arena, mpfx_b[0..mpfx_len], is_entry, target_win, m2_pre, obj_s,
+            );
+            if (olen > 0 && use_cache) {
+                let _wrc: bool = fs.fs_write_file_str(cache_p[0..cache_pl], obj_buf[0..olen]);
+            }
+        }
 
         decl_arena.deinit();
         types_arena.deinit();

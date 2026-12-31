@@ -421,6 +421,7 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
     var backend_qbe: bool = false;
     var backend_native: bool = false;
     var native_tir: bool = false;
+    var use_incremental: bool = false;
     var target_win: bool = false;
     var emit_obj: bool = false;
     var backend_llvm: bool = false;
@@ -470,6 +471,8 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
             } else if (diag.slices_equal(av, "--native-tir")) {
                 backend_native = true;
                 native_tir = true;
+            } else if (diag.slices_equal(av, "--incremental") || diag.slices_equal(av, "--cache")) {
+                use_incremental = true;
             } else if (diag.slices_equal(av, "--target=x86_64-windows") || diag.slices_equal(av, "--target=windows")) {
                 target_win = true;
             } else if (diag.slices_equal(av, "--emit=obj") || diag.slices_equal(av, "-c")) {
@@ -1114,7 +1117,7 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
             var handled_multi: bool = false;
             if (out_path_len > 0) {
                 let op_nm: []const u8 = out_path_buf[0..out_path_len];
-                let nm_res: i64 = be_native_multi.emit_program_native_multi(file_path, op_nm, emit_obj, target_win) catch -1;
+                let nm_res: i64 = be_native_multi.emit_program_native_multi(file_path, op_nm, emit_obj, target_win, use_incremental) catch -1;
                 if (nm_res < 0) {
                     println_str("{\"ok\":false,\"error\":\"native_multi_emit_failed\"}");
                     return;
