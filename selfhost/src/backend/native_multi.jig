@@ -14,6 +14,10 @@ import nlink = "./native_link.jig";
 import fs = "std/fs";
 import proc = "std/process";
 
+extern fn jig_os_proc_spawn2(in prog: []const u8, in arg1: []const u8, in out_fds: []i32) -> i32 caps(io.proc, unsafe_ffi);
+extern fn jig_os_proc_close_fd(in fd: i32) -> void caps(io.proc, unsafe_ffi);
+extern fn jig_os_proc_wait(in pid: i32, in stdin_fd: i32, in stdout_fd: i32, in stderr_fd: i32) -> i32 caps(io.proc, unsafe_ffi);
+
 
 const MAX_EXP_POOL: usize = 65536;
 const MAX_EXP_CONSTS: usize = 2048;
@@ -481,8 +485,14 @@ impl fn append_hex64(inout buf: []u8, inout pos: usize, in v: u64) -> void caps(
     }
 }
 
-pub spec fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool, in target_win: bool, in use_cache: bool, in run_sema: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi);
-pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool, in target_win: bool, in use_cache: bool, in run_sema: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi) {
+pub spec fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in self_exe: []const u8, in flags_and_jobs: u64) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi);
+pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in self_exe: []const u8, in flags_and_jobs: u64) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi) {
+    let emit_obj_only: bool = (flags_and_jobs & 1) != 0;
+    let target_win: bool = (flags_and_jobs & 2) != 0;
+    let use_cache: bool = (flags_and_jobs & 4) != 0;
+    let run_sema: bool = (flags_and_jobs & 8) != 0;
+    let jobs: usize = @as(usize, (flags_and_jobs >> 8) & 255);
+    let shard_idx: usize = @as(usize, (flags_and_jobs >> 16) & 255);
     var mg: mod_graph.ModuleGraph = mod_graph.graph_init();
     let ok_g: bool = mod_graph.load_module_graph(mg, entry_path);
     if (!ok_g || mg.mod_count == 0) {
@@ -584,9 +594,63 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         ce_fp = (ce_fp ^ @as(u64, ce.f_cnt)) * 1099511628211;
     }
 
+    // Phase J #12: Multi-core parallel module compilation via interleaved worker processes
+    var eff_jobs: usize = jobs;
+    if (eff_jobs < 1) { eff_jobs = 1; }
+    if (eff_jobs > 8) { eff_jobs = 8; }
+    if (mg.topo_count < 8) { eff_jobs = 1; }
+    let is_parallel_parent: bool = (eff_jobs > 1 && shard_idx == 0 && self_exe.len > 0);
+    var w_pid: [8]i32 = [-1; 8];
+    var w_in: [8]i32 = [-1; 8];
+    var w_out: [8]i32 = [-1; 8];
+    var w_err: [8]i32 = [-1; 8];
+    if (is_parallel_parent) {
+        var wi: usize = 1;
+        while (wi < eff_jobs) {
+            var wa_buf: [1024]u8 = [0; 1024];
+            var wa_s: []u8 = wa_buf[0..1024];
+            var wa_l: usize = 0;
+            let _w0: bool = diag.append_slice(wa_s, wa_l, "--mod-worker=");
+            append_usize_dec(wa_s, wa_l, wi);
+            let _w1: bool = diag.append_slice(wa_s, wa_l, "|");
+            append_usize_dec(wa_s, wa_l, eff_jobs);
+            let _w2: bool = diag.append_slice(wa_s, wa_l, "|");
+            if (target_win) { let _wf1: bool = diag.append_slice(wa_s, wa_l, "W"); } else { let _wf1b: bool = diag.append_slice(wa_s, wa_l, "L"); }
+            if (use_cache) { let _wf2: bool = diag.append_slice(wa_s, wa_l, "C"); } else { let _wf2b: bool = diag.append_slice(wa_s, wa_l, "N"); }
+            if (run_sema) { let _wf3: bool = diag.append_slice(wa_s, wa_l, "S"); } else { let _wf3b: bool = diag.append_slice(wa_s, wa_l, "N"); }
+            let _w3: bool = diag.append_slice(wa_s, wa_l, "|");
+            let _w4: bool = diag.append_slice(wa_s, wa_l, entry_path);
+            let _w5: bool = diag.append_slice(wa_s, wa_l, "|");
+            let _w6: bool = diag.append_slice(wa_s, wa_l, out_path);
+            var fds: [4]i32 = [0, -1, -1, -1];
+            let sp_rc: i32 = jig_os_proc_spawn2(self_exe, wa_buf[0..wa_l], fds[0..4]);
+            if (sp_rc < 0) { return -70; }
+            w_pid[wi] = fds[0];
+            w_in[wi] = fds[1];
+            w_out[wi] = fds[2];
+            w_err[wi] = fds[3];
+            wi = wi + 1;
+        }
+    }
+
     var ti: usize = 0;
     while (ti < mg.topo_count) {
         let mid: usize = mg.topo_order[ti];
+        if (eff_jobs > 1 && (ti % eff_jobs) != shard_idx) {
+            var obj_pskip: [560]u8 = [0; 560];
+            var obj_pskip_s: []u8 = obj_pskip[0..560];
+            var obj_pskip_l: usize = 0;
+            let _os1: bool = diag.append_slice(obj_pskip_s, obj_pskip_l, out_path);
+            let _os2: bool = diag.append_slice(obj_pskip_s, obj_pskip_l, "_m");
+            append_usize_dec(obj_pskip_s, obj_pskip_l, mid);
+            if (target_win) { let _os3w: bool = diag.append_slice(obj_pskip_s, obj_pskip_l, ".obj"); }
+            else { let _os3: bool = diag.append_slice(obj_pskip_s, obj_pskip_l, ".o"); }
+            let _ls6: bool = diag.append_slice(ld_s, ld_len, " \"");
+            let _ls7: bool = diag.append_slice(ld_s, ld_len, obj_pskip[0..obj_pskip_l]);
+            let _ls8: bool = diag.append_slice(ld_s, ld_len, "\"");
+            ti = ti + 1;
+            continue;
+        }
         let mpath: []const u8 = mg.path_buf[mg.mod_path_st[mid]..(mg.mod_path_st[mid] + mg.mod_path_ln[mid])];
         let nr: i64 = fs.fs_read_into(mpath, src_s);
         if (nr <= 0) {
@@ -825,7 +889,16 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         ti = ti + 1;
     }
 
-    if (emit_obj_only) {
+    if (is_parallel_parent) {
+        var wj: usize = 1;
+        while (wj < eff_jobs) {
+            let wrc: i32 = jig_os_proc_wait(w_pid[wj], w_in[wj], w_out[wj], w_err[wj]);
+            if (wrc != 0) { return -71; }
+            wj = wj + 1;
+        }
+    }
+
+    if (emit_obj_only || shard_idx > 0) {
         return @as(i64, mg.topo_count);
     }
 

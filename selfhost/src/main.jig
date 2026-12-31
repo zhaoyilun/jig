@@ -349,11 +349,41 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
         return;
     }
 
-    var cmd_buf: [128]u8 = [0; 128];
-    var cmd_s: []u8 = cmd_buf[0..128];
+    var cmd_buf: [1024]u8 = [0; 1024];
+    var cmd_s: []u8 = cmd_buf[0..1024];
     let cmd_len_i: i64 = args.args_get_into(1, cmd_s);
     if (cmd_len_i <= 0) { return; }
     let cmd: []const u8 = cmd_buf[0..@as(usize, cmd_len_i)];
+
+    // Phase J #12: Parallel module compilation worker entry (--mod-worker=w|jobs|flags|entry|out)
+    if (starts_with(cmd, "--mod-worker=")) {
+        var p_pos: [4]usize = [0; 4];
+        var p_cnt: usize = 0;
+        var pi_w: usize = 13;
+        while (pi_w < cmd.len && p_cnt < 4) {
+            if (cmd[pi_w] == 124) {
+                p_pos[p_cnt] = pi_w;
+                p_cnt = p_cnt + 1;
+            }
+            pi_w = pi_w + 1;
+        }
+        if (p_cnt == 4 && p_pos[0] > 13 && p_pos[1] > p_pos[0] + 1 && p_pos[2] >= p_pos[1] + 4) {
+            let w_idx: usize = @as(usize, cmd[13] - 48);
+            let w_jobs: usize = @as(usize, cmd[p_pos[0] + 1] - 48);
+            let w_win: bool = (cmd[p_pos[1] + 1] == 87);
+            let w_cache: bool = (cmd[p_pos[1] + 2] == 67);
+            let w_sema: bool = (cmd[p_pos[1] + 3] == 83);
+            let w_entry: []const u8 = cmd[(p_pos[2] + 1)..p_pos[3]];
+            let w_out: []const u8 = cmd[(p_pos[3] + 1)..cmd.len];
+            var wf: u64 = 0;
+            if (w_win) { wf = wf | 2; }
+            if (w_cache) { wf = wf | 4; }
+            if (w_sema) { wf = wf | 8; }
+            wf = wf | (@as(u64, w_jobs) << 8) | (@as(u64, w_idx) << 16);
+            let _wres: i64 = be_native_multi.emit_program_native_multi(w_entry, w_out, "", wf) catch -1;
+        }
+        return;
+    }
 
     // Handle daemon subcommands (`serve --agent`, `serve --mcp`, `lsp`)
     if (diag.slices_equal(cmd, "serve") || diag.slices_equal(cmd, "lsp")) {
@@ -424,6 +454,7 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
     var use_incremental: bool = false;
     var skip_sema: bool = false;
     var strict_sema: bool = false;
+    var jobs: usize = 1;
     var target_win: bool = false;
     var emit_obj: bool = false;
     var backend_llvm: bool = false;
@@ -479,6 +510,10 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 skip_sema = true;
             } else if (diag.slices_equal(av, "--strict-sema")) {
                 strict_sema = true;
+            } else if (starts_with(av, "--jobs=") && av.len == 8 && av[7] >= 49 && av[7] <= 56) {
+                jobs = @as(usize, av[7] - 48);
+            } else if (starts_with(av, "-j") && av.len == 3 && av[2] >= 49 && av[2] <= 56) {
+                jobs = @as(usize, av[2] - 48);
             } else if (diag.slices_equal(av, "--target=x86_64-windows") || diag.slices_equal(av, "--target=windows")) {
                 target_win = true;
             } else if (diag.slices_equal(av, "--emit=obj") || diag.slices_equal(av, "-c")) {
@@ -1133,7 +1168,18 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
             var handled_multi: bool = false;
             if (out_path_len > 0) {
                 let op_nm: []const u8 = out_path_buf[0..out_path_len];
-                let nm_res: i64 = be_native_multi.emit_program_native_multi(file_path, op_nm, emit_obj, target_win, use_incremental, strict_sema && !skip_sema) catch -1;
+                var self_buf: [512]u8 = [0; 512];
+                var self_s: []u8 = self_buf[0..512];
+                let self_len_i: i64 = args.args_get_into(0, self_s);
+                var self_len: usize = 0;
+                if (self_len_i > 0) { self_len = @as(usize, self_len_i); }
+                var mf: u64 = 0;
+                if (emit_obj) { mf = mf | 1; }
+                if (target_win) { mf = mf | 2; }
+                if (use_incremental) { mf = mf | 4; }
+                if (strict_sema && !skip_sema) { mf = mf | 8; }
+                mf = mf | (@as(u64, jobs) << 8);
+                let nm_res: i64 = be_native_multi.emit_program_native_multi(file_path, op_nm, self_buf[0..self_len], mf) catch -1;
                 if (nm_res < 0) {
                     println_str("{\"ok\":false,\"error\":\"native_multi_emit_failed\"}");
                     return;

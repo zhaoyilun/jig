@@ -2010,7 +2010,19 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     let xdata_off: usize = nobj.align_up(str_base_off + cur_rdata, 4);
     let pdata_off: usize = xdata_off + 8;
     let pdata_size: usize = fn_cnt * 12;
-    let rdata_vsize: usize = pdata_off + pdata_size;
+    // Phase J #13: PE32+ CodeView RSDS Debug Directory (28B + 40B) + JIGS symbol RVA table
+    let debug_dir_off: usize = nobj.align_up(pdata_off + pdata_size, 4);
+    let cv_off: usize = debug_dir_off + 28;
+    let cv_size: usize = 40;
+    let jigs_off: usize = cv_off + cv_size;
+    var jigs_str_sz: usize = 0;
+    var jsi: usize = 0;
+    while (jsi < ls.sym_cnt) {
+        jigs_str_sz = jigs_str_sz + ls.sym_ln[jsi] + 1;
+        jsi = jsi + 1;
+    }
+    let jigs_size: usize = 16 + ls.sym_cnt * 8 + jigs_str_sz;
+    let rdata_vsize: usize = jigs_off + jigs_size;
     let rdata_raw_size: usize = nobj.align_up(rdata_vsize, 0x200);
     let data_rva: usize = rdata_rva + nobj.align_up(rdata_vsize, 0x1000);
     let total_file_size: usize = rdata_file_off + rdata_raw_size;
@@ -2114,6 +2126,42 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
         nobj.wr_u32(out_s, pe_pos + 8, xdata_rva);
         pfi = pfi + 1;
     }
+    // Phase J #13: Emit IMAGE_DEBUG_DIRECTORY (CodeView RSDS) + deterministic JIGS symbol table
+    let dd_pos: usize = rdata_file_off + debug_dir_off;
+    nobj.wr_u32(out_s, dd_pos + 12, 2); // IMAGE_DEBUG_TYPE_CODEVIEW
+    nobj.wr_u32(out_s, dd_pos + 16, @as(u32, cv_size));
+    nobj.wr_u32(out_s, dd_pos + 20, @as(u32, rdata_rva + cv_off));
+    nobj.wr_u32(out_s, dd_pos + 24, @as(u32, rdata_file_off + cv_off));
+    let cv_pos: usize = rdata_file_off + cv_off;
+    nobj.wr_bytes(out_s, cv_pos + 0, "RSDS");
+    nobj.wr_u32(out_s, cv_pos + 4, @as(u32, total_text_len ^ 0x4A494731));
+    nobj.wr_u32(out_s, cv_pos + 8, @as(u32, fn_cnt ^ 0x50453634));
+    nobj.wr_u32(out_s, cv_pos + 12, @as(u32, ls.sym_cnt));
+    nobj.wr_u32(out_s, cv_pos + 16, 0x32303236);
+    nobj.wr_u32(out_s, cv_pos + 20, 1); // Age = 1
+    nobj.wr_bytes(out_s, cv_pos + 24, "jig_native.pdb");
+    let jg_pos: usize = rdata_file_off + jigs_off;
+    nobj.wr_bytes(out_s, jg_pos + 0, "JIGS");
+    nobj.wr_u32(out_s, jg_pos + 4, @as(u32, ls.sym_cnt));
+    nobj.wr_u32(out_s, jg_pos + 8, @as(u32, text_rva));
+    nobj.wr_u32(out_s, jg_pos + 12, @as(u32, total_text_len));
+    let jg_str_base: usize = jg_pos + 16 + ls.sym_cnt * 8;
+    var jg_str_cur: usize = 0;
+    var jwi: usize = 0;
+    while (jwi < ls.sym_cnt) {
+        nobj.wr_u32(out_s, jg_pos + 16 + jwi * 8 + 0, @as(u32, text_rva + ls.sym_off[jwi]));
+        nobj.wr_u32(out_s, jg_pos + 16 + jwi * 8 + 4, @as(u32, jg_str_cur));
+        let s_st: usize = ls.sym_st[jwi];
+        let s_ln: usize = ls.sym_ln[jwi];
+        var sbi: usize = 0;
+        while (sbi < s_ln) {
+            out_buf[jg_str_base + jg_str_cur + sbi] = ls.sym_pool[s_st + sbi];
+            sbi = sbi + 1;
+        }
+        out_buf[jg_str_base + jg_str_cur + s_ln] = 0;
+        jg_str_cur = jg_str_cur + s_ln + 1;
+        jwi = jwi + 1;
+    }
 
     // Write PE32+ Headers
     out_buf[0] = 77; out_buf[1] = 90; // MZ
@@ -2150,6 +2198,8 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
         nobj.wr_u32(out_s, opt + 112 + 24, @as(u32, rdata_rva + pdata_off));
         nobj.wr_u32(out_s, opt + 112 + 28, @as(u32, pdata_size));
     }
+    nobj.wr_u32(out_s, opt + 112 + 48, @as(u32, rdata_rva + debug_dir_off));
+    nobj.wr_u32(out_s, opt + 112 + 52, 28);
     nobj.wr_u32(out_s, opt + 112 + 96, @as(u32, rdata_rva + iat_off));
     nobj.wr_u32(out_s, opt + 112 + 100, @as(u32, (IAT_COUNT + 1) * 8));
 
