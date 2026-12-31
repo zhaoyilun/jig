@@ -78,6 +78,10 @@ pub struct M2Meta {
     xfn_inout: [512]u32,
     xfn_arity: [512]u8,
     xfn_cnt: usize,
+    // Phase G #4: Function-level dead code elimination skip list
+    dead_fn_st: [256]usize,
+    dead_fn_ln: [256]usize,
+    dead_fn_cnt: usize,
 }
 
 pub spec fn m2_init() -> M2Meta caps(pure);
@@ -136,6 +140,9 @@ pub impl fn m2_init() -> M2Meta caps(pure) {
         .xfn_inout = [0; 512],
         .xfn_arity = [255; 512],
         .xfn_cnt = 0,
+        .dead_fn_st = [0; 256],
+        .dead_fn_ln = [0; 256],
+        .dead_fn_cnt = 0,
     };
 }
 
@@ -523,4 +530,27 @@ pub impl fn m2_get_xfn_arity(in m: M2Meta, in alias: []const u8, in fname: []con
         k = k + 1;
     }
     return -1;
+}
+
+pub spec fn m2_add_dead_fn(inout m: M2Meta, in fname: []const u8) -> void caps(pure);
+pub impl fn m2_add_dead_fn(inout m: M2Meta, in fname: []const u8) -> void caps(pure) {
+    if (m.dead_fn_cnt >= 256) { return; }
+    let idx: usize = m.dead_fn_cnt;
+    m.dead_fn_st[idx] = m2_intern(m, fname);
+    m.dead_fn_ln[idx] = fname.len;
+    m.dead_fn_cnt = idx + 1;
+}
+
+pub spec fn m2_is_dead_fn(in m: M2Meta, in fname: []const u8) -> bool caps(pure);
+pub impl fn m2_is_dead_fn(in m: M2Meta, in fname: []const u8) -> bool caps(pure) {
+    var k: usize = 0;
+    while (k < m.dead_fn_cnt) {
+        let s: usize = m.dead_fn_st[k];
+        let l: usize = m.dead_fn_ln[k];
+        if (l == fname.len && diag.slices_equal(m.sym_pool[s..s + l], fname)) {
+            return true;
+        }
+        k = k + 1;
+    }
+    return false;
 }

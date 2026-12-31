@@ -422,6 +422,8 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
     var backend_native: bool = false;
     var native_tir: bool = false;
     var use_incremental: bool = false;
+    var skip_sema: bool = false;
+    var strict_sema: bool = false;
     var target_win: bool = false;
     var emit_obj: bool = false;
     var backend_llvm: bool = false;
@@ -473,6 +475,10 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 native_tir = true;
             } else if (diag.slices_equal(av, "--incremental") || diag.slices_equal(av, "--cache")) {
                 use_incremental = true;
+            } else if (diag.slices_equal(av, "--no-sema")) {
+                skip_sema = true;
+            } else if (diag.slices_equal(av, "--strict-sema")) {
+                strict_sema = true;
             } else if (diag.slices_equal(av, "--target=x86_64-windows") || diag.slices_equal(av, "--target=windows")) {
                 target_win = true;
             } else if (diag.slices_equal(av, "--emit=obj") || diag.slices_equal(av, "-c")) {
@@ -1048,26 +1054,28 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
         print_str(out_buf[0..mpos]);
     } else if (diag.slices_equal(cmd, "build") || diag.slices_equal(cmd, "run")) {
         let is_run_cmd: bool = diag.slices_equal(cmd, "run");
-        let sr_b: sema.SemaResult = sema.analyze_module(
-            head, src, forbid_unsafe, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena,
-        );
-        if (!sr_b.ok) {
-            var jpos_b: usize = 0;
-            var jos_b: []u8 = out_buf[0..131072];
-            let _b1: bool = diag.append_slice(jos_b, jpos_b, "{\"protocol_version\":\"0.1.0\",\"command\":\"build\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"");
-            let _b2: bool = diag.append_diag_code(jos_b, jpos_b, sr_b.err_code);
-            let _b3: bool = diag.append_slice(jos_b, jpos_b, "\",\"severity\":\"error\"}]}");
-            println_str(out_buf[0..jpos_b]);
-            decl_arena.deinit();
-            types_arena.deinit();
-            gp_arena.deinit();
-            param_arena.deinit();
-            cap_arena.deinit();
-            contract_arena.deinit();
-            field_arena.deinit();
-            var_arena.deinit();
-            method_arena.deinit();
-            return;
+        if (!skip_sema) {
+            let sr_b: sema.SemaResult = sema.analyze_module(
+                head, src, forbid_unsafe, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena,
+            );
+            if (!sr_b.ok) {
+                var jpos_b: usize = 0;
+                var jos_b: []u8 = out_buf[0..131072];
+                let _b1: bool = diag.append_slice(jos_b, jpos_b, "{\"protocol_version\":\"0.1.0\",\"command\":\"build\",\"ok\":false,\"diagnostics\":[{\"error_code\":\"");
+                let _b2: bool = diag.append_diag_code(jos_b, jpos_b, sr_b.err_code);
+                let _b3: bool = diag.append_slice(jos_b, jpos_b, "\",\"severity\":\"error\"}]}");
+                println_str(out_buf[0..jpos_b]);
+                decl_arena.deinit();
+                types_arena.deinit();
+                gp_arena.deinit();
+                param_arena.deinit();
+                cap_arena.deinit();
+                contract_arena.deinit();
+                field_arena.deinit();
+                var_arena.deinit();
+                method_arena.deinit();
+                return;
+            }
         }
         if (is_run_cmd && out_path_len == 0) {
             var op_r: []u8 = out_path_buf[0..512];
@@ -1117,7 +1125,7 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
             var handled_multi: bool = false;
             if (out_path_len > 0) {
                 let op_nm: []const u8 = out_path_buf[0..out_path_len];
-                let nm_res: i64 = be_native_multi.emit_program_native_multi(file_path, op_nm, emit_obj, target_win, use_incremental) catch -1;
+                let nm_res: i64 = be_native_multi.emit_program_native_multi(file_path, op_nm, emit_obj, target_win, use_incremental, strict_sema && !skip_sema) catch -1;
                 if (nm_res < 0) {
                     println_str("{\"ok\":false,\"error\":\"native_multi_emit_failed\"}");
                     return;

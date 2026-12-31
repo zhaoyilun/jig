@@ -137,6 +137,7 @@ struct NativeState {
     break_cnt: usize,
     in_loop: bool,
     last_label_pos: usize,
+    last_rel_pos: usize,
     max_regs: usize,
     cur_fn_name_start: usize,
     cur_fn_name_len: usize,
@@ -203,17 +204,60 @@ impl fn patch_rel32_to(inout st: NativeState, in patch_pos: usize, in target_off
     patch_i32_at(st, patch_pos, @as(i32, disp));
 }
 
+// Phase G #5: Forward short jump rel8 relaxation (0F 8x rel32 -> 7x rel8, E9 rel32 -> EB rel8)
+impl fn patch_rel32_relax(inout st: NativeState, in patch_pos: usize) -> void caps(pure) {
+    let target_off: usize = st.code_len;
+    let disp: i64 = @as(i64, target_off) - @as(i64, patch_pos + 4);
+    if (disp >= 0 && disp <= 127 && patch_pos >= 2 && st.last_rel_pos <= patch_pos && st.last_label_pos <= patch_pos) {
+        let no_call: bool = (st.call_reloc_cnt == 0) || (st.call_patch_pos[st.call_reloc_cnt - 1] < patch_pos);
+        let no_ext: bool = (st.ext_reloc_cnt == 0) || (st.ext_patch_pos[st.ext_reloc_cnt - 1] < patch_pos);
+        let no_str: bool = (st.str_reloc_cnt == 0) || (st.str_patch_pos[st.str_reloc_cnt - 1] < patch_pos);
+        let no_iat: bool = (st.iat_reloc_cnt == 0) || (st.iat_patch_pos[st.iat_reloc_cnt - 1] < patch_pos);
+        let no_brk: bool = (st.break_cnt == 0) || (st.break_patches[st.break_cnt - 1] < patch_pos);
+        if (no_call && no_ext && no_str && no_iat && no_brk) {
+            if (st.code[patch_pos - 2] == 0x0F && st.code[patch_pos - 1] >= 0x80 && st.code[patch_pos - 1] <= 0x8F) {
+                let cc: u8 = st.code[patch_pos - 1] & 0x0F;
+                st.code[patch_pos - 2] = 0x70 | cc;
+                st.code[patch_pos - 1] = @as(u8, disp);
+                var si: usize = patch_pos + 4;
+                while (si < target_off) {
+                    st.code[si - 4] = st.code[si];
+                    si = si + 1;
+                }
+                st.code_len = target_off - 4;
+                if (st.code_len > st.last_label_pos) { st.last_label_pos = st.code_len; }
+                return;
+            }
+            if (st.code[patch_pos - 1] == 0xE9) {
+                st.code[patch_pos - 1] = 0xEB;
+                st.code[patch_pos] = @as(u8, disp);
+                var si2: usize = patch_pos + 4;
+                while (si2 < target_off) {
+                    st.code[si2 - 3] = st.code[si2];
+                    si2 = si2 + 1;
+                }
+                st.code_len = target_off - 3;
+                if (st.code_len > st.last_label_pos) { st.last_label_pos = st.code_len; }
+                return;
+            }
+        }
+    }
+    patch_rel32_to(st, patch_pos, target_off);
+}
+
 impl fn em_jmp_back(inout st: NativeState, in target_off: usize) -> void caps(pure) {
     if (target_off > st.last_label_pos) { st.last_label_pos = target_off; }
     let disp8: i64 = @as(i64, target_off) - @as(i64, st.code_len + 2);
     if (disp8 >= -128 && disp8 <= 127) {
         em1(st, 0xEB);
         em1(st, @as(u8, disp8 & 255));
+        st.last_rel_pos = st.code_len;
         return;
     }
     em1(st, 0xE9);
     let disp32: i64 = @as(i64, target_off) - @as(i64, st.code_len + 4);
     em_i32_le(st, @as(i32, disp32));
+    st.last_rel_pos = st.code_len;
 }
 
 impl fn em_call_off(inout st: NativeState, in target_off: usize) -> void caps(pure) {
@@ -221,6 +265,7 @@ impl fn em_call_off(inout st: NativeState, in target_off: usize) -> void caps(pu
     let p: usize = st.code_len;
     em_i32_le(st, 0);
     patch_rel32_to(st, p, target_off);
+    st.last_rel_pos = st.code_len;
 }
 
 impl fn em_call_iat(inout st: NativeState, in slot: u8) -> void caps(pure) {
@@ -2833,10 +2878,10 @@ impl fn nx_logand(inout st: NativeState, in src: []const u8) -> void caps(pure) 
         let j_false: usize = em_je_placeholder(st);
         nx_cmp(st, src);
         em3(st, 0x48, 0x85, 0xC0); em3(st, 0x0F, 0x95, 0xC0); em4(st, 0x48, 0x0F, 0xB6, 0xC0);
-        let j_done: usize = em_jmp_placeholder(st);
+        em2(st, 0xEB, 0x02);
         patch_rel32_to(st, j_false, st.code_len);
-        em_mov_rax_imm64(st, 0);
-        patch_rel32_to(st, j_done, st.code_len);
+        em2(st, 0x31, 0xC0);
+        if (st.code_len > st.last_label_pos) { st.last_label_pos = st.code_len; }
         st.last_is_f64 = false;
     }
 }
@@ -2849,10 +2894,10 @@ impl fn nx_expr(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         let j_true: usize = em_jne_placeholder(st);
         nx_logand(st, src);
         em3(st, 0x48, 0x85, 0xC0); em3(st, 0x0F, 0x95, 0xC0); em4(st, 0x48, 0x0F, 0xB6, 0xC0);
-        let j_done: usize = em_jmp_placeholder(st);
+        em2(st, 0xEB, 0x05);
         patch_rel32_to(st, j_true, st.code_len);
-        em_mov_rax_imm64(st, 1);
-        patch_rel32_to(st, j_done, st.code_len);
+        em1(st, 0xB8); em_u32_le(st, 1);
+        if (st.code_len > st.last_label_pos) { st.last_label_pos = st.code_len; }
         st.last_is_f64 = false;
     }
     if (nx_peek(st, src).kind == lex.TK_KW_CATCH) {
@@ -2861,7 +2906,7 @@ impl fn nx_expr(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         let j_ok_c: usize = em_je_placeholder(st);
         nx_expr(st, src);
         em2(st, 0x31, 0xD2);
-        patch_rel32_to(st, j_ok_c, st.code_len);
+        patch_rel32_relax(st, j_ok_c);
     }
 }
 
@@ -3390,9 +3435,9 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
             patch_rel32_to(st, j_else, st.code_len);
             if (nx_peek(st, src).kind == lex.TK_KW_IF) { nx_stmt(st, src); }
             else { nx_block(st, src); }
-            patch_rel32_to(st, j_end, st.code_len);
+            patch_rel32_relax(st, j_end);
         } else {
-            patch_rel32_to(st, j_else, st.code_len);
+            patch_rel32_relax(st, j_else);
         }
         return;
     }
@@ -4099,6 +4144,7 @@ pub impl fn emit_native_x64_full(
         .break_cnt = 0,
         .in_loop = false,
         .last_label_pos = 0,
+        .last_rel_pos = 0,
         .max_regs = 5,
         .cur_fn_name_start = 0,
         .cur_fn_name_len = 0,
@@ -4627,7 +4673,7 @@ pub impl fn emit_native_x64_mod_obj(
         .var_is_ref = [false; 512], .var_reg = [0; 512], .var_cnt = 0,
         .used_regs = 0, .frame_bytes = 0, .last_is_f64 = false, .cur_fn_ret_sbytes = 0,
         .loop_hdr_off = 0, .break_patches = [0; 64], .break_cnt = 0,
-        .in_loop = false, .last_label_pos = 0, .max_regs = 5, .cur_fn_name_start = 0, .cur_fn_name_len = 0, .cur_fn_body_pos = 0, .cur_fn_tco_params = 999, .pk_valid = false, .pk_at = 0, .pk_next = 0, .pk_end = 0, .pk_tok = empty_tk1, .str_dedup_off = [0; 512], .str_dedup_len = [0; 512], .str_dedup_hash = [0; 512], .str_dedup_cnt = 0, .ok = true,
+        .in_loop = false, .last_label_pos = 0, .last_rel_pos = 0, .max_regs = 5, .cur_fn_name_start = 0, .cur_fn_name_len = 0, .cur_fn_body_pos = 0, .cur_fn_tco_params = 999, .pk_valid = false, .pk_at = 0, .pk_next = 0, .pk_end = 0, .pk_tok = empty_tk1, .str_dedup_off = [0; 512], .str_dedup_len = [0; 512], .str_dedup_hash = [0; 512], .str_dedup_cnt = 0, .ok = true,
         .m2 = m2_pre,
     };
     var mpi: usize = 0;
@@ -4830,9 +4876,14 @@ pub impl fn emit_native_x64_mod_obj(
         if (do_n == null) { break; }
         let d: ast.DeclNode = do_n.?;
         if (d.kind == DECL_IMPL_FN) {
+            let fn_nm: []const u8 = src[d.name.start..d.name.start + d.name.len];
+            if (nm2.m2_is_dead_fn(st.m2, fn_nm)) {
+                fn_cursor = fn_cursor + 1;
+                cur = d.next;
+                continue;
+            }
             let fn_off: usize = st.code_len;
             if (fn_cursor < st.fn_cnt) { st.fn_offs[fn_cursor] = fn_off; }
-            let fn_nm: []const u8 = src[d.name.start..d.name.start + d.name.len];
             nm2.m2_add_def(st.m2, fn_nm, fn_off);
             st.m2.cur_fn_is_err = (fn_cursor < st.fn_cnt && st.m2.fn_ret_err[fn_cursor]);
             st.cur_fn_ret_sbytes = 0; st.cur_fn_ret_u32 = false;

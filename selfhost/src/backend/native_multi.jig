@@ -6,6 +6,7 @@ import diag = "../diag.jig";
 import lex = "../lexer.jig";
 import ast = "../ast.jig";
 import parser = "../parser.jig";
+import sema = "../sema.jig";
 import mod_graph = "../mod_graph.jig";
 import nm2 = "./native_m2.jig";
 import be_native = "./native_x64.jig";
@@ -56,7 +57,13 @@ struct CrossExports {
     f_ln: [2048]usize,
     f_inout: [2048]u32,
     f_arity: [2048]u8,
+    f_hash: [2048]u64,
+    f_ebase: [2048]usize,
+    f_ecnt: [2048]usize,
+    f_alive: [2048]bool,
     f_cnt: usize,
+    edge_to_h: [32768]u64,
+    edge_cnt: usize,
 }
 
 spec fn ce_init() -> CrossExports caps(pure);
@@ -69,7 +76,9 @@ impl fn ce_init() -> CrossExports caps(pure) {
         .e_vst = [0; 512], .e_vln = [0; 512], .e_val = [0; 512], .e_cnt = 0,
         .s_mod = [0; 256], .s_st = [0; 256], .s_ln = [0; 256], .s_fbase = [0; 256], .s_fcnt = [0; 256], .s_bytes = [0; 256], .s_cnt = 0,
         .sf_st = [0; 2048], .sf_ln = [0; 2048], .sf_kind = [0; 2048], .sf_size = [0; 2048], .sf_sub = [0; 2048], .sf_cnt = 0,
-        .f_mod = [0; 2048], .f_st = [0; 2048], .f_ln = [0; 2048], .f_inout = [0; 2048], .f_arity = [255; 2048], .f_cnt = 0,
+        .f_mod = [0; 2048], .f_st = [0; 2048], .f_ln = [0; 2048], .f_inout = [0; 2048], .f_arity = [255; 2048],
+        .f_hash = [0; 2048], .f_ebase = [0; 2048], .f_ecnt = [0; 2048], .f_alive = [false; 2048], .f_cnt = 0,
+        .edge_to_h = [0; 32768], .edge_cnt = 0,
     };
 }
 
@@ -384,6 +393,41 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
                         ce.f_ln[fi2] = fnm2.len;
                         ce.f_inout[fi2] = imask;
                         ce.f_arity[fi2] = @as(u8, acnt2);
+                        ce.f_hash[fi2] = fnv64_mix(14695981039346656037, fnm2);
+                        ce.f_ebase[fi2] = ce.edge_cnt;
+                        // Phase G #4: Scan impl fn body for callee identifiers (IDENT followed by LPAREN)
+                        while (lx.idx < src.len) {
+                            let bt3: lex.Token = lex.lexer_next(lx, src);
+                            if (bt3.kind == lex.TK_EOF || bt3.kind == lex.TK_LBRACE) { break; }
+                        }
+                        var bd3: usize = 1;
+                        var prev_is_id: bool = false;
+                        var prev_id_h: u64 = 0;
+                        while (lx.idx < src.len && bd3 > 0) {
+                            let ct3: lex.Token = lex.lexer_next(lx, src);
+                            if (ct3.kind == lex.TK_EOF) { break; }
+                            if (ct3.kind == lex.TK_LBRACE) { bd3 = bd3 + 1; prev_is_id = false; }
+                            else if (ct3.kind == lex.TK_RBRACE) { bd3 = bd3 - 1; prev_is_id = false; }
+                            else if (ct3.kind == lex.TK_LPAREN && prev_is_id) {
+                                var dup_e: bool = false;
+                                var ek: usize = ce.f_ebase[fi2];
+                                while (ek < ce.edge_cnt) {
+                                    if (ce.edge_to_h[ek] == prev_id_h) { dup_e = true; break; }
+                                    ek = ek + 1;
+                                }
+                                if (!dup_e && ce.edge_cnt < 32768) {
+                                    ce.edge_to_h[ce.edge_cnt] = prev_id_h;
+                                    ce.edge_cnt = ce.edge_cnt + 1;
+                                }
+                                prev_is_id = false;
+                            } else if (ct3.kind == lex.TK_IDENT) {
+                                prev_id_h = fnv64_mix(14695981039346656037, src[ct3.lexeme.start..ct3.lexeme.start + ct3.lexeme.len]);
+                                prev_is_id = true;
+                            } else {
+                                prev_is_id = false;
+                            }
+                        }
+                        ce.f_ecnt[fi2] = ce.edge_cnt - ce.f_ebase[fi2];
                         ce.f_cnt = fi2 + 1;
                     }
                 }
@@ -437,8 +481,8 @@ impl fn append_hex64(inout buf: []u8, inout pos: usize, in v: u64) -> void caps(
     }
 }
 
-pub spec fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool, in target_win: bool, in use_cache: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi);
-pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool, in target_win: bool, in use_cache: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi) {
+pub spec fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool, in target_win: bool, in use_cache: bool, in run_sema: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi);
+pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in emit_obj_only: bool, in target_win: bool, in use_cache: bool, in run_sema: bool) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi) {
     var mg: mod_graph.ModuleGraph = mod_graph.graph_init();
     let ok_g: bool = mod_graph.load_module_graph(mg, entry_path);
     if (!ok_g || mg.mod_count == 0) {
@@ -467,6 +511,55 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         println_str("L3_EXPORT_TABLE_OVERFLOW");
         println_i64(ce.err_code);
         return ce.err_code;
+    }
+
+    // Phase G #4: Whole-program function-level dead code elimination (reachability from entry main)
+    if (ce.edge_cnt >= 32768 || emit_obj_only) {
+        var fai: usize = 0;
+        while (fai < ce.f_cnt) { ce.f_alive[fai] = true; fai = fai + 1; }
+    } else {
+        let main_h: u64 = fnv64_mix(14695981039346656037, "main");
+        var has_root: bool = false;
+        var fri: usize = 0;
+        while (fri < ce.f_cnt) {
+            if (ce.f_mod[fri] == 0 && ce.f_hash[fri] == main_h) {
+                ce.f_alive[fri] = true;
+                has_root = true;
+            }
+            fri = fri + 1;
+        }
+        if (!has_root) {
+            var fai2: usize = 0;
+            while (fai2 < ce.f_cnt) { ce.f_alive[fai2] = true; fai2 = fai2 + 1; }
+        } else {
+            var fn_scanned: [2048]bool = [false; 2048];
+            var cg_chg: bool = true;
+            while (cg_chg) {
+                cg_chg = false;
+                var fi_r: usize = 0;
+                while (fi_r < ce.f_cnt) {
+                    if (ce.f_alive[fi_r] && !fn_scanned[fi_r]) {
+                        fn_scanned[fi_r] = true;
+                        let eb: usize = ce.f_ebase[fi_r];
+                        let ee: usize = eb + ce.f_ecnt[fi_r];
+                        var ei_r: usize = eb;
+                        while (ei_r < ee) {
+                            let th: u64 = ce.edge_to_h[ei_r];
+                            var fj_r: usize = 0;
+                            while (fj_r < ce.f_cnt) {
+                                if (!ce.f_alive[fj_r] && ce.f_hash[fj_r] == th) {
+                                    ce.f_alive[fj_r] = true;
+                                    cg_chg = true;
+                                }
+                                fj_r = fj_r + 1;
+                            }
+                            ei_r = ei_r + 1;
+                        }
+                    }
+                    fi_r = fi_r + 1;
+                }
+            }
+        }
     }
 
     // Prepare ld command script (ZERO cc, ZERO as, ZERO qbe, ZERO zig!)
@@ -515,9 +608,31 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         let head: ?Handle(ast.DeclNode) = try parser.parse_module(
             ps, msrc, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena,
         );
+        if (run_sema && mid != 0) {
+            let sr_m: sema.SemaResult = sema.analyze_module(
+                head, msrc, false, decl_arena, types_arena, gp_arena, param_arena, cap_arena, contract_arena, field_arena, var_arena, method_arena,
+            );
+            if (!sr_m.ok) {
+                print_str("L3_SEMA_FAIL: ");
+                println_str(mpath);
+                decl_arena.deinit(); types_arena.deinit(); gp_arena.deinit(); param_arena.deinit();
+                cap_arena.deinit(); contract_arena.deinit(); field_arena.deinit(); var_arena.deinit(); method_arena.deinit();
+                return -50;
+            }
+        }
 
         // Build M2Meta with imports + imported consts/enums
         var m2_pre: nm2.M2Meta = nm2.m2_init();
+        var dead_fp: u64 = 14695981039346656037;
+        var dfi: usize = 0;
+        while (dfi < ce.f_cnt) {
+            if (ce.f_mod[dfi] == mid && !ce.f_alive[dfi]) {
+                let dfn: []const u8 = ce.pool[ce.f_st[dfi]..(ce.f_st[dfi] + ce.f_ln[dfi])];
+                nm2.m2_add_dead_fn(m2_pre, dfn);
+                dead_fp = (dead_fp ^ ce.f_hash[dfi]) * 1099511628211;
+            }
+            dfi = dfi + 1;
+        }
         let ist: usize = mg.imp_start[mid];
         let icnt: usize = mg.imp_count[mid];
         var ei: usize = 0;
@@ -652,7 +767,7 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         var cache_pl: usize = 0;
         var olen: usize = 0;
         if (use_cache) {
-            var mh: u64 = ce_fp;
+            var mh: u64 = ce_fp ^ dead_fp;
             if (target_win) { mh = (mh ^ 1) * 1099511628211; }
             if (is_entry) { mh = (mh ^ 2) * 1099511628211; }
             mh = fnv64_mix(mh, mpfx_b[0..mpfx_len]);
