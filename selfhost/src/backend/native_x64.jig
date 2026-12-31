@@ -141,6 +141,11 @@ struct NativeState {
     cur_fn_name_len: usize,
     cur_fn_body_pos: usize,
     cur_fn_tco_params: usize,
+    pk_valid: bool,
+    pk_at: usize,
+    pk_next: usize,
+    pk_end: usize,
+    pk_tok: lex.Token,
     ok: bool,
     m2: nm2.M2Meta,
 }
@@ -573,17 +578,33 @@ impl fn emit_runtime_stubs(inout st: NativeState) -> usize caps(pure) {
 // ---- Lexer & Symbol Table Helpers ----
 
 impl fn nx_peek(inout st: NativeState, in src: []const u8) -> lex.Token caps(pure) {
+    if (st.pk_valid && st.pk_at == st.lx_idx && st.pk_end == st.end_b) {
+        return st.pk_tok;
+    }
     var lx: lex.Lexer = lex.lexer_init();
     lx.idx = st.lx_idx;
-    if (lx.idx >= st.end_b) { lx.idx = src.len; return lex.lexer_next(lx, src); }
+    if (lx.idx >= st.end_b) {
+        lx.idx = src.len;
+        let eof_t: lex.Token = lex.lexer_next(lx, src);
+        st.pk_valid = true; st.pk_at = st.lx_idx; st.pk_next = st.end_b; st.pk_end = st.end_b; st.pk_tok = eof_t;
+        return eof_t;
+    }
     let tk: lex.Token = lex.lexer_next(lx, src);
     if (tk.span.byte_start >= st.end_b) {
-        var lx2: lex.Lexer = lex.lexer_init(); lx2.idx = src.len; return lex.lexer_next(lx2, src);
+        var lx2: lex.Lexer = lex.lexer_init(); lx2.idx = src.len;
+        let eof_t2: lex.Token = lex.lexer_next(lx2, src);
+        st.pk_valid = true; st.pk_at = st.lx_idx; st.pk_next = st.end_b; st.pk_end = st.end_b; st.pk_tok = eof_t2;
+        return eof_t2;
     }
+    st.pk_valid = true; st.pk_at = st.lx_idx; st.pk_next = lx.idx; st.pk_end = st.end_b; st.pk_tok = tk;
     return tk;
 }
 
 impl fn nx_next(inout st: NativeState, in src: []const u8) -> lex.Token caps(pure) {
+    if (st.pk_valid && st.pk_at == st.lx_idx && st.pk_end == st.end_b) {
+        st.lx_idx = st.pk_next;
+        return st.pk_tok;
+    }
     var lx: lex.Lexer = lex.lexer_init();
     lx.idx = st.lx_idx;
     if (lx.idx >= st.end_b) { lx.idx = src.len; return lex.lexer_next(lx, src); }
@@ -3944,6 +3965,8 @@ pub impl fn emit_native_x64_full(
     in emit_obj: bool,
     inout out: []u8
 ) -> usize caps(pure) {
+    var empty_lx0: lex.Lexer = lex.lexer_init();
+    let empty_tk0: lex.Token = lex.lexer_next(empty_lx0, "");
     var st: NativeState = NativeState {
         .target_win = target_win,
         .emit_obj = emit_obj,
@@ -4022,6 +4045,11 @@ pub impl fn emit_native_x64_full(
         .cur_fn_name_len = 0,
         .cur_fn_body_pos = 0,
         .cur_fn_tco_params = 999,
+        .pk_valid = false,
+        .pk_at = 0,
+        .pk_next = 0,
+        .pk_end = 0,
+        .pk_tok = empty_tk0,
         .ok = true,
     };
 
@@ -4509,6 +4537,8 @@ pub impl fn emit_native_x64_mod_obj(
     inout m2_pre: nm2.M2Meta,
     inout out: []u8
 ) -> usize caps(pure) {
+    var empty_lx1: lex.Lexer = lex.lexer_init();
+    let empty_tk1: lex.Token = lex.lexer_next(empty_lx1, "");
     var st: NativeState = NativeState {
         .target_win = false, .emit_obj = true, .win_coff = target_win,
         .code = [0; 262144], .code_len = 0,
@@ -4533,7 +4563,7 @@ pub impl fn emit_native_x64_mod_obj(
         .var_is_ref = [false; 512], .var_reg = [0; 512], .var_cnt = 0,
         .used_regs = 0, .frame_bytes = 0, .last_is_f64 = false, .cur_fn_ret_sbytes = 0,
         .loop_hdr_off = 0, .break_patches = [0; 64], .break_cnt = 0,
-        .in_loop = false, .last_label_pos = 0, .max_regs = 5, .cur_fn_name_start = 0, .cur_fn_name_len = 0, .cur_fn_body_pos = 0, .cur_fn_tco_params = 999, .ok = true,
+        .in_loop = false, .last_label_pos = 0, .max_regs = 5, .cur_fn_name_start = 0, .cur_fn_name_len = 0, .cur_fn_body_pos = 0, .cur_fn_tco_params = 999, .pk_valid = false, .pk_at = 0, .pk_next = 0, .pk_end = 0, .pk_tok = empty_tk1, .ok = true,
         .m2 = m2_pre,
     };
     var mpi: usize = 0;

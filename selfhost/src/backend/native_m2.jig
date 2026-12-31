@@ -41,7 +41,9 @@ pub struct M2Meta {
     cn_st: [1024]usize,
     cn_ln: [1024]usize,
     cn_val: [1024]i64,
+    cn_ht: [2048]u16,
     cn_cnt: usize,
+    ext_ht: [512]u16,
     // Enum definitions (names & variants in sym_pool)
     en_st: [32]usize,
     en_ln: [32]usize,
@@ -100,7 +102,9 @@ pub impl fn m2_init() -> M2Meta caps(pure) {
         .cn_st = [0; 1024],
         .cn_ln = [0; 1024],
         .cn_val = [0; 1024],
+        .cn_ht = [0; 2048],
         .cn_cnt = 0,
+        .ext_ht = [0; 512],
         .en_st = [0; 32],
         .en_ln = [0; 32],
         .en_base = [0; 32],
@@ -194,16 +198,31 @@ pub impl fn m2_add_def(inout m: M2Meta, in name: []const u8, in off: usize) -> v
     m.def_cnt = m.def_cnt + 1;
 }
 
+impl fn m2_hash(in s: []const u8) -> usize caps(pure) {
+    var h: u64 = 2166136261;
+    var i: usize = 0;
+    while (i < s.len) {
+        h = (h ^ @as(u64, s[i])) *% 16777619;
+        i = i + 1;
+    }
+    return @as(usize, h);
+}
+
 pub spec fn m2_get_or_add_ext(inout m: M2Meta, in name: []const u8) -> usize caps(pure);
 pub impl fn m2_get_or_add_ext(inout m: M2Meta, in name: []const u8) -> usize caps(pure) {
-    var i: usize = 0;
-    while (i < m.ext_cnt) {
+    var slot: usize = m2_hash(name) & 511;
+    var probes: usize = 0;
+    while (probes < 512) {
+        let v: u16 = m.ext_ht[slot];
+        if (v == 0) { break; }
+        let i: usize = @as(usize, v - 1);
         let es: usize = m.ext_starts[i];
         let el: usize = m.ext_lens[i];
         if (el == name.len && diag.slices_equal(m.sym_pool[es..es + el], name)) {
             return i;
         }
-        i = i + 1;
+        slot = (slot + 1) & 511;
+        probes = probes + 1;
     }
     if (m.ext_cnt >= M2_MAX_EXTS) { return 0; }
     let idx: usize = m.ext_cnt;
@@ -211,6 +230,7 @@ pub impl fn m2_get_or_add_ext(inout m: M2Meta, in name: []const u8) -> usize cap
     m.ext_starts[idx] = st;
     m.ext_lens[idx] = name.len;
     m.ext_cnt = m.ext_cnt + 1;
+    if (probes < 512) { m.ext_ht[slot] = @as(u16, idx + 1); }
     return idx;
 }
 
@@ -250,6 +270,21 @@ pub impl fn m2_find_import(in m: M2Meta, in alias: []const u8) -> i32 caps(pure)
     return -1;
 }
 
+impl fn m2_cn_ht_insert(inout m: M2Meta, in idx: usize) -> void caps(pure) {
+    let s: usize = m.cn_st[idx];
+    let l: usize = m.cn_ln[idx];
+    var slot: usize = m2_hash(m.sym_pool[s..s + l]) & 2047;
+    var probes: usize = 0;
+    while (probes < 2048) {
+        if (m.cn_ht[slot] == 0) {
+            m.cn_ht[slot] = @as(u16, idx + 1);
+            return;
+        }
+        slot = (slot + 1) & 2047;
+        probes = probes + 1;
+    }
+}
+
 pub spec fn m2_add_const(inout m: M2Meta, in name: []const u8, in val: i64) -> void caps(pure);
 pub impl fn m2_add_const(inout m: M2Meta, in name: []const u8, in val: i64) -> void caps(pure) {
     if (m.cn_cnt >= M2_MAX_CONSTS) { return; }
@@ -258,6 +293,7 @@ pub impl fn m2_add_const(inout m: M2Meta, in name: []const u8, in val: i64) -> v
     m.cn_ln[idx] = name.len;
     m.cn_val[idx] = val;
     m.cn_cnt = m.cn_cnt + 1;
+    m2_cn_ht_insert(m, idx);
 }
 
 pub spec fn m2_add_const_qualified(inout m: M2Meta, in alias: []const u8, in name: []const u8, in val: i64) -> void caps(pure);
@@ -268,18 +304,24 @@ pub impl fn m2_add_const_qualified(inout m: M2Meta, in alias: []const u8, in nam
     m.cn_ln[idx] = alias.len + 1 + name.len;
     m.cn_val[idx] = val;
     m.cn_cnt = m.cn_cnt + 1;
+    m2_cn_ht_insert(m, idx);
 }
 
 pub spec fn m2_find_const(in m: M2Meta, in name: []const u8) -> i32 caps(pure);
 pub impl fn m2_find_const(in m: M2Meta, in name: []const u8) -> i32 caps(pure) {
-    var i: usize = 0;
-    while (i < m.cn_cnt) {
+    var slot: usize = m2_hash(name) & 2047;
+    var probes: usize = 0;
+    while (probes < 2048) {
+        let v: u16 = m.cn_ht[slot];
+        if (v == 0) { return -1; }
+        let i: usize = @as(usize, v - 1);
         let s: usize = m.cn_st[i];
         let l: usize = m.cn_ln[i];
         if (l == name.len && diag.slices_equal(m.sym_pool[s..s + l], name)) {
             return @as(i32, i);
         }
-        i = i + 1;
+        slot = (slot + 1) & 2047;
+        probes = probes + 1;
     }
     return -1;
 }

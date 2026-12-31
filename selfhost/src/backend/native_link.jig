@@ -64,6 +64,7 @@ struct LinkState {
     sym_st: [4096]usize,
     sym_ln: [4096]usize,
     sym_off: [4096]usize,
+    sym_ht: [8192]u16,
     sym_cnt: usize,
 
     mod_text_off: [128]usize,
@@ -93,7 +94,7 @@ impl fn ls_init() -> LinkState caps(pure) {
     return LinkState {
         .ok = true, .err_code = 0,
         .sym_pool = [0; 131072], .sym_pool_len = 0,
-        .sym_st = [0; 4096], .sym_ln = [0; 4096], .sym_off = [0; 4096], .sym_cnt = 0,
+        .sym_st = [0; 4096], .sym_ln = [0; 4096], .sym_off = [0; 4096], .sym_ht = [0; 8192], .sym_cnt = 0,
         .mod_text_off = [0; 128], .mod_rdata_off = [0; 128],
         .mod_text_len = [0; 128], .mod_rdata_len = [0; 128],
         .stub = [0; 24576], .stub_len = 0,
@@ -123,6 +124,16 @@ impl fn wr_i32_out(inout out: []u8, in off: usize, in v: i32) -> void caps(pure)
     nobj.wr_u32(out, off, @as(u32, v));
 }
 
+impl fn ls_hash(in name: []const u8) -> usize caps(pure) {
+    var h: u64 = 2166136261;
+    var i: usize = 0;
+    while (i < name.len) {
+        h = (h ^ @as(u64, name[i])) *% 16777619;
+        i = i + 1;
+    }
+    return @as(usize, h);
+}
+
 impl fn ls_add_sym(inout ls: LinkState, in name: []const u8, in text_off: usize) -> void caps(pure) {
     if (ls.sym_cnt >= MAX_LINK_SYMS || ls.sym_pool_len + name.len >= MAX_LINK_SYM_POOL) {
         if (ls.ok) { ls.ok = false; ls.err_code = LINK_ERR_SYM_OVERFLOW; }
@@ -140,18 +151,33 @@ impl fn ls_add_sym(inout ls: LinkState, in name: []const u8, in text_off: usize)
     ls.sym_ln[idx] = name.len;
     ls.sym_off[idx] = text_off;
     ls.sym_cnt = idx + 1;
+    var slot: usize = ls_hash(name) & 8191;
+    var probes: usize = 0;
+    while (probes < 8192) {
+        if (ls.sym_ht[slot] == 0) {
+            ls.sym_ht[slot] = @as(u16, idx + 1);
+            return;
+        }
+        slot = (slot + 1) & 8191;
+        probes = probes + 1;
+    }
 }
 
 impl fn ls_find_sym(inout ls: LinkState, in name: []const u8) -> i64 caps(pure) {
-    var i: usize = 0;
-    while (i < ls.sym_cnt) {
+    var slot: usize = ls_hash(name) & 8191;
+    var probes: usize = 0;
+    while (probes < 8192) {
+        let v: u16 = ls.sym_ht[slot];
+        if (v == 0) { return -1; }
+        let i: usize = @as(usize, v - 1);
         if (ls.sym_ln[i] == name.len) {
             let st: usize = ls.sym_st[i];
             if (diag.slices_equal(ls.sym_pool[st..(st + name.len)], name)) {
                 return @as(i64, ls.sym_off[i]);
             }
         }
-        i = i + 1;
+        slot = (slot + 1) & 8191;
+        probes = probes + 1;
     }
     return -1;
 }
