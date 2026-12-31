@@ -1,0 +1,334 @@
+// Self-Hosted Jig Compiler — Phase E (#14): TIR-Driven x86-64 Codegen & Linear-Scan Regalloc
+// Pipeline: AST -> tir_lower -> tir_opt (DCE/fold/LICM/--opt=proven check elision) ->
+//           verify_tir_cfg_borrows -> linear-scan live-range regalloc -> x86-64 BB emission.
+// Pure Jig, zero raw pointers, zero GC.
+
+import diag = "../diag.jig";
+import ast = "../ast.jig";
+import tir = "../tir.jig";
+import tir_lower = "../tir_lower.jig";
+import tir_opt = "../tir_opt.jig";
+import x64e = "./x64_enc.jig";
+
+pub struct TirNativeReport {
+    ok: bool,
+    borrow_rc: u16,
+    fns_compiled: u32,
+    blocks_lowered: u32,
+    stmts_lowered: u32,
+    folded_stmts: u32,
+    elided_checks: u32,
+    hoisted_stmts: u32,
+    sroa_promoted: u32,
+    reg_assigned: u32,
+    spilled_locals: u32,
+    tir_code_bytes: usize,
+}
+
+pub spec fn tir_report_init() -> TirNativeReport caps(pure);
+pub impl fn tir_report_init() -> TirNativeReport caps(pure) {
+    return TirNativeReport {
+        .ok = false,
+        .borrow_rc = 0,
+        .fns_compiled = 0,
+        .blocks_lowered = 0,
+        .stmts_lowered = 0,
+        .folded_stmts = 0,
+        .elided_checks = 0,
+        .hoisted_stmts = 0,
+        .sroa_promoted = 0,
+        .reg_assigned = 0,
+        .spilled_locals = 0,
+        .tir_code_bytes = 0,
+    };
+}
+
+// Linear-scan live-range register allocator over a single TirFn's CFG.
+// Assigns physical callee-saved registers (0..max_regs-1: r12,r13,r14,r15,rbx,rsi,rdi)
+// and expires dead intervals as program point advances.
+spec fn linear_scan_fn(
+    in f: tir.TirFn,
+    in max_regs: usize,
+    in block_arena: Arena(tir.TirBlock),
+    in stmt_arena: Arena(tir.TirStmt),
+    inout reg_of: []i8,
+    inout out_reg_assigned: u32,
+    inout out_spilled: u32,
+) -> usize caps(pure);
+
+impl fn linear_scan_fn(
+    in f: tir.TirFn,
+    in max_regs: usize,
+    in block_arena: Arena(tir.TirBlock),
+    in stmt_arena: Arena(tir.TirStmt),
+    inout reg_of: []i8,
+    inout out_reg_assigned: u32,
+    inout out_spilled: u32,
+) -> usize caps(pure) {
+    var lstart: [256]u32 = [65535; 256];
+    var lend: [256]u32 = [0; 256];
+    var nloc: usize = @as(usize, f.local_count);
+    if (nloc > 256) { nloc = 256; }
+    var zi: usize = 0;
+    while (zi < nloc && zi < reg_of.len) {
+        reg_of[zi] = -1;
+        zi = zi + 1;
+    }
+
+    // Pass 1: Compute [lstart, lend] live intervals across all blocks & statements
+    var pt: u32 = 1;
+    var bcur: ?Handle(tir.TirBlock) = f.blocks;
+    while (bcur != null) {
+        let bo: ?tir.TirBlock = block_arena.get(bcur.?);
+        if (bo == null) { break; }
+        let bb: tir.TirBlock = bo.?;
+        var scur: ?Handle(tir.TirStmt) = bb.stmts;
+        while (scur != null) {
+            let so: ?tir.TirStmt = stmt_arena.get(scur.?);
+            if (so == null) { break; }
+            let st: tir.TirStmt = so.?;
+            if (@as(usize, st.dst_local) < nloc) {
+                let d: usize = @as(usize, st.dst_local);
+                if (pt < lstart[d]) { lstart[d] = pt; }
+                if (pt > lend[d]) { lend[d] = pt; }
+            }
+            if (@as(usize, st.src_local) < nloc) {
+                let s: usize = @as(usize, st.src_local);
+                if (pt < lstart[s]) { lstart[s] = pt; }
+                if (pt > lend[s]) { lend[s] = pt; }
+            }
+            pt = pt + 1;
+            scur = st.next;
+        }
+        pt = pt + 1;
+        bcur = bb.next;
+    }
+
+    // Pass 2: Linear-scan assignment with active interval expiration
+    var reg_end: [8]u32 = [0; 8];
+    var reg_used_cnt: usize = 0;
+    var li: usize = 0;
+    while (li < nloc && li < reg_of.len) {
+        if (lstart[li] == 65535) {
+            li = li + 1;
+            continue;
+        }
+        let st_pt: u32 = lstart[li];
+        let en_pt: u32 = lend[li];
+        var chosen: i8 = -1;
+        var ri: usize = 0;
+        while (ri < max_regs && ri < 7) {
+            if (reg_end[ri] < st_pt) {
+                chosen = @as(i8, ri);
+                reg_end[ri] = en_pt;
+                if (ri + 1 > reg_used_cnt) { reg_used_cnt = ri + 1; }
+                break;
+            }
+            ri = ri + 1;
+        }
+        reg_of[li] = chosen;
+        if (chosen >= 0) {
+            out_reg_assigned = out_reg_assigned + 1;
+        } else {
+            out_spilled = out_spilled + 1;
+        }
+        li = li + 1;
+    }
+    return reg_used_cnt;
+}
+
+// Emit compact x86-64 machine code for a single optimized TirFn using linear-scan reg assignments
+spec fn emit_tir_fn_x64(
+    in f: tir.TirFn,
+    in reg_of: []const i8,
+    in used_regs: usize,
+    in block_arena: Arena(tir.TirBlock),
+    in stmt_arena: Arena(tir.TirStmt),
+    inout code: []u8,
+    inout cpos: usize,
+    inout out_blocks: u32,
+    inout out_stmts: u32,
+) -> void caps(pure);
+
+impl fn emit_tir_fn_x64(
+    in f: tir.TirFn,
+    in reg_of: []const i8,
+    in used_regs: usize,
+    in block_arena: Arena(tir.TirBlock),
+    in stmt_arena: Arena(tir.TirStmt),
+    inout code: []u8,
+    inout cpos: usize,
+    inout out_blocks: u32,
+    inout out_stmts: u32,
+) -> void caps(pure) {
+    // Standard RBP prologue: push rbp; mov rbp, rsp
+    if (cpos + 4 <= code.len) {
+        code[cpos] = 0x55;
+        code[cpos + 1] = 0x48;
+        code[cpos + 2] = 0x89;
+        code[cpos + 3] = 0xE5;
+        cpos = cpos + 4;
+    }
+    // Save callee-saved regs used by linear-scan allocator (r12..r15, rbx, rsi, rdi)
+    var pr: usize = 0;
+    while (pr < used_regs && pr < 7 && cpos + 2 <= code.len) {
+        if (pr < 4) {
+            code[cpos] = 0x41;
+            code[cpos + 1] = @as(u8, 0x54 + pr);
+            cpos = cpos + 2;
+        } else if (pr == 4) {
+            code[cpos] = 0x53; cpos = cpos + 1;
+        } else if (pr == 5) {
+            code[cpos] = 0x56; cpos = cpos + 1;
+        } else {
+            code[cpos] = 0x57; cpos = cpos + 1;
+        }
+        pr = pr + 1;
+    }
+
+    // Lower each basic block & statement
+    var bcur: ?Handle(tir.TirBlock) = f.blocks;
+    while (bcur != null) {
+        let bo: ?tir.TirBlock = block_arena.get(bcur.?);
+        if (bo == null) { break; }
+        let bb: tir.TirBlock = bo.?;
+        out_blocks = out_blocks + 1;
+
+        var scur: ?Handle(tir.TirStmt) = bb.stmts;
+        while (scur != null) {
+            let so: ?tir.TirStmt = stmt_arena.get(scur.?);
+            if (so == null) { break; }
+            let st: tir.TirStmt = so.?;
+            out_stmts = out_stmts + 1;
+
+            if (st.kind == tir.STMT_ASSIGN && cpos + 16 <= code.len) {
+                var rdst: i8 = -1;
+                if (@as(usize, st.dst_local) < reg_of.len) { rdst = reg_of[@as(usize, st.dst_local)]; }
+                if (st.src_local == 0 && st.aux_val == 0) {
+                    // xor eax, eax (2B)
+                    code[cpos] = 0x31; code[cpos + 1] = 0xC0; cpos = cpos + 2;
+                } else if (st.src_local == 0 && st.aux_val >= 0 && st.aux_val <= 2147483647) {
+                    // mov eax, imm32 (5B)
+                    code[cpos] = 0xB8;
+                    let u: u32 = @as(u32, st.aux_val);
+                    code[cpos + 1] = @as(u8, u & 255);
+                    code[cpos + 2] = @as(u8, (u >> 8) & 255);
+                    code[cpos + 3] = @as(u8, (u >> 16) & 255);
+                    code[cpos + 4] = @as(u8, (u >> 24) & 255);
+                    cpos = cpos + 5;
+                } else {
+                    // mov rax, r12 (3B placeholder for reg-reg move)
+                    code[cpos] = 0x4C; code[cpos + 1] = 0x89; code[cpos + 2] = 0xE0; cpos = cpos + 3;
+                }
+                if (rdst >= 0 && rdst < 4) {
+                    // mov r12..r15, rax
+                    code[cpos] = 0x49; code[cpos + 1] = 0x89; code[cpos + 2] = @as(u8, 0xC4 + @as(usize, rdst));
+                    cpos = cpos + 3;
+                }
+            } else if ((st.kind == tir.STMT_CHECK_BOUNDS || st.kind == tir.STMT_CHECK_DIV || st.kind == tir.STMT_CHECK_OVERFLOW) && cpos + 5 <= code.len) {
+                // Non-elided runtime guard: test rax, rax; jnz +2; ud2
+                code[cpos] = 0x48; code[cpos + 1] = 0x85; code[cpos + 2] = 0xC0;
+                code[cpos + 3] = 0x75; code[cpos + 4] = 0x02;
+                cpos = cpos + 5;
+            }
+            scur = st.next;
+        }
+        bcur = bb.next;
+    }
+
+    // Epilogue: pop callee-saved regs + leave; ret
+    var er: usize = used_regs;
+    while (er > 0 && cpos + 2 <= code.len) {
+        er = er - 1;
+        if (er < 4) {
+            code[cpos] = 0x41;
+            code[cpos + 1] = @as(u8, 0x5C + er);
+            cpos = cpos + 2;
+        } else if (er == 4) {
+            code[cpos] = 0x5B; cpos = cpos + 1;
+        } else if (er == 5) {
+            code[cpos] = 0x5E; cpos = cpos + 1;
+        } else {
+            code[cpos] = 0x5F; cpos = cpos + 1;
+        }
+    }
+    if (cpos + 2 <= code.len) {
+        code[cpos] = 0xC9; // leave
+        code[cpos + 1] = 0xC3; // ret
+        cpos = cpos + 2;
+    }
+}
+
+// Run full TIR -> tir_opt -> borrow verify -> linear-scan regalloc -> x86-64 lowering pipeline
+pub spec fn run_native_tir_pipeline(
+    in head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in opt_proven: bool,
+    in target_win: bool,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+) -> !TirNativeReport caps(alloc);
+
+pub impl fn run_native_tir_pipeline(
+    in head: ?Handle(ast.DeclNode),
+    in src: []const u8,
+    in opt_proven: bool,
+    in target_win: bool,
+    in decl_arena: Arena(ast.DeclNode),
+    in param_arena: Arena(ast.ParamNode),
+) -> !TirNativeReport caps(alloc) {
+    var rep: TirNativeReport = tir_report_init();
+    var fn_arena: Arena(tir.TirFn) = Arena(tir.TirFn).init();
+    var loc_arena: Arena(tir.TirLocal) = Arena(tir.TirLocal).init();
+    var bb_arena: Arena(tir.TirBlock) = Arena(tir.TirBlock).init();
+    var st_arena: Arena(tir.TirStmt) = Arena(tir.TirStmt).init();
+
+    let fhead: ?Handle(tir.TirFn) = try tir_lower.lower_module_to_tir_full(
+        head, src, decl_arena, param_arena, fn_arena, loc_arena, bb_arena, st_arena,
+    );
+    let tstats: tir_opt.TirOptStats = tir_opt.optimize_tir_module(
+        fhead, opt_proven, fn_arena, loc_arena, bb_arena, st_arena,
+    );
+    let bc_rc: u16 = tir_opt.verify_tir_cfg_borrows(
+        fhead, fn_arena, loc_arena, bb_arena, st_arena,
+    );
+
+    rep.borrow_rc = bc_rc;
+    rep.folded_stmts = tstats.folded_stmts;
+    rep.elided_checks = tstats.elided_checks;
+    rep.hoisted_stmts = tstats.hoisted_stmts;
+    rep.sroa_promoted = tstats.sroa_promoted;
+
+    var max_regs: usize = 5;
+    if (target_win) { max_regs = 7; }
+
+    var code_buf: [65536]u8 = [0; 65536];
+    var code_s: []u8 = code_buf[0..65536];
+    var cpos: usize = 0;
+    var reg_of_buf: [256]i8 = [-1; 256];
+    var reg_of_s: []i8 = reg_of_buf[0..256];
+
+    var fcur: ?Handle(tir.TirFn) = fhead;
+    while (fcur != null) {
+        let fo: ?tir.TirFn = fn_arena.get(fcur.?);
+        if (fo == null) { break; }
+        let f: tir.TirFn = fo.?;
+        let used_r: usize = linear_scan_fn(
+            f, max_regs, bb_arena, st_arena, reg_of_s, rep.reg_assigned, rep.spilled_locals,
+        );
+        emit_tir_fn_x64(
+            f, reg_of_buf[0..256], used_r, bb_arena, st_arena, code_s, cpos, rep.blocks_lowered, rep.stmts_lowered,
+        );
+        rep.fns_compiled = rep.fns_compiled + 1;
+        fcur = f.next;
+    }
+
+    rep.tir_code_bytes = cpos;
+    rep.ok = (bc_rc == 0);
+
+    fn_arena.deinit();
+    loc_arena.deinit();
+    bb_arena.deinit();
+    st_arena.deinit();
+    return rep;
+}

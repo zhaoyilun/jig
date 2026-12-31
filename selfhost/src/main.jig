@@ -34,6 +34,7 @@ import be_c11_multi = "./backend/c11_multi.jig";
 import be_qbe = "./backend/qbe.jig";
 import be_native = "./backend/native_x64.jig";
 import be_native_multi = "./backend/native_multi.jig";
+import be_native_tir = "./backend/native_tir_x64.jig";
 import obj_cache = "./backend/obj_cache.jig";
 import fmt_mod = "./fmt.jig";
 import doc_mod = "./docgen.jig";
@@ -419,6 +420,7 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
     var no_cc: bool = false;
     var backend_qbe: bool = false;
     var backend_native: bool = false;
+    var native_tir: bool = false;
     var target_win: bool = false;
     var emit_obj: bool = false;
     var backend_llvm: bool = false;
@@ -465,6 +467,9 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 backend_qbe = true;
             } else if (diag.slices_equal(av, "--backend=native")) {
                 backend_native = true;
+            } else if (diag.slices_equal(av, "--native-tir")) {
+                backend_native = true;
+                native_tir = true;
             } else if (diag.slices_equal(av, "--target=x86_64-windows") || diag.slices_equal(av, "--target=windows")) {
                 target_win = true;
             } else if (diag.slices_equal(av, "--emit=obj") || diag.slices_equal(av, "-c")) {
@@ -1077,6 +1082,35 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
 
         var bos: []u8 = out_buf[0..131072];
         if (backend_native) {
+            if (native_tir) {
+                let trep: be_native_tir.TirNativeReport = try be_native_tir.run_native_tir_pipeline(
+                    head, src, opt_proven, target_win, decl_arena, param_arena,
+                );
+                if (!trep.ok) {
+                    println_str("{\"ok\":false,\"error\":\"native_tir_borrow_check_failed\"}");
+                    return;
+                }
+                if (out_path_len == 0) {
+                    var rpos: usize = 0;
+                    let _r1: bool = diag.append_slice(bos, rpos, "{\"ok\":true,\"pipeline\":\"native-tir\",\"fns\":");
+                    let _r2: bool = diag.append_usize(bos, rpos, @as(usize, trep.fns_compiled));
+                    let _r3: bool = diag.append_slice(bos, rpos, ",\"blocks\":");
+                    let _r4: bool = diag.append_usize(bos, rpos, @as(usize, trep.blocks_lowered));
+                    let _r5: bool = diag.append_slice(bos, rpos, ",\"stmts\":");
+                    let _r6: bool = diag.append_usize(bos, rpos, @as(usize, trep.stmts_lowered));
+                    let _r7: bool = diag.append_slice(bos, rpos, ",\"elided_checks\":");
+                    let _r8: bool = diag.append_usize(bos, rpos, @as(usize, trep.elided_checks));
+                    let _r9: bool = diag.append_slice(bos, rpos, ",\"reg_assigned\":");
+                    let _r10: bool = diag.append_usize(bos, rpos, @as(usize, trep.reg_assigned));
+                    let _r11: bool = diag.append_slice(bos, rpos, ",\"spilled\":");
+                    let _r12: bool = diag.append_usize(bos, rpos, @as(usize, trep.spilled_locals));
+                    let _r13: bool = diag.append_slice(bos, rpos, ",\"tir_x64_bytes\":");
+                    let _r14: bool = diag.append_usize(bos, rpos, trep.tir_code_bytes);
+                    let _r15: bool = diag.append_slice(bos, rpos, "}");
+                    println_str(out_buf[0..rpos]);
+                    return;
+                }
+            }
             var handled_multi: bool = false;
             if (out_path_len > 0) {
                 let op_nm: []const u8 = out_path_buf[0..out_path_len];

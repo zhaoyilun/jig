@@ -55,6 +55,7 @@ struct CrossExports {
     f_st: [2048]usize,
     f_ln: [2048]usize,
     f_inout: [2048]u32,
+    f_arity: [2048]u8,
     f_cnt: usize,
 }
 
@@ -68,7 +69,7 @@ impl fn ce_init() -> CrossExports caps(pure) {
         .e_vst = [0; 512], .e_vln = [0; 512], .e_val = [0; 512], .e_cnt = 0,
         .s_mod = [0; 256], .s_st = [0; 256], .s_ln = [0; 256], .s_fbase = [0; 256], .s_fcnt = [0; 256], .s_bytes = [0; 256], .s_cnt = 0,
         .sf_st = [0; 2048], .sf_ln = [0; 2048], .sf_kind = [0; 2048], .sf_size = [0; 2048], .sf_sub = [0; 2048], .sf_cnt = 0,
-        .f_mod = [0; 2048], .f_st = [0; 2048], .f_ln = [0; 2048], .f_inout = [0; 2048], .f_cnt = 0,
+        .f_mod = [0; 2048], .f_st = [0; 2048], .f_ln = [0; 2048], .f_inout = [0; 2048], .f_arity = [255; 2048], .f_cnt = 0,
     };
 }
 
@@ -362,6 +363,7 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
                     var pd: usize = 1;
                     var pidx: usize = 0;
                     var imask: u32 = 0;
+                    var acnt2: usize = 0;
                     while (lx.idx < src.len && pd > 0) {
                         let pt: lex.Token = lex.lexer_next(lx, src);
                         if (pt.kind == lex.TK_EOF) { break; }
@@ -369,16 +371,19 @@ impl fn scan_module_exports(inout ce: CrossExports, in mg: mod_graph.ModuleGraph
                         else if (pt.kind == lex.TK_RPAREN) { pd = pd - 1; }
                         else if (pd == 1 && pt.kind == lex.TK_KW_INOUT) {
                             if (pidx < 32) { imask = imask | (@as(u32, 1) << @as(u32, pidx)); }
+                        } else if (pd == 1 && pt.kind == lex.TK_COLON) {
+                            acnt2 = acnt2 + 1;
                         } else if (pd == 1 && pt.kind == lex.TK_COMMA) {
                             pidx = pidx + 1;
                         }
                     }
-                    if (imask != 0) {
+                    if (ce.f_cnt < 2048) {
                         let fi2: usize = ce.f_cnt;
                         ce.f_mod[fi2] = mid;
                         ce.f_st[fi2] = ce_intern(ce, fnm2);
                         ce.f_ln[fi2] = fnm2.len;
                         ce.f_inout[fi2] = imask;
+                        ce.f_arity[fi2] = @as(u8, acnt2);
                         ce.f_cnt = fi2 + 1;
                     }
                 }
@@ -595,7 +600,7 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
             while (fi3 < ce.f_cnt) {
                 if (ce.f_mod[fi3] == dep_mid) {
                     let fn3: []const u8 = ce.pool[ce.f_st[fi3]..(ce.f_st[fi3] + ce.f_ln[fi3])];
-                    nm2.m2_add_xfn_sig(m2_pre, alias, fn3, ce.f_inout[fi3]);
+                    nm2.m2_add_xfn_sig(m2_pre, alias, fn3, ce.f_inout[fi3], ce.f_arity[fi3]);
                 }
                 fi3 = fi3 + 1;
             }

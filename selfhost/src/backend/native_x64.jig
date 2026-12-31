@@ -84,6 +84,7 @@ struct NativeState {
     fn_name_lens: [256]usize,
     fn_offs: [256]usize,
     fn_param_inout_mask: [256]u32, // bitmask up to 32 params per fn
+    fn_param_cnt: [256]u8,
     fn_ret_f64: [256]bool,
     fn_ret_u32: [256]bool,
     cur_fn_ret_u32: bool,
@@ -1578,11 +1579,12 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                         is_inout_arg = ((st.fn_param_inout_mask[@as(usize, fidx)] >> @as(u32, argc)) & 1) != 0;
                     }
                     let apk: lex.Token = nx_peek(st, src);
-                    if (apk.kind == lex.TK_STRING_LIT && argc < 7) {
+                    if (apk.kind == lex.TK_STRING_LIT) {
                         let st_tk_l: lex.Token = nx_next(st, src);
                         var slen_l: usize = 0;
                         let ro_l: usize = add_string_literal(st, src, st_tk_l.lexeme.start, st_tk_l.lexeme.len, slen_l);
-                        let slot_l: usize = 64 + argc * 16;
+                        var slot_l: usize = 160;
+                        if (argc < 7) { slot_l = 64 + argc * 16; }
                         em_lea_rax_rodata(st, ro_l);
                         em_store_rbp(st, slot_l);
                         em_mov_rax_imm64(st, @as(i64, slen_l));
@@ -1612,7 +1614,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                 if (foff_lio > 0) { em2(st, 0x48, 0x05); em_u32_le(st, @as(u32, foff_lio)); }
                                 if (field_kind_of(st, csid_lio, fi_lio) == VK_STRUCT) { csid_lio = field_sub_sid_of(st, csid_lio, fi_lio); }
                             }
-                        } else if (avi2 >= 0 && after2.kind == lex.TK_LBRACKET && argc < 7) {
+                        } else if (avi2 >= 0 && after2.kind == lex.TK_LBRACKET) {
                             let _lb_l: lex.Token = nx_next(st, src);
                             var has_dd_l: bool = false;
                             var bd_l: usize = 1;
@@ -1627,7 +1629,8 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                             }
                             if (has_dd_l) {
                                 let usvi_l: usize = @as(usize, avi2);
-                                let slot_ls: usize = 64 + argc * 16;
+                                var slot_ls: usize = 160;
+                                if (argc < 7) { slot_ls = 64 + argc * 16; }
                                 nx_expr(st, src);
                                 em1(st, 0x50);
                                 if (nx_peek(st, src).kind == lex.TK_DOT_DOT) { let _dd_l: lex.Token = nx_next(st, src); }
@@ -1666,11 +1669,17 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                     }
                     em1(st, 0x50); // push rax
                     argc = argc + 1;
-                    if (nx_peek(st, src).kind == lex.TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
+                    if (nx_peek(st, src).kind == lex.TK_COMMA) {
+                        let _cm: lex.Token = nx_next(st, src);
+                        if (nx_peek(st, src).kind == lex.TK_RPAREN) { break; }
+                    }
                     else { break; }
                 }
             }
             let _rp3: lex.Token = nx_next(st, src);
+            if (fidx >= 0 && argc != @as(usize, st.fn_param_cnt[@as(usize, fidx)])) {
+                st.ok = false;
+            }
             var ai: usize = argc;
             if (argc == 1 && st.code_len >= 3 && st.code[st.code_len - 3] == 0x48 && st.code[st.code_len - 2] == 0x89 && (st.code[st.code_len - 1] == 0xC7 || st.code[st.code_len - 1] == 0xC1)) {
                 ai = 0;
@@ -2106,11 +2115,12 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                             let xio_mask: u32 = nm2.m2_get_xfn_inout_mask(st.m2, lhs_w, rhs_w);
                             let x_is_io: bool = (margc < 32) && (((xio_mask >> @as(u32, margc)) & 1) != 0);
                             let mapk: lex.Token = nx_peek(st, src);
-                            if (mapk.kind == lex.TK_STRING_LIT && margc < 7) {
+                            if (mapk.kind == lex.TK_STRING_LIT) {
                                 let st_tk_a: lex.Token = nx_next(st, src);
                                 var slen_a: usize = 0;
                                 let ro_a: usize = add_string_literal(st, src, st_tk_a.lexeme.start, st_tk_a.lexeme.len, slen_a);
-                                let slot_a: usize = 64 + margc * 16;
+                                var slot_a: usize = 160;
+                                if (margc < 7) { slot_a = 64 + margc * 16; }
                                 em_lea_rax_rodata(st, ro_a);
                                 em_store_rbp(st, slot_a);
                                 em_mov_rax_imm64(st, @as(i64, slen_a));
@@ -2140,7 +2150,7 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                         if (foff_io > 0) { em2(st, 0x48, 0x05); em_u32_le(st, @as(u32, foff_io)); }
                                         if (field_kind_of(st, csid_io, fi_io) == VK_STRUCT) { csid_io = field_sub_sid_of(st, csid_io, fi_io); }
                                     }
-                                } else if (mavi >= 0 && maft.kind == lex.TK_LBRACKET && margc < 7) {
+                                } else if (mavi >= 0 && maft.kind == lex.TK_LBRACKET) {
                                     // Check for subslice arg `arr[lo..hi]`
                                     let save_br: usize = st.lx_idx;
                                     let _lb_a: lex.Token = nx_next(st, src);
@@ -2157,7 +2167,8 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                                     }
                                     if (has_dd) {
                                         let usvi_a: usize = @as(usize, mavi);
-                                        let slot_s: usize = 64 + margc * 16;
+                                        var slot_s: usize = 160;
+                                        if (margc < 7) { slot_s = 64 + margc * 16; }
                                         nx_expr(st, src);
                                         em1(st, 0x50);
                                         if (nx_peek(st, src).kind == lex.TK_DOT_DOT) { let _dd_a: lex.Token = nx_next(st, src); }
@@ -2190,11 +2201,18 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                             }
                             em1(st, 0x50);
                             margc = margc + 1;
-                            if (nx_peek(st, src).kind == lex.TK_COMMA) { let _cm: lex.Token = nx_next(st, src); }
+                            if (nx_peek(st, src).kind == lex.TK_COMMA) {
+                                let _cm: lex.Token = nx_next(st, src);
+                                if (nx_peek(st, src).kind == lex.TK_RPAREN) { break; }
+                            }
                             else { break; }
                         }
                     }
                     let _rpm: lex.Token = nx_next(st, src);
+                    let x_exp_arity: i32 = nm2.m2_get_xfn_arity(st.m2, lhs_w, rhs_w);
+                    if (x_exp_arity >= 0 && margc != @as(usize, x_exp_arity)) {
+                        st.ok = false;
+                    }
                     var mai: usize = margc;
                     while (mai > 0) {
                         mai = mai - 1;
@@ -4037,6 +4055,7 @@ pub impl fn emit_native_x64_full(
         .fn_name_lens = [0; 256],
         .fn_offs = [0; 256],
         .fn_param_inout_mask = [0; 256],
+        .fn_param_cnt = [0; 256],
         .fn_ret_f64 = [false; 256], .fn_ret_u32 = [false; 256], .cur_fn_ret_u32 = false,
         .carr_st = [0; 16], .carr_ln = [0; 16], .carr_ro = [0; 16], .carr_cnt = 0,
         .fn_ret_sbytes = [0; 256],
@@ -4248,6 +4267,7 @@ pub impl fn emit_native_x64_full(
                 pi0 = pi0 + 1;
                 pc0 = pm0.next;
             }
+            st.fn_param_cnt[fi0] = @as(u8, pi0);
             // Check return type for f64 by scanning between `)` and `{`
             let bsp0: BodySpan = find_body_span(src, d0.span.byte_start);
             if (bsp0.start > d0.span.byte_start) {
@@ -4594,7 +4614,7 @@ pub impl fn emit_native_x64_mod_obj(
         .fld_name_starts = [0; 1024], .fld_name_lens = [0; 1024], .fld_kind = [0; 1024],
         .fld_off = [0; 1024], .fld_size = [0; 1024], .fld_sub_sid = [0; 1024], .fld_total = 0,
         .fn_name_starts = [0; 256], .fn_name_lens = [0; 256], .fn_offs = [0; 256],
-        .fn_param_inout_mask = [0; 256], .fn_ret_f64 = [false; 256], .fn_ret_u32 = [false; 256], .cur_fn_ret_u32 = false, .carr_st = [0; 16], .carr_ln = [0; 16], .carr_ro = [0; 16], .carr_cnt = 0, .fn_ret_sbytes = [0; 256], .fn_ret_sid1 = [0; 256], .fn_cnt = 0,
+        .fn_param_inout_mask = [0; 256], .fn_param_cnt = [0; 256], .fn_ret_f64 = [false; 256], .fn_ret_u32 = [false; 256], .cur_fn_ret_u32 = false, .carr_st = [0; 16], .carr_ln = [0; 16], .carr_ro = [0; 16], .carr_cnt = 0, .fn_ret_sbytes = [0; 256], .fn_ret_sid1 = [0; 256], .fn_cnt = 0,
         .main_off = 0, .has_main = false,
         .ext_name_starts = [0; 64], .ext_name_lens = [0; 64], .ext_cnt = 0,
         .call_patch_pos = [0; 4096], .call_name_starts = [0; 4096], .call_name_lens = [0; 4096], .call_reloc_cnt = 0,
@@ -4763,6 +4783,7 @@ pub impl fn emit_native_x64_mod_obj(
                 pi0 = pi0 + 1;
                 pc0 = pm0.next;
             }
+            st.fn_param_cnt[fi0] = @as(u8, pi0);
             let bsp0: BodySpan = find_body_span(src, d0.span.byte_start);
             if (bsp0.start > d0.span.byte_start) {
                 var lxr: lex.Lexer = lex.lexer_init();
