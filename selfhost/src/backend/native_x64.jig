@@ -2264,6 +2264,13 @@ impl fn nx_unary(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     let pk: lex.Token = nx_peek(st, src);
     if (pk.kind == lex.TK_MINUS) {
         let _op: lex.Token = nx_next(st, src);
+        if (nx_peek(st, src).kind == lex.TK_INT_LIT) {
+            let nt: lex.Token = nx_next(st, src);
+            let nv: i64 = parse_u64_lit(src, nt.lexeme.start, nt.lexeme.len);
+            em_mov_rax_imm64(st, 0 - nv);
+            st.last_is_f64 = false;
+            return;
+        }
         nx_unary(st, src);
         if (st.last_is_f64) {
             // Flip IEEE-754 sign bit (bit 63)
@@ -2285,6 +2292,13 @@ impl fn nx_unary(inout st: NativeState, in src: []const u8) -> void caps(pure) {
     }
     if (pk.kind == lex.TK_TILDE) {
         let _op: lex.Token = nx_next(st, src);
+        if (nx_peek(st, src).kind == lex.TK_INT_LIT) {
+            let tt: lex.Token = nx_next(st, src);
+            let tv: i64 = parse_u64_lit(src, tt.lexeme.start, tt.lexeme.len);
+            em_mov_rax_imm64(st, ~tv);
+            st.last_is_f64 = false;
+            return;
+        }
         nx_unary(st, src);
         em3(st, 0x48, 0xF7, 0xD0);
         st.last_is_f64 = false;
@@ -2407,6 +2421,39 @@ impl fn nx_mul(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                     em_imul_rax_rbp(st, @as(usize, rimm));
                     continue;
                 }
+            } else if (!lhs_f && (pk.kind == lex.TK_SLASH || pk.kind == lex.TK_PERCENT)) {
+                var dimm: i64 = 0;
+                var dreg: i8 = -1;
+                let sv_dm: usize = st.lx_idx;
+                let dsk: u8 = nx_try_simple_rhs(st, src, 1, dimm, dreg);
+                if (dsk == 1 && dimm > 0 && (dimm & (dimm - 1)) == 0 && dimm <= 1073741824) {
+                    if (dimm == 1) {
+                        if (pk.kind == lex.TK_PERCENT) { em2(st, 0x31, 0xC0); }
+                        continue;
+                    }
+                    var sh: u8 = 0;
+                    var pv: i64 = 1;
+                    while (pv < dimm) { pv = pv + pv; sh = sh + 1; }
+                    if (pk.kind == lex.TK_PERCENT) { em3(st, 0x48, 0x89, 0xC1); } // mov rcx, rax
+                    em2(st, 0x48, 0x99); // cqo
+                    if (sh == 1) {
+                        em3(st, 0x48, 0x2B, 0xC2); // sub rax, rdx
+                        em3(st, 0x48, 0xD1, 0xF8); // sar rax, 1
+                    } else {
+                        let mask: i64 = dimm - 1;
+                        if (mask <= 127) { em4(st, 0x48, 0x83, 0xE2, @as(u8, mask & 0xFF)); }
+                        else { em3(st, 0x48, 0x81, 0xE2); em_i32_le(st, @as(i32, mask)); }
+                        em3(st, 0x48, 0x01, 0xD0); // add rax, rdx
+                        em4(st, 0x48, 0xC1, 0xF8, sh); // sar rax, sh
+                    }
+                    if (pk.kind == lex.TK_PERCENT) {
+                        em4(st, 0x48, 0xC1, 0xE0, sh); // shl rax, sh
+                        em3(st, 0x48, 0x29, 0xC1); // sub rcx, rax
+                        em3(st, 0x48, 0x89, 0xC8); // mov rax, rcx
+                    }
+                    continue;
+                }
+                st.lx_idx = sv_dm;
             }
             em1(st, 0x50);
             nx_unary(st, src);
@@ -2730,7 +2777,7 @@ impl fn nx_emit_epilogue(inout st: NativeState) -> void caps(pure) {
     // Restoring is just `lea rsp, [rbp - used_regs*8]` + pops + `pop rbp; ret`!
     if (st.used_regs > 0) {
         let reg_bytes: i32 = 0 - @as(i32, st.used_regs * 8);
-        em3(st, 0x48, 0x8D, 0xA5); em_i32_le(st, reg_bytes); // lea rsp, [rbp - used_regs*8]
+        em4(st, 0x48, 0x8D, 0x65, @as(u8, reg_bytes & 0xFF)); // lea rsp, [rbp - used_regs*8]
         if (st.used_regs >= 5) { em1(st, 0x5B); } // pop rbx
         if (st.used_regs >= 4) { em2(st, 0x41, 0x5F); } // pop r15
         if (st.used_regs >= 3) { em2(st, 0x41, 0x5E); } // pop r14
@@ -2803,6 +2850,19 @@ impl fn nx_emit_cond_jfalse(inout st: NativeState, in src: []const u8) -> usize 
     }
     st.lx_idx = sv;
     nx_expr(st, src);
+    // Fuse trailing `setcc al; movzx rax, al` directly into inverted `jcc rel32`!
+    let cl_f: usize = st.code_len;
+    if (cl_f >= st.last_label_pos + 7 &&
+        st.code[cl_f - 7] == 0x0F && st.code[cl_f - 6] >= 0x92 && st.code[cl_f - 6] <= 0x9F &&
+        st.code[cl_f - 5] == 0xC0 && st.code[cl_f - 4] == 0x48 &&
+        st.code[cl_f - 3] == 0x0F && st.code[cl_f - 2] == 0xB6 && st.code[cl_f - 1] == 0xC0) {
+        let setcc_op: u8 = st.code[cl_f - 6];
+        st.code_len = cl_f - 7;
+        em2(st, 0x0F, (setcc_op - 0x10) ^ 1);
+        let p_jcc: usize = st.code_len;
+        em_i32_le(st, 0);
+        return p_jcc;
+    }
     em3(st, 0x48, 0x85, 0xC0);
     return em_je_placeholder(st);
 }
@@ -3432,7 +3492,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 if (vi >= 0) {
                     let uvi_su: usize = @as(usize, vi);
                     let r_su: i8 = st.var_reg[uvi_su];
-                    if (r_su >= 0 && r_su <= 3 && !st.var_is_ref[uvi_su] && (st.var_kind[uvi_su] == VK_INT || st.var_kind[uvi_su] == VK_HANDLE)) {
+                    if (!st.var_is_ref[uvi_su] && (st.var_kind[uvi_su] == VK_INT || st.var_kind[uvi_su] == VK_HANDLE)) {
                         let sv_su: usize = st.lx_idx;
                         let r1_su: lex.Token = nx_next(st, src);
                         if (r1_su.kind == lex.TK_IDENT && r1_su.lexeme.len == id_tk.lexeme.len &&
@@ -3444,14 +3504,43 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                                 let r2_su: lex.Token = nx_next(st, src);
                                 if (r2_su.kind == lex.TK_INT_LIT && nx_peek(st, src).kind == lex.TK_SEMICOLON) {
                                     let dv: i64 = parse_u64_lit(src, r2_su.lexeme.start, r2_su.lexeme.len);
-                                    if (dv == 1) {
-                                        if (is_add_su) { em3(st, 0x49, 0xFF, @as(u8, 0xC4 + @as(u8, r_su))); } // inc r12..r15
-                                        else { em3(st, 0x49, 0xFF, @as(u8, 0xCC + @as(u8, r_su))); } // dec r12..r15
-                                        did_self_upd = true;
-                                    } else if (dv >= -128 && dv <= 127) {
-                                        if (is_add_su) { em4(st, 0x49, 0x83, @as(u8, 0xC4 + @as(u8, r_su)), @as(u8, dv & 0xFF)); }
-                                        else { em4(st, 0x49, 0x83, @as(u8, 0xEC + @as(u8, r_su)), @as(u8, dv & 0xFF)); }
-                                        did_self_upd = true;
+                                    if (r_su >= 0 && r_su <= 3) {
+                                        if (dv == 1) {
+                                            if (is_add_su) { em3(st, 0x49, 0xFF, @as(u8, 0xC4 + @as(u8, r_su))); }
+                                            else { em3(st, 0x49, 0xFF, @as(u8, 0xCC + @as(u8, r_su))); }
+                                            did_self_upd = true;
+                                        } else if (dv >= -128 && dv <= 127) {
+                                            if (is_add_su) { em4(st, 0x49, 0x83, @as(u8, 0xC4 + @as(u8, r_su)), @as(u8, dv & 0xFF)); }
+                                            else { em4(st, 0x49, 0x83, @as(u8, 0xEC + @as(u8, r_su)), @as(u8, dv & 0xFF)); }
+                                            did_self_upd = true;
+                                        }
+                                    } else if (r_su == 4) {
+                                        if (dv == 1) {
+                                            if (is_add_su) { em3(st, 0x48, 0xFF, 0xC3); }
+                                            else { em3(st, 0x48, 0xFF, 0xCB); }
+                                            did_self_upd = true;
+                                        } else if (dv >= -128 && dv <= 127) {
+                                            if (is_add_su) { em4(st, 0x48, 0x83, 0xC3, @as(u8, dv & 0xFF)); }
+                                            else { em4(st, 0x48, 0x83, 0xEB, @as(u8, dv & 0xFF)); }
+                                            did_self_upd = true;
+                                        }
+                                    } else {
+                                        let bp_su: usize = st.var_bp_offs[uvi_su];
+                                        if (dv == 1) {
+                                            var ext_op: u8 = 0x4D;
+                                            var ext_op32: u8 = 0x8D;
+                                            if (is_add_su) { ext_op = 0x45; ext_op32 = 0x85; }
+                                            if (bp_su > 0 && bp_su <= 128) { em4(st, 0x48, 0xFF, ext_op, @as(u8, (0 - @as(i32, bp_su)) & 0xFF)); }
+                                            else { em3(st, 0x48, 0xFF, ext_op32); em_i32_le(st, 0 - @as(i32, bp_su)); }
+                                            did_self_upd = true;
+                                        } else if (dv >= -128 && dv <= 127) {
+                                            var ext_op: u8 = 0x6D;
+                                            var ext_op32: u8 = 0xAD;
+                                            if (is_add_su) { ext_op = 0x45; ext_op32 = 0x85; }
+                                            if (bp_su > 0 && bp_su <= 128) { em4(st, 0x48, 0x83, ext_op, @as(u8, (0 - @as(i32, bp_su)) & 0xFF)); em1(st, @as(u8, dv & 0xFF)); }
+                                            else { em3(st, 0x48, 0x83, ext_op32); em_i32_le(st, 0 - @as(i32, bp_su)); em1(st, @as(u8, dv & 0xFF)); }
+                                            did_self_upd = true;
+                                        }
                                     }
                                 } else if (r2_su.kind == lex.TK_LPAREN) {
                                     // Check if matching ')' is immediately followed by ';'
@@ -3469,8 +3558,19 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                                         st.lx_idx = sv_rhs;
                                         nx_primary(st, src);
                                         if (!st.last_is_f64) {
-                                            if (is_add_su) { em3(st, 0x49, 0x01, @as(u8, 0xC4 + @as(u8, r_su))); } // add r12..r15, rax
-                                            else { em3(st, 0x49, 0x29, @as(u8, 0xC4 + @as(u8, r_su))); } // sub r12..r15, rax
+                                            if (r_su >= 0 && r_su <= 3) {
+                                                if (is_add_su) { em3(st, 0x49, 0x01, @as(u8, 0xC4 + @as(u8, r_su))); }
+                                                else { em3(st, 0x49, 0x29, @as(u8, 0xC4 + @as(u8, r_su))); }
+                                            } else if (r_su == 4) {
+                                                if (is_add_su) { em3(st, 0x48, 0x01, 0xC3); }
+                                                else { em3(st, 0x48, 0x29, 0xC3); }
+                                            } else {
+                                                let bp_su2: usize = st.var_bp_offs[uvi_su];
+                                                var op_m: u8 = 0x29;
+                                                if (is_add_su) { op_m = 0x01; }
+                                                if (bp_su2 > 0 && bp_su2 <= 128) { em4(st, 0x48, op_m, 0x45, @as(u8, (0 - @as(i32, bp_su2)) & 0xFF)); }
+                                                else { em3(st, 0x48, op_m, 0x85); em_i32_le(st, 0 - @as(i32, bp_su2)); }
+                                            }
                                             did_self_upd = true;
                                         }
                                     }
@@ -4156,6 +4256,23 @@ pub impl fn emit_native_x64_full(
             // Spill ABI arg registers into parameter slots (or directly into r12..r15!)
             var pi: usize = 0;
             while (pi < param_cnt) {
+                let pr: i8 = st.var_reg[pi];
+                if (target_win && pi < 4 && pr >= 0 && pr <= 4) {
+                    if (pr <= 3) {
+                        let pu: u8 = @as(u8, pr);
+                        if (pi == 0) { em3(st, 0x49, 0x89, @as(u8, 0xCC + pu)); }
+                        else if (pi == 1) { em3(st, 0x49, 0x89, @as(u8, 0xD4 + pu)); }
+                        else if (pi == 2) { em3(st, 0x4D, 0x89, @as(u8, 0xC4 + pu)); }
+                        else { em3(st, 0x4D, 0x89, @as(u8, 0xCC + pu)); }
+                    } else {
+                        if (pi == 0) { em3(st, 0x48, 0x89, 0xCB); }
+                        else if (pi == 1) { em3(st, 0x48, 0x89, 0xD3); }
+                        else if (pi == 2) { em3(st, 0x4C, 0x89, 0xC3); }
+                        else { em3(st, 0x4C, 0x89, 0xCB); }
+                    }
+                    pi = pi + 1;
+                    continue;
+                }
                 // Move ABI arg pi into rax, then store to param slot/reg
                 if (target_win) {
                     if (pi == 0) { em3(st, 0x48, 0x89, 0xC8); }      // mov rax, rcx
@@ -4174,8 +4291,8 @@ pub impl fn emit_native_x64_full(
                     em1(st, @as(u8, 16 + (pi - 6) * 8));
                 } // mov rax, r9
                 }
-                if (st.var_reg[pi] >= 0) {
-                    em_mov_reg_from_rax(st, st.var_reg[pi]);
+                if (pr >= 0) {
+                    em_mov_reg_from_rax(st, pr);
                 } else {
                     em_store_rbp(st, st.var_bp_offs[pi]);
                 }
