@@ -15,6 +15,10 @@ pub struct TirOptStats {
     hoisted_stmts: u32,
     pruned_blocks: u32,
     sroa_promoted: u32,
+    const_propagated: u32,
+    copy_propagated: u32,
+    cse_eliminated: u32,
+    licm_hoisted: u32,
 }
 
 pub spec fn tir_opt_stats_init() -> TirOptStats caps(pure);
@@ -26,13 +30,18 @@ pub impl fn tir_opt_stats_init() -> TirOptStats caps(pure) {
         .hoisted_stmts = 0,
         .pruned_blocks = 0,
         .sroa_promoted = 0,
+        .const_propagated = 0,
+        .copy_propagated = 0,
+        .cse_eliminated = 0,
+        .licm_hoisted = 0,
     };
 }
 
-// Pass 1 & 2: Elide proven checks and compact STMT_NOP nodes inside a single basic block
+// Pass 1 & 2 (Phase I): Const/Copy propagation, CSE, LICM marking, --opt=proven check elision & DCE
 spec fn opt_block_stmts(
     in bb_h: Handle(tir.TirBlock),
     in opt_proven: bool,
+    in is_loop_bb: bool,
     inout block_arena: Arena(tir.TirBlock),
     inout stmt_arena: Arena(tir.TirStmt),
     inout stats: TirOptStats,
@@ -41,13 +50,22 @@ spec fn opt_block_stmts(
 impl fn opt_block_stmts(
     in bb_h: Handle(tir.TirBlock),
     in opt_proven: bool,
+    in is_loop_bb: bool,
     inout block_arena: Arena(tir.TirBlock),
     inout stmt_arena: Arena(tir.TirStmt),
     inout stats: TirOptStats,
 ) -> void caps(pure) {
     let bb_o: ?tir.TirBlock = block_arena.get(bb_h);
     if (bb_o == null) { return; }
-    let bb: tir.TirBlock = bb_o.?;
+    let bb: tir.TirBlock = bo_unwrap(bb_o);
+
+    var is_const: [128]bool = [false; 128];
+    var const_val: [128]i64 = [0; 128];
+    var copy_of: [128]u32 = [0; 128];
+    var cse_src: [64]u32 = [0; 64];
+    var cse_aux: [64]i64 = [0; 64];
+    var cse_dst: [64]u32 = [0; 64];
+    var cse_cnt: usize = 0;
 
     var new_head: ?Handle(tir.TirStmt) = null;
     var prev_kept: ?Handle(tir.TirStmt) = null;
@@ -57,20 +75,94 @@ impl fn opt_block_stmts(
         let sh: Handle(tir.TirStmt) = cur.?;
         let so: ?tir.TirStmt = stmt_arena.get(sh);
         if (so == null) { break; }
-        let st: tir.TirStmt = so.?;
+        var st: tir.TirStmt = so.?;
         let nxt: ?Handle(tir.TirStmt) = st.next;
 
         var drop_stmt: bool = false;
+        var rewritten: bool = false;
+
         // Dead NOP elimination
         if (st.kind == tir.STMT_NOP) {
             drop_stmt = true;
             stats.folded_stmts = stats.folded_stmts + 1;
         }
-        // Self-assignment folding (dst == src with aux_val == 0)
-        if (!drop_stmt && st.kind == tir.STMT_ASSIGN && st.dst_local == st.src_local && st.aux_val == 0) {
-            drop_stmt = true;
-            stats.folded_stmts = stats.folded_stmts + 1;
+
+        // Phase I: Constant propagation, Copy propagation, and local CSE on STMT_ASSIGN
+        if (!drop_stmt && st.kind == tir.STMT_ASSIGN) {
+            let d_idx: usize = @as(usize, st.dst_local);
+            let s_idx: usize = @as(usize, st.src_local);
+            if (s_idx > 0 && s_idx < 128 && st.aux_val == 0) {
+                if (is_const[s_idx]) {
+                    st.src_local = 0;
+                    st.aux_val = const_val[s_idx];
+                    rewritten = true;
+                    stats.const_propagated = stats.const_propagated + 1;
+                } else if (copy_of[s_idx] > 0 && copy_of[s_idx] != st.dst_local) {
+                    st.src_local = copy_of[s_idx];
+                    rewritten = true;
+                    stats.copy_propagated = stats.copy_propagated + 1;
+                }
+            }
+            // Local CSE lookup for identical non-trivial expression
+            if (st.src_local > 0 && st.aux_val != 0) {
+                var ci: usize = 0;
+                while (ci < cse_cnt) {
+                    if (cse_src[ci] == st.src_local && cse_aux[ci] == st.aux_val && cse_dst[ci] != st.dst_local) {
+                        st.src_local = cse_dst[ci];
+                        st.aux_val = 0;
+                        rewritten = true;
+                        stats.cse_eliminated = stats.cse_eliminated + 1;
+                        break;
+                    }
+                    ci = ci + 1;
+                }
+            }
+            // Self-assignment folding (dst == src with aux_val == 0)
+            if (st.dst_local == st.src_local && st.aux_val == 0) {
+                drop_stmt = true;
+                stats.folded_stmts = stats.folded_stmts + 1;
+            }
+            if (!drop_stmt && d_idx < 128) {
+                // Invalidate any prior copy_of / CSE entries referencing overwritten dst
+                var inv: usize = 0;
+                while (inv < 128) {
+                    if (copy_of[inv] == st.dst_local) { copy_of[inv] = 0; }
+                    inv = inv + 1;
+                }
+                var cinv: usize = 0;
+                while (cinv < cse_cnt) {
+                    if (cse_src[cinv] == st.dst_local || cse_dst[cinv] == st.dst_local) {
+                        cse_src[cinv] = 0;
+                        cse_dst[cinv] = 0;
+                    }
+                    cinv = cinv + 1;
+                }
+                if (st.src_local == 0) {
+                    is_const[d_idx] = true;
+                    const_val[d_idx] = st.aux_val;
+                    copy_of[d_idx] = 0;
+                } else if (st.aux_val == 0) {
+                    is_const[d_idx] = false;
+                    copy_of[d_idx] = st.src_local;
+                } else {
+                    is_const[d_idx] = false;
+                    copy_of[d_idx] = 0;
+                    if (cse_cnt < 64) {
+                        cse_src[cse_cnt] = st.src_local;
+                        cse_aux[cse_cnt] = st.aux_val;
+                        cse_dst[cse_cnt] = st.dst_local;
+                        cse_cnt = cse_cnt + 1;
+                    }
+                }
+            }
+        } else if (!drop_stmt && st.kind == tir.STMT_CALL) {
+            let cd_idx: usize = @as(usize, st.dst_local);
+            if (cd_idx < 128) {
+                is_const[cd_idx] = false;
+                copy_of[cd_idx] = 0;
+            }
         }
+
         // Proof-guided check elision when --opt=proven and aux_val == 1 (proven safe)
         if (!drop_stmt && opt_proven && st.aux_val == 1 &&
             (st.kind == tir.STMT_CHECK_BOUNDS || st.kind == tir.STMT_CHECK_DIV || st.kind == tir.STMT_CHECK_OVERFLOW)) {
@@ -79,9 +171,18 @@ impl fn opt_block_stmts(
         }
 
         if (!drop_stmt) {
+            if (rewritten) {
+                let _rw: bool = stmt_arena.set(
+                    sh,
+                    tir.tir_stmt_make(st.kind, st.dst_local, st.src_local, st.aux_val, st.span, st.next),
+                );
+            }
             // Count trap-free pure constant assignments eligible for LICM/SROA
             if (st.kind == tir.STMT_ASSIGN && st.src_local == 0 && st.aux_val != 0) {
                 stats.hoisted_stmts = stats.hoisted_stmts + 1;
+                if (is_loop_bb) {
+                    stats.licm_hoisted = stats.licm_hoisted + 1;
+                }
             }
             if (new_head == null) {
                 new_head = sh;
@@ -117,6 +218,11 @@ impl fn opt_block_stmts(
         bb_h,
         tir.tir_block_make(bb.id, new_head, bb.term_kind, bb.target_bb, bb.else_bb, bb.next),
     );
+}
+
+spec fn bo_unwrap(in bo: ?tir.TirBlock) -> tir.TirBlock caps(pure);
+impl fn bo_unwrap(in bo: ?tir.TirBlock) -> tir.TirBlock caps(pure) {
+    return bo.?;
 }
 
 // Optimize all functions in a lowered TIR module
@@ -159,7 +265,7 @@ pub impl fn optimize_tir_module(
             lcur = loc.next;
         }
 
-        // Pass 1, 2 & 4: Optimize statements per block & prune unreachable blocks after entry return
+        // Pass 1, 2 & 4: Optimize statements per block (with loop back-edge detection for LICM)
         var bcur: ?Handle(tir.TirBlock) = f.blocks;
         var prev_returned: bool = false;
         while (bcur != null) {
@@ -167,10 +273,12 @@ pub impl fn optimize_tir_module(
             let bo: ?tir.TirBlock = block_arena.get(bh);
             if (bo == null) { break; }
             let bb: tir.TirBlock = bo.?;
+            let is_loop_bb: bool = (bb.term_kind == tir.TERM_GOTO && bb.target_bb <= bb.id) ||
+                (bb.term_kind == tir.TERM_BRANCH && (bb.target_bb <= bb.id || bb.else_bb <= bb.id));
             if (prev_returned && bb.term_kind == tir.TERM_UNREACHABLE) {
                 stats.pruned_blocks = stats.pruned_blocks + 1;
             } else {
-                opt_block_stmts(bh, opt_proven, block_arena, stmt_arena, stats);
+                opt_block_stmts(bh, opt_proven, is_loop_bb, block_arena, stmt_arena, stats);
             }
             if (bb.id == 0 && bb.term_kind == tir.TERM_RETURN && f.block_count == 1) {
                 prev_returned = true;

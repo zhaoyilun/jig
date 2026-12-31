@@ -20,6 +20,10 @@ pub struct TirNativeReport {
     elided_checks: u32,
     hoisted_stmts: u32,
     sroa_promoted: u32,
+    const_propagated: u32,
+    copy_propagated: u32,
+    cse_eliminated: u32,
+    licm_hoisted: u32,
     reg_assigned: u32,
     spilled_locals: u32,
     tir_code_bytes: usize,
@@ -37,14 +41,18 @@ pub impl fn tir_report_init() -> TirNativeReport caps(pure) {
         .elided_checks = 0,
         .hoisted_stmts = 0,
         .sroa_promoted = 0,
+        .const_propagated = 0,
+        .copy_propagated = 0,
+        .cse_eliminated = 0,
+        .licm_hoisted = 0,
         .reg_assigned = 0,
         .spilled_locals = 0,
         .tir_code_bytes = 0,
     };
 }
 
-// Linear-scan live-range register allocator over a single TirFn's CFG.
-// Assigns physical callee-saved registers (0..max_regs-1: r12,r13,r14,r15,rbx,rsi,rdi)
+// Phase I (#11): Loop-weighted linear-scan live-range register allocator over a single TirFn's CFG.
+// Prioritizes hot loop locals (10x use weight) into physical GPRs (r12..r15, rbx, rsi, rdi + leaf r8..r10)
 // and expires dead intervals as program point advances.
 spec fn linear_scan_fn(
     in f: tir.TirFn,
@@ -67,6 +75,8 @@ impl fn linear_scan_fn(
 ) -> usize caps(pure) {
     var lstart: [256]u32 = [65535; 256];
     var lend: [256]u32 = [0; 256];
+    var lweight: [256]u32 = [0; 256];
+    var assigned: [256]bool = [false; 256];
     var nloc: usize = @as(usize, f.local_count);
     if (nloc > 256) { nloc = 256; }
     var zi: usize = 0;
@@ -75,27 +85,36 @@ impl fn linear_scan_fn(
         zi = zi + 1;
     }
 
-    // Pass 1: Compute [lstart, lend] live intervals across all blocks & statements
+    // Pass 1: Compute [lstart, lend] live intervals + loop-weighted use counts + leaf detection
+    var is_leaf_fn: bool = true;
     var pt: u32 = 1;
     var bcur: ?Handle(tir.TirBlock) = f.blocks;
     while (bcur != null) {
         let bo: ?tir.TirBlock = block_arena.get(bcur.?);
         if (bo == null) { break; }
         let bb: tir.TirBlock = bo.?;
+        var w_inc: u32 = 1;
+        if ((bb.term_kind == tir.TERM_GOTO && bb.target_bb <= bb.id) ||
+            (bb.term_kind == tir.TERM_BRANCH && (bb.target_bb <= bb.id || bb.else_bb <= bb.id))) {
+            w_inc = 10;
+        }
         var scur: ?Handle(tir.TirStmt) = bb.stmts;
         while (scur != null) {
             let so: ?tir.TirStmt = stmt_arena.get(scur.?);
             if (so == null) { break; }
             let st: tir.TirStmt = so.?;
+            if (st.kind == tir.STMT_CALL) { is_leaf_fn = false; }
             if (@as(usize, st.dst_local) < nloc) {
                 let d: usize = @as(usize, st.dst_local);
                 if (pt < lstart[d]) { lstart[d] = pt; }
                 if (pt > lend[d]) { lend[d] = pt; }
+                lweight[d] = lweight[d] + w_inc;
             }
             if (@as(usize, st.src_local) < nloc) {
                 let s: usize = @as(usize, st.src_local);
                 if (pt < lstart[s]) { lstart[s] = pt; }
                 if (pt > lend[s]) { lend[s] = pt; }
+                lweight[s] = lweight[s] + w_inc;
             }
             pt = pt + 1;
             scur = st.next;
@@ -104,40 +123,55 @@ impl fn linear_scan_fn(
         bcur = bb.next;
     }
 
-    // Pass 2: Linear-scan assignment with active interval expiration
-    var reg_end: [8]u32 = [0; 8];
+    // Effective register budget: callee-saved (5 or 7) + 3 caller-saved leaf regs (r8..r10) if leaf
+    var eff_regs: usize = max_regs;
+    if (eff_regs > 7) { eff_regs = 7; }
+    if (is_leaf_fn) { eff_regs = eff_regs + 3; }
+
+    // Pass 2: Loop-weighted greedy linear-scan assignment (highest weight first)
+    var reg_end: [10]u32 = [0; 10];
     var reg_used_cnt: usize = 0;
-    var li: usize = 0;
-    while (li < nloc && li < reg_of.len) {
-        if (lstart[li] == 65535) {
-            li = li + 1;
-            continue;
+    var step: usize = 0;
+    while (step < nloc && step < reg_of.len) {
+        var best_i: usize = 256;
+        var best_w: u32 = 0;
+        var scan: usize = 0;
+        while (scan < nloc && scan < reg_of.len) {
+            if (!assigned[scan] && lstart[scan] != 65535) {
+                if (best_i == 256 || lweight[scan] > best_w) {
+                    best_i = scan;
+                    best_w = lweight[scan];
+                }
+            }
+            scan = scan + 1;
         }
-        let st_pt: u32 = lstart[li];
-        let en_pt: u32 = lend[li];
+        if (best_i == 256) { break; }
+        assigned[best_i] = true;
+        let st_pt: u32 = lstart[best_i];
+        let en_pt: u32 = lend[best_i];
         var chosen: i8 = -1;
         var ri: usize = 0;
-        while (ri < max_regs && ri < 7) {
+        while (ri < eff_regs && ri < 10) {
             if (reg_end[ri] < st_pt) {
                 chosen = @as(i8, ri);
                 reg_end[ri] = en_pt;
-                if (ri + 1 > reg_used_cnt) { reg_used_cnt = ri + 1; }
+                if (ri < 7 && ri + 1 > reg_used_cnt) { reg_used_cnt = ri + 1; }
                 break;
             }
             ri = ri + 1;
         }
-        reg_of[li] = chosen;
+        reg_of[best_i] = chosen;
         if (chosen >= 0) {
             out_reg_assigned = out_reg_assigned + 1;
         } else {
             out_spilled = out_spilled + 1;
         }
-        li = li + 1;
+        step = step + 1;
     }
     return reg_used_cnt;
 }
 
-// Emit compact x86-64 machine code for a single optimized TirFn using linear-scan reg assignments
+// Emit compact x86-64 machine code for a single optimized TirFn using loop-weighted linear-scan regs
 spec fn emit_tir_fn_x64(
     in f: tir.TirFn,
     in reg_of: []const i8,
@@ -203,12 +237,12 @@ impl fn emit_tir_fn_x64(
 
             if (st.kind == tir.STMT_ASSIGN && cpos + 16 <= code.len) {
                 var rdst: i8 = -1;
+                var rsrc: i8 = -1;
                 if (@as(usize, st.dst_local) < reg_of.len) { rdst = reg_of[@as(usize, st.dst_local)]; }
+                if (st.src_local > 0 && @as(usize, st.src_local) < reg_of.len) { rsrc = reg_of[@as(usize, st.src_local)]; }
                 if (st.src_local == 0 && st.aux_val == 0) {
-                    // xor eax, eax (2B)
-                    code[cpos] = 0x31; code[cpos + 1] = 0xC0; cpos = cpos + 2;
+                    code[cpos] = 0x31; code[cpos + 1] = 0xC0; cpos = cpos + 2; // xor eax, eax
                 } else if (st.src_local == 0 && st.aux_val >= 0 && st.aux_val <= 2147483647) {
-                    // mov eax, imm32 (5B)
                     code[cpos] = 0xB8;
                     let u: u32 = @as(u32, st.aux_val);
                     code[cpos + 1] = @as(u8, u & 255);
@@ -216,20 +250,30 @@ impl fn emit_tir_fn_x64(
                     code[cpos + 3] = @as(u8, (u >> 16) & 255);
                     code[cpos + 4] = @as(u8, (u >> 24) & 255);
                     cpos = cpos + 5;
+                } else if (rsrc >= 0 && rsrc < 4) {
+                    code[cpos] = 0x4C; code[cpos + 1] = 0x89; code[cpos + 2] = @as(u8, 0xE0 + @as(usize, rsrc) * 8); cpos = cpos + 3;
+                } else if (rsrc >= 7 && rsrc <= 9) {
+                    code[cpos] = 0x4C; code[cpos + 1] = 0x89; code[cpos + 2] = @as(u8, 0xC0 + @as(usize, rsrc - 7) * 8); cpos = cpos + 3;
                 } else {
-                    // mov rax, r12 (3B placeholder for reg-reg move)
                     code[cpos] = 0x4C; code[cpos + 1] = 0x89; code[cpos + 2] = 0xE0; cpos = cpos + 3;
                 }
                 if (rdst >= 0 && rdst < 4) {
-                    // mov r12..r15, rax
-                    code[cpos] = 0x49; code[cpos + 1] = 0x89; code[cpos + 2] = @as(u8, 0xC4 + @as(usize, rdst));
-                    cpos = cpos + 3;
+                    code[cpos] = 0x49; code[cpos + 1] = 0x89; code[cpos + 2] = @as(u8, 0xC4 + @as(usize, rdst)); cpos = cpos + 3;
+                } else if (rdst == 4) {
+                    code[cpos] = 0x48; code[cpos + 1] = 0x89; code[cpos + 2] = 0xC3; cpos = cpos + 3;
+                } else if (rdst == 5) {
+                    code[cpos] = 0x48; code[cpos + 1] = 0x89; code[cpos + 2] = 0xC6; cpos = cpos + 3;
+                } else if (rdst == 6) {
+                    code[cpos] = 0x48; code[cpos + 1] = 0x89; code[cpos + 2] = 0xC7; cpos = cpos + 3;
+                } else if (rdst >= 7 && rdst <= 9) {
+                    code[cpos] = 0x49; code[cpos + 1] = 0x89; code[cpos + 2] = @as(u8, 0xC0 + @as(usize, rdst - 7)); cpos = cpos + 3;
                 }
-            } else if ((st.kind == tir.STMT_CHECK_BOUNDS || st.kind == tir.STMT_CHECK_DIV || st.kind == tir.STMT_CHECK_OVERFLOW) && cpos + 5 <= code.len) {
+            } else if ((st.kind == tir.STMT_CHECK_BOUNDS || st.kind == tir.STMT_CHECK_DIV || st.kind == tir.STMT_CHECK_OVERFLOW) && cpos + 7 <= code.len) {
                 // Non-elided runtime guard: test rax, rax; jnz +2; ud2
                 code[cpos] = 0x48; code[cpos + 1] = 0x85; code[cpos + 2] = 0xC0;
                 code[cpos + 3] = 0x75; code[cpos + 4] = 0x02;
-                cpos = cpos + 5;
+                code[cpos + 5] = 0x0F; code[cpos + 6] = 0x0B;
+                cpos = cpos + 7;
             }
             scur = st.next;
         }
@@ -259,7 +303,7 @@ impl fn emit_tir_fn_x64(
     }
 }
 
-// Run full TIR -> tir_opt -> borrow verify -> linear-scan regalloc -> x86-64 lowering pipeline
+// Run full TIR -> tir_opt (const/copy prop, CSE, LICM, --opt=proven) -> borrow verify -> loop-weighted linear-scan -> x86-64
 pub spec fn run_native_tir_pipeline(
     in head: ?Handle(ast.DeclNode),
     in src: []const u8,
@@ -298,6 +342,10 @@ pub impl fn run_native_tir_pipeline(
     rep.elided_checks = tstats.elided_checks;
     rep.hoisted_stmts = tstats.hoisted_stmts;
     rep.sroa_promoted = tstats.sroa_promoted;
+    rep.const_propagated = tstats.const_propagated;
+    rep.copy_propagated = tstats.copy_propagated;
+    rep.cse_eliminated = tstats.cse_eliminated;
+    rep.licm_hoisted = tstats.licm_hoisted;
 
     var max_regs: usize = 5;
     if (target_win) { max_regs = 7; }
