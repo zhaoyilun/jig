@@ -1147,6 +1147,21 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
         var bos: []u8 = out_buf[0..131072];
         if (backend_native) {
             if (native_tir) {
+                if (out_path_len > 0) {
+                    let tir_len: usize = try be_native_tir.emit_native_tir_executable(
+                        head, src, opt_proven, target_win, decl_arena, param_arena, bos,
+                    );
+                    if (tir_len == 0) {
+                        println_str("{\"ok\":false,\"error\":\"native_tir_emit_failed\"}");
+                        return;
+                    }
+                    let op_t: []const u8 = out_path_buf[0..out_path_len];
+                    let _wrt: bool = fs.fs_write_file_str(op_t, out_buf[0..tir_len]);
+                    if (!target_win) {
+                        fs.fs_chmod_exec(op_t);
+                    }
+                    return;
+                }
                 let trep: be_native_tir.TirNativeReport = try be_native_tir.run_native_tir_pipeline(
                     head, src, opt_proven, target_win, decl_arena, param_arena,
                 );
@@ -1154,46 +1169,44 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                     println_str("{\"ok\":false,\"error\":\"native_tir_borrow_check_failed\"}");
                     return;
                 }
-                if (out_path_len == 0) {
-                    var rpos: usize = 0;
-                    let _r1: bool = diag.append_slice(bos, rpos, "{\"ok\":true,\"pipeline\":\"native-tir\",\"fns\":");
-                    let _r2: bool = diag.append_usize(bos, rpos, @as(usize, trep.fns_compiled));
-                    let _r3: bool = diag.append_slice(bos, rpos, ",\"blocks\":");
-                    let _r4: bool = diag.append_usize(bos, rpos, @as(usize, trep.blocks_lowered));
-                    let _r5: bool = diag.append_slice(bos, rpos, ",\"stmts\":");
-                    let _r6: bool = diag.append_usize(bos, rpos, @as(usize, trep.stmts_lowered));
-                    let _r7: bool = diag.append_slice(bos, rpos, ",\"const_prop\":");
-                    let _r8: bool = diag.append_usize(bos, rpos, @as(usize, trep.const_propagated));
-                    let _r9: bool = diag.append_slice(bos, rpos, ",\"copy_prop\":");
-                    let _r10: bool = diag.append_usize(bos, rpos, @as(usize, trep.copy_propagated));
-                    let _r11: bool = diag.append_slice(bos, rpos, ",\"cse\":");
-                    let _r12: bool = diag.append_usize(bos, rpos, @as(usize, trep.cse_eliminated));
-                    let _r13: bool = diag.append_slice(bos, rpos, ",\"licm\":");
-                    let _r14: bool = diag.append_usize(bos, rpos, @as(usize, trep.licm_hoisted));
-                    let _r14a: bool = diag.append_slice(bos, rpos, ",\"dse\":");
-                    let _r14b: bool = diag.append_usize(bos, rpos, @as(usize, trep.dse_eliminated));
-                    let _r14c: bool = diag.append_slice(bos, rpos, ",\"sccp\":");
-                    let _r14d: bool = diag.append_usize(bos, rpos, @as(usize, trep.sccp_folded));
-                    let _r14e: bool = diag.append_slice(bos, rpos, ",\"gvn\":");
-                    let _r14f: bool = diag.append_usize(bos, rpos, @as(usize, trep.gvn_eliminated));
-                    let _r15: bool = diag.append_slice(bos, rpos, ",\"sroa\":");
-                    let _r15b: bool = diag.append_usize(bos, rpos, @as(usize, trep.sroa_promoted));
-                    let _r15c: bool = diag.append_slice(bos, rpos, ",\"elided_checks\":");
-                    let _r16: bool = diag.append_usize(bos, rpos, @as(usize, trep.elided_checks));
-                    let _r17: bool = diag.append_slice(bos, rpos, ",\"reg_assigned\":");
-                    let _r18: bool = diag.append_usize(bos, rpos, @as(usize, trep.reg_assigned));
-                    let _r19: bool = diag.append_slice(bos, rpos, ",\"spilled\":");
-                    let _r20: bool = diag.append_usize(bos, rpos, @as(usize, trep.spilled_locals));
-                    let _r20a: bool = diag.append_slice(bos, rpos, ",\"xmm\":");
-                    let _r20b: bool = diag.append_usize(bos, rpos, @as(usize, trep.xmm_assigned));
-                    let _r20c: bool = diag.append_slice(bos, rpos, ",\"calls\":");
-                    let _r20d: bool = diag.append_usize(bos, rpos, @as(usize, trep.calls_emitted));
-                    let _r21: bool = diag.append_slice(bos, rpos, ",\"tir_x64_bytes\":");
-                    let _r22: bool = diag.append_usize(bos, rpos, trep.tir_code_bytes);
-                    let _r23: bool = diag.append_slice(bos, rpos, "}");
-                    println_str(out_buf[0..rpos]);
-                    return;
-                }
+                var rpos: usize = 0;
+                let _r1: bool = diag.append_slice(bos, rpos, "{\"ok\":true,\"pipeline\":\"native-tir\",\"fns\":");
+                let _r2: bool = diag.append_usize(bos, rpos, @as(usize, trep.fns_compiled));
+                let _r3: bool = diag.append_slice(bos, rpos, ",\"blocks\":");
+                let _r4: bool = diag.append_usize(bos, rpos, @as(usize, trep.blocks_lowered));
+                let _r5: bool = diag.append_slice(bos, rpos, ",\"stmts\":");
+                let _r6: bool = diag.append_usize(bos, rpos, @as(usize, trep.stmts_lowered));
+                let _r7: bool = diag.append_slice(bos, rpos, ",\"const_prop\":");
+                let _r8: bool = diag.append_usize(bos, rpos, @as(usize, trep.const_propagated));
+                let _r9: bool = diag.append_slice(bos, rpos, ",\"copy_prop\":");
+                let _r10: bool = diag.append_usize(bos, rpos, @as(usize, trep.copy_propagated));
+                let _r11: bool = diag.append_slice(bos, rpos, ",\"cse\":");
+                let _r12: bool = diag.append_usize(bos, rpos, @as(usize, trep.cse_eliminated));
+                let _r13: bool = diag.append_slice(bos, rpos, ",\"licm\":");
+                let _r14: bool = diag.append_usize(bos, rpos, @as(usize, trep.licm_hoisted));
+                let _r14a: bool = diag.append_slice(bos, rpos, ",\"dse\":");
+                let _r14b: bool = diag.append_usize(bos, rpos, @as(usize, trep.dse_eliminated));
+                let _r14c: bool = diag.append_slice(bos, rpos, ",\"sccp\":");
+                let _r14d: bool = diag.append_usize(bos, rpos, @as(usize, trep.sccp_folded));
+                let _r14e: bool = diag.append_slice(bos, rpos, ",\"gvn\":");
+                let _r14f: bool = diag.append_usize(bos, rpos, @as(usize, trep.gvn_eliminated));
+                let _r15: bool = diag.append_slice(bos, rpos, ",\"sroa\":");
+                let _r15b: bool = diag.append_usize(bos, rpos, @as(usize, trep.sroa_promoted));
+                let _r15c: bool = diag.append_slice(bos, rpos, ",\"elided_checks\":");
+                let _r16: bool = diag.append_usize(bos, rpos, @as(usize, trep.elided_checks));
+                let _r17: bool = diag.append_slice(bos, rpos, ",\"reg_assigned\":");
+                let _r18: bool = diag.append_usize(bos, rpos, @as(usize, trep.reg_assigned));
+                let _r19: bool = diag.append_slice(bos, rpos, ",\"spilled\":");
+                let _r20: bool = diag.append_usize(bos, rpos, @as(usize, trep.spilled_locals));
+                let _r20a: bool = diag.append_slice(bos, rpos, ",\"xmm\":");
+                let _r20b: bool = diag.append_usize(bos, rpos, @as(usize, trep.xmm_assigned));
+                let _r20c: bool = diag.append_slice(bos, rpos, ",\"calls\":");
+                let _r20d: bool = diag.append_usize(bos, rpos, @as(usize, trep.calls_emitted));
+                let _r21: bool = diag.append_slice(bos, rpos, ",\"tir_x64_bytes\":");
+                let _r22: bool = diag.append_usize(bos, rpos, trep.tir_code_bytes);
+                let _r23: bool = diag.append_slice(bos, rpos, "}");
+                println_str(out_buf[0..rpos]);
+                return;
             }
             var handled_multi: bool = false;
             if (out_path_len > 0) {

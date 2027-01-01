@@ -11,6 +11,9 @@ pub const STMT_CHECK_ENSURES: u8 = 4;
 pub const STMT_CHECK_BOUNDS: u8 = 5;
 pub const STMT_CHECK_DIV: u8 = 6;
 pub const STMT_CHECK_OVERFLOW: u8 = 7;
+pub const STMT_RETURN: u8 = 8;
+pub const STMT_CMP: u8 = 9;
+pub const STMT_PRINT_I64: u8 = 10;
 
 pub const TERM_RETURN: u8 = 0;
 pub const TERM_GOTO: u8 = 1;

@@ -137,7 +137,9 @@ impl fn opt_block_stmts(
                 }
                 var cinv: usize = 0;
                 while (cinv < cse_cnt) {
-                    if (cse_src[cinv] == st.dst_local || cse_dst[cinv] == st.dst_local) {
+                    let c_rhs_is_loc: bool = ((cse_aux[cinv] >> 4) & 1) == 1;
+                    let c_rhs_loc: u32 = @as(u32, cse_aux[cinv] >> 5);
+                    if (cse_src[cinv] == st.dst_local || cse_dst[cinv] == st.dst_local || (c_rhs_is_loc && c_rhs_loc == st.dst_local)) {
                         cse_src[cinv] = 0;
                         cse_dst[cinv] = 0;
                     }
@@ -289,7 +291,14 @@ impl fn hoist_loop_invariants(
         let di: usize = @as(usize, st.dst_local);
         let si: usize = @as(usize, st.src_local);
         let src_inv: bool = (st.src_local == 0) || (si < 128 && def_cnt[si] == 0);
-        let can_hoist: bool = (st.kind == tir.STMT_ASSIGN && di > 0 && di < 128 && def_cnt[di] == 1 && src_inv);
+        var rhs_inv: bool = true;
+        if (st.src_local > 0 && st.aux_val != 0 && ((st.aux_val >> 4) & 1) == 1) {
+            let ri_h: usize = @as(usize, st.aux_val >> 5);
+            if (ri_h >= 128 || def_cnt[ri_h] != 0) { rhs_inv = false; }
+        }
+        let op_h: i64 = st.aux_val & 15;
+        let trap_free_h: bool = (st.src_local == 0) || (st.aux_val == 0) || (op_h != 4 && op_h != 5);
+        let can_hoist: bool = (st.kind == tir.STMT_ASSIGN && di > 0 && di < 128 && def_cnt[di] == 1 && src_inv && rhs_inv && trap_free_h);
         if (can_hoist) {
             let _clr: bool = stmt_arena.set(sh, tir.tir_stmt_make(st.kind, st.dst_local, st.src_local, st.aux_val, st.span, null));
             if (pre_head == null) {
@@ -389,8 +398,21 @@ impl fn dse_block_stmts(
         if (si > 0 && si < 128) {
             overwritten[si] = false;
         }
+        if (st.kind == tir.STMT_ASSIGN && st.src_local > 0 && st.aux_val != 0 && ((st.aux_val >> 4) & 1) == 1) {
+            let ri_d: usize = @as(usize, st.aux_val >> 5);
+            if (ri_d > 0 && ri_d < 128) { overwritten[ri_d] = false; }
+        }
+        if (st.kind == tir.STMT_CMP) {
+            if (di > 0 && di < 128) { overwritten[di] = false; }
+        }
         if (st.kind == tir.STMT_CALL) {
             if (di > 0 && di < 128) { overwritten[di] = false; }
+            let a1_d: usize = @as(usize, (st.aux_val >> 8) & 65535);
+            let a2_d: usize = @as(usize, (st.aux_val >> 24) & 65535);
+            let a3_d: usize = @as(usize, (st.aux_val >> 40) & 65535);
+            if (a1_d > 0 && a1_d < 128) { overwritten[a1_d] = false; }
+            if (a2_d > 0 && a2_d < 128) { overwritten[a2_d] = false; }
+            if (a3_d > 0 && a3_d < 128) { overwritten[a3_d] = false; }
         }
     }
     if (!dropped_any) { return; }
@@ -594,6 +616,7 @@ pub impl fn optimize_tir_module(
         }
 
         // Pass 1, 2 & 4: Optimize statements per block + real LICM preheader hoisting
+        var prev2_bh: ?Handle(tir.TirBlock) = null;
         var prev_bh: ?Handle(tir.TirBlock) = null;
         var bcur: ?Handle(tir.TirBlock) = f.blocks;
         var prev_returned: bool = false;
@@ -609,13 +632,18 @@ pub impl fn optimize_tir_module(
             } else {
                 opt_block_stmts(bh, opt_proven, is_loop_bb, block_arena, stmt_arena, stats);
                 dse_block_stmts(bh, escaped[0..128], block_arena, stmt_arena, stats);
-                if (is_loop_bb && prev_bh != null) {
-                    hoist_loop_invariants(prev_bh.?, bh, block_arena, stmt_arena, stats);
+                if (is_loop_bb) {
+                    if (bb.term_kind == tir.TERM_GOTO && prev2_bh != null) {
+                        hoist_loop_invariants(prev2_bh.?, bh, block_arena, stmt_arena, stats);
+                    } else if (prev_bh != null) {
+                        hoist_loop_invariants(prev_bh.?, bh, block_arena, stmt_arena, stats);
+                    }
                 }
             }
             if (bb.id == 0 && bb.term_kind == tir.TERM_RETURN && f.block_count == 1) {
                 prev_returned = true;
             }
+            prev2_bh = prev_bh;
             prev_bh = bh;
             bcur = bb.next;
         }
