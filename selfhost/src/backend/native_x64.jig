@@ -37,7 +37,7 @@ const VK_ARENA: u8 = 9;
 const VK_HANDLE: u8 = 10;
 const VK_ARR_STRUCT: u8 = 11;
 
-const MAX_CODE: usize = 262144;
+const MAX_CODE: usize = 524288;
 const MAX_RODATA: usize = 65536;
 const MAX_FNS: usize = 256;
 const MAX_EXTS: usize = 64;
@@ -55,7 +55,7 @@ struct NativeState {
     target_win: bool,
     emit_obj: bool,
     win_coff: bool,
-    code: [262144]u8,
+    code: [524288]u8,
     code_len: usize,
     rodata: [65536]u8,
     rodata_len: usize,
@@ -166,6 +166,14 @@ struct NativeState {
     str_dedup_len: [512]usize,
     str_dedup_hash: [512]u32,
     str_dedup_cnt: usize,
+    var_ht_head: [512]i16,
+    var_ht_next: [512]i16,
+    var_ht_gen: [512]u32,
+    var_hash: [512]u32,
+    var_gen: u32,
+    fn_ht_head: [512]i16,
+    fn_ht_next: [256]i16,
+    fn_hash: [256]u32,
     ok: bool,
     m2: nm2.M2Meta,
 }
@@ -935,13 +943,26 @@ impl fn find_struct_field(inout st: NativeState, in src: []const u8, in sid: i32
     return -1;
 }
 
-impl fn find_fn_idx(inout st: NativeState, in src: []const u8, in ns: usize, in nl: usize) -> i32 caps(pure) {
+impl fn nx_hash32(in src: []const u8, in ns: usize, in nl: usize) -> u32 caps(pure) {
+    var h: u32 = 2166136261;
     var i: usize = 0;
-    while (i < st.fn_cnt) {
-        if (st.fn_name_lens[i] == nl && diag.slices_equal(src[st.fn_name_starts[i]..st.fn_name_starts[i] + nl], src[ns..ns + nl])) {
+    while (i < nl) {
+        h = (h ^ @as(u32, src[ns + i])) * 16777619;
+        i = i + 1;
+    }
+    return h;
+}
+
+impl fn find_fn_idx(inout st: NativeState, in src: []const u8, in ns: usize, in nl: usize) -> i32 caps(pure) {
+    let h: u32 = nx_hash32(src, ns, nl);
+    let bkt: usize = @as(usize, h & 511);
+    var cur: i16 = st.fn_ht_head[bkt];
+    while (cur >= 0) {
+        let i: usize = @as(usize, cur);
+        if (st.fn_hash[i] == h && st.fn_name_lens[i] == nl && diag.slices_equal(src[st.fn_name_starts[i]..st.fn_name_starts[i] + nl], src[ns..ns + nl])) {
             return @as(i32, i);
         }
-        i = i + 1;
+        cur = st.fn_ht_next[i];
     }
     return -1;
 }
@@ -958,12 +979,16 @@ impl fn find_ext_idx(inout st: NativeState, in src: []const u8, in ns: usize, in
 }
 
 impl fn nx_find_var(inout st: NativeState, in src: []const u8, in n_start: usize, in n_len: usize) -> i64 caps(pure) {
-    var i: usize = 0;
-    while (i < st.var_cnt) {
-        if (st.var_lens[i] == n_len && diag.slices_equal(src[st.var_starts[i]..st.var_starts[i] + n_len], src[n_start..n_start + n_len])) {
+    let h: u32 = nx_hash32(src, n_start, n_len);
+    let bkt: usize = @as(usize, h & 511);
+    if (st.var_ht_gen[bkt] != st.var_gen) { return -1; }
+    var cur: i16 = st.var_ht_head[bkt];
+    while (cur >= 0) {
+        let i: usize = @as(usize, cur);
+        if (st.var_hash[i] == h && st.var_lens[i] == n_len && diag.slices_equal(src[st.var_starts[i]..st.var_starts[i] + n_len], src[n_start..n_start + n_len])) {
             return @as(i64, i);
         }
-        i = i + 1;
+        cur = st.var_ht_next[i];
     }
     return -1;
 }
@@ -1064,6 +1089,15 @@ impl fn nx_add_var(
     st.var_arr_len[idx] = arr_len;
     st.var_is_ref[idx] = is_ref;
     st.var_reg[idx] = assigned_reg;
+    let vh: u32 = nx_hash32(src, n_start, n_len);
+    let vbkt: usize = @as(usize, vh & 511);
+    if (st.var_ht_gen[vbkt] != st.var_gen) {
+        st.var_ht_gen[vbkt] = st.var_gen;
+        st.var_ht_head[vbkt] = -1;
+    }
+    st.var_hash[idx] = vh;
+    st.var_ht_next[idx] = st.var_ht_head[vbkt];
+    st.var_ht_head[vbkt] = @as(i16, idx);
     st.var_cnt = st.var_cnt + 1;
     return idx;
 }
@@ -5016,6 +5050,11 @@ impl fn nx_collect_pass0(inout st: NativeState, in head: ?Handle(ast.DeclNode), 
                     st.fn_inl_imm[fi0] = inl_imm0;
                 }
             }
+            let fh0: u32 = nx_hash32(src, d0.name.start, d0.name.len);
+            let fbkt0: usize = @as(usize, fh0 & 511);
+            st.fn_hash[fi0] = fh0;
+            st.fn_ht_next[fi0] = st.fn_ht_head[fbkt0];
+            st.fn_ht_head[fbkt0] = @as(i16, fi0);
             st.fn_cnt = st.fn_cnt + 1;
         }
         cur0 = d0.next;
@@ -5037,7 +5076,7 @@ pub impl fn emit_native_x64_full(
         .target_win = target_win,
         .emit_obj = emit_obj,
         .win_coff = (emit_obj && target_win),
-        .code = [0; 262144],
+        .code = [0; 524288],
         .code_len = 0,
         .rodata = [0; 65536],
         .rodata_len = 0,
@@ -5136,6 +5175,14 @@ pub impl fn emit_native_x64_full(
         .str_dedup_len = [0; 512],
         .str_dedup_hash = [0; 512],
         .str_dedup_cnt = 0,
+        .var_ht_head = [-1; 512],
+        .var_ht_next = [-1; 512],
+        .var_ht_gen = [0; 512],
+        .var_hash = [0; 512],
+        .var_gen = 1,
+        .fn_ht_head = [-1; 512],
+        .fn_ht_next = [-1; 256],
+        .fn_hash = [0; 256],
         .ok = true,
     };
 
@@ -5167,6 +5214,7 @@ pub impl fn emit_native_x64_full(
 
             // Reset per-function state; detect leaf & Win64 pure-scalar 7-reg + leaf r8..r10 + XMM6..11
             st.var_cnt = 0;
+            st.var_gen = st.var_gen + 1;
             st.used_regs = 0;
             st.used_leaf_regs = 0;
             st.used_xmm = 0;
@@ -5473,7 +5521,7 @@ pub impl fn emit_native_x64_mod_obj(
     let empty_tk1: lex.Token = lex.lexer_next(empty_lx1, "");
     var st: NativeState = NativeState {
         .target_win = false, .emit_obj = true, .win_coff = target_win,
-        .code = [0; 262144], .code_len = 0,
+        .code = [0; 524288], .code_len = 0,
         .rodata = [0; 65536], .rodata_len = 0,
         .rt_write_off = 0, .rt_println_str_off = 0,
         .rt_print_i64_off = 0, .rt_println_i64_off = 0, .rt_println_f64_off = 0,
@@ -5495,7 +5543,7 @@ pub impl fn emit_native_x64_mod_obj(
         .var_is_ref = [false; 512], .var_reg = [0; 512], .var_cnt = 0,
         .used_regs = 0, .used_leaf_regs = 0, .used_xmm = 0, .xmm_save_off = 0, .cur_fn_is_leaf = false, .is_frameless_leaf = false, .frame_bytes = 0, .last_is_f64 = false, .cur_fn_ret_sbytes = 0,
         .loop_hdr_off = 0, .break_patches = [0; 64], .break_cnt = 0, .cont_patches = [0; 64], .cont_cnt = 0, .loop_inv = false,
-        .in_loop = false, .last_label_pos = 0, .last_rel_pos = 0, .max_regs = 5, .cur_fn_name_start = 0, .cur_fn_name_len = 0, .cur_fn_body_pos = 0, .cur_fn_tco_params = 999, .pk_valid = false, .pk_at = 0, .pk_next = 0, .pk_end = 0, .pk_tok = empty_tk1, .str_dedup_off = [0; 512], .str_dedup_len = [0; 512], .str_dedup_hash = [0; 512], .str_dedup_cnt = 0, .ok = true,
+        .in_loop = false, .last_label_pos = 0, .last_rel_pos = 0, .max_regs = 5, .cur_fn_name_start = 0, .cur_fn_name_len = 0, .cur_fn_body_pos = 0, .cur_fn_tco_params = 999, .pk_valid = false, .pk_at = 0, .pk_next = 0, .pk_end = 0, .pk_tok = empty_tk1, .str_dedup_off = [0; 512], .str_dedup_len = [0; 512], .str_dedup_hash = [0; 512], .str_dedup_cnt = 0, .var_ht_head = [-1; 512], .var_ht_next = [-1; 512], .var_ht_gen = [0; 512], .var_hash = [0; 512], .var_gen = 1, .fn_ht_head = [-1; 512], .fn_ht_next = [-1; 256], .fn_hash = [0; 256], .ok = true,
         .m2 = m2_pre,
     };
     var mpi: usize = 0;
@@ -5527,7 +5575,7 @@ pub impl fn emit_native_x64_mod_obj(
             st.cur_fn_ret_sbytes = 0; st.cur_fn_ret_u32 = false;
             if (fn_cursor < st.fn_cnt) { st.cur_fn_ret_sbytes = st.fn_ret_sbytes[fn_cursor]; st.cur_fn_ret_u32 = st.fn_ret_u32[fn_cursor]; }
             if (diag.slices_equal(fn_nm, "main")) { st.main_off = fn_off; st.has_main = true; }
-            st.var_cnt = 0; st.used_regs = 0; st.used_leaf_regs = 0; st.used_xmm = 0; st.xmm_save_off = 0;
+            st.var_cnt = 0; st.var_gen = st.var_gen + 1; st.used_regs = 0; st.used_leaf_regs = 0; st.used_xmm = 0; st.xmm_save_off = 0;
             st.cur_fn_is_leaf = false; st.is_frameless_leaf = false; st.frame_bytes = 608; st.break_cnt = 0; st.in_loop = false;
             let bsp: BodySpan = find_body_span(src, d.span.byte_start);
             if (st.cur_fn_ret_sbytes == 0 && !st.m2.cur_fn_is_err && !diag.slices_equal(fn_nm, "main")) {

@@ -17,6 +17,7 @@ import proc = "std/process";
 extern fn jig_os_proc_spawn2(in prog: []const u8, in arg1: []const u8, in out_fds: []i32) -> i32 caps(io.proc, unsafe_ffi);
 extern fn jig_os_proc_close_fd(in fd: i32) -> void caps(io.proc, unsafe_ffi);
 extern fn jig_os_proc_wait(in pid: i32, in stdin_fd: i32, in stdout_fd: i32, in stderr_fd: i32) -> i32 caps(io.proc, unsafe_ffi);
+extern fn jig_os_time_ms() -> i64 caps(io.fs, unsafe_ffi);
 
 
 const MAX_EXP_POOL: usize = 65536;
@@ -641,14 +642,39 @@ impl fn pe_cache_hash_file(in path: []const u8) -> u64 caps(io.fs) {
     return fnv64_mix(14695981039346656037, buf[0..@as(usize, nr)]);
 }
 
+spec fn print_timings_json(in g_ms: i64, in s_ms: i64, in c_ms: i64, in l_ms: i64, in tot_ms: i64, in mods: usize, in hit: bool) -> void caps(io.stdout);
+impl fn print_timings_json(in g_ms: i64, in s_ms: i64, in c_ms: i64, in l_ms: i64, in tot_ms: i64, in mods: usize, in hit: bool) -> void caps(io.stdout) {
+    var tb: [256]u8 = [0; 256];
+    var ts: []u8 = tb[0..256];
+    var tp: usize = 0;
+    let _a0: bool = diag.append_slice(ts, tp, "{\"timings_ms\":{\"graph\":");
+    if (g_ms >= 0) { append_usize_dec(ts, tp, @as(usize, g_ms)); } else { append_usize_dec(ts, tp, 0); }
+    let _a1: bool = diag.append_slice(ts, tp, ",\"scan\":");
+    if (s_ms >= 0) { append_usize_dec(ts, tp, @as(usize, s_ms)); } else { append_usize_dec(ts, tp, 0); }
+    let _a2: bool = diag.append_slice(ts, tp, ",\"compile\":");
+    if (c_ms >= 0) { append_usize_dec(ts, tp, @as(usize, c_ms)); } else { append_usize_dec(ts, tp, 0); }
+    let _a3: bool = diag.append_slice(ts, tp, ",\"link\":");
+    if (l_ms >= 0) { append_usize_dec(ts, tp, @as(usize, l_ms)); } else { append_usize_dec(ts, tp, 0); }
+    let _a4: bool = diag.append_slice(ts, tp, ",\"total\":");
+    if (tot_ms >= 0) { append_usize_dec(ts, tp, @as(usize, tot_ms)); } else { append_usize_dec(ts, tp, 0); }
+    let _a5: bool = diag.append_slice(ts, tp, ",\"modules\":");
+    append_usize_dec(ts, tp, mods);
+    let _a6: bool = diag.append_slice(ts, tp, ",\"cache_hit\":");
+    if (hit) { let _a7: bool = diag.append_slice(ts, tp, "true}}"); } else { let _a8: bool = diag.append_slice(ts, tp, "false}}"); }
+    println_str(tb[0..tp]);
+}
+
 pub spec fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in self_exe: []const u8, in flags_and_jobs: u64) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi);
 pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in self_exe: []const u8, in flags_and_jobs: u64) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi) {
     let emit_obj_only: bool = (flags_and_jobs & 1) != 0;
     let target_win: bool = (flags_and_jobs & 2) != 0;
     let use_cache: bool = (flags_and_jobs & 4) != 0;
     let run_sema: bool = (flags_and_jobs & 8) != 0;
+    let show_timings: bool = (flags_and_jobs & 16) != 0;
     let jobs: usize = @as(usize, (flags_and_jobs >> 8) & 255);
     let shard_idx: usize = @as(usize, (flags_and_jobs >> 16) & 255);
+    var t0_ms: i64 = 0;
+    if (show_timings && shard_idx == 0) { t0_ms = jig_os_time_ms(); }
     var mg: mod_graph.ModuleGraph = mod_graph.graph_init();
     let ok_g: bool = mod_graph.load_module_graph(mg, entry_path);
     if (!ok_g || mg.mod_count == 0) {
@@ -657,12 +683,14 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
     if (mg.mod_count == 1) {
         return 0;
     }
+    var t_graph_ms: i64 = t0_ms;
+    if (show_timings && shard_idx == 0) { t_graph_ms = jig_os_time_ms(); }
 
     var ce: CrossExports = ce_init();
     var src_buf: [524288]u8 = [0; 524288];
     var src_s: []u8 = src_buf[0..524288];
-    var obj_buf: [524288]u8 = [0; 524288];
-    var obj_s: []u8 = obj_buf[0..524288];
+    var obj_buf: [786432]u8 = [0; 786432];
+    var obj_s: []u8 = obj_buf[0..786432];
     // Phase P #1/#3: Contiguous in-memory source pool (eliminates 2nd disk read of all modules)
     var src_pool: [2097152]u8 = [0; 2097152];
     var mod_src_off: [256]usize = [0; 256];
@@ -843,6 +871,10 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
             append_hex64(pe_cache_ps, pe_cache_pl, prog_fp);
             let _pc2: bool = diag.append_slice(pe_cache_ps, pe_cache_pl, ".exe");
             if (pe_cache_copy_file(pe_cache_p[0..pe_cache_pl], out_path)) {
+                if (show_timings) {
+                    let t_hit: i64 = jig_os_time_ms();
+                    print_timings_json(t_graph_ms - t0_ms, t_hit - t_graph_ms, 0, 0, t_hit - t0_ms, mg.topo_count, true);
+                }
                 return @as(i64, mg.topo_count);
             }
         }
@@ -919,6 +951,8 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
             }
         }
     }
+    var t_scan_ms: i64 = t_graph_ms;
+    if (show_timings && shard_idx == 0) { t_scan_ms = jig_os_time_ms(); }
 
     // Prepare ld command script (ZERO cc, ZERO as, ZERO qbe, ZERO zig!)
     var ld_cmd: [8192]u8 = [0; 8192];
@@ -1327,6 +1361,8 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
     if (emit_obj_only || shard_idx > 0) {
         return @as(i64, mg.topo_count);
     }
+    var t_comp_ms: i64 = t_scan_ms;
+    if (show_timings) { t_comp_ms = jig_os_time_ms(); }
 
     if (target_win) {
         let pe_sz: i64 = nlink.link_coff64_to_pe64(out_path, mg.topo_order[0..mg.topo_count], mg.topo_count, out_path);
@@ -1336,6 +1372,10 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         }
         if (use_cache && pe_cache_pl > 0) {
             let _wpc: bool = pe_cache_copy_file(out_path, pe_cache_p[0..pe_cache_pl]);
+        }
+        if (show_timings) {
+            let t_end_ms: i64 = jig_os_time_ms();
+            print_timings_json(t_graph_ms - t0_ms, t_scan_ms - t_graph_ms, t_comp_ms - t_scan_ms, t_end_ms - t_comp_ms, t_end_ms - t0_ms, mg.topo_count, false);
         }
         return @as(i64, mg.topo_count);
     }

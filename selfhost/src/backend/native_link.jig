@@ -42,7 +42,11 @@ const IAT_CREATE_PROC: u8 = 18;
 const IAT_WAIT_SINGLE: u8 = 19;
 const IAT_GET_EXIT_CODE: u8 = 20;
 const IAT_TERM_PROC: u8 = 21;
-const IAT_COUNT: usize = 22;
+const IAT_GET_TICK_COUNT64: u8 = 22;
+const IAT_GET_FILE_ATTR_EX: u8 = 23;
+const IAT_COPY_FILE: u8 = 24;
+const IAT_ADD_VEH: u8 = 25;
+const IAT_COUNT: usize = 26;
 
 // Runtime .data offsets (relative to data_rva)
 const DATA_ARGC: usize = 0x0000;
@@ -1245,6 +1249,78 @@ impl fn emit_win32_runtime(inout ls: LinkState, in stub_base: usize) -> void cap
     ls.stub[j_wr_f2] = @as(u8, wr_f - (j_wr_f2 + 1));
     ls.stub[j_wr_f3] = @as(u8, wr_f - (j_wr_f3 + 1));
     s2(ls, 0x31, 0xC0); s1(ls, 0xC3);
+
+    // Phase U #3: jig_os_time_ms() -> i64 via GetTickCount64
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_time_ms", stub_base + ls.stub_len);
+    s4(ls, 0x48, 0x83, 0xEC, 0x28);
+    s_call_iat(ls, IAT_GET_TICK_COUNT64);
+    s4(ls, 0x48, 0x83, 0xC4, 0x28);
+    s1(ls, 0xC3);
+
+    // Phase W #5: jig_os_file_stat(rcx=path_sl, rdx=out_meta_sl) -> i32 via GetFileAttributesExA
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_file_stat", stub_base + ls.stub_len);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5);
+    s2(ls, 0x41, 0x54); // push r12
+    s4(ls, 0x48, 0x83, 0xEC, 0x28);
+    s3(ls, 0x4C, 0x8B, 0x22); // r12 = out_meta.ptr
+    s1(ls, 0xE8); let c_st_cp: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_st_cp, copy_path_off);
+    // rax = DATA_PATH_TMP
+    s3(ls, 0x48, 0x89, 0xC1); // rcx = lpFileName
+    s2(ls, 0x31, 0xD2);       // edx = GetFileExInfoStandard (0)
+    s_rip_data(ls, 0x4C, 0x8D, 0x05, DATA_STAT_BUF); // r8 = &WIN32_FILE_ATTRIBUTE_DATA
+    s_call_iat(ls, IAT_GET_FILE_ATTR_EX);
+    s2(ls, 0x85, 0xC0);
+    s2(ls, 0x0F, 0x84); let j_st_fail: usize = ls.stub_len; s_u32(ls, 0);
+    s_rip_data(ls, 0x48, 0x8D, 0x0D, DATA_STAT_BUF);
+    s4(ls, 0x48, 0x8B, 0x41, 0x14); // rax = ftLastWriteTime (u64 at +20)
+    s3(ls, 0x49, 0x89, 0x04); s1(ls, 0x24); // [r12] = rax
+    s3(ls, 0x8B, 0x51, 0x1C); // edx = nFileSizeHigh (+28)
+    s4(ls, 0x48, 0xC1, 0xE2, 0x20); // shl rdx, 32
+    s3(ls, 0x8B, 0x41, 0x20); // eax = nFileSizeLow (+32, zero-extended)
+    s3(ls, 0x48, 0x09, 0xD0); // rax |= rdx
+    s4(ls, 0x49, 0x89, 0x44, 0x24); s1(ls, 0x08); // [r12+8] = rax
+    s1(ls, 0xB8); s_u32(ls, 1);
+    s4(ls, 0x48, 0x83, 0xC4, 0x28);
+    s2(ls, 0x41, 0x5C); s1(ls, 0x5D); s1(ls, 0xC3);
+    let l_st_fail: usize = ls.stub_len;
+    s_patch_rel32(ls, j_st_fail, l_st_fail);
+    s2(ls, 0x31, 0xC0);
+    s4(ls, 0x48, 0x83, 0xC4, 0x28);
+    s2(ls, 0x41, 0x5C); s1(ls, 0x5D); s1(ls, 0xC3);
+
+    // Phase W #5: jig_os_copy_file(rcx=src_sl, rdx=dst_sl) -> i32 via CopyFileA
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_copy_file", stub_base + ls.stub_len);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5);
+    s2(ls, 0x41, 0x54); // push r12
+    s4(ls, 0x48, 0x83, 0xEC, 0x28);
+    s3(ls, 0x49, 0x89, 0xD4); // r12 = dst_sl
+    s1(ls, 0xE8); let c_cf_cp: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_cf_cp, copy_path_off);
+    // Copy dst_sl into DATA_CMD_BUF
+    s3(ls, 0x4D, 0x8B, 0x14); s1(ls, 0x24); // r10 = dst.ptr
+    s4(ls, 0x4D, 0x8B, 0x5C, 0x24); s1(ls, 0x08); // r11 = dst.len
+    s_rip_data(ls, 0x48, 0x8D, 0x15, DATA_CMD_BUF); // rdx = DATA_CMD_BUF
+    s2(ls, 0x31, 0xC0); // rax = 0
+    let l_cf_lp: usize = ls.stub_len;
+    s3(ls, 0x4C, 0x39, 0xD8); // cmp rax, r11
+    s2(ls, 0x0F, 0x83); let j_cf_dn: usize = ls.stub_len; s_u32(ls, 0);
+    s2(ls, 0x48, 0x3D); s_u32(ls, 2040);
+    s2(ls, 0x0F, 0x83); let j_cf_dn2: usize = ls.stub_len; s_u32(ls, 0);
+    s4(ls, 0x45, 0x0F, 0xB6, 0x04); s1(ls, 0x02); // movzx r8d, byte [r10+rax]
+    s4(ls, 0x44, 0x88, 0x04, 0x02); // mov [rdx+rax], r8b
+    s3(ls, 0x48, 0xFF, 0xC0);
+    s1(ls, 0xE9); let j_cf_bk: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, j_cf_bk, l_cf_lp);
+    let l_cf_dn: usize = ls.stub_len;
+    s_patch_rel32(ls, j_cf_dn, l_cf_dn);
+    s_patch_rel32(ls, j_cf_dn2, l_cf_dn);
+    s4(ls, 0xC6, 0x04, 0x02, 0x00); // NUL terminate dst
+    s_rip_data(ls, 0x48, 0x8D, 0x0D, DATA_PATH_TMP); // rcx = src
+    s3(ls, 0x45, 0x31, 0xC0); // r8d = 0 (bFailIfExists = FALSE)
+    s_call_iat(ls, IAT_COPY_FILE);
+    s4(ls, 0x48, 0x83, 0xC4, 0x28);
+    s2(ls, 0x41, 0x5C); s1(ls, 0x5D); s1(ls, 0xC3);
 }
 
 // ============================================================================
@@ -1813,6 +1889,24 @@ impl fn emit_linux_runtime(inout ls: LinkState, in stub_base: usize) -> void cap
     ls.stub[j_lr_f2] = @as(u8, lr_f - (j_lr_f2 + 1));
     ls.stub[j_lr_f3] = @as(u8, lr_f - (j_lr_f3 + 1));
     s2(ls, 0x31, 0xC0); s1(ls, 0xC3);
+    // Phase U/W Linux runtime stubs for time_ms, file_stat, copy_file
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_time_ms", stub_base + ls.stub_len);
+    s4(ls, 0x48, 0x83, 0xEC, 0x18);
+    s1(ls, 0xBF); s_u32(ls, 1); // CLOCK_MONOTONIC
+    s3(ls, 0x48, 0x89, 0xE6);   // rsi = rsp
+    s1(ls, 0xB8); s_u32(ls, 228); s2(ls, 0x0F, 0x05); // SYS_clock_gettime
+    s3(ls, 0x48, 0x8B, 0x04); s1(ls, 0x24); // rax = tv_sec
+    s3(ls, 0x48, 0x69, 0xC0); s_u32(ls, 1000);
+    s4(ls, 0x48, 0x8B, 0x4C, 0x24); s1(ls, 0x08); // rcx = tv_nsec
+    s4(ls, 0x48, 0xC1, 0xE9, 0x14); // approx /1M
+    s3(ls, 0x48, 0x01, 0xC8);
+    s4(ls, 0x48, 0x83, 0xC4, 0x18);
+    s1(ls, 0xC3);
+    ls_add_sym(ls, "jig_os_file_stat", stub_base + ls.stub_len - 1);
+    s_align16(ls);
+    ls_add_sym(ls, "jig_os_copy_file", stub_base + ls.stub_len);
+    s2(ls, 0x31, 0xC0); s1(ls, 0xC3);
 }
 
 impl fn build_obj_path(in base_path: []const u8, in mid: usize, in is_win: bool, inout buf: []u8) -> usize caps(pure) {
@@ -2128,10 +2222,10 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     //   0x400..     : merged module .rdata + SEH .xdata (8B) + .pdata (12B * fn_cnt)
     let idt_off: usize = 0x000;
     let ilt_off: usize = 0x030;
-    let iat_off: usize = 0x0F0;
-    let dll_off: usize = 0x1B0;
-    let hn_base: usize = 0x1C0;
-    let str_base_off: usize = 0x400;
+    let iat_off: usize = 0x110;
+    let dll_off: usize = 0x1F0;
+    let hn_base: usize = 0x200;
+    let str_base_off: usize = 0x600;
 
     let xdata_off: usize = nobj.align_up(str_base_off + cur_rdata, 4);
     let pdata_off: usize = xdata_off + 8;
@@ -2399,33 +2493,37 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
 
     var k: usize = 0;
     while (k < IAT_COUNT) {
-        let hno: usize = hn_base + k * 24;
+        let hno: usize = hn_base + k * 32;
         nobj.wr_u64(out_s, rb + ilt_off + k * 8, @as(u64, rdata_rva + hno));
         nobj.wr_u64(out_s, rb + iat_off + k * 8, @as(u64, rdata_rva + hno));
         k = k + 1;
     }
-    nobj.wr_bytes(out_s, rb + hn_base + 0 * 24 + 2, "GetStdHandle");
-    nobj.wr_bytes(out_s, rb + hn_base + 1 * 24 + 2, "WriteFile");
-    nobj.wr_bytes(out_s, rb + hn_base + 2 * 24 + 2, "ReadFile");
-    nobj.wr_bytes(out_s, rb + hn_base + 3 * 24 + 2, "ExitProcess");
-    nobj.wr_bytes(out_s, rb + hn_base + 4 * 24 + 2, "GetCommandLineA");
-    nobj.wr_bytes(out_s, rb + hn_base + 5 * 24 + 2, "CreateFileA");
-    nobj.wr_bytes(out_s, rb + hn_base + 6 * 24 + 2, "CloseHandle");
-    nobj.wr_bytes(out_s, rb + hn_base + 7 * 24 + 2, "GetFileSizeEx");
-    nobj.wr_bytes(out_s, rb + hn_base + 8 * 24 + 2, "GetFileAttributesA");
-    nobj.wr_bytes(out_s, rb + hn_base + 9 * 24 + 2, "CreateDirectoryA");
-    nobj.wr_bytes(out_s, rb + hn_base + 10 * 24 + 2, "DeleteFileA");
-    nobj.wr_bytes(out_s, rb + hn_base + 11 * 24 + 2, "GetProcessHeap");
-    nobj.wr_bytes(out_s, rb + hn_base + 12 * 24 + 2, "HeapAlloc");
-    nobj.wr_bytes(out_s, rb + hn_base + 13 * 24 + 2, "HeapReAlloc");
-    nobj.wr_bytes(out_s, rb + hn_base + 14 * 24 + 2, "HeapFree");
-    nobj.wr_bytes(out_s, rb + hn_base + 15 * 24 + 2, "SetFilePointerEx");
-    nobj.wr_bytes(out_s, rb + hn_base + 16 * 24 + 2, "CreatePipe");
-    nobj.wr_bytes(out_s, rb + hn_base + 17 * 24 + 2, "SetHandleInformation");
-    nobj.wr_bytes(out_s, rb + hn_base + 18 * 24 + 2, "CreateProcessA");
-    nobj.wr_bytes(out_s, rb + hn_base + 19 * 24 + 2, "WaitForSingleObject");
-    nobj.wr_bytes(out_s, rb + hn_base + 20 * 24 + 2, "GetExitCodeProcess");
-    nobj.wr_bytes(out_s, rb + hn_base + 21 * 24 + 2, "TerminateProcess");
+    nobj.wr_bytes(out_s, rb + hn_base + 0 * 32 + 2, "GetStdHandle");
+    nobj.wr_bytes(out_s, rb + hn_base + 1 * 32 + 2, "WriteFile");
+    nobj.wr_bytes(out_s, rb + hn_base + 2 * 32 + 2, "ReadFile");
+    nobj.wr_bytes(out_s, rb + hn_base + 3 * 32 + 2, "ExitProcess");
+    nobj.wr_bytes(out_s, rb + hn_base + 4 * 32 + 2, "GetCommandLineA");
+    nobj.wr_bytes(out_s, rb + hn_base + 5 * 32 + 2, "CreateFileA");
+    nobj.wr_bytes(out_s, rb + hn_base + 6 * 32 + 2, "CloseHandle");
+    nobj.wr_bytes(out_s, rb + hn_base + 7 * 32 + 2, "GetFileSizeEx");
+    nobj.wr_bytes(out_s, rb + hn_base + 8 * 32 + 2, "GetFileAttributesA");
+    nobj.wr_bytes(out_s, rb + hn_base + 9 * 32 + 2, "CreateDirectoryA");
+    nobj.wr_bytes(out_s, rb + hn_base + 10 * 32 + 2, "DeleteFileA");
+    nobj.wr_bytes(out_s, rb + hn_base + 11 * 32 + 2, "GetProcessHeap");
+    nobj.wr_bytes(out_s, rb + hn_base + 12 * 32 + 2, "HeapAlloc");
+    nobj.wr_bytes(out_s, rb + hn_base + 13 * 32 + 2, "HeapReAlloc");
+    nobj.wr_bytes(out_s, rb + hn_base + 14 * 32 + 2, "HeapFree");
+    nobj.wr_bytes(out_s, rb + hn_base + 15 * 32 + 2, "SetFilePointerEx");
+    nobj.wr_bytes(out_s, rb + hn_base + 16 * 32 + 2, "CreatePipe");
+    nobj.wr_bytes(out_s, rb + hn_base + 17 * 32 + 2, "SetHandleInformation");
+    nobj.wr_bytes(out_s, rb + hn_base + 18 * 32 + 2, "CreateProcessA");
+    nobj.wr_bytes(out_s, rb + hn_base + 19 * 32 + 2, "WaitForSingleObject");
+    nobj.wr_bytes(out_s, rb + hn_base + 20 * 32 + 2, "GetExitCodeProcess");
+    nobj.wr_bytes(out_s, rb + hn_base + 21 * 32 + 2, "TerminateProcess");
+    nobj.wr_bytes(out_s, rb + hn_base + 22 * 32 + 2, "GetTickCount64");
+    nobj.wr_bytes(out_s, rb + hn_base + 23 * 32 + 2, "GetFileAttributesExA");
+    nobj.wr_bytes(out_s, rb + hn_base + 24 * 32 + 2, "CopyFileA");
+    nobj.wr_bytes(out_s, rb + hn_base + 25 * 32 + 2, "AddVectoredExceptionHandler");
 
     let ok_w: bool = fs.fs_write_file_str(out_path, out_buf[0..total_file_size]);
     if (!ok_w) { return -15; }

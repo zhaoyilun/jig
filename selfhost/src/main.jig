@@ -453,6 +453,7 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
     var backend_native: bool = false;
     var native_tir: bool = false;
     var use_incremental: bool = false;
+    var show_timings: bool = false;
     var skip_sema: bool = false;
     var strict_sema: bool = false;
     var jobs: usize = 1;
@@ -507,6 +508,8 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 native_tir = true;
             } else if (diag.slices_equal(av, "--incremental") || diag.slices_equal(av, "--cache")) {
                 use_incremental = true;
+            } else if (diag.slices_equal(av, "--timings")) {
+                show_timings = true;
             } else if (diag.slices_equal(av, "--no-sema")) {
                 skip_sema = true;
             } else if (diag.slices_equal(av, "--strict-sema")) {
@@ -1205,6 +1208,7 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                 if (target_win) { mf = mf | 2; }
                 if (use_incremental) { mf = mf | 4; }
                 if (strict_sema && !skip_sema) { mf = mf | 8; }
+                if (show_timings) { mf = mf | 16; }
                 mf = mf | (@as(u64, jobs) << 8);
                 let nm_res: i64 = be_native_multi.emit_program_native_multi(file_path, op_nm, self_buf[0..self_len], mf) catch -1;
                 if (nm_res < 0) {
