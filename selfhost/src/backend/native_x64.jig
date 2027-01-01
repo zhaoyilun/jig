@@ -275,10 +275,10 @@ impl fn em_jmp_back(inout st: NativeState, in target_off: usize) -> void caps(pu
     st.last_rel_pos = st.code_len;
 }
 
-// Phase L #6: 16-byte loop header alignment with optimal multi-byte NOPs
+// Phase L #6 + Phase S #11: Max-7B bounded 16-byte loop header alignment (prevents fetch-window splits without NOP bloat)
 impl fn em_align16(inout st: NativeState) -> void caps(pure) {
     let rem: usize = st.code_len & 15;
-    if (rem == 0) { return; }
+    if (rem < 9) { return; }
     var pad: usize = 16 - rem;
     while (pad >= 9) {
         em4(st, 0x66, 0x0F, 0x1F, 0x84);
@@ -4082,7 +4082,7 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                             var prev_was_ident: bool = false;
                             var prev_id_st: usize = 0;
                             var prev_id_ln: usize = 0;
-                            while (ok_u4 && lx_b.idx < st.end_b && (lx_b.idx - body_lx_st_u4) <= 320) {
+                            while (ok_u4 && lx_b.idx < st.end_b && (lx_b.idx - body_lx_st_u4) <= 220) {
                                 let bt_pos: usize = lx_b.idx;
                                 let bt: lex.Token = lex.lexer_next(lx_b, src);
                                 if (bt.kind == lex.TK_EOF) { ok_u4 = false; break; }

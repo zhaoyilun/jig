@@ -1946,6 +1946,15 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     var fn_end: [4096]u32 = [0; 4096];
     var fn_cnt: usize = 0;
     var mod_f_offs: [256]usize = [0; 256];
+    var mod_f_syms: [256]usize = [0; 256];
+
+    // Phase S #10: Link-time Safe ICF table for relocation-free identical functions
+    var icf_hash: [1024]u64 = [0; 1024];
+    var icf_len: [1024]u32 = [0; 1024];
+    var icf_rva: [1024]usize = [0; 1024];
+    var icf_ti: [1024]u16 = [0; 1024];
+    var icf_src: [1024]u32 = [0; 1024];
+    var icf_cnt: usize = 0;
 
     // Phase O #12: Cross-module identical .rdata deduplication tracking
     var mod_rdata_dup: [256]bool = [false; 256];
@@ -1995,6 +2004,9 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
             ls.mod_rdata_off[ti] = cur_rdata;
         }
 
+        let text_off_p1: usize = @as(usize, rd_u32(ob, 20 + 20));
+        let reloc_off_p1: usize = @as(usize, rd_u32(ob, 20 + 24));
+        let n_relocs_p1: usize = @as(usize, rd_u16(ob, 20 + 32));
         var mf_cnt: usize = 0;
         var si: usize = 0;
         while (si < total_syms) {
@@ -2002,27 +2014,81 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
             let sec: u16 = rd_u16(ob, so + 12);
             let scls: u8 = ob[so + 16];
             if (sec == 1 && scls == 2) {
-                let nl: usize = coff_sym_name(ob, so, strtab_off, nm_s);
                 let val: usize = @as(usize, rd_u32(ob, so + 8));
-                ls_add_sym(ls, nm_b[0..nl], cur_text + val);
                 if (mf_cnt < 256 && val < code_len) {
                     var ins: usize = mf_cnt;
                     while (ins > 0 && mod_f_offs[ins - 1] > val) {
                         mod_f_offs[ins] = mod_f_offs[ins - 1];
+                        mod_f_syms[ins] = mod_f_syms[ins - 1];
                         ins = ins - 1;
                     }
                     mod_f_offs[ins] = val;
+                    mod_f_syms[ins] = si;
                     mf_cnt = mf_cnt + 1;
+                } else {
+                    let nl_o: usize = coff_sym_name(ob, so, strtab_off, nm_s);
+                    ls_add_sym(ls, nm_b[0..nl_o], cur_text + val);
                 }
             }
             si = si + 1;
         }
         var fi: usize = 0;
-        while (fi < mf_cnt && fn_cnt < 4096) {
-            let fb: usize = cur_text + mod_f_offs[fi];
-            var fe: usize = cur_text + code_len;
-            if (fi + 1 < mf_cnt) { fe = cur_text + mod_f_offs[fi + 1]; }
-            if (fe > fb) {
+        while (fi < mf_cnt) {
+            let f_off: usize = mod_f_offs[fi];
+            var f_end_off: usize = code_len;
+            if (fi + 1 < mf_cnt) { f_end_off = mod_f_offs[fi + 1]; }
+            let fb: usize = cur_text + f_off;
+            let fe: usize = cur_text + f_end_off;
+            var sym_target: usize = fb;
+            // Safe ICF: fold relocation-free identical functions (8..512 bytes)
+            let flen: usize = f_end_off - f_off;
+            if (flen >= 8 && flen <= 512) {
+                var has_reloc: bool = false;
+                var rci: usize = 0;
+                while (rci < n_relocs_p1) {
+                    let rp: usize = @as(usize, rd_u32(ob, reloc_off_p1 + rci * 10));
+                    if (rp >= f_off && rp < f_end_off) { has_reloc = true; break; }
+                    rci = rci + 1;
+                }
+                if (!has_reloc) {
+                    var fh: u64 = 14695981039346656037;
+                    var fbi: usize = 0;
+                    while (fbi < flen) {
+                        fh = (fh ^ @as(u64, ob[text_off_p1 + f_off + fbi])) * 1099511628211;
+                        fbi = fbi + 1;
+                    }
+                    var matched_icf: bool = false;
+                    var ki: usize = 0;
+                    while (ki < icf_cnt) {
+                        if (icf_hash[ki] == fh && @as(usize, icf_len[ki]) == flen) {
+                            let k_base: usize = obj_off[@as(usize, icf_ti[ki])] + @as(usize, icf_src[ki]);
+                            var eq_b: bool = true;
+                            var ei_b: usize = 0;
+                            while (ei_b < flen) {
+                                if (ob[text_off_p1 + f_off + ei_b] != all_objs[k_base + ei_b]) { eq_b = false; break; }
+                                ei_b = ei_b + 1;
+                            }
+                            if (eq_b) {
+                                sym_target = icf_rva[ki];
+                                matched_icf = true;
+                                break;
+                            }
+                        }
+                        ki = ki + 1;
+                    }
+                    if (!matched_icf && icf_cnt < 1024) {
+                        icf_hash[icf_cnt] = fh;
+                        icf_len[icf_cnt] = @as(u32, flen);
+                        icf_rva[icf_cnt] = fb;
+                        icf_ti[icf_cnt] = @as(u16, ti);
+                        icf_src[icf_cnt] = @as(u32, text_off_p1 + f_off);
+                        icf_cnt = icf_cnt + 1;
+                    }
+                }
+            }
+            let nl_f: usize = coff_sym_name(ob, symtab_off + mod_f_syms[fi] * 18, strtab_off, nm_s);
+            ls_add_sym(ls, nm_b[0..nl_f], sym_target);
+            if (fe > fb && fn_cnt < 4096) {
                 fn_beg[fn_cnt] = @as(u32, fb);
                 fn_end[fn_cnt] = @as(u32, fe);
                 fn_cnt = fn_cnt + 1;

@@ -792,14 +792,17 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         }
     }
 
+    var self_exe_hash: u64 = 0;
+    if (use_cache && self_exe.len > 0) {
+        self_exe_hash = pe_cache_hash_file(self_exe);
+    }
     if (!loaded_snap) {
         // Phase P #1/#3: Read all module sources ONCE into src_pool, hash, and check whole-PE cache BEFORE lexing
         var prog_fp: u64 = 5778506035428479045;
         if (run_sema) { prog_fp = (prog_fp ^ 1) * 1099511628211; }
         prog_fp = (prog_fp ^ @as(u64, mg.topo_count)) * 1099511628211;
-        if (use_cache && shard_idx == 0 && target_win && !emit_obj_only && self_exe.len > 0) {
-            let sh_exe: u64 = pe_cache_hash_file(self_exe);
-            prog_fp = (prog_fp ^ sh_exe) * 1099511628211;
+        if (self_exe_hash != 0) {
+            prog_fp = (prog_fp ^ self_exe_hash) * 1099511628211;
         }
         var ti0: usize = 0;
         while (ti0 < mg.topo_count) {
@@ -931,6 +934,7 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
     if (use_cache) { let _mk: bool = fs.fs_mkdir(".jig-cache"); }
     var ce_fp: u64 = 14695981039346656037;
     if (use_cache) {
+        ce_fp = (ce_fp ^ self_exe_hash) * 1099511628211;
         ce_fp = fnv64_mix(ce_fp, ce.pool[0..ce.pool_len]);
         ce_fp = (ce_fp ^ @as(u64, ce.c_cnt)) * 1099511628211;
         ce_fp = (ce_fp ^ @as(u64, ce.s_cnt)) * 1099511628211;
