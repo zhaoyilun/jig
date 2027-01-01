@@ -136,12 +136,14 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     var mod_f_offs: [256]usize = [0; 256];
     var mod_f_syms: [256]usize = [0; 256];
 
-    // Phase S #10: Link-time Safe ICF table for relocation-free identical functions
-    var icf_hash: [1024]u64 = [0; 1024];
-    var icf_len: [1024]u32 = [0; 1024];
-    var icf_rva: [1024]usize = [0; 1024];
-    var icf_ti: [1024]u16 = [0; 1024];
-    var icf_src: [1024]u32 = [0; 1024];
+    // Phase Y #10: Relocation-Normalized Safe ICF table (up to 2048 functions, <= 8 non-.rdata relocs)
+    var icf_hash: [2048]u64 = [0; 2048];
+    var icf_rhash: [2048]u64 = [0; 2048];
+    var icf_rcnt: [2048]u8 = [0; 2048];
+    var icf_len: [2048]u32 = [0; 2048];
+    var icf_rva: [2048]usize = [0; 2048];
+    var icf_ti: [2048]u16 = [0; 2048];
+    var icf_src: [2048]u32 = [0; 2048];
     var icf_cnt: usize = 0;
 
     // Phase O #12: Cross-module identical .rdata deduplication tracking
@@ -228,32 +230,71 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
             let fb: usize = cur_text + f_off;
             let fe: usize = cur_text + f_end_off;
             var sym_target: usize = fb;
-            // Safe ICF: fold relocation-free identical functions (8..512 bytes)
+            var matched_icf: bool = false;
+            // Phase Y #10: Relocation-Normalized Safe ICF (8..1024 bytes, up to 8 non-.rdata symbol relocs)
             let flen: usize = f_end_off - f_off;
-            if (flen >= 8 && flen <= 512) {
-                var has_reloc: bool = false;
+            if (flen >= 8 && flen <= 1024) {
+                var f_roff: [8]usize = [0; 8];
+                var f_rsym: [8]usize = [0; 8];
+                var f_rcnt: usize = 0;
+                var icf_ok: bool = true;
                 var rci: usize = 0;
                 while (rci < n_relocs_p1) {
                     let rp: usize = @as(usize, nlrt.rd_u32(ob, reloc_off_p1 + rci * 10));
-                    if (rp >= f_off && rp < f_end_off) { has_reloc = true; break; }
+                    if (rp >= f_off && rp < f_end_off) {
+                        let rsym: usize = @as(usize, nlrt.rd_u32(ob, reloc_off_p1 + rci * 10 + 4));
+                        if (rsym == 1 || rsym >= total_syms || f_rcnt >= 8 || rp + 4 > f_end_off) {
+                            icf_ok = false;
+                            break;
+                        }
+                        f_roff[f_rcnt] = rp - f_off;
+                        f_rsym[f_rcnt] = rsym;
+                        f_rcnt = f_rcnt + 1;
+                    }
                     rci = rci + 1;
                 }
-                if (!has_reloc) {
+                if (icf_ok) {
                     var fh: u64 = 14695981039346656037;
                     var fbi: usize = 0;
                     while (fbi < flen) {
-                        fh = (fh ^ @as(u64, ob[text_off_p1 + f_off + fbi])) * 1099511628211;
+                        var in_rel: bool = false;
+                        var rk: usize = 0;
+                        while (rk < f_rcnt) {
+                            if (fbi >= f_roff[rk] && fbi < f_roff[rk] + 4) { in_rel = true; break; }
+                            rk = rk + 1;
+                        }
+                        var bv: u8 = ob[text_off_p1 + f_off + fbi];
+                        if (in_rel) { bv = 0; }
+                        fh = (fh ^ @as(u64, bv)) * 1099511628211;
                         fbi = fbi + 1;
                     }
-                    var matched_icf: bool = false;
+                    var rh: u64 = 14695981039346656037;
+                    var rki: usize = 0;
+                    while (rki < f_rcnt) {
+                        rh = (rh ^ @as(u64, f_roff[rki])) * 1099511628211;
+                        let rnl: usize = coff_sym_name(ob, symtab_off + f_rsym[rki] * 18, strtab_off, nm_s);
+                        var rni: usize = 0;
+                        while (rni < rnl) {
+                            rh = (rh ^ @as(u64, nm_b[rni])) * 1099511628211;
+                            rni = rni + 1;
+                        }
+                        rh = (rh ^ 255) * 1099511628211;
+                        rki = rki + 1;
+                    }
                     var ki: usize = 0;
                     while (ki < icf_cnt) {
-                        if (icf_hash[ki] == fh && @as(usize, icf_len[ki]) == flen) {
+                        if (icf_hash[ki] == fh && @as(usize, icf_len[ki]) == flen && @as(usize, icf_rcnt[ki]) == f_rcnt && icf_rhash[ki] == rh) {
                             let k_base: usize = obj_off[@as(usize, icf_ti[ki])] + @as(usize, icf_src[ki]);
                             var eq_b: bool = true;
                             var ei_b: usize = 0;
                             while (ei_b < flen) {
-                                if (ob[text_off_p1 + f_off + ei_b] != all_objs[k_base + ei_b]) { eq_b = false; break; }
+                                var skip_b: bool = false;
+                                var srk: usize = 0;
+                                while (srk < f_rcnt) {
+                                    if (ei_b >= f_roff[srk] && ei_b < f_roff[srk] + 4) { skip_b = true; break; }
+                                    srk = srk + 1;
+                                }
+                                if (!skip_b && ob[text_off_p1 + f_off + ei_b] != all_objs[k_base + ei_b]) { eq_b = false; break; }
                                 ei_b = ei_b + 1;
                             }
                             if (eq_b) {
@@ -264,8 +305,10 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
                         }
                         ki = ki + 1;
                     }
-                    if (!matched_icf && icf_cnt < 1024) {
+                    if (!matched_icf && icf_cnt < 2048) {
                         icf_hash[icf_cnt] = fh;
+                        icf_rhash[icf_cnt] = rh;
+                        icf_rcnt[icf_cnt] = @as(u8, f_rcnt);
                         icf_len[icf_cnt] = @as(u32, flen);
                         icf_rva[icf_cnt] = fb;
                         icf_ti[icf_cnt] = @as(u16, ti);
@@ -276,7 +319,7 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
             }
             let nl_f: usize = coff_sym_name(ob, symtab_off + mod_f_syms[fi] * 18, strtab_off, nm_s);
             nlrt.ls_add_sym(ls, nm_b[0..nl_f], sym_target);
-            if (fe > fb && fn_cnt < 4096) {
+            if (!matched_icf && fe > fb && fn_cnt < 4096) {
                 fn_beg[fn_cnt] = @as(u32, fb);
                 fn_end[fn_cnt] = @as(u32, fe);
                 fn_cnt = fn_cnt + 1;

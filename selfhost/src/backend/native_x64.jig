@@ -1456,6 +1456,103 @@ pub spec fn emit_native_x64_full(
 ) -> usize caps(pure);
 
 
+// Phase Y #9: Loop-depth-weighted register rebalancing after prescan
+impl fn nx_rebalance_loop_regs(
+    inout st: nxe.NativeState,
+    in src: []const u8,
+    in bsp: x64e.BodySpan,
+    in any_inout_fn: bool
+) -> void caps(pure) {
+    if (st.used_regs < st.max_regs || st.var_cnt <= st.max_regs || bsp.len < 2) { return; }
+    var weights: [512]u32 = [0; 512];
+    var eligible: [512]bool = [false; 512];
+    var is_loop_b: [64]bool = [false; 64];
+    var bd: usize = 0;
+    var loop_depth: usize = 0;
+    var pending_loop: bool = false;
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = bsp.start + 1;
+    let end_i: usize = bsp.start + bsp.len - 1;
+    while (lx.idx < end_i) {
+        let tk: lex.Token = lex.lexer_next(lx, src);
+        if (tk.kind == lex.TK_EOF || tk.span.byte_start >= end_i) { break; }
+        if (tk.kind == lex.TK_KW_WHILE || tk.kind == lex.TK_KW_FOR) {
+            pending_loop = true;
+            continue;
+        }
+        if (tk.kind == lex.TK_LBRACE) {
+            if (bd < 64) {
+                is_loop_b[bd] = pending_loop;
+                if (pending_loop) { loop_depth = loop_depth + 1; }
+                bd = bd + 1;
+            }
+            pending_loop = false;
+            continue;
+        }
+        if (tk.kind == lex.TK_RBRACE) {
+            if (bd > 0) {
+                bd = bd - 1;
+                if (is_loop_b[bd] && loop_depth > 0) { loop_depth = loop_depth - 1; }
+            }
+            continue;
+        }
+        if (tk.kind == lex.TK_KW_LET || tk.kind == lex.TK_KW_VAR) {
+            let ns: lex.Token = lex.lexer_next(lx, src);
+            if (ns.kind == lex.TK_IDENT) {
+                let vi: i64 = nxe.nx_find_var(st, src, ns.lexeme.start, ns.lexeme.len);
+                if (vi >= 0) {
+                    let vu: usize = @as(usize, vi);
+                    if (tk.kind == lex.TK_KW_LET || !any_inout_fn) {
+                        eligible[vu] = true;
+                    } else {
+                        eligible[vu] = false;
+                    }
+                }
+            }
+            continue;
+        }
+        if (tk.kind == lex.TK_IDENT) {
+            let vi: i64 = nxe.nx_find_var(st, src, tk.lexeme.start, tk.lexeme.len);
+            if (vi >= 0) {
+                let vu: usize = @as(usize, vi);
+                var w: u32 = 1;
+                if (loop_depth == 1) { w = 8; }
+                else if (loop_depth >= 2) { w = 64; }
+                if (weights[vu] < 1000000) { weights[vu] = weights[vu] + w; }
+            }
+        }
+    }
+    var swaps: usize = 0;
+    while (swaps < st.max_regs) {
+        var best_sp: i64 = -1;
+        var best_w: u32 = 0;
+        var worst_rg: i64 = -1;
+        var worst_w: u32 = 2000000;
+        var vi: usize = 0;
+        while (vi < st.var_cnt) {
+            let vk: u8 = st.var_kind[vi];
+            if (!st.var_is_ref[vi] && (vk == nxe.VK_INT || vk == nxe.VK_HANDLE)) {
+                let vr: i8 = st.var_reg[vi];
+                if (vr < 0 && eligible[vi]) {
+                    if (weights[vi] > best_w) { best_w = weights[vi]; best_sp = @as(i64, vi); }
+                } else if (vr >= 0 && vr < 16) {
+                    if (weights[vi] < worst_w) { worst_w = weights[vi]; worst_rg = @as(i64, vi); }
+                }
+            }
+            vi = vi + 1;
+        }
+        if (best_sp < 0 || worst_rg < 0) { break; }
+        if (best_w < 8 || best_w < worst_w * 2) { break; }
+        let sp_u: usize = @as(usize, best_sp);
+        let rg_u: usize = @as(usize, worst_rg);
+        st.var_reg[sp_u] = st.var_reg[rg_u];
+        st.var_reg[rg_u] = -1;
+        st.frame_bytes = st.frame_bytes + 8;
+        st.var_bp_offs[rg_u] = st.frame_bytes;
+        swaps = swaps + 1;
+    }
+}
+
 impl fn nx_scan_is_leaf(in st: nxe.NativeState, in src: []const u8, in bsp: x64e.BodySpan) -> bool caps(pure) {
     if (bsp.len < 2) { return false; }
     var lx: lex.Lexer = lex.lexer_init();
@@ -1923,6 +2020,10 @@ pub impl fn emit_native_x64_full(
                 }
                 if (st.frame_bytes > peak_frame) { peak_frame = st.frame_bytes; }
                 st.frame_bytes = peak_frame;
+                var any_io_rb: bool = (st.m2.xfn_cnt > 0);
+                var chk_rb: usize = 0;
+                while (chk_rb < st.fn_cnt) { if (st.fn_param_inout_mask[chk_rb] != 0) { any_io_rb = true; break; } chk_rb = chk_rb + 1; }
+                nx_rebalance_loop_regs(st, src, bsp, any_io_rb);
             }
 
             st.is_frameless_leaf = st.is_frameless_leaf && st.cur_fn_is_leaf && (st.used_regs == 0) && (st.used_xmm == 0) && (st.frame_bytes == 608);
@@ -2243,6 +2344,10 @@ pub impl fn emit_native_x64_mod_obj(
                 }
                 if (st.frame_bytes > peak_frame2) { peak_frame2 = st.frame_bytes; }
                 st.frame_bytes = peak_frame2;
+                var any_io_rb2: bool = (st.m2.xfn_cnt > 0);
+                var chk_rb2: usize = 0;
+                while (chk_rb2 < st.fn_cnt) { if (st.fn_param_inout_mask[chk_rb2] != 0) { any_io_rb2 = true; break; } chk_rb2 = chk_rb2 + 1; }
+                nx_rebalance_loop_regs(st, src, bsp, any_io_rb2);
             }
             st.is_frameless_leaf = st.is_frameless_leaf && st.cur_fn_is_leaf && (st.used_regs == 0) && (st.used_xmm == 0) && (st.frame_bytes == 608);
             if (!st.is_frameless_leaf) {
