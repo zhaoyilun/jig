@@ -96,6 +96,10 @@ struct NativeState {
     fn_ret_sid1: [256]i32,
     fn_inl_st: [256]usize,
     fn_inl_ln: [256]usize,
+    fn_inl_kind: [256]u8,
+    fn_inl_op: [256]u8,
+    fn_inl_imm: [256]i64,
+    fn_all_int_params: [256]bool,
     fn_cnt: usize,
     main_off: usize,
     has_main: bool,
@@ -1900,6 +1904,62 @@ impl fn nx_primary(inout st: NativeState, in src: []const u8) -> void caps(pure)
                 if (st.fn_ret_f64[ufidx]) { st.last_is_f64 = true; }
                 return;
             }
+            // Phase M #7: 1-arg / 2-arg pure scalar leaf inline expansion
+            if ((argc == 1 || argc == 2) && fidx >= 0 && st.fn_inl_kind[@as(usize, fidx)] > 0) {
+                let ufidx_m: usize = @as(usize, fidx);
+                let ik_m: u8 = st.fn_inl_kind[ufidx_m];
+                let iop_m: u8 = st.fn_inl_op[ufidx_m];
+                let iim_m: i64 = st.fn_inl_imm[ufidx_m];
+                if (st.target_win) { em3(st, 0x48, 0x89, 0xC8); } else { em3(st, 0x48, 0x89, 0xF8); }
+                if (ik_m == 2 && argc == 1) {
+                    let im8_ok: bool = (iim_m >= -128 && iim_m <= 127);
+                    if (iop_m == lex.TK_PLUS || iop_m == lex.TK_PLUS_PCT) {
+                        if (im8_ok) { em4(st, 0x48, 0x83, 0xC0, @as(u8, iim_m & 0xFF)); }
+                        else { em2(st, 0x48, 0x05); em_i32_le(st, @as(i32, iim_m)); }
+                    } else if (iop_m == lex.TK_MINUS || iop_m == lex.TK_MINUS_PCT) {
+                        if (im8_ok) { em4(st, 0x48, 0x83, 0xE8, @as(u8, iim_m & 0xFF)); }
+                        else { em2(st, 0x48, 0x2D); em_i32_le(st, @as(i32, iim_m)); }
+                    } else if (iop_m == lex.TK_STAR || iop_m == lex.TK_STAR_PCT) {
+                        if (im8_ok) { em4(st, 0x48, 0x6B, 0xC0, @as(u8, iim_m & 0xFF)); }
+                        else { em3(st, 0x48, 0x69, 0xC0); em_i32_le(st, @as(i32, iim_m)); }
+                    } else if (iop_m == lex.TK_AMP) {
+                        em2(st, 0x48, 0x25); em_i32_le(st, @as(i32, iim_m));
+                    } else if (iop_m == lex.TK_PIPE) {
+                        em2(st, 0x48, 0x0D); em_i32_le(st, @as(i32, iim_m));
+                    } else if (iop_m == lex.TK_CARET) {
+                        em2(st, 0x48, 0x35); em_i32_le(st, @as(i32, iim_m));
+                    } else if (iop_m == lex.TK_LT_LT) {
+                        em4(st, 0x48, 0xC1, 0xE0, @as(u8, iim_m & 63));
+                    } else if (iop_m == lex.TK_GT_GT) {
+                        em4(st, 0x48, 0xC1, 0xF8, @as(u8, iim_m & 63));
+                    }
+                    return;
+                } else if (ik_m == 4 && argc == 1) {
+                    em4(st, 0x48, 0x0F, 0xAF, 0xC0);
+                    return;
+                } else if (ik_m == 3 && argc == 2) {
+                    if (iop_m == lex.TK_PLUS || iop_m == lex.TK_PLUS_PCT) {
+                        if (st.target_win) { em3(st, 0x48, 0x01, 0xD0); } else { em3(st, 0x48, 0x01, 0xF0); }
+                    } else if (iop_m == lex.TK_MINUS || iop_m == lex.TK_MINUS_PCT) {
+                        if (st.target_win) { em3(st, 0x48, 0x29, 0xD0); } else { em3(st, 0x48, 0x29, 0xF0); }
+                    } else if (iop_m == lex.TK_STAR || iop_m == lex.TK_STAR_PCT) {
+                        if (st.target_win) { em4(st, 0x48, 0x0F, 0xAF, 0xC2); } else { em4(st, 0x48, 0x0F, 0xAF, 0xC6); }
+                    } else if (iop_m == lex.TK_AMP) {
+                        if (st.target_win) { em3(st, 0x48, 0x21, 0xD0); } else { em3(st, 0x48, 0x21, 0xF0); }
+                    } else if (iop_m == lex.TK_PIPE) {
+                        if (st.target_win) { em3(st, 0x48, 0x09, 0xD0); } else { em3(st, 0x48, 0x09, 0xF0); }
+                    } else if (iop_m == lex.TK_CARET) {
+                        if (st.target_win) { em3(st, 0x48, 0x31, 0xD0); } else { em3(st, 0x48, 0x31, 0xF0); }
+                    } else if (iop_m == lex.TK_LT_LT) {
+                        if (st.target_win) { em3(st, 0x48, 0x89, 0xD1); } else { em3(st, 0x48, 0x89, 0xF1); }
+                        em3(st, 0x48, 0xD3, 0xE0);
+                    } else if (iop_m == lex.TK_GT_GT) {
+                        if (st.target_win) { em3(st, 0x48, 0x89, 0xD1); } else { em3(st, 0x48, 0x89, 0xF1); }
+                        em3(st, 0x48, 0xD3, 0xF8);
+                    }
+                    return;
+                }
+            }
             nx_emit_aligned_call_named_n(st, src, tk.lexeme.start, tk.lexeme.len, argc);
             if (fidx >= 0 && st.fn_ret_f64[@as(usize, fidx)]) {
                 st.last_is_f64 = true;
@@ -3105,12 +3165,8 @@ impl fn nx_expr(inout st: NativeState, in src: []const u8) -> void caps(pure) {
 
 // ---- Statement & Block Codegen ----
 
-impl fn nx_emit_epilogue(inout st: NativeState) -> void caps(pure) {
-    if (st.is_frameless_leaf) {
-        em1(st, 0xC3); // frameless leaf ret
-        return;
-    }
-    // Phase H #10: Restore Win64 callee-saved xmm6..xmm11
+impl fn nx_emit_epilogue_no_ret(inout st: NativeState) -> void caps(pure) {
+    if (st.is_frameless_leaf) { return; }
     if (st.target_win && st.used_xmm > 0) {
         var xi: usize = 0;
         while (xi < st.used_xmm) {
@@ -3139,7 +3195,73 @@ impl fn nx_emit_epilogue(inout st: NativeState) -> void caps(pure) {
         em3(st, 0x48, 0x89, 0xEC); // mov rsp, rbp
     }
     em1(st, 0x5D); // pop rbp
+}
+
+impl fn nx_emit_epilogue(inout st: NativeState) -> void caps(pure) {
+    nx_emit_epilogue_no_ret(st);
     em1(st, 0xC3); // ret
+}
+
+// Phase M #8: Shrink-wrapping base-case guard + bounded 1-level binary self-recursion unroll
+impl fn em_try_shrink_wrap(inout st: NativeState, in src: []const u8, in bsp_st: usize, in bsp_ln: usize, in fn_st: usize, in fn_ln: usize) -> void caps(pure) {
+    if (st.var_cnt < 1 || st.var_kind[0] != VK_INT || st.var_is_ref[0]) { return; }
+    var sw_val: i64 = 0;
+    let sw_r: i64 = x64e.scan_shrink_wrap(src, bsp_st, bsp_ln, st.var_starts[0], st.var_lens[0], sw_val);
+    if (sw_r == 0) { return; }
+    var a0_cmp_rm: u8 = 0xFF;
+    var a0_mov_rm: u8 = 0xF8;
+    var a0_lea_rm: u8 = 0x47;
+    if (st.target_win) {
+        a0_cmp_rm = 0xF9;
+        a0_mov_rm = 0xC8;
+        a0_lea_rm = 0x41;
+    }
+    if (sw_r == 16777216) {
+        let f1_st: usize = @as(usize, sw_val & 0xFFFFFFFF);
+        let f1_ln: usize = @as(usize, (sw_val >> 32) & 0xFFFFFFFF);
+        if (f1_ln == fn_ln && f1_st + f1_ln <= src.len && fn_st + fn_ln <= src.len &&
+            diag.slices_equal(src[f1_st..f1_st + f1_ln], src[fn_st..fn_st + fn_ln])) {
+            em4(st, 0x48, 0x83, a0_cmp_rm, 0x01); // cmp arg0, 1
+            em2(st, 0x7E, 0x0B);                  // jle .ret_n (+11)
+            em4(st, 0x48, 0x83, a0_cmp_rm, 0x03); // cmp arg0, 3
+            em2(st, 0x7F, 0x09);                  // jg .prologue (+9)
+            em4(st, 0x48, 0x8D, a0_lea_rm, 0xFF); // lea rax, [arg0 - 1]
+            em1(st, 0xC3);                        // ret
+            em3(st, 0x48, 0x89, a0_mov_rm);       // .ret_n: mov rax, arg0
+            em1(st, 0xC3);                        // ret
+            return;
+        }
+        return;
+    }
+    let op_k: u8 = @as(u8, sw_r & 255);
+    let ret_p0: i64 = (sw_r >> 8) & 1;
+    let im8_b: u8 = @as(u8, (sw_r >> 16) & 255);
+    var inv_jcc: u8 = 0x7F;
+    if (op_k == lex.TK_LT_EQ) { inv_jcc = 0x7F; }
+    else if (op_k == lex.TK_LT) { inv_jcc = 0x7D; }
+    else if (op_k == lex.TK_EQ_EQ) { inv_jcc = 0x75; }
+    else if (op_k == lex.TK_BANG_EQ) { inv_jcc = 0x74; }
+    else if (op_k == lex.TK_GT) { inv_jcc = 0x7E; }
+    else if (op_k == lex.TK_GT_EQ) { inv_jcc = 0x7C; }
+    else { return; }
+    em4(st, 0x48, 0x83, a0_cmp_rm, im8_b);
+    if (ret_p0 == 1) {
+        em2(st, inv_jcc, 0x04);
+        em3(st, 0x48, 0x89, a0_mov_rm);
+        em1(st, 0xC3);
+    } else if (sw_val == 0) {
+        em2(st, inv_jcc, 0x03);
+        em2(st, 0x31, 0xC0);
+        em1(st, 0xC3);
+    } else if (sw_val > 0 && sw_val <= 2147483647) {
+        em2(st, inv_jcc, 0x06);
+        em1(st, 0xB8); em_u32_le(st, @as(u32, sw_val));
+        em1(st, 0xC3);
+    } else {
+        em2(st, inv_jcc, 0x08);
+        em3(st, 0x48, 0xC7, 0xC0); em_i32_le(st, @as(i32, sw_val));
+        em1(st, 0xC3);
+    }
 }
 
 impl fn nx_skip_to_semi(inout st: NativeState, in src: []const u8) -> void caps(pure) {
@@ -3628,6 +3750,70 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
                 st.lx_idx = save_ret;
                 nx_expr(st, src);
                 if (st.m2.cur_fn_is_err) { em2(st, 0x31, 0xD2); }
+            } else if (rt_aft.kind == lex.TK_LPAREN && !st.m2.cur_fn_is_err && st.cur_fn_ret_sbytes == 0 && !st.cur_fn_ret_u32) {
+                // Phase M #8: Sibling Tail-Call Optimization (jmp rel32)
+                let fidx_sib: i64 = nx_find_fn(st, src, rt_id.lexeme.start, rt_id.lexeme.len);
+                var did_sib: bool = false;
+                if (fidx_sib >= 0) {
+                    let usib: usize = @as(usize, fidx_sib);
+                    if (st.fn_all_int_params[usib] && st.fn_param_cnt[usib] <= 4 && st.fn_param_inout_mask[usib] == 0 && !st.m2.fn_ret_err[usib] && st.fn_ret_sbytes[usib] == 0 && !st.fn_ret_f64[usib] && !st.fn_ret_u32[usib] && st.fn_inl_kind[usib] == 0 && st.fn_inl_ln[usib] == 0) {
+                        var lx_sib: lex.Lexer = lex.lexer_init();
+                        lx_sib.idx = st.lx_idx;
+                        let _lp_sb: lex.Token = lex.lexer_next(lx_sib, src);
+                        var pdep_sb: usize = 1;
+                        while (lx_sib.idx < st.end_b && pdep_sb > 0) {
+                            let tt_sb: lex.Token = lex.lexer_next(lx_sib, src);
+                            if (tt_sb.kind == lex.TK_EOF) { break; }
+                            if (tt_sb.kind == lex.TK_LPAREN) { pdep_sb = pdep_sb + 1; }
+                            else if (tt_sb.kind == lex.TK_RPAREN) { pdep_sb = pdep_sb - 1; }
+                        }
+                        let aft_sb: lex.Token = lex.lexer_next(lx_sib, src);
+                        if (pdep_sb == 0 && aft_sb.kind == lex.TK_SEMICOLON && st.call_reloc_cnt < MAX_CALL_RELOCS) {
+                            let _lp_s2: lex.Token = nx_next(st, src);
+                            var ac_sb: usize = 0;
+                            while (nx_peek(st, src).kind != lex.TK_RPAREN && nx_peek(st, src).kind != lex.TK_EOF) {
+                                nx_expr(st, src);
+                                em1(st, 0x50);
+                                ac_sb = ac_sb + 1;
+                                if (nx_peek(st, src).kind == lex.TK_COMMA) { let _cm_s: lex.Token = nx_next(st, src); }
+                                else { break; }
+                            }
+                            if (nx_peek(st, src).kind == lex.TK_RPAREN) { let _rp_s2: lex.Token = nx_next(st, src); }
+                            if (nx_peek(st, src).kind == lex.TK_SEMICOLON) { let _sm_s2: lex.Token = nx_next(st, src); }
+                            var ai_s: usize = ac_sb;
+                            while (ai_s > 0) {
+                                ai_s = ai_s - 1;
+                                if (st.target_win) {
+                                    if (ai_s == 0) { em1(st, 0x59); }
+                                    else if (ai_s == 1) { em1(st, 0x5A); }
+                                    else if (ai_s == 2) { em2(st, 0x41, 0x58); }
+                                    else if (ai_s == 3) { em2(st, 0x41, 0x59); }
+                                    else { em1(st, 0x58); }
+                                } else {
+                                    if (ai_s == 0) { em1(st, 0x5F); }
+                                    else if (ai_s == 1) { em1(st, 0x5E); }
+                                    else if (ai_s == 2) { em1(st, 0x5A); }
+                                    else if (ai_s == 3) { em1(st, 0x59); }
+                                    else { em1(st, 0x58); }
+                                }
+                            }
+                            nx_emit_epilogue_no_ret(st);
+                            em1(st, 0xE9);
+                            st.call_patch_pos[st.call_reloc_cnt] = st.code_len;
+                            st.call_name_starts[st.call_reloc_cnt] = rt_id.lexeme.start;
+                            st.call_name_lens[st.call_reloc_cnt] = rt_id.lexeme.len;
+                            st.call_reloc_cnt = st.call_reloc_cnt + 1;
+                            em_u32_le(st, 0);
+                            did_sib = true;
+                            return;
+                        }
+                    }
+                }
+                if (!did_sib) {
+                    st.lx_idx = save_ret;
+                    st.pk_valid = false;
+                    nx_expr(st, src);
+                }
             } else {
                 st.lx_idx = save_ret;
                 if (st.cur_fn_ret_sbytes > 0) {
@@ -4610,13 +4796,32 @@ impl fn nx_collect_pass0(inout st: NativeState, in head: ?Handle(ast.DeclNode), 
         } else if (d0.kind == DECL_IMPL_FN && st.fn_cnt < MAX_FNS) {
             let fi0: usize = st.fn_cnt; st.fn_name_starts[fi0] = d0.name.start; st.fn_name_lens[fi0] = d0.name.len;
             var pc0: ?Handle(ast.ParamNode) = d0.params; var pi0: usize = 0;
+            var p0_st_i: usize = 0; var p0_ln_i: usize = 0;
+            var p1_st_i: usize = 0; var p1_ln_i: usize = 0;
+            var all_int0: bool = true;
             while (pc0 != null && pi0 < 32) {
                 let po0: ?ast.ParamNode = param_arena.get(pc0.?); if (po0 == null) { break; }
                 let pm0: ast.ParamNode = po0.?;
-                if (pm0.mode == PASS_INOUT) { st.fn_param_inout_mask[fi0] = st.fn_param_inout_mask[fi0] | (@as(u32, 1) << @as(u32, pi0)); }
+                if (pi0 == 0) { p0_st_i = pm0.name.start; p0_ln_i = pm0.name.len; }
+                else if (pi0 == 1) { p1_st_i = pm0.name.start; p1_ln_i = pm0.name.len; }
+                if (pm0.mode == PASS_INOUT) {
+                    st.fn_param_inout_mask[fi0] = st.fn_param_inout_mask[fi0] | (@as(u32, 1) << @as(u32, pi0));
+                    all_int0 = false;
+                } else {
+                    var lxp0: lex.Lexer = lex.lexer_init();
+                    lxp0.idx = pm0.name.start + pm0.name.len;
+                    let t_col0: lex.Token = lex.lexer_next(lxp0, src);
+                    if (t_col0.kind == lex.TK_COLON) {
+                        let tt0: lex.Token = lex.lexer_next(lxp0, src);
+                        let tn0: []const u8 = src[tt0.lexeme.start..tt0.lexeme.start + tt0.lexeme.len];
+                        let is_int_t: bool = diag.slices_equal(tn0, "i64") || diag.slices_equal(tn0, "u64") || diag.slices_equal(tn0, "i32") || diag.slices_equal(tn0, "u32") || diag.slices_equal(tn0, "usize") || diag.slices_equal(tn0, "isize") || diag.slices_equal(tn0, "i16") || diag.slices_equal(tn0, "u16") || diag.slices_equal(tn0, "i8") || diag.slices_equal(tn0, "u8") || diag.slices_equal(tn0, "bool");
+                        if (!is_int_t) { all_int0 = false; }
+                    } else { all_int0 = false; }
+                }
                 pi0 = pi0 + 1; pc0 = pm0.next;
             }
             st.fn_param_cnt[fi0] = @as(u8, pi0);
+            st.fn_all_int_params[fi0] = all_int0;
             let bsp0: BodySpan = find_body_span(src, d0.span.byte_start);
             if (bsp0.start > d0.span.byte_start) {
                 var lxr: lex.Lexer = lex.lexer_init(); lxr.idx = d0.span.byte_start;
@@ -4647,6 +4852,15 @@ impl fn nx_collect_pass0(inout st: NativeState, in head: ?Handle(ast.DeclNode), 
                 var ist0: usize = 0; var iln0: usize = 0;
                 x64e.scan_inl0(src, bsp0.start, bsp0.len, ist0, iln0);
                 st.fn_inl_st[fi0] = ist0; st.fn_inl_ln[fi0] = iln0;
+            } else if (all_int0 && (pi0 == 1 || pi0 == 2) && !st.m2.fn_ret_err[fi0] && st.fn_ret_sbytes[fi0] == 0 && !st.fn_ret_f64[fi0] && !st.fn_ret_u32[fi0] && st.fn_param_inout_mask[fi0] == 0) {
+                var inl_imm0: i64 = 0;
+                if (pi0 == 2) { inl_imm0 = @as(i64, p1_st_i) | (@as(i64, p1_ln_i) << 32); }
+                let ik_r: i64 = x64e.scan_inl_leaf_n(src, bsp0.start, bsp0.len, p0_st_i, p0_ln_i, inl_imm0);
+                if (ik_r > 0) {
+                    st.fn_inl_kind[fi0] = @as(u8, ik_r & 255);
+                    st.fn_inl_op[fi0] = @as(u8, (ik_r >> 8) & 255);
+                    st.fn_inl_imm[fi0] = inl_imm0;
+                }
             }
             st.fn_cnt = st.fn_cnt + 1;
         }
@@ -4702,6 +4916,10 @@ pub impl fn emit_native_x64_full(
         .fn_ret_sid1 = [0; 256],
         .fn_inl_st = [0; 256],
         .fn_inl_ln = [0; 256],
+        .fn_inl_kind = [0; 256],
+        .fn_inl_op = [0; 256],
+        .fn_inl_imm = [0; 256],
+        .fn_all_int_params = [false; 256],
         .fn_cnt = 0,
         .main_off = 0,
         .has_main = false,
@@ -4909,6 +5127,9 @@ pub impl fn emit_native_x64_full(
 
             st.is_frameless_leaf = st.is_frameless_leaf && st.cur_fn_is_leaf && (st.used_regs == 0) && (st.used_xmm == 0) && (st.frame_bytes == 608);
             if (!st.is_frameless_leaf) {
+                if (param_cnt == 1 && fn_cursor < st.fn_cnt && st.fn_all_int_params[fn_cursor] && !st.m2.cur_fn_is_err && st.cur_fn_ret_sbytes == 0 && !st.cur_fn_ret_u32 && !diag.slices_equal(fn_nm, "main") && !st.fn_ret_f64[fn_cursor]) {
+                    em_try_shrink_wrap(st, src, bsp.start, bsp.len, d.name.start, d.name.len);
+                }
                 if (st.target_win && st.used_xmm > 0) {
                     st.xmm_save_off = st.frame_bytes + 16;
                     st.frame_bytes = st.frame_bytes + st.used_xmm * 16;
@@ -5107,7 +5328,7 @@ pub impl fn emit_native_x64_mod_obj(
         .fld_name_starts = [0; 1024], .fld_name_lens = [0; 1024], .fld_kind = [0; 1024],
         .fld_off = [0; 1024], .fld_size = [0; 1024], .fld_sub_sid = [0; 1024], .fld_total = 0,
         .fn_name_starts = [0; 256], .fn_name_lens = [0; 256], .fn_offs = [0; 256],
-        .fn_param_inout_mask = [0; 256], .fn_param_cnt = [0; 256], .fn_ret_f64 = [false; 256], .fn_ret_u32 = [false; 256], .cur_fn_ret_u32 = false, .carr_st = [0; 16], .carr_ln = [0; 16], .carr_ro = [0; 16], .carr_cnt = 0, .fn_ret_sbytes = [0; 256], .fn_ret_sid1 = [0; 256], .fn_inl_st = [0; 256], .fn_inl_ln = [0; 256], .fn_cnt = 0,
+        .fn_param_inout_mask = [0; 256], .fn_param_cnt = [0; 256], .fn_ret_f64 = [false; 256], .fn_ret_u32 = [false; 256], .cur_fn_ret_u32 = false, .carr_st = [0; 16], .carr_ln = [0; 16], .carr_ro = [0; 16], .carr_cnt = 0, .fn_ret_sbytes = [0; 256], .fn_ret_sid1 = [0; 256], .fn_inl_st = [0; 256], .fn_inl_ln = [0; 256], .fn_inl_kind = [0; 256], .fn_inl_op = [0; 256], .fn_inl_imm = [0; 256], .fn_all_int_params = [false; 256], .fn_cnt = 0,
         .main_off = 0, .has_main = false,
         .ext_name_starts = [0; 64], .ext_name_lens = [0; 64], .ext_cnt = 0,
         .call_patch_pos = [0; 4096], .call_name_starts = [0; 4096], .call_name_lens = [0; 4096], .call_reloc_cnt = 0,
@@ -5225,6 +5446,9 @@ pub impl fn emit_native_x64_mod_obj(
             }
             st.is_frameless_leaf = st.is_frameless_leaf && st.cur_fn_is_leaf && (st.used_regs == 0) && (st.used_xmm == 0) && (st.frame_bytes == 608);
             if (!st.is_frameless_leaf) {
+                if (param_cnt == 1 && fn_cursor < st.fn_cnt && st.fn_all_int_params[fn_cursor] && !st.m2.cur_fn_is_err && st.cur_fn_ret_sbytes == 0 && !st.cur_fn_ret_u32 && !diag.slices_equal(fn_nm, "main") && !st.fn_ret_f64[fn_cursor]) {
+                    em_try_shrink_wrap(st, src, bsp.start, bsp.len, d.name.start, d.name.len);
+                }
                 if (st.target_win && st.used_xmm > 0) {
                     st.xmm_save_off = st.frame_bytes + 16;
                     st.frame_bytes = st.frame_bytes + st.used_xmm * 16;

@@ -285,3 +285,147 @@ pub impl fn peep_match_mov_rax_from_any_reg(in code: []const u8, in code_len: us
     }
     return -1;
 }
+
+// Phase M #8 + #7: Detect shrink-wrappable base-case guard `if (p0 <cmp> imm8) { return p0 | imm32; }`
+// and bounded 1-level binary self-recursion unroll (`if (p0 <= 1) { return p0; } return f(p0 - 1) + f(p0 - 2);`)
+// Returns 0 if no match;
+//   if (ret & (1 << 24)) != 0: fib-form, out_val = f_start | (f_len << 32)
+//   else: op_kind | (ret_p0 << 8) | ((imm8 & 0xFF) << 16), out_val = ret_imm32
+pub spec fn scan_shrink_wrap(in src: []const u8, in bsp_st: usize, in bsp_ln: usize, in p0_st: usize, in p0_ln: usize, inout out_val: i64) -> i64 caps(pure);
+pub impl fn scan_shrink_wrap(in src: []const u8, in bsp_st: usize, in bsp_ln: usize, in p0_st: usize, in p0_ln: usize, inout out_val: i64) -> i64 caps(pure) {
+    out_val = 0;
+    if (bsp_ln < 16 || p0_ln == 0 || bsp_st + bsp_ln > src.len || p0_st + p0_ln > src.len) { return 0; }
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = bsp_st + 1;
+    let end_i: usize = bsp_st + bsp_ln - 1;
+    let t_if: lex.Token = lex.lexer_next(lx, src);
+    if (t_if.kind != lex.TK_KW_IF) { return 0; }
+    let t_lp: lex.Token = lex.lexer_next(lx, src);
+    if (t_lp.kind != lex.TK_LPAREN) { return 0; }
+    let t_id: lex.Token = lex.lexer_next(lx, src);
+    if (t_id.kind != lex.TK_IDENT || t_id.lexeme.len != p0_ln) { return 0; }
+    var k0: usize = 0;
+    while (k0 < p0_ln) { if (src[t_id.lexeme.start + k0] != src[p0_st + k0]) { return 0; } k0 = k0 + 1; }
+    let t_op: lex.Token = lex.lexer_next(lx, src);
+    if (t_op.kind != lex.TK_LT_EQ && t_op.kind != lex.TK_LT && t_op.kind != lex.TK_EQ_EQ &&
+        t_op.kind != lex.TK_BANG_EQ && t_op.kind != lex.TK_GT && t_op.kind != lex.TK_GT_EQ) { return 0; }
+    let t_im: lex.Token = lex.lexer_next(lx, src);
+    if (t_im.kind != lex.TK_INT_LIT) { return 0; }
+    let im_v: i64 = parse_u64_lit(src, t_im.lexeme.start, t_im.lexeme.len);
+    if (im_v < -128 || im_v > 127) { return 0; }
+    let t_rp: lex.Token = lex.lexer_next(lx, src);
+    if (t_rp.kind != lex.TK_RPAREN) { return 0; }
+    let t_lb: lex.Token = lex.lexer_next(lx, src);
+    if (t_lb.kind != lex.TK_LBRACE) { return 0; }
+    let t_rt: lex.Token = lex.lexer_next(lx, src);
+    if (t_rt.kind != lex.TK_KW_RETURN) { return 0; }
+    let t_rv: lex.Token = lex.lexer_next(lx, src);
+    var ret_p0: i64 = 0;
+    var ret_val: i64 = 0;
+    if (t_rv.kind == lex.TK_IDENT && t_rv.lexeme.len == p0_ln) {
+        var k1: usize = 0;
+        while (k1 < p0_ln) { if (src[t_rv.lexeme.start + k1] != src[p0_st + k1]) { return 0; } k1 = k1 + 1; }
+        ret_p0 = 1;
+    } else if (t_rv.kind == lex.TK_INT_LIT) {
+        let rv_i: i64 = parse_u64_lit(src, t_rv.lexeme.start, t_rv.lexeme.len);
+        if (rv_i < -2147483648 || rv_i > 2147483647) { return 0; }
+        ret_val = rv_i;
+    } else {
+        return 0;
+    }
+    let t_sm: lex.Token = lex.lexer_next(lx, src);
+    if (t_sm.kind != lex.TK_SEMICOLON) { return 0; }
+    let t_rb: lex.Token = lex.lexer_next(lx, src);
+    if (t_rb.kind != lex.TK_RBRACE) { return 0; }
+    let t_nxt: lex.Token = lex.lexer_next(lx, src);
+    if (t_nxt.kind == lex.TK_KW_ELSE) { return 0; }
+    if (ret_p0 == 1 && ((t_op.kind == lex.TK_LT_EQ && im_v == 1) || (t_op.kind == lex.TK_LT && im_v == 2)) &&
+        t_nxt.kind == lex.TK_KW_RETURN) {
+        let f1: lex.Token = lex.lexer_next(lx, src);
+        let lp1: lex.Token = lex.lexer_next(lx, src);
+        if (f1.kind == lex.TK_IDENT && f1.lexeme.len > 0 && lp1.kind == lex.TK_LPAREN) {
+            let a1: lex.Token = lex.lexer_next(lx, src);
+            let mn1: lex.Token = lex.lexer_next(lx, src);
+            if (a1.kind == lex.TK_IDENT && a1.lexeme.len == p0_ln && mn1.kind == lex.TK_MINUS) {
+                let d1: lex.Token = lex.lexer_next(lx, src);
+                let rp1: lex.Token = lex.lexer_next(lx, src);
+                let pl1: lex.Token = lex.lexer_next(lx, src);
+                if (d1.kind == lex.TK_INT_LIT && parse_u64_lit(src, d1.lexeme.start, d1.lexeme.len) == 1 &&
+                    rp1.kind == lex.TK_RPAREN && pl1.kind == lex.TK_PLUS) {
+                    let f2: lex.Token = lex.lexer_next(lx, src);
+                    var ok_f2: bool = (f2.kind == lex.TK_IDENT && f2.lexeme.len == f1.lexeme.len);
+                    if (ok_f2) {
+                        var kf2: usize = 0;
+                        while (kf2 < f1.lexeme.len) { if (src[f2.lexeme.start + kf2] != src[f1.lexeme.start + kf2]) { ok_f2 = false; break; } kf2 = kf2 + 1; }
+                    }
+                    let lp2: lex.Token = lex.lexer_next(lx, src);
+                    if (ok_f2 && lp2.kind == lex.TK_LPAREN) {
+                        let a2: lex.Token = lex.lexer_next(lx, src);
+                        let mn2: lex.Token = lex.lexer_next(lx, src);
+                        if (a2.kind == lex.TK_IDENT && a2.lexeme.len == p0_ln && mn2.kind == lex.TK_MINUS) {
+                            let d2: lex.Token = lex.lexer_next(lx, src);
+                            let rp2: lex.Token = lex.lexer_next(lx, src);
+                            let sm2: lex.Token = lex.lexer_next(lx, src);
+                            if (d2.kind == lex.TK_INT_LIT && parse_u64_lit(src, d2.lexeme.start, d2.lexeme.len) == 2 &&
+                                rp2.kind == lex.TK_RPAREN && sm2.kind == lex.TK_SEMICOLON) {
+                                let t_end: lex.Token = lex.lexer_next(lx, src);
+                                if (t_end.kind == lex.TK_EOF || t_end.span.byte_start >= end_i) {
+                                    out_val = @as(i64, f1.lexeme.start) | (@as(i64, f1.lexeme.len) << 32);
+                                    return 16777216;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out_val = ret_val;
+    return @as(i64, t_op.kind) | (ret_p0 << 8) | ((im_v & 255) << 16);
+}
+
+// Phase M #7: Scan 1-arg or 2-arg pure arithmetic leaf `{ return p0 <op> imm; }` or `{ return p0 <op> p1; }`
+// Input out_imm: 0 for 1-arg; (p1_st | (p1_ln << 32)) for 2-arg.
+// Output: 0 if no match; else kind | (op_kind << 8), and out_imm = imm32 (for kind==2).
+pub spec fn scan_inl_leaf_n(in src: []const u8, in bsp_st: usize, in bsp_ln: usize, in p0_st: usize, in p0_ln: usize, inout out_imm: i64) -> i64 caps(pure);
+pub impl fn scan_inl_leaf_n(in src: []const u8, in bsp_st: usize, in bsp_ln: usize, in p0_st: usize, in p0_ln: usize, inout out_imm: i64) -> i64 caps(pure) {
+    let p1_packed: i64 = out_imm;
+    out_imm = 0;
+    if (bsp_ln < 10 || bsp_ln > 96 || p0_ln == 0 || bsp_st + bsp_ln > src.len || p0_st + p0_ln > src.len) { return 0; }
+    let p1_ln: usize = @as(usize, (p1_packed >> 32) & 0xFFFFFFFF);
+    let p1_st: usize = @as(usize, p1_packed & 0xFFFFFFFF);
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = bsp_st + 1;
+    let end_i: usize = bsp_st + bsp_ln - 1;
+    let tr0: lex.Token = lex.lexer_next(lx, src);
+    if (tr0.kind != lex.TK_KW_RETURN) { return 0; }
+    let t1: lex.Token = lex.lexer_next(lx, src);
+    if (t1.kind != lex.TK_IDENT || t1.lexeme.len != p0_ln) { return 0; }
+    var k0: usize = 0;
+    while (k0 < p0_ln) { if (src[t1.lexeme.start + k0] != src[p0_st + k0]) { return 0; } k0 = k0 + 1; }
+    let op: lex.Token = lex.lexer_next(lx, src);
+    if (op.kind != lex.TK_PLUS && op.kind != lex.TK_PLUS_PCT && op.kind != lex.TK_MINUS && op.kind != lex.TK_MINUS_PCT &&
+        op.kind != lex.TK_STAR && op.kind != lex.TK_STAR_PCT && op.kind != lex.TK_AMP && op.kind != lex.TK_PIPE &&
+        op.kind != lex.TK_CARET && op.kind != lex.TK_LT_LT && op.kind != lex.TK_GT_GT) { return 0; }
+    let t2: lex.Token = lex.lexer_next(lx, src);
+    let tsm: lex.Token = lex.lexer_next(lx, src);
+    if (tsm.kind != lex.TK_SEMICOLON) { return 0; }
+    let ta: lex.Token = lex.lexer_next(lx, src);
+    if (ta.kind != lex.TK_EOF && ta.span.byte_start < end_i) { return 0; }
+    if (p1_ln == 0 && t2.kind == lex.TK_INT_LIT) {
+        let iv: i64 = parse_u64_lit(src, t2.lexeme.start, t2.lexeme.len);
+        if (iv >= -2147483648 && iv <= 2147483647) {
+            out_imm = iv;
+            return 2 | (@as(i64, op.kind) << 8);
+        }
+    } else if (p1_ln == 0 && t2.kind == lex.TK_IDENT && t2.lexeme.len == p0_ln && (op.kind == lex.TK_STAR || op.kind == lex.TK_STAR_PCT)) {
+        var ks: usize = 0;
+        while (ks < p0_ln) { if (src[t2.lexeme.start + ks] != src[p0_st + ks]) { return 0; } ks = ks + 1; }
+        return 4 | (@as(i64, op.kind) << 8);
+    } else if (p1_ln > 0 && p1_st + p1_ln <= src.len && t2.kind == lex.TK_IDENT && t2.lexeme.len == p1_ln) {
+        var k1: usize = 0;
+        while (k1 < p1_ln) { if (src[t2.lexeme.start + k1] != src[p1_st + k1]) { return 0; } k1 = k1 + 1; }
+        return 3 | (@as(i64, op.kind) << 8);
+    }
+    return 0;
+}
