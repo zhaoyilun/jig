@@ -92,6 +92,9 @@ pub struct LinkState {
     main_patch_pos: usize,
     has_main_patch: bool,
     entry_stub_off: usize,
+    imgbase_patch_pos: usize,
+    jigs_patch_pos: usize,
+    has_veh_patches: bool,
 }
 
 pub impl fn ls_init() -> LinkState caps(pure) {
@@ -105,6 +108,7 @@ pub impl fn ls_init() -> LinkState caps(pure) {
         .iat_pos = [0; 256], .iat_slot = [0; 256], .iat_cnt = 0,
         .dat_pos = [0; 256], .dat_off = [0; 256], .dat_cnt = 0,
         .main_patch_pos = 0, .has_main_patch = false, .entry_stub_off = 0,
+        .imgbase_patch_pos = 0, .jigs_patch_pos = 0, .has_veh_patches = false,
     };
 }
 
@@ -275,7 +279,124 @@ pub impl fn emit_copy_path_helper(inout ls: LinkState, in is_win: bool) -> usize
 pub impl fn emit_win32_runtime(inout ls: LinkState, in stub_base: usize) -> void caps(pure) {
     let copy_path_off: usize = emit_copy_path_helper(ls, true);
 
-    // 1. _pe_entry: parse GetCommandLineA() -> g_argc, g_argv_arr, call main(g_argc, g_argv_arr), ExitProcess(eax)
+    // Phase X #8: Helper veh_fmt_hex8(rdi=dst, ecx=val) -> writes 8 uppercase hex digits, advances rdi
+    s_align16(ls);
+    let veh_hex8_off: usize = ls.stub_len;
+    s2(ls, 0x41, 0xB8); s_u32(ls, 8); // mov r8d, 8
+    let vh_lp: usize = ls.stub_len;
+    s3(ls, 0xC1, 0xC1, 0x04); // rol ecx, 4
+    s2(ls, 0x89, 0xC8);       // mov eax, ecx
+    s3(ls, 0x83, 0xE0, 0x0F); // and eax, 15
+    s3(ls, 0x83, 0xF8, 0x0A); // cmp eax, 10
+    s2(ls, 0x0F, 0x82); let j_vh_dig: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x83, 0xC0, 0x37); // add eax, 55 ('A'-10)
+    s1(ls, 0xE9); let j_vh_st: usize = ls.stub_len; s_u32(ls, 0);
+    let l_vh_dig: usize = ls.stub_len;
+    s_patch_rel32(ls, j_vh_dig, l_vh_dig);
+    s3(ls, 0x83, 0xC0, 0x30); // add eax, 48 ('0')
+    let l_vh_st: usize = ls.stub_len;
+    s_patch_rel32(ls, j_vh_st, l_vh_st);
+    s2(ls, 0x88, 0x07);       // mov [rdi], al
+    s3(ls, 0x48, 0xFF, 0xC7); // inc rdi
+    s3(ls, 0x41, 0xFF, 0xC8); // dec r8d
+    s2(ls, 0x0F, 0x85); let j_vh_bk: usize = ls.stub_len; s_u32(ls, 0);
+    s_patch_rel32(ls, j_vh_bk, vh_lp);
+    s1(ls, 0xC3);
+
+    // Phase X #8: Zero-PDB Runtime VEH Crash Symbolizer (binary-searches in-memory JIG2 table)
+    s_align16(ls);
+    let win_veh_off: usize = ls.stub_len;
+    s3(ls, 0x4C, 0x8B, 0x11);       // mov r10, [rcx] (ExceptionRecord)
+    s3(ls, 0x41, 0x8B, 0x02);       // mov eax, [r10] (ExceptionCode)
+    s1(ls, 0x3D); s_u32(ls, 0xC0000000); // cmp eax, 0xC0000000
+    s2(ls, 0x0F, 0x83); let j_veh_fat: usize = ls.stub_len; s_u32(ls, 0);
+    s2(ls, 0x31, 0xC0); s1(ls, 0xC3); // return EXCEPTION_CONTINUE_SEARCH (0)
+    let l_veh_fat: usize = ls.stub_len;
+    s_patch_rel32(ls, j_veh_fat, l_veh_fat);
+    s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5);
+    s1(ls, 0x53); s1(ls, 0x56); s1(ls, 0x57);
+    s2(ls, 0x41, 0x54); s2(ls, 0x41, 0x55); s2(ls, 0x41, 0x56); s2(ls, 0x41, 0x57);
+    s4(ls, 0x48, 0x83, 0xEC, 0x38); // rsp % 16 == 0
+    s3(ls, 0x41, 0x89, 0xC4); // mov r12d, eax (exc_code)
+    s4(ls, 0x48, 0x8B, 0x41, 0x08); // mov rax, [rcx + 8] (ContextRecord)
+    s3(ls, 0x4C, 0x8B, 0xA8); s_u32(ls, 0xF8); // mov r13, [rax + 0xF8] (Rip)
+    s3(ls, 0x4C, 0x8D, 0x35); ls.imgbase_patch_pos = ls.stub_len; s_u32(ls, 0); // lea r14, [rip + imgbase]
+    s3(ls, 0x4D, 0x29, 0xF5); // sub r13, r14 (r13 = fault_rva)
+    s3(ls, 0x4C, 0x8D, 0x3D); ls.jigs_patch_pos = ls.stub_len; s_u32(ls, 0); // lea r15, [rip + JIG2]
+    ls.has_veh_patches = true;
+    // Write "[JIG CRASH] exc=0x" into DATA_CMD_BUF via rdi
+    s_rip_data(ls, 0x48, 0x8D, 0x3D, DATA_CMD_BUF);
+    s2(ls, 0x48, 0xB8); s_u32(ls, 0x47494A5B); s_u32(ls, 0x41524320); // "[JIG CRA"
+    s3(ls, 0x48, 0x89, 0x07); s4(ls, 0x48, 0x83, 0xC7, 0x08);
+    s2(ls, 0x48, 0xB8); s_u32(ls, 0x205D4853); s_u32(ls, 0x3D637865); // "SH] exc="
+    s3(ls, 0x48, 0x89, 0x07); s4(ls, 0x48, 0x83, 0xC7, 0x08);
+    s4(ls, 0x66, 0xC7, 0x07, 0x30); s1(ls, 0x78); s4(ls, 0x48, 0x83, 0xC7, 0x02); // "0x"
+    s3(ls, 0x44, 0x89, 0xE1); // mov ecx, r12d
+    s1(ls, 0xE8); let c_vh1: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_vh1, veh_hex8_off);
+    // Write " rva=0x"
+    s2(ls, 0x48, 0xB8); s_u32(ls, 0x61767220); s_u32(ls, 0x0078303D); // " rva=0x\0"
+    s3(ls, 0x48, 0x89, 0x07); s4(ls, 0x48, 0x83, 0xC7, 0x07);
+    s3(ls, 0x44, 0x89, 0xE9); // mov ecx, r13d
+    s1(ls, 0xE8); let c_vh2: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, c_vh2, veh_hex8_off);
+    s3(ls, 0xC6, 0x07, 0x20); s3(ls, 0x48, 0xFF, 0xC7); // ' '
+    // Binary search JIG2 at r15 for fault_rva (r13d)
+    s3(ls, 0x41, 0x81, 0x3F); s_u32(ls, 0x3247494A); // cmp dword [r15], 'JIG2'
+    s2(ls, 0x0F, 0x85); let j_v_nosym: usize = ls.stub_len; s_u32(ls, 0);
+    s4(ls, 0x41, 0x8B, 0x5F, 0x04); // mov ebx, [r15 + 4] (cnt)
+    s4(ls, 0x49, 0x8D, 0x77, 0x10); // lea rsi, [r15 + 16] (entries)
+    s4(ls, 0x48, 0x6B, 0xD3, 0x0C); // imul rdx, rbx, 12
+    s3(ls, 0x48, 0x01, 0xF2);       // add rdx, rsi (str_base)
+    s3(ls, 0x45, 0x31, 0xC0);       // xor r8d, r8d (lo = 0)
+    s3(ls, 0x41, 0x89, 0xD9);       // mov r9d, ebx (hi = cnt)
+    let l_vbs: usize = ls.stub_len;
+    s3(ls, 0x45, 0x39, 0xC8);       // cmp r8d, r9d
+    s2(ls, 0x0F, 0x83); let j_v_miss: usize = ls.stub_len; s_u32(ls, 0);
+    s3(ls, 0x44, 0x89, 0xC0);       // mov eax, r8d
+    s3(ls, 0x44, 0x01, 0xC8);       // add eax, r9d
+    s2(ls, 0xD1, 0xE8);             // shr eax, 1 (mid)
+    s4(ls, 0x48, 0x6B, 0xC8, 0x0C); // imul rcx, rax, 12
+    s3(ls, 0x48, 0x01, 0xF1);       // add rcx, rsi (ent = &entries[mid])
+    s3(ls, 0x44, 0x3B, 0x29);       // cmp r13d, [rcx] (start_rva)
+    s2(ls, 0x0F, 0x82); let j_v_lo: usize = ls.stub_len; s_u32(ls, 0);
+    s4(ls, 0x44, 0x3B, 0x69, 0x04); // cmp r13d, [rcx + 4] (end_rva)
+    s2(ls, 0x0F, 0x83); let j_v_hi: usize = ls.stub_len; s_u32(ls, 0);
+    // Found! Copy NUL-terminated symbol name from rdx + [rcx + 8] to [rdi++]
+    s3(ls, 0x8B, 0x41, 0x08);       // mov eax, [rcx + 8] (str_off)
+    s3(ls, 0x48, 0x01, 0xC2);       // add rdx, rax
+    let l_vcp: usize = ls.stub_len;
+    s2(ls, 0x8A, 0x02);             // mov al, [rdx]
+    s2(ls, 0x84, 0xC0);             // test al, al
+    s2(ls, 0x0F, 0x84); let j_v_done: usize = ls.stub_len; s_u32(ls, 0);
+    s2(ls, 0x88, 0x07);             // mov [rdi], al
+    s3(ls, 0x48, 0xFF, 0xC2);       // inc rdx
+    s3(ls, 0x48, 0xFF, 0xC7);       // inc rdi
+    s1(ls, 0xE9); let j_vcp_bk: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, j_vcp_bk, l_vcp);
+    let l_v_lo: usize = ls.stub_len; s_patch_rel32(ls, j_v_lo, l_v_lo);
+    s3(ls, 0x41, 0x89, 0xC1);       // mov r9d, eax (hi = mid)
+    s1(ls, 0xE9); let j_vbs1: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, j_vbs1, l_vbs);
+    let l_v_hi: usize = ls.stub_len; s_patch_rel32(ls, j_v_hi, l_v_hi);
+    s3(ls, 0x44, 0x8D, 0x40); s1(ls, 0x01); // lea r8d, [rax + 1] (lo = mid + 1)
+    s1(ls, 0xE9); let j_vbs2: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, j_vbs2, l_vbs);
+    let l_v_end: usize = ls.stub_len;
+    s_patch_rel32(ls, j_v_nosym, l_v_end);
+    s_patch_rel32(ls, j_v_miss, l_v_end);
+    s_patch_rel32(ls, j_v_done, l_v_end);
+    s3(ls, 0xC6, 0x07, 0x0A); s3(ls, 0x48, 0xFF, 0xC7); // '\n'
+    s_rip_data(ls, 0x48, 0x8D, 0x35, DATA_CMD_BUF); // rsi = DATA_CMD_BUF
+    s3(ls, 0x48, 0x29, 0xF7); // rdi = len
+    s1(ls, 0xB9); s_u32(ls, 0xFFFFFFF4); // STD_ERROR_HANDLE (-12)
+    s_call_iat(ls, IAT_GET_STD_HANDLE);
+    s3(ls, 0x48, 0x89, 0xC1); // rcx = hStderr
+    s3(ls, 0x48, 0x89, 0xF2); // rdx = DATA_CMD_BUF
+    s3(ls, 0x49, 0x89, 0xF8); // r8 = len
+    s4(ls, 0x4C, 0x8D, 0x4C, 0x24); s1(ls, 0x28); // r9 = &written
+    s4(ls, 0x48, 0xC7, 0x44, 0x24); s1(ls, 0x20); s_u32(ls, 0);
+    s_call_iat(ls, IAT_WRITE_FILE);
+    s3(ls, 0x44, 0x89, 0xE1); // mov ecx, r12d (exc_code)
+    s_call_iat(ls, IAT_EXIT_PROCESS);
+    s1(ls, 0xC3);
+
+    // 1. _pe_entry: parse GetCommandLineA() -> g_argc, g_argv_arr, register VEH, call main, ExitProcess(eax)
     s_align16(ls);
     ls.entry_stub_off = ls.stub_len;
     s1(ls, 0x55); s3(ls, 0x48, 0x89, 0xE5); // push rbp; mov rbp, rsp
@@ -350,9 +471,12 @@ pub impl fn emit_win32_runtime(inout ls: LinkState, in stub_base: usize) -> void
     let done_parse: usize = ls.stub_len;
     s_patch_rel32(ls, j_done, done_parse);
     s_patch_rel32(ls, j_done2, done_parse);
-    // Store g_argc and g_argv_ptr, also pass rcx=r14, rdx=r12 to main
+    // Store g_argc and g_argv_ptr, register VEH crash symbolizer, then call main(r14, r12)
     s_rip_data(ls, 0x4C, 0x89, 0x35, DATA_ARGC);     // mov [rip + DATA_ARGC], r14
     s_rip_data(ls, 0x4C, 0x89, 0x25, DATA_ARGV_PTR); // mov [rip + DATA_ARGV_PTR], r12
+    s1(ls, 0xB9); s_u32(ls, 1); // ecx = First (1)
+    s3(ls, 0x48, 0x8D, 0x15); let l_veh_p: usize = ls.stub_len; s_u32(ls, 0); s_patch_rel32(ls, l_veh_p, win_veh_off);
+    s_call_iat(ls, IAT_ADD_VEH);
     s3(ls, 0x4C, 0x89, 0xF1); // mov rcx, r14
     s3(ls, 0x4C, 0x89, 0xE2); // mov rdx, r12
     s1(ls, 0xE8);

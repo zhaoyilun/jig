@@ -322,7 +322,7 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     let str_base_off: usize = 0x600;
 
     let xdata_off: usize = nobj.align_up(str_base_off + cur_rdata, 4);
-    let pdata_off: usize = xdata_off + 8;
+    let pdata_off: usize = xdata_off + 16;
     let pdata_size: usize = fn_cnt * 12;
     // Phase J #13: PE32+ CodeView RSDS Debug Directory (28B + 40B) + JIGS symbol RVA table
     let debug_dir_off: usize = nobj.align_up(pdata_off + pdata_size, 4);
@@ -357,6 +357,14 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
         let ppos: usize = stub_base + ls.main_patch_pos;
         let disp: i64 = main_off - @as(i64, ppos + 4);
         nlrt.wr_i32_out(out_s, hdr_raw + ppos, @as(i32, disp));
+    }
+    if (ls.has_veh_patches) {
+        let ipos: usize = stub_base + ls.imgbase_patch_pos;
+        let idisp: i64 = 0 - @as(i64, text_rva + ipos + 4);
+        nlrt.wr_i32_out(out_s, hdr_raw + ipos, @as(i32, idisp));
+        let jpos: usize = stub_base + ls.jigs_patch_pos;
+        let jdisp: i64 = @as(i64, rdata_rva + jigs_off) - @as(i64, text_rva + jpos + 4);
+        nlrt.wr_i32_out(out_s, hdr_raw + jpos, @as(i32, jdisp));
     }
     var ii: usize = 0;
     while (ii < ls.iat_cnt) {
@@ -424,7 +432,7 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
         ti = ti + 1;
     }
 
-    // Write SEH .xdata (RBP frame UNWIND_INFO) and .pdata (RUNTIME_FUNCTION array) inside .rdata
+    // Phase X #7: Dual-XDATA SEH (.xdata_rbp for push rbp frames vs .xdata_leaf for frameless leaf fns)
     let x_pos: usize = rdata_file_off + xdata_off;
     out_buf[x_pos + 0] = 0x01; // Version=1, Flags=0
     out_buf[x_pos + 1] = 0x04; // SizeOfProlog=4 (push rbp; mov rbp, rsp)
@@ -434,13 +442,23 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     out_buf[x_pos + 5] = 0x03; // UWOP_SET_FPREG
     out_buf[x_pos + 6] = 0x01; // CodeOffset=1
     out_buf[x_pos + 7] = 0x50; // UWOP_PUSH_NONVOL RBP(5)
-    let xdata_rva: u32 = @as(u32, rdata_rva + xdata_off);
+    // xdata_leaf at x_pos + 8 (Version=1, Flags=0, SizeOfProlog=0, CountOfCodes=0, FrameRegister=0)
+    out_buf[x_pos + 8] = 0x01;
+    out_buf[x_pos + 9] = 0x00;
+    out_buf[x_pos + 10] = 0x00;
+    out_buf[x_pos + 11] = 0x00;
+    let xdata_rbp_rva: u32 = @as(u32, rdata_rva + xdata_off);
+    let xdata_leaf_rva: u32 = @as(u32, rdata_rva + xdata_off + 8);
     var pfi: usize = 0;
     while (pfi < fn_cnt) {
         let pe_pos: usize = rdata_file_off + pdata_off + pfi * 12;
         nobj.wr_u32(out_s, pe_pos + 0, @as(u32, text_rva) + fn_beg[pfi]);
         nobj.wr_u32(out_s, pe_pos + 4, @as(u32, text_rva) + fn_end[pfi]);
-        nobj.wr_u32(out_s, pe_pos + 8, xdata_rva);
+        if (out_buf[hdr_raw + @as(usize, fn_beg[pfi])] == 0x55) {
+            nobj.wr_u32(out_s, pe_pos + 8, xdata_rbp_rva);
+        } else {
+            nobj.wr_u32(out_s, pe_pos + 8, xdata_leaf_rva);
+        }
         pfi = pfi + 1;
     }
     // Phase J #13: Emit IMAGE_DEBUG_DIRECTORY (CodeView RSDS) + deterministic JIGS symbol table
