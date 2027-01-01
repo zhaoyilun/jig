@@ -2269,26 +2269,50 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     nobj.wr_u32(out_s, cv_pos + 16, 0x32303236);
     nobj.wr_u32(out_s, cv_pos + 20, 1); // Age = 1
     nobj.wr_bytes(out_s, cv_pos + 24, "jig_native.pdb");
-    // Phase O #12: Emit JIG2 v2 symbol range table (start_rva, end_rva, str_off) for crash-stack symbolization
+    // Phase O #12 + Phase T #12: Emit strictly RVA-sorted JIG2 v2 symbol range table for O(log N) binary-search symbolization
+    var jg_ord: [4096]u16 = [0; 4096];
+    var jg_cnt: usize = ls.sym_cnt;
+    if (jg_cnt > 4096) { jg_cnt = 4096; }
+    var joi: usize = 0;
+    while (joi < jg_cnt) { jg_ord[joi] = @as(u16, joi); joi = joi + 1; }
+    var jsi_s: usize = 1;
+    while (jsi_s < jg_cnt) {
+        let key_idx: u16 = jg_ord[jsi_s];
+        let key_off: usize = ls.sym_off[@as(usize, key_idx)];
+        var jsj_s: usize = jsi_s;
+        while (jsj_s > 0 && ls.sym_off[@as(usize, jg_ord[jsj_s - 1])] > key_off) {
+            jg_ord[jsj_s] = jg_ord[jsj_s - 1];
+            jsj_s = jsj_s - 1;
+        }
+        jg_ord[jsj_s] = key_idx;
+        jsi_s = jsi_s + 1;
+    }
     let jg_pos: usize = rdata_file_off + jigs_off;
     nobj.wr_bytes(out_s, jg_pos + 0, "JIG2");
-    nobj.wr_u32(out_s, jg_pos + 4, @as(u32, ls.sym_cnt));
+    nobj.wr_u32(out_s, jg_pos + 4, @as(u32, jg_cnt));
     nobj.wr_u32(out_s, jg_pos + 8, @as(u32, text_rva));
     nobj.wr_u32(out_s, jg_pos + 12, @as(u32, total_text_len));
-    let jg_str_base: usize = jg_pos + 16 + ls.sym_cnt * 12;
+    let jg_str_base: usize = jg_pos + 16 + jg_cnt * 12;
     var jg_str_cur: usize = 0;
     var jwi: usize = 0;
-    while (jwi < ls.sym_cnt) {
-        let s_rva: usize = text_rva + ls.sym_off[jwi];
+    while (jwi < jg_cnt) {
+        let sym_i_s: usize = @as(usize, jg_ord[jwi]);
+        let s_rva: usize = text_rva + ls.sym_off[sym_i_s];
         var e_rva: usize = text_rva + total_text_len;
-        if (jwi + 1 < ls.sym_cnt && ls.sym_off[jwi + 1] > ls.sym_off[jwi]) {
-            e_rva = text_rva + ls.sym_off[jwi + 1];
+        var jnx: usize = jwi + 1;
+        while (jnx < jg_cnt) {
+            let nx_off: usize = ls.sym_off[@as(usize, jg_ord[jnx])];
+            if (nx_off > ls.sym_off[sym_i_s]) {
+                e_rva = text_rva + nx_off;
+                break;
+            }
+            jnx = jnx + 1;
         }
         nobj.wr_u32(out_s, jg_pos + 16 + jwi * 12 + 0, @as(u32, s_rva));
         nobj.wr_u32(out_s, jg_pos + 16 + jwi * 12 + 4, @as(u32, e_rva));
         nobj.wr_u32(out_s, jg_pos + 16 + jwi * 12 + 8, @as(u32, jg_str_cur));
-        let s_st: usize = ls.sym_st[jwi];
-        let s_ln: usize = ls.sym_ln[jwi];
+        let s_st: usize = ls.sym_st[sym_i_s];
+        let s_ln: usize = ls.sym_ln[sym_i_s];
         var sbi: usize = 0;
         while (sbi < s_ln) {
             out_buf[jg_str_base + jg_str_cur + sbi] = ls.sym_pool[s_st + sbi];
@@ -2406,6 +2430,89 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     let ok_w: bool = fs.fs_write_file_str(out_path, out_buf[0..total_file_size]);
     if (!ok_w) { return -15; }
     return @as(i64, total_file_size);
+}
+
+// Phase T #12: Zero-PDB O(log N) binary-search symbolizer over embedded PE32+ JIG2 table
+pub spec fn symbolize_pe_rva(in pe_path: []const u8, in rva_hex: []const u8) -> bool caps(io.fs, io.stdout);
+pub impl fn symbolize_pe_rva(in pe_path: []const u8, in rva_hex: []const u8) -> bool caps(io.fs, io.stdout) {
+    var target_rva: u32 = 0;
+    var hi: usize = 0;
+    if (rva_hex.len >= 2 && rva_hex[0] == 48 && (rva_hex[1] == 120 || rva_hex[1] == 88)) { hi = 2; }
+    while (hi < rva_hex.len) {
+        let c: u8 = rva_hex[hi];
+        if (c >= 48 && c <= 57) { target_rva = (target_rva << 4) | @as(u32, c - 48); }
+        else if (c >= 97 && c <= 102) { target_rva = (target_rva << 4) | @as(u32, c - 87); }
+        else if (c >= 65 && c <= 70) { target_rva = (target_rva << 4) | @as(u32, c - 55); }
+        hi = hi + 1;
+    }
+    var pe_buf: [2621440]u8 = [0; 2621440];
+    var pe_s: []u8 = pe_buf[0..2621440];
+    let nr: i64 = fs.fs_read_into(pe_path, pe_s);
+    if (nr < 1024) {
+        println_str("{\"ok\":false,\"error\":\"pe_read_failed\"}");
+        return false;
+    }
+    let flen: usize = @as(usize, nr);
+    let pb: []const u8 = pe_buf[0..flen];
+    // Locate JIG2 table in .rdata
+    var jg_off: usize = 0;
+    var si: usize = 0x400;
+    while (si + 16 < flen) {
+        if (pb[si] == 74 && pb[si + 1] == 73 && pb[si + 2] == 71 && pb[si + 3] == 50) {
+            let cnt_chk: usize = @as(usize, rd_u32(pb, si + 4));
+            let trva_chk: u32 = rd_u32(pb, si + 8);
+            if (trva_chk == 0x1000 && cnt_chk > 0 && cnt_chk <= 4096 && si + 16 + cnt_chk * 12 < flen) {
+                jg_off = si;
+                break;
+            }
+        }
+        si = si + 4;
+    }
+    if (jg_off == 0) {
+        println_str("{\"ok\":false,\"error\":\"jig2_table_not_found\"}");
+        return false;
+    }
+    let sym_cnt: usize = @as(usize, rd_u32(pb, jg_off + 4));
+    let tbl_base: usize = jg_off + 16;
+    let str_base: usize = tbl_base + sym_cnt * 12;
+    // O(log N) binary search for greatest start_rva <= target_rva
+    var lo: usize = 0;
+    var hi_b: usize = sym_cnt;
+    while (lo < hi_b) {
+        let mid: usize = lo + ((hi_b - lo) / 2);
+        let sr: u32 = rd_u32(pb, tbl_base + mid * 12);
+        if (sr <= target_rva) { lo = mid + 1; } else { hi_b = mid; }
+    }
+    if (lo == 0) {
+        println_str("{\"ok\":false,\"error\":\"rva_below_text\"}");
+        return false;
+    }
+    let best: usize = lo - 1;
+    let b_start: u32 = rd_u32(pb, tbl_base + best * 12 + 0);
+    let b_end: u32 = rd_u32(pb, tbl_base + best * 12 + 4);
+    let b_soff: usize = @as(usize, rd_u32(pb, tbl_base + best * 12 + 8));
+    if (target_rva >= b_end || str_base + b_soff >= flen) {
+        println_str("{\"ok\":false,\"error\":\"rva_out_of_range\"}");
+        return false;
+    }
+    var nlen: usize = 0;
+    while (str_base + b_soff + nlen < flen && pb[str_base + b_soff + nlen] != 0 && nlen < 256) {
+        nlen = nlen + 1;
+    }
+    var ob: [512]u8 = [0; 512];
+    var os: []u8 = ob[0..512];
+    var op: usize = 0;
+    let _a1: bool = diag.append_slice(os, op, "{\"ok\":true,\"symbol\":\"");
+    let _a2: bool = diag.append_slice(os, op, pb[(str_base + b_soff)..(str_base + b_soff + nlen)]);
+    let _a3: bool = diag.append_slice(os, op, "\",\"offset\":");
+    let _a4: bool = diag.append_usize(os, op, @as(usize, target_rva - b_start));
+    let _a5: bool = diag.append_slice(os, op, ",\"start_rva\":");
+    let _a6: bool = diag.append_usize(os, op, @as(usize, b_start));
+    let _a7: bool = diag.append_slice(os, op, ",\"end_rva\":");
+    let _a8: bool = diag.append_usize(os, op, @as(usize, b_end));
+    let _a9: bool = diag.append_slice(os, op, "}");
+    println_str(ob[0..op]);
+    return true;
 }
 
 // ============================================================================

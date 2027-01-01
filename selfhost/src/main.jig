@@ -34,6 +34,7 @@ import be_c11_multi = "./backend/c11_multi.jig";
 import be_qbe = "./backend/qbe.jig";
 import be_native = "./backend/native_x64.jig";
 import be_native_multi = "./backend/native_multi.jig";
+import be_native_link = "./backend/native_link.jig";
 import be_native_tir = "./backend/native_tir_x64.jig";
 import obj_cache = "./backend/obj_cache.jig";
 import fmt_mod = "./fmt.jig";
@@ -557,6 +558,20 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
     let path_len_i: i64 = args.args_get_into(path_idx, path_s);
     if (path_len_i <= 0) { return; }
     let file_path: []const u8 = path_buf[0..@as(usize, path_len_i)];
+    if (diag.slices_equal(cmd, "symbolize")) {
+        var pe_p_buf: [1024]u8 = [0; 1024];
+        var pe_p_s: []u8 = pe_p_buf[0..1024];
+        let pe_p_len_i: i64 = args.args_get_into(2, pe_p_s);
+        var rva_buf: [64]u8 = [0; 64];
+        var rva_s: []u8 = rva_buf[0..64];
+        let rva_len_i: i64 = args.args_get_into(3, rva_s);
+        if (pe_p_len_i <= 0 || rva_len_i <= 0) {
+            println_str("{\"ok\":false,\"error\":\"usage_symbolize_pe_rva\"}");
+            return;
+        }
+        let _sym_ok: bool = be_native_link.symbolize_pe_rva(pe_p_buf[0..@as(usize, pe_p_len_i)], rva_buf[0..@as(usize, rva_len_i)]);
+        return;
+    }
 
     var src_buf: [262144]u8 = [0; 262144];
     var src_s: []u8 = src_buf[0..262144];
