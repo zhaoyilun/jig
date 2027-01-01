@@ -1470,12 +1470,19 @@ impl fn nx_rebalance_loop_regs(
     var bd: usize = 0;
     var loop_depth: usize = 0;
     var pending_loop: bool = false;
+    var prev_dot: bool = false;
     var lx: lex.Lexer = lex.lexer_init();
     lx.idx = bsp.start + 1;
     let end_i: usize = bsp.start + bsp.len - 1;
     while (lx.idx < end_i) {
         let tk: lex.Token = lex.lexer_next(lx, src);
         if (tk.kind == lex.TK_EOF || tk.span.byte_start >= end_i) { break; }
+        if (tk.kind == lex.TK_DOT) {
+            prev_dot = true;
+            continue;
+        }
+        let was_dot: bool = prev_dot;
+        prev_dot = false;
         if (tk.kind == lex.TK_KW_WHILE || tk.kind == lex.TK_KW_FOR) {
             pending_loop = true;
             continue;
@@ -1502,23 +1509,27 @@ impl fn nx_rebalance_loop_regs(
                 let vi: i64 = nxe.nx_find_var(st, src, ns.lexeme.start, ns.lexeme.len);
                 if (vi >= 0) {
                     let vu: usize = @as(usize, vi);
-                    if (tk.kind == lex.TK_KW_LET || !any_inout_fn) {
-                        eligible[vu] = true;
-                    } else {
-                        eligible[vu] = false;
+                    if (vu < 512) {
+                        if (tk.kind == lex.TK_KW_LET || !any_inout_fn) {
+                            eligible[vu] = true;
+                        } else {
+                            eligible[vu] = false;
+                        }
                     }
                 }
             }
             continue;
         }
-        if (tk.kind == lex.TK_IDENT) {
+        if (tk.kind == lex.TK_IDENT && !was_dot) {
             let vi: i64 = nxe.nx_find_var(st, src, tk.lexeme.start, tk.lexeme.len);
             if (vi >= 0) {
                 let vu: usize = @as(usize, vi);
-                var w: u32 = 1;
-                if (loop_depth == 1) { w = 8; }
-                else if (loop_depth >= 2) { w = 64; }
-                if (weights[vu] < 1000000) { weights[vu] = weights[vu] + w; }
+                if (vu < 512) {
+                    var w: u32 = 1;
+                    if (loop_depth == 1) { w = 8; }
+                    else if (loop_depth >= 2) { w = 64; }
+                    if (weights[vu] < 1000000) { weights[vu] = weights[vu] + w; }
+                }
             }
         }
     }
@@ -1882,6 +1893,12 @@ pub impl fn emit_native_x64_full(
     };
 
     nx_collect_pass0(st, head, src, decl_arena, param_arena);
+    var any_inout_mod: bool = (st.m2.xfn_cnt > 0);
+    var chk_io_m: usize = 0;
+    while (chk_io_m < st.fn_cnt) {
+        if (st.fn_param_inout_mask[chk_io_m] != 0) { any_inout_mod = true; break; }
+        chk_io_m = chk_io_m + 1;
+    }
 
     let main_call_patch: usize = nxe.emit_runtime_stubs(st);
 
@@ -1930,17 +1947,21 @@ pub impl fn emit_native_x64_full(
                 }
             }
             var allow_ext7: bool = target_win && (st.cur_fn_ret_sbytes == 0);
-            if (allow_ext7 && bsp.len >= 2) {
+            if (allow_ext7 && !st.cur_fn_is_leaf && bsp.len >= 2) {
                 var lx7: lex.Lexer = lex.lexer_init();
                 lx7.idx = bsp.start + 1;
                 let end7: usize = bsp.start + bsp.len - 1;
+                var prev_dot7: bool = false;
                 while (lx7.idx < end7) {
                     let t7: lex.Token = lex.lexer_next(lx7, src);
                     if (t7.kind == lex.TK_EOF || t7.span.byte_start >= end7) { break; }
+                    if (t7.kind == lex.TK_DOT) { prev_dot7 = true; continue; }
+                    let was_dot7: bool = prev_dot7;
+                    prev_dot7 = false;
                     if (t7.kind == lex.TK_STR_LIT || t7.kind == lex.TK_LBRACKET || t7.kind == lex.TK_KW_TRY || t7.kind == lex.TK_KW_STRUCT) {
                         allow_ext7 = false; break;
                     }
-                    if (t7.kind == lex.TK_IDENT && nxe.find_struct(st, src, t7.lexeme.start, t7.lexeme.len) >= 0) {
+                    if (t7.kind == lex.TK_IDENT && !was_dot7 && nxe.find_struct(st, src, t7.lexeme.start, t7.lexeme.len) >= 0) {
                         allow_ext7 = false; break;
                     }
                 }
@@ -1980,12 +2001,17 @@ pub impl fn emit_native_x64_full(
                 var sc_frame: [32]usize = [0; 32];
                 var sc_d: usize = 1;
                 var peak_frame: usize = st.frame_bytes;
+                var has_loop1: bool = false;
                 var lxs: lex.Lexer = lex.lexer_init();
                 lxs.idx = bsp.start + 1;
                 let end_s: usize = bsp.start + bsp.len - 1;
                 while (lxs.idx < end_s) {
                     let ts: lex.Token = lex.lexer_next(lxs, src);
                     if (ts.kind == lex.TK_EOF || ts.span.byte_start >= end_s) { break; }
+                    if (ts.kind == lex.TK_KW_WHILE || ts.kind == lex.TK_KW_FOR) {
+                        has_loop1 = true;
+                        continue;
+                    }
                     if (ts.kind == lex.TK_LBRACE) {
                         if (sc_d < 32) { sc_frame[sc_d] = st.frame_bytes; sc_d = sc_d + 1; }
                         continue;
@@ -2007,23 +2033,16 @@ pub impl fn emit_native_x64_full(
                                 nxe.parse_type_hint(st, src, lxs, lk, lsid, lalen);
                             }
                             lxs.idx = saved_lxs;
-                            var any_inout_fn: bool = (st.m2.xfn_cnt > 0);
-                            var chk_i: usize = 0;
-                            while (chk_i < st.fn_cnt) {
-                                if (st.fn_param_inout_mask[chk_i] != 0) { any_inout_fn = true; break; }
-                                chk_i = chk_i + 1;
-                            }
-                            let _vi2: usize = nxe.nx_add_var(st, src, ns.lexeme.start, ns.lexeme.len, lk, lsid, lalen, false, (lk == nxe.VK_INT || lk == nxe.VK_F64) && (ts.kind == lex.TK_KW_LET || !any_inout_fn));
+                            let _vi2: usize = nxe.nx_add_var(st, src, ns.lexeme.start, ns.lexeme.len, lk, lsid, lalen, false, (lk == nxe.VK_INT || lk == nxe.VK_F64) && (ts.kind == lex.TK_KW_LET || !any_inout_mod));
                             if (st.frame_bytes > peak_frame) { peak_frame = st.frame_bytes; }
                         }
                     }
                 }
                 if (st.frame_bytes > peak_frame) { peak_frame = st.frame_bytes; }
                 st.frame_bytes = peak_frame;
-                var any_io_rb: bool = (st.m2.xfn_cnt > 0);
-                var chk_rb: usize = 0;
-                while (chk_rb < st.fn_cnt) { if (st.fn_param_inout_mask[chk_rb] != 0) { any_io_rb = true; break; } chk_rb = chk_rb + 1; }
-                nx_rebalance_loop_regs(st, src, bsp, any_io_rb);
+                if (has_loop1 && st.used_regs >= st.max_regs && st.var_cnt > st.max_regs) {
+                    nx_rebalance_loop_regs(st, src, bsp, any_inout_mod);
+                }
             }
 
             st.is_frameless_leaf = st.is_frameless_leaf && st.cur_fn_is_leaf && (st.used_regs == 0) && (st.used_xmm == 0) && (st.frame_bytes == 608);
@@ -2251,6 +2270,12 @@ pub impl fn emit_native_x64_mod_obj(
     st.m2.is_entry_mod = is_entry_mod;
 
     nx_collect_pass0(st, head, src, decl_arena, param_arena);
+    var any_inout_mod2: bool = (st.m2.xfn_cnt > 0);
+    var chk_io_m2: usize = 0;
+    while (chk_io_m2 < st.fn_cnt) {
+        if (st.fn_param_inout_mask[chk_io_m2] != 0) { any_inout_mod2 = true; break; }
+        chk_io_m2 = chk_io_m2 + 1;
+    }
 
     let _mcp: usize = nxe.emit_runtime_stubs(st);
 
@@ -2304,12 +2329,17 @@ pub impl fn emit_native_x64_mod_obj(
                 var sc_vcnt2: [32]usize = [0; 32];
                 var sc_d2: usize = 0;
                 var peak_frame2: usize = st.frame_bytes;
+                var has_loop2: bool = false;
                 var lxs: lex.Lexer = lex.lexer_init();
                 lxs.idx = bsp.start;
                 let end_s: usize = bsp.start + bsp.len;
                 while (lxs.idx < end_s) {
                     let ts: lex.Token = lex.lexer_next(lxs, src);
                     if (ts.kind == lex.TK_EOF || ts.span.byte_start >= end_s) { break; }
+                    if (ts.kind == lex.TK_KW_WHILE || ts.kind == lex.TK_KW_FOR) {
+                        has_loop2 = true;
+                        continue;
+                    }
                     if (ts.kind == lex.TK_LBRACE) {
                         if (sc_d2 < 32) { sc_frame2[sc_d2] = st.frame_bytes; sc_vcnt2[sc_d2] = st.var_cnt; sc_d2 = sc_d2 + 1; }
                         continue;
@@ -2334,20 +2364,16 @@ pub impl fn emit_native_x64_mod_obj(
                             let t_col: lex.Token = lex.lexer_next(lxs, src);
                             if (t_col.kind == lex.TK_COLON) { nxe.parse_type_hint(st, src, lxs, lk, lsid, lalen); }
                             lxs.idx = saved_lxs;
-                            var any_inout_fn: bool = (st.m2.xfn_cnt > 0);
-                            var chk_i: usize = 0;
-                            while (chk_i < st.fn_cnt) { if (st.fn_param_inout_mask[chk_i] != 0) { any_inout_fn = true; break; } chk_i = chk_i + 1; }
-                            let _vi2: usize = nxe.nx_add_var(st, src, ns.lexeme.start, ns.lexeme.len, lk, lsid, lalen, false, (lk == nxe.VK_INT || lk == nxe.VK_HANDLE || lk == nxe.VK_F64) && (ts.kind == lex.TK_KW_LET || !any_inout_fn));
+                            let _vi2: usize = nxe.nx_add_var(st, src, ns.lexeme.start, ns.lexeme.len, lk, lsid, lalen, false, (lk == nxe.VK_INT || lk == nxe.VK_HANDLE || lk == nxe.VK_F64) && (ts.kind == lex.TK_KW_LET || !any_inout_mod2));
                             if (st.frame_bytes > peak_frame2) { peak_frame2 = st.frame_bytes; }
                         }
                     }
                 }
                 if (st.frame_bytes > peak_frame2) { peak_frame2 = st.frame_bytes; }
                 st.frame_bytes = peak_frame2;
-                var any_io_rb2: bool = (st.m2.xfn_cnt > 0);
-                var chk_rb2: usize = 0;
-                while (chk_rb2 < st.fn_cnt) { if (st.fn_param_inout_mask[chk_rb2] != 0) { any_io_rb2 = true; break; } chk_rb2 = chk_rb2 + 1; }
-                nx_rebalance_loop_regs(st, src, bsp, any_io_rb2);
+                if (has_loop2 && st.used_regs >= st.max_regs && st.var_cnt > st.max_regs) {
+                    nx_rebalance_loop_regs(st, src, bsp, any_inout_mod2);
+                }
             }
             st.is_frameless_leaf = st.is_frameless_leaf && st.cur_fn_is_leaf && (st.used_regs == 0) && (st.used_xmm == 0) && (st.frame_bytes == 608);
             if (!st.is_frameless_leaf) {
