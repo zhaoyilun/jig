@@ -708,10 +708,20 @@ impl fn emit_win32_runtime(inout ls: LinkState, in stub_base: usize) -> void cap
     // *(u32*)(s) = 1 (gen), *(u32*)(s+4) = 1 (alive)
     s2(ls, 0xC7, 0x00); s_u32(ls, 1);
     s3(ls, 0xC7, 0x40, 0x04); s_u32(ls, 1);
-    // memcpy(s + 8, r13, r12)
+    // Phase O #11: SSE2 16-byte movdqu block copy + 1-byte tail for memcpy(s + 8, r13, r12)
     s4(ls, 0x48, 0x8D, 0x70, 0x08); // rsi = s + 8 (dst)
     s2(ls, 0x31, 0xC9); // xor ecx, ecx
+    let mc_sse: usize = ls.stub_len;
+    s4(ls, 0x48, 0x8D, 0x51, 0x10); // lea rdx, [rcx + 16]
+    s3(ls, 0x4C, 0x39, 0xE2);       // cmp rdx, r12
+    s2(ls, 0x77, 0x00); let j_mc_tail: usize = ls.stub_len - 1; // ja mc_lp
+    s4(ls, 0xF3, 0x41, 0x0F, 0x6F); s3(ls, 0x44, 0x0D, 0x00); // movdqu xmm0, [r13 + rcx + 0]
+    s4(ls, 0xF3, 0x0F, 0x7F, 0x04); s1(ls, 0x0E);             // movdqu [rsi + rcx], xmm0
+    s4(ls, 0x48, 0x83, 0xC1, 0x10); // add rcx, 16
+    s2(ls, 0xEB, 0x00);             // jmp mc_sse
+    ls.stub[ls.stub_len - 1] = @as(u8, @as(i32, @as(i64, mc_sse) - @as(i64, ls.stub_len)) & 0xFF);
     let mc_lp: usize = ls.stub_len;
+    ls.stub[j_mc_tail] = @as(u8, mc_lp - (j_mc_tail + 1));
     s3(ls, 0x4C, 0x39, 0xE1); // cmp rcx, r12
     s2(ls, 0x73, 0x0D); // jae mc_done
     s4(ls, 0x41, 0x0F, 0xB6, 0x54); s2(ls, 0x0D, 0x00); // movzx edx, byte [r13 + rcx + 0] (6B)
@@ -739,10 +749,20 @@ impl fn emit_win32_runtime(inout ls: LinkState, in stub_base: usize) -> void cap
     s3(ls, 0x48, 0x03, 0x01);       // add rax, [rcx] (s)
     s3(ls, 0x83, 0x38, 0x00);       // cmp dword [rax], 0
     s2(ls, 0x74, 0x00); let j_ag_fail3: usize = ls.stub_len - 1;
-    // copy elem_size bytes from s+8 to r9
+    // Phase O #11: SSE2 16-byte movdqu block copy + 1-byte tail from s+8 to r9
     s4(ls, 0x48, 0x83, 0xC0, 0x08); // add rax, 8
     s3(ls, 0x45, 0x31, 0xD2);       // xor r10d, r10d
+    let ag_sse: usize = ls.stub_len;
+    s4(ls, 0x4D, 0x8D, 0x5A, 0x10); // lea r11, [r10 + 16]
+    s3(ls, 0x49, 0x39, 0xD3);       // cmp r11, rdx
+    s2(ls, 0x77, 0x00); let j_ag_tail: usize = ls.stub_len - 1; // ja ag_lp
+    s4(ls, 0xF3, 0x42, 0x0F, 0x6F); s2(ls, 0x04, 0x10); // movdqu xmm0, [rax + r10]
+    s4(ls, 0xF3, 0x43, 0x0F, 0x7F); s2(ls, 0x04, 0x11); // movdqu [r9 + r10], xmm0
+    s4(ls, 0x49, 0x83, 0xC2, 0x10); // add r10, 16
+    s2(ls, 0xEB, 0x00);             // jmp ag_sse
+    ls.stub[ls.stub_len - 1] = @as(u8, @as(i32, @as(i64, ag_sse) - @as(i64, ls.stub_len)) & 0xFF);
     let ag_lp: usize = ls.stub_len;
+    ls.stub[j_ag_tail] = @as(u8, ag_lp - (j_ag_tail + 1));
     s3(ls, 0x49, 0x39, 0xD2); // cmp r10, rdx
     s2(ls, 0x73, 0x0D);
     s4(ls, 0x46, 0x0F, 0xB6, 0x1C); s1(ls, 0x10); // movzx r11d, byte [rax + r10] (5B)
@@ -769,9 +789,20 @@ impl fn emit_win32_runtime(inout ls: LinkState, in stub_base: usize) -> void cap
     s4(ls, 0x4C, 0x8D, 0x52, 0x08);
     s4(ls, 0x49, 0x0F, 0xAF, 0xC2);
     s3(ls, 0x48, 0x03, 0x01);
+    // Phase O #11: SSE2 16-byte movdqu block copy + 1-byte tail from r9 to s+8
     s4(ls, 0x48, 0x83, 0xC0, 0x08);
     s3(ls, 0x45, 0x31, 0xD2);
+    let as_sse: usize = ls.stub_len;
+    s4(ls, 0x4D, 0x8D, 0x5A, 0x10); // lea r11, [r10 + 16]
+    s3(ls, 0x49, 0x39, 0xD3);       // cmp r11, rdx
+    s2(ls, 0x77, 0x00); let j_as_tail: usize = ls.stub_len - 1; // ja as_lp
+    s4(ls, 0xF3, 0x43, 0x0F, 0x6F); s2(ls, 0x04, 0x11); // movdqu xmm0, [r9 + r10]
+    s4(ls, 0xF3, 0x42, 0x0F, 0x7F); s2(ls, 0x04, 0x10); // movdqu [rax + r10], xmm0
+    s4(ls, 0x49, 0x83, 0xC2, 0x10); // add r10, 16
+    s2(ls, 0xEB, 0x00);             // jmp as_sse
+    ls.stub[ls.stub_len - 1] = @as(u8, @as(i32, @as(i64, as_sse) - @as(i64, ls.stub_len)) & 0xFF);
     let as_lp: usize = ls.stub_len;
+    ls.stub[j_as_tail] = @as(u8, as_lp - (j_as_tail + 1));
     s3(ls, 0x49, 0x39, 0xD2);
     s2(ls, 0x73, 14);
     s4(ls, 0x47, 0x0F, 0xB6, 0x1C); s1(ls, 0x11); // movzx r11d, byte [r9 + r10] (5B)
@@ -1916,6 +1947,8 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     var fn_cnt: usize = 0;
     var mod_f_offs: [256]usize = [0; 256];
 
+    // Phase O #12: Cross-module identical .rdata deduplication tracking
+    var mod_rdata_dup: [256]bool = [false; 256];
     // Pass 1: Scan alive .obj buffers from memory cache, assign merged .text / .rdata offsets
     var cur_text: usize = 0;
     var cur_rdata: usize = 0;
@@ -1931,11 +1964,36 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
         let strtab_off: usize = symtab_off + total_syms * 18;
         let code_len: usize = @as(usize, rd_u32(ob, 20 + 16));
         let rdata_sz: usize = @as(usize, rd_u32(ob, 60 + 16));
+        let rdata_off_cur: usize = @as(usize, rd_u32(ob, 60 + 20));
 
         ls.mod_text_off[ti] = cur_text;
         ls.mod_text_len[ti] = code_len;
-        ls.mod_rdata_off[ti] = cur_rdata;
         ls.mod_rdata_len[ti] = rdata_sz;
+        var found_rd_dup: bool = false;
+        if (rdata_sz > 0) {
+            var pj: usize = 0;
+            while (pj < ti && !found_rd_dup) {
+                if (mod_alive[pj] && !mod_rdata_dup[pj] && ls.mod_rdata_len[pj] == rdata_sz) {
+                    let pob: []const u8 = all_objs[obj_off[pj]..(obj_off[pj] + obj_len[pj])];
+                    let p_roff: usize = @as(usize, rd_u32(pob, 60 + 20));
+                    var same_rd: bool = true;
+                    var rcmp: usize = 0;
+                    while (rcmp < rdata_sz) {
+                        if (ob[rdata_off_cur + rcmp] != pob[p_roff + rcmp]) { same_rd = false; break; }
+                        rcmp = rcmp + 1;
+                    }
+                    if (same_rd) {
+                        ls.mod_rdata_off[ti] = ls.mod_rdata_off[pj];
+                        mod_rdata_dup[ti] = true;
+                        found_rd_dup = true;
+                    }
+                }
+                pj = pj + 1;
+            }
+        }
+        if (!found_rd_dup) {
+            ls.mod_rdata_off[ti] = cur_rdata;
+        }
 
         var mf_cnt: usize = 0;
         var si: usize = 0;
@@ -1972,7 +2030,9 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
             fi = fi + 1;
         }
         cur_text = nobj.align_up(cur_text + code_len, 16);
-        cur_rdata = nobj.align_up(cur_rdata + rdata_sz, 8);
+        if (!found_rd_dup) {
+            cur_rdata = nobj.align_up(cur_rdata + rdata_sz, 8);
+        }
         ti = ti + 1;
     }
 
@@ -2021,7 +2081,8 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
         jigs_str_sz = jigs_str_sz + ls.sym_ln[jsi] + 1;
         jsi = jsi + 1;
     }
-    let jigs_size: usize = 16 + ls.sym_cnt * 8 + jigs_str_sz;
+    // Phase O #12: JIG2 v2 symbol table (12B per entry: start_rva, end_rva, str_off)
+    let jigs_size: usize = 16 + ls.sym_cnt * 12 + jigs_str_sz;
     let rdata_vsize: usize = jigs_off + jigs_size;
     let rdata_raw_size: usize = nobj.align_up(rdata_vsize, 0x200);
     let data_rva: usize = rdata_rva + nobj.align_up(rdata_vsize, 0x1000);
@@ -2081,9 +2142,11 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
         let dst_t: usize = hdr_raw + ls.mod_text_off[ti];
         var ci: usize = 0;
         while (ci < code_len) { out_buf[dst_t + ci] = ob[text_off + ci]; ci = ci + 1; }
-        let dst_r: usize = rdata_file_off + str_base_off + ls.mod_rdata_off[ti];
-        var ri: usize = 0;
-        while (ri < rdata_sz) { out_buf[dst_r + ri] = ob[rdata_off + ri]; ri = ri + 1; }
+        if (!mod_rdata_dup[ti]) {
+            let dst_r: usize = rdata_file_off + str_base_off + ls.mod_rdata_off[ti];
+            var ri: usize = 0;
+            while (ri < rdata_sz) { out_buf[dst_r + ri] = ob[rdata_off + ri]; ri = ri + 1; }
+        }
 
         var rli: usize = 0;
         while (rli < n_relocs) {
@@ -2140,17 +2203,24 @@ pub impl fn link_coff64_to_pe64(in base_path: []const u8, in topo_order: []const
     nobj.wr_u32(out_s, cv_pos + 16, 0x32303236);
     nobj.wr_u32(out_s, cv_pos + 20, 1); // Age = 1
     nobj.wr_bytes(out_s, cv_pos + 24, "jig_native.pdb");
+    // Phase O #12: Emit JIG2 v2 symbol range table (start_rva, end_rva, str_off) for crash-stack symbolization
     let jg_pos: usize = rdata_file_off + jigs_off;
-    nobj.wr_bytes(out_s, jg_pos + 0, "JIGS");
+    nobj.wr_bytes(out_s, jg_pos + 0, "JIG2");
     nobj.wr_u32(out_s, jg_pos + 4, @as(u32, ls.sym_cnt));
     nobj.wr_u32(out_s, jg_pos + 8, @as(u32, text_rva));
     nobj.wr_u32(out_s, jg_pos + 12, @as(u32, total_text_len));
-    let jg_str_base: usize = jg_pos + 16 + ls.sym_cnt * 8;
+    let jg_str_base: usize = jg_pos + 16 + ls.sym_cnt * 12;
     var jg_str_cur: usize = 0;
     var jwi: usize = 0;
     while (jwi < ls.sym_cnt) {
-        nobj.wr_u32(out_s, jg_pos + 16 + jwi * 8 + 0, @as(u32, text_rva + ls.sym_off[jwi]));
-        nobj.wr_u32(out_s, jg_pos + 16 + jwi * 8 + 4, @as(u32, jg_str_cur));
+        let s_rva: usize = text_rva + ls.sym_off[jwi];
+        var e_rva: usize = text_rva + total_text_len;
+        if (jwi + 1 < ls.sym_cnt && ls.sym_off[jwi + 1] > ls.sym_off[jwi]) {
+            e_rva = text_rva + ls.sym_off[jwi + 1];
+        }
+        nobj.wr_u32(out_s, jg_pos + 16 + jwi * 12 + 0, @as(u32, s_rva));
+        nobj.wr_u32(out_s, jg_pos + 16 + jwi * 12 + 4, @as(u32, e_rva));
+        nobj.wr_u32(out_s, jg_pos + 16 + jwi * 12 + 8, @as(u32, jg_str_cur));
         let s_st: usize = ls.sym_st[jwi];
         let s_ln: usize = ls.sym_ln[jwi];
         var sbi: usize = 0;

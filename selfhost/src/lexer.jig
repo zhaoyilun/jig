@@ -174,59 +174,137 @@ impl fn lex_advance(inout lx: Lexer, in src: []const u8) -> u8 caps(pure) {
 
 pub spec fn classify_keyword(in word: []const u8) -> u16 caps(pure);
 
+// Phase O #11: Length + first-byte keyword dispatch (avoids 52 linear slices_equal calls per identifier)
 pub impl fn classify_keyword(in word: []const u8) -> u16 caps(pure) {
-    if (diag.slices_equal(word, "spec")) { return TK_KW_SPEC; }
-    if (diag.slices_equal(word, "impl")) { return TK_KW_IMPL; }
-    if (diag.slices_equal(word, "extern")) { return TK_KW_EXTERN; }
-    if (diag.slices_equal(word, "fn")) { return TK_KW_FN; }
-    if (diag.slices_equal(word, "caps")) { return TK_KW_CAPS; }
-    if (diag.slices_equal(word, "requires")) { return TK_KW_REQUIRES; }
-    if (diag.slices_equal(word, "ensures")) { return TK_KW_ENSURES; }
-    if (diag.slices_equal(word, "invariant")) { return TK_KW_INVARIANT; }
-    if (diag.slices_equal(word, "in")) { return TK_KW_IN; }
-    if (diag.slices_equal(word, "inout")) { return TK_KW_INOUT; }
-    if (diag.slices_equal(word, "sink")) { return TK_KW_SINK; }
-    if (diag.slices_equal(word, "struct")) { return TK_KW_STRUCT; }
-    if (diag.slices_equal(word, "enum")) { return TK_KW_ENUM; }
-    if (diag.slices_equal(word, "match")) { return TK_KW_MATCH; }
-    if (diag.slices_equal(word, "for")) { return TK_KW_FOR; }
-    if (diag.slices_equal(word, "catch")) { return TK_KW_CATCH; }
-    if (diag.slices_equal(word, "null")) { return TK_KW_NULL; }
-    if (diag.slices_equal(word, "comptime")) { return TK_KW_COMPTIME; }
-    if (diag.slices_equal(word, "const")) { return TK_KW_CONST; }
-    if (diag.slices_equal(word, "let")) { return TK_KW_LET; }
-    if (diag.slices_equal(word, "var")) { return TK_KW_VAR; }
-    if (diag.slices_equal(word, "pub")) { return TK_KW_PUB; }
-    if (diag.slices_equal(word, "import")) { return TK_KW_IMPORT; }
-    if (diag.slices_equal(word, "unsafe")) { return TK_KW_UNSAFE; }
-    if (diag.slices_equal(word, "if")) { return TK_KW_IF; }
-    if (diag.slices_equal(word, "else")) { return TK_KW_ELSE; }
-    if (diag.slices_equal(word, "while")) { return TK_KW_WHILE; }
-    if (diag.slices_equal(word, "return")) { return TK_KW_RETURN; }
-    if (diag.slices_equal(word, "break")) { return TK_KW_BREAK; }
-    if (diag.slices_equal(word, "continue")) { return TK_KW_CONTINUE; }
-    if (diag.slices_equal(word, "true")) { return TK_KW_TRUE; }
-    if (diag.slices_equal(word, "false")) { return TK_KW_FALSE; }
-    if (diag.slices_equal(word, "assert")) { return TK_KW_ASSERT; }
-    if (diag.slices_equal(word, "result")) { return TK_KW_RESULT; }
-    if (diag.slices_equal(word, "old")) { return TK_KW_OLD; }
-    if (diag.slices_equal(word, "anytype")) { return TK_KW_ANYTYPE; }
-    if (diag.slices_equal(word, "error")) { return TK_KW_ERROR; }
-    if (diag.slices_equal(word, "try")) { return TK_KW_TRY; }
-    if (diag.slices_equal(word, "interface")) { return TK_KW_INTERFACE; }
-    if (diag.slices_equal(word, "test")) { return TK_KW_TEST; }
-    if (diag.slices_equal(word, "bench")) { return TK_KW_BENCH; }
-    if (diag.slices_equal(word, "project")) { return TK_KW_PROJECT; }
-    if (diag.slices_equal(word, "yield")) { return TK_KW_YIELD; }
-    if (diag.slices_equal(word, "with")) { return TK_KW_WITH; }
-    if (diag.slices_equal(word, "linear")) { return TK_KW_LINEAR; }
-    if (diag.slices_equal(word, "defer")) { return TK_KW_DEFER; }
-    if (diag.slices_equal(word, "errdefer")) { return TK_KW_ERRDEFER; }
-    if (diag.slices_equal(word, "union")) { return TK_KW_UNION; }
-    if (diag.slices_equal(word, "packed")) { return TK_KW_PACKED; }
-    if (diag.slices_equal(word, "align")) { return TK_KW_ALIGN; }
-    if (diag.slices_equal(word, "asm")) { return TK_KW_ASM; }
-    if (diag.slices_equal(word, "volatile")) { return TK_KW_VOLATILE; }
+    let n: usize = word.len;
+    if (n < 2 || n > 9) { return TK_IDENT; }
+    let c0: u8 = word[0];
+    if (n == 2) {
+        if (c0 == 102) {
+            if (diag.slices_equal(word, "fn")) { return TK_KW_FN; }
+        } else if (c0 == 105) {
+            if (diag.slices_equal(word, "in")) { return TK_KW_IN; }
+            if (diag.slices_equal(word, "if")) { return TK_KW_IF; }
+        }
+        return TK_IDENT;
+    }
+    if (n == 3) {
+        if (c0 == 108) {
+            if (diag.slices_equal(word, "let")) { return TK_KW_LET; }
+        } else if (c0 == 118) {
+            if (diag.slices_equal(word, "var")) { return TK_KW_VAR; }
+        } else if (c0 == 112) {
+            if (diag.slices_equal(word, "pub")) { return TK_KW_PUB; }
+        } else if (c0 == 102) {
+            if (diag.slices_equal(word, "for")) { return TK_KW_FOR; }
+        } else if (c0 == 116) {
+            if (diag.slices_equal(word, "try")) { return TK_KW_TRY; }
+        } else if (c0 == 111) {
+            if (diag.slices_equal(word, "old")) { return TK_KW_OLD; }
+        } else if (c0 == 97) {
+            if (diag.slices_equal(word, "asm")) { return TK_KW_ASM; }
+        }
+        return TK_IDENT;
+    }
+    if (n == 4) {
+        if (c0 == 101) {
+            if (diag.slices_equal(word, "else")) { return TK_KW_ELSE; }
+            if (diag.slices_equal(word, "enum")) { return TK_KW_ENUM; }
+        } else if (c0 == 115) {
+            if (diag.slices_equal(word, "spec")) { return TK_KW_SPEC; }
+            if (diag.slices_equal(word, "sink")) { return TK_KW_SINK; }
+        } else if (c0 == 105) {
+            if (diag.slices_equal(word, "impl")) { return TK_KW_IMPL; }
+        } else if (c0 == 99) {
+            if (diag.slices_equal(word, "caps")) { return TK_KW_CAPS; }
+        } else if (c0 == 116) {
+            if (diag.slices_equal(word, "true")) { return TK_KW_TRUE; }
+            if (diag.slices_equal(word, "test")) { return TK_KW_TEST; }
+        } else if (c0 == 110) {
+            if (diag.slices_equal(word, "null")) { return TK_KW_NULL; }
+        } else if (c0 == 119) {
+            if (diag.slices_equal(word, "with")) { return TK_KW_WITH; }
+        }
+        return TK_IDENT;
+    }
+    if (n == 5) {
+        if (c0 == 119) {
+            if (diag.slices_equal(word, "while")) { return TK_KW_WHILE; }
+        } else if (c0 == 99) {
+            if (diag.slices_equal(word, "const")) { return TK_KW_CONST; }
+            if (diag.slices_equal(word, "catch")) { return TK_KW_CATCH; }
+        } else if (c0 == 105) {
+            if (diag.slices_equal(word, "inout")) { return TK_KW_INOUT; }
+        } else if (c0 == 102) {
+            if (diag.slices_equal(word, "false")) { return TK_KW_FALSE; }
+        } else if (c0 == 98) {
+            if (diag.slices_equal(word, "break")) { return TK_KW_BREAK; }
+            if (diag.slices_equal(word, "bench")) { return TK_KW_BENCH; }
+        } else if (c0 == 109) {
+            if (diag.slices_equal(word, "match")) { return TK_KW_MATCH; }
+        } else if (c0 == 101) {
+            if (diag.slices_equal(word, "error")) { return TK_KW_ERROR; }
+        } else if (c0 == 100) {
+            if (diag.slices_equal(word, "defer")) { return TK_KW_DEFER; }
+        } else if (c0 == 117) {
+            if (diag.slices_equal(word, "union")) { return TK_KW_UNION; }
+        } else if (c0 == 97) {
+            if (diag.slices_equal(word, "align")) { return TK_KW_ALIGN; }
+        } else if (c0 == 121) {
+            if (diag.slices_equal(word, "yield")) { return TK_KW_YIELD; }
+        }
+        return TK_IDENT;
+    }
+    if (n == 6) {
+        if (c0 == 114) {
+            if (diag.slices_equal(word, "return")) { return TK_KW_RETURN; }
+            if (diag.slices_equal(word, "result")) { return TK_KW_RESULT; }
+        } else if (c0 == 115) {
+            if (diag.slices_equal(word, "struct")) { return TK_KW_STRUCT; }
+        } else if (c0 == 105) {
+            if (diag.slices_equal(word, "import")) { return TK_KW_IMPORT; }
+        } else if (c0 == 101) {
+            if (diag.slices_equal(word, "extern")) { return TK_KW_EXTERN; }
+        } else if (c0 == 117) {
+            if (diag.slices_equal(word, "unsafe")) { return TK_KW_UNSAFE; }
+        } else if (c0 == 97) {
+            if (diag.slices_equal(word, "assert")) { return TK_KW_ASSERT; }
+        } else if (c0 == 108) {
+            if (diag.slices_equal(word, "linear")) { return TK_KW_LINEAR; }
+        } else if (c0 == 112) {
+            if (diag.slices_equal(word, "packed")) { return TK_KW_PACKED; }
+        }
+        return TK_IDENT;
+    }
+    if (n == 7) {
+        if (c0 == 101) {
+            if (diag.slices_equal(word, "ensures")) { return TK_KW_ENSURES; }
+        } else if (c0 == 97) {
+            if (diag.slices_equal(word, "anytype")) { return TK_KW_ANYTYPE; }
+        } else if (c0 == 112) {
+            if (diag.slices_equal(word, "project")) { return TK_KW_PROJECT; }
+        }
+        return TK_IDENT;
+    }
+    if (n == 8) {
+        if (c0 == 99) {
+            if (diag.slices_equal(word, "continue")) { return TK_KW_CONTINUE; }
+            if (diag.slices_equal(word, "comptime")) { return TK_KW_COMPTIME; }
+        } else if (c0 == 114) {
+            if (diag.slices_equal(word, "requires")) { return TK_KW_REQUIRES; }
+        } else if (c0 == 101) {
+            if (diag.slices_equal(word, "errdefer")) { return TK_KW_ERRDEFER; }
+        } else if (c0 == 118) {
+            if (diag.slices_equal(word, "volatile")) { return TK_KW_VOLATILE; }
+        }
+        return TK_IDENT;
+    }
+    if (n == 9) {
+        if (c0 == 105) {
+            if (diag.slices_equal(word, "invariant")) { return TK_KW_INVARIANT; }
+            if (diag.slices_equal(word, "interface")) { return TK_KW_INTERFACE; }
+        }
+    }
     return TK_IDENT;
 }
 
@@ -236,37 +314,54 @@ pub spec fn lexer_next(inout lx: Lexer, in src: []const u8) -> Token caps(pure)
 ;
 
 pub impl fn lexer_next(inout lx: Lexer, in src: []const u8) -> Token caps(pure) {
-    // Skip whitespace and non-doc comments
+    // Phase O #11: Fast-scan whitespace and non-doc comments without per-byte lex_advance calls
     var skipping: bool = true;
     while (skipping && lx.idx < src.len)
         invariant lx.idx <= src.len;
     {
         let c: u8 = src[lx.idx];
-        if (c == 32 || c == 9 || c == 10 || c == 13) {
-            let _ch: u8 = lex_advance(lx, src);
+        if (c == 32 || c == 9 || c == 13) {
+            var p: usize = lx.idx + 1;
+            while (p < src.len && (src[p] == 32 || src[p] == 9 || src[p] == 13))
+                invariant p <= src.len;
+            {
+                p = p + 1;
+            }
+            lx.col = lx.col + (p - lx.idx);
+            lx.idx = p;
+        } else if (c == 10) {
+            lx.idx = lx.idx + 1;
+            lx.line = lx.line + 1;
+            lx.col = 1;
         } else if (c == 47 && lx.idx + 1 < src.len && src[lx.idx + 1] == 47) {
             // Check for doc comment `///` (not `////`)
             if (lx.idx + 2 < src.len && src[lx.idx + 2] == 47 && (lx.idx + 3 >= src.len || src[lx.idx + 3] != 47)) {
                 let start: usize = lx.idx;
                 let sline: usize = lx.line;
                 let scol: usize = lx.col;
-                while (lx.idx < src.len && src[lx.idx] != 10)
-                    invariant lx.idx <= src.len;
+                var dp: usize = lx.idx + 3;
+                while (dp < src.len && src[dp] != 10)
+                    invariant dp <= src.len;
                 {
-                    let _dc: u8 = lex_advance(lx, src);
+                    dp = dp + 1;
                 }
+                lx.col = lx.col + (dp - lx.idx);
+                lx.idx = dp;
                 return Token {
                     .kind = TK_DOC_COMMENT,
                     .lexeme = diag.slice_span_new(start, lx.idx - start),
                     .span = diag.span_new(start, lx.idx, sline, scol),
                 };
             }
-            // Normal line comment
-            while (lx.idx < src.len && src[lx.idx] != 10)
-                invariant lx.idx <= src.len;
+            // Normal line comment fast-scan
+            var lp: usize = lx.idx + 2;
+            while (lp < src.len && src[lp] != 10)
+                invariant lp <= src.len;
             {
-                let _lc: u8 = lex_advance(lx, src);
+                lp = lp + 1;
             }
+            lx.col = lx.col + (lp - lx.idx);
+            lx.idx = lp;
         } else if (c == 47 && lx.idx + 1 < src.len && src[lx.idx + 1] == 42) {
             // Block comment /* ... */
             let _a: u8 = lex_advance(lx, src);
@@ -304,12 +399,14 @@ pub impl fn lexer_next(inout lx: Lexer, in src: []const u8) -> Token caps(pure) 
 
     // Builtin @ident
     if (ch == 64) {
-        let _at: u8 = lex_advance(lx, src);
-        while (lx.idx < src.len && is_ident_cont(src[lx.idx]))
-            invariant lx.idx <= src.len;
+        var bp: usize = start + 1;
+        while (bp < src.len && is_ident_cont(src[bp]))
+            invariant bp <= src.len;
         {
-            let _ic: u8 = lex_advance(lx, src);
+            bp = bp + 1;
         }
+        lx.col = lx.col + (bp - start);
+        lx.idx = bp;
         let lex: []const u8 = src[start..lx.idx];
         var bkind: u16 = TK_BUILTIN;
         if (diag.slices_equal(lex, "@borrows")) { bkind = TK_KW_BORROWS; }
@@ -321,19 +418,21 @@ pub impl fn lexer_next(inout lx: Lexer, in src: []const u8) -> Token caps(pure) 
         };
     }
 
-    // Identifier / keyword
+    // Identifier / keyword fast-scan
     if (is_ident_start(ch)) {
-        let _id0: u8 = lex_advance(lx, src);
-        while (lx.idx < src.len && is_ident_cont(src[lx.idx]))
-            invariant lx.idx <= src.len;
+        var ip: usize = start + 1;
+        while (ip < src.len && is_ident_cont(src[ip]))
+            invariant ip <= src.len;
         {
-            let _id1: u8 = lex_advance(lx, src);
+            ip = ip + 1;
         }
-        let kind: u16 = classify_keyword(src[start..lx.idx]);
+        lx.col = lx.col + (ip - start);
+        lx.idx = ip;
+        let kind: u16 = classify_keyword(src[start..ip]);
         return Token {
             .kind = kind,
-            .lexeme = diag.slice_span_new(start, lx.idx - start),
-            .span = diag.span_new(start, lx.idx, sline, scol),
+            .lexeme = diag.slice_span_new(start, ip - start),
+            .span = diag.span_new(start, ip, sline, scol),
         };
     }
 
