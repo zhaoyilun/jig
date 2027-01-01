@@ -24,6 +24,9 @@ pub struct TirNativeReport {
     copy_propagated: u32,
     cse_eliminated: u32,
     licm_hoisted: u32,
+    dse_eliminated: u32,
+    sccp_folded: u32,
+    gvn_eliminated: u32,
     reg_assigned: u32,
     spilled_locals: u32,
     xmm_assigned: u32,
@@ -48,6 +51,9 @@ pub impl fn tir_report_init() -> TirNativeReport caps(pure) {
         .copy_propagated = 0,
         .cse_eliminated = 0,
         .licm_hoisted = 0,
+        .dse_eliminated = 0,
+        .sccp_folded = 0,
+        .gvn_eliminated = 0,
         .reg_assigned = 0,
         .spilled_locals = 0,
         .xmm_assigned = 0,
@@ -448,6 +454,9 @@ pub impl fn run_native_tir_pipeline(
     rep.copy_propagated = tstats.copy_propagated;
     rep.cse_eliminated = tstats.cse_eliminated;
     rep.licm_hoisted = tstats.licm_hoisted;
+    rep.dse_eliminated = tstats.dse_eliminated;
+    rep.sccp_folded = tstats.sccp_folded;
+    rep.gvn_eliminated = tstats.gvn_eliminated;
 
     var max_regs: usize = 5;
     if (target_win) { max_regs = 7; }

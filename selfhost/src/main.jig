@@ -1152,6 +1152,12 @@ impl fn main() -> !void caps(alloc, io.stdin, io.stdout, io.fs, io.proc, env, un
                     let _r12: bool = diag.append_usize(bos, rpos, @as(usize, trep.cse_eliminated));
                     let _r13: bool = diag.append_slice(bos, rpos, ",\"licm\":");
                     let _r14: bool = diag.append_usize(bos, rpos, @as(usize, trep.licm_hoisted));
+                    let _r14a: bool = diag.append_slice(bos, rpos, ",\"dse\":");
+                    let _r14b: bool = diag.append_usize(bos, rpos, @as(usize, trep.dse_eliminated));
+                    let _r14c: bool = diag.append_slice(bos, rpos, ",\"sccp\":");
+                    let _r14d: bool = diag.append_usize(bos, rpos, @as(usize, trep.sccp_folded));
+                    let _r14e: bool = diag.append_slice(bos, rpos, ",\"gvn\":");
+                    let _r14f: bool = diag.append_usize(bos, rpos, @as(usize, trep.gvn_eliminated));
                     let _r15: bool = diag.append_slice(bos, rpos, ",\"sroa\":");
                     let _r15b: bool = diag.append_usize(bos, rpos, @as(usize, trep.sroa_promoted));
                     let _r15c: bool = diag.append_slice(bos, rpos, ",\"elided_checks\":");

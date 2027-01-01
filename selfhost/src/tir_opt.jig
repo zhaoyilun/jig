@@ -19,6 +19,9 @@ pub struct TirOptStats {
     copy_propagated: u32,
     cse_eliminated: u32,
     licm_hoisted: u32,
+    dse_eliminated: u32,
+    sccp_folded: u32,
+    gvn_eliminated: u32,
 }
 
 pub spec fn tir_opt_stats_init() -> TirOptStats caps(pure);
@@ -34,6 +37,9 @@ pub impl fn tir_opt_stats_init() -> TirOptStats caps(pure) {
         .copy_propagated = 0,
         .cse_eliminated = 0,
         .licm_hoisted = 0,
+        .dse_eliminated = 0,
+        .sccp_folded = 0,
+        .gvn_eliminated = 0,
     };
 }
 
@@ -328,6 +334,194 @@ impl fn hoist_loop_invariants(
     }
 }
 
+// Phase R #7a: Local Dead-Store Elimination (DSE) — remove overwritten pure STMT_ASSIGN with no intervening read
+spec fn dse_block_stmts(
+    in bb_h: Handle(tir.TirBlock),
+    in escaped: []const bool,
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+    inout stats: TirOptStats,
+) -> void caps(pure);
+
+impl fn dse_block_stmts(
+    in bb_h: Handle(tir.TirBlock),
+    in escaped: []const bool,
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+    inout stats: TirOptStats,
+) -> void caps(pure) {
+    let bb_o: ?tir.TirBlock = block_arena.get(bb_h);
+    if (bb_o == null) { return; }
+    let bb: tir.TirBlock = bb_o.?;
+    var s_handles: [256]?Handle(tir.TirStmt) = [null; 256];
+    var s_dead: [256]bool = [false; 256];
+    var scnt: usize = 0;
+    var cur: ?Handle(tir.TirStmt) = bb.stmts;
+    while (cur != null && scnt < 256) {
+        s_handles[scnt] = cur;
+        scnt = scnt + 1;
+        let so: ?tir.TirStmt = stmt_arena.get(cur.?);
+        if (so == null) { break; }
+        cur = so.?.next;
+    }
+    if (scnt < 2 || cur != null) { return; }
+
+    var overwritten: [128]bool = [false; 128];
+    var dropped_any: bool = false;
+    var idx: usize = scnt;
+    while (idx > 0) {
+        idx = idx - 1;
+        let sh: Handle(tir.TirStmt) = s_handles[idx].?;
+        let so: ?tir.TirStmt = stmt_arena.get(sh);
+        if (so == null) { continue; }
+        let st: tir.TirStmt = so.?;
+        let di: usize = @as(usize, st.dst_local);
+        let si: usize = @as(usize, st.src_local);
+        if (st.kind == tir.STMT_ASSIGN && di > 0 && di < 128 && !escaped[di] && overwritten[di]) {
+            s_dead[idx] = true;
+            dropped_any = true;
+            stats.dse_eliminated = stats.dse_eliminated + 1;
+            continue;
+        }
+        if (st.kind == tir.STMT_ASSIGN && di > 0 && di < 128 && !escaped[di]) {
+            overwritten[di] = true;
+        }
+        if (si > 0 && si < 128) {
+            overwritten[si] = false;
+        }
+        if (st.kind == tir.STMT_CALL) {
+            if (di > 0 && di < 128) { overwritten[di] = false; }
+        }
+    }
+    if (!dropped_any) { return; }
+    var new_head: ?Handle(tir.TirStmt) = null;
+    var prev_kept: ?Handle(tir.TirStmt) = null;
+    var ki: usize = 0;
+    while (ki < scnt) {
+        if (!s_dead[ki]) {
+            let sh2: Handle(tir.TirStmt) = s_handles[ki].?;
+            if (new_head == null) {
+                new_head = sh2;
+            } else if (prev_kept != null) {
+                let pkh: Handle(tir.TirStmt) = prev_kept.?;
+                let pko: ?tir.TirStmt = stmt_arena.get(pkh);
+                if (pko != null) {
+                    let pk: tir.TirStmt = pko.?;
+                    let _ok: bool = stmt_arena.set(pkh, tir.tir_stmt_make(pk.kind, pk.dst_local, pk.src_local, pk.aux_val, pk.span, sh2));
+                }
+            }
+            prev_kept = sh2;
+        }
+        ki = ki + 1;
+    }
+    if (prev_kept != null) {
+        let lkh: Handle(tir.TirStmt) = prev_kept.?;
+        let lko: ?tir.TirStmt = stmt_arena.get(lkh);
+        if (lko != null) {
+            let lk: tir.TirStmt = lko.?;
+            let _ok2: bool = stmt_arena.set(lkh, tir.tir_stmt_make(lk.kind, lk.dst_local, lk.src_local, lk.aux_val, lk.span, null));
+        }
+    }
+    let _okb: bool = block_arena.set(bb_h, tir.tir_block_make(bb.id, new_head, bb.term_kind, bb.target_bb, bb.else_bb, bb.next));
+}
+
+// Phase R #7b: Cross-block GVN (dominating entry value table) + SCCP degenerate branch folding
+spec fn gvn_sccp_fn(
+    in f: tir.TirFn,
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+    inout stats: TirOptStats,
+) -> void caps(pure);
+
+impl fn gvn_sccp_fn(
+    in f: tir.TirFn,
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+    inout stats: TirOptStats,
+) -> void caps(pure) {
+    // Count definitions per local across entire function (single-def locals are SSA-invariant)
+    var fn_def_cnt: [128]u16 = [0; 128];
+    var bc0: ?Handle(tir.TirBlock) = f.blocks;
+    while (bc0 != null) {
+        let bo0: ?tir.TirBlock = block_arena.get(bc0.?);
+        if (bo0 == null) { break; }
+        let bb0: tir.TirBlock = bo0.?;
+        var sc0: ?Handle(tir.TirStmt) = bb0.stmts;
+        while (sc0 != null) {
+            let so0: ?tir.TirStmt = stmt_arena.get(sc0.?);
+            if (so0 == null) { break; }
+            let st0: tir.TirStmt = so0.?;
+            if (st0.kind == tir.STMT_ASSIGN || st0.kind == tir.STMT_CALL) {
+                let di0: usize = @as(usize, st0.dst_local);
+                if (di0 < 128) { fn_def_cnt[di0] = fn_def_cnt[di0] + 1; }
+            }
+            sc0 = st0.next;
+        }
+        bc0 = bb0.next;
+    }
+    // Collect entry-block SSA-invariant expressions for cross-block GVN
+    var gvn_src: [64]u32 = [0; 64];
+    var gvn_aux: [64]i64 = [0; 64];
+    var gvn_dst: [64]u32 = [0; 64];
+    var gvn_cnt: usize = 0;
+    if (f.blocks != null) {
+        let eb_o: ?tir.TirBlock = block_arena.get(f.blocks.?);
+        if (eb_o != null) {
+            var es: ?Handle(tir.TirStmt) = eb_o.?.stmts;
+            while (es != null && gvn_cnt < 64) {
+                let eso: ?tir.TirStmt = stmt_arena.get(es.?);
+                if (eso == null) { break; }
+                let est: tir.TirStmt = eso.?;
+                let edi: usize = @as(usize, est.dst_local);
+                let esi: usize = @as(usize, est.src_local);
+                if (est.kind == tir.STMT_ASSIGN && est.src_local > 0 && est.aux_val != 0 &&
+                    edi > 0 && edi < 128 && fn_def_cnt[edi] == 1 && esi < 128 && fn_def_cnt[esi] <= 1) {
+                    gvn_src[gvn_cnt] = est.src_local;
+                    gvn_aux[gvn_cnt] = est.aux_val;
+                    gvn_dst[gvn_cnt] = est.dst_local;
+                    gvn_cnt = gvn_cnt + 1;
+                }
+                es = est.next;
+            }
+        }
+    }
+    // Apply GVN to dominated blocks + SCCP branch folding
+    var bc1: ?Handle(tir.TirBlock) = f.blocks;
+    while (bc1 != null) {
+        let bh1: Handle(tir.TirBlock) = bc1.?;
+        let bo1: ?tir.TirBlock = block_arena.get(bh1);
+        if (bo1 == null) { break; }
+        let bb1: tir.TirBlock = bo1.?;
+        if (bb1.id > 0 && gvn_cnt > 0) {
+            var sc1: ?Handle(tir.TirStmt) = bb1.stmts;
+            while (sc1 != null) {
+                let sh1: Handle(tir.TirStmt) = sc1.?;
+                let so1: ?tir.TirStmt = stmt_arena.get(sh1);
+                if (so1 == null) { break; }
+                let st1: tir.TirStmt = so1.?;
+                if (st1.kind == tir.STMT_ASSIGN && st1.src_local > 0 && st1.aux_val != 0) {
+                    var gi: usize = 0;
+                    while (gi < gvn_cnt) {
+                        if (gvn_src[gi] == st1.src_local && gvn_aux[gi] == st1.aux_val && gvn_dst[gi] != st1.dst_local) {
+                            let _gok: bool = stmt_arena.set(sh1, tir.tir_stmt_make(st1.kind, st1.dst_local, gvn_dst[gi], 0, st1.span, st1.next));
+                            stats.gvn_eliminated = stats.gvn_eliminated + 1;
+                            break;
+                        }
+                        gi = gi + 1;
+                    }
+                }
+                sc1 = st1.next;
+            }
+        }
+        // SCCP: fold degenerate TERM_BRANCH (target_bb == else_bb) to unconditional TERM_GOTO
+        if (bb1.term_kind == tir.TERM_BRANCH && bb1.target_bb == bb1.else_bb) {
+            let _fok: bool = block_arena.set(bh1, tir.tir_block_make(bb1.id, bb1.stmts, tir.TERM_GOTO, bb1.target_bb, 0, bb1.next));
+            stats.sccp_folded = stats.sccp_folded + 1;
+        }
+        bc1 = bb1.next;
+    }
+}
+
 // Optimize all functions in a lowered TIR module
 pub spec fn optimize_tir_module(
     in fn_head: ?Handle(tir.TirFn),
@@ -414,6 +608,7 @@ pub impl fn optimize_tir_module(
                 stats.pruned_blocks = stats.pruned_blocks + 1;
             } else {
                 opt_block_stmts(bh, opt_proven, is_loop_bb, block_arena, stmt_arena, stats);
+                dse_block_stmts(bh, escaped[0..128], block_arena, stmt_arena, stats);
                 if (is_loop_bb && prev_bh != null) {
                     hoist_loop_invariants(prev_bh.?, bh, block_arena, stmt_arena, stats);
                 }
@@ -424,6 +619,7 @@ pub impl fn optimize_tir_module(
             prev_bh = bh;
             bcur = bb.next;
         }
+        gvn_sccp_fn(f, block_arena, stmt_arena, stats);
 
         fcur = f.next;
     }
