@@ -351,6 +351,21 @@ impl fn tc_cmp_ri(inout code: []u8, inout cpos: usize, in lhs_r: i8, in v: i64) 
         tc3(code, cpos, 0x48 | le, 0x81, 0xF8 | lc); tc_i32(code, cpos, @as(i32, v));
     }
 }
+spec fn tc_lea_ri(inout code: []u8, inout cpos: usize, in dst_r: i8, in src_r: i8, in disp: i64) -> void caps(pure);
+impl fn tc_lea_ri(inout code: []u8, inout cpos: usize, in dst_r: i8, in src_r: i8, in disp: i64) -> void caps(pure) {
+    let de: u8 = tc_hw_ext(dst_r); let dc: u8 = tc_hw_enc(dst_r);
+    let se: u8 = tc_hw_ext(src_r); let sc: u8 = tc_hw_enc(src_r);
+    let rex: u8 = 0x48 | (de << 2) | se;
+    if (disp >= -128 && disp <= 127) {
+        tc3(code, cpos, rex, 0x8D, 0x40 | (dc << 3) | sc);
+        if (sc == 4) { tc1(code, cpos, 0x24); }
+        tc1(code, cpos, @as(u8, disp & 255));
+    } else {
+        tc3(code, cpos, rex, 0x8D, 0x80 | (dc << 3) | sc);
+        if (sc == 4) { tc1(code, cpos, 0x24); }
+        tc_i32(code, cpos, @as(i32, disp));
+    }
+}
 
 // TIR-native CFG shrink-wrapping: emit frameless base-case fast-path before prologue
 spec fn tc_try_shrink_wrap(
@@ -475,6 +490,7 @@ impl fn linear_scan_fn(
     }
 
     // Mark all parameters live from point 1
+    var p_cnt_ls: usize = 0;
     var lcur: ?Handle(tir.TirLocal) = f.locals;
     while (lcur != null) {
         let lo: ?tir.TirLocal = local_arena.get(lcur.?);
@@ -483,6 +499,7 @@ impl fn linear_scan_fn(
         let li: usize = @as(usize, loc.id);
         if (loc.is_param && li < nloc) {
             is_param_loc[li] = true;
+            p_cnt_ls = p_cnt_ls + 1;
             lstart[li] = 1;
             lend[li] = 1;
             lweight[li] = 5;
@@ -584,7 +601,7 @@ impl fn linear_scan_fn(
         let st_pt: u32 = lstart[best_i];
         let en_pt: u32 = lend[best_i];
         var max_r_for_loc: usize = eff_regs;
-        if (is_param_loc[best_i] && max_r_for_loc > max_regs) { max_r_for_loc = max_regs; }
+        if (is_param_loc[best_i] && p_cnt_ls > 2 && max_r_for_loc > max_regs) { max_r_for_loc = max_regs; }
         var chosen: i8 = -1;
         var ri: usize = 0;
         while (ri < max_r_for_loc && ri < 10) {
@@ -783,6 +800,12 @@ impl fn emit_tir_fn_x64(
                     if (dst_r >= 0 && src_r >= 0) {
                         if (fit32 && op_tag == 3) {
                             tc_imul_rri(code, cpos, dst_r, src_r, rhs_raw);
+                            emitted_direct = true;
+                        } else if (fit32 && dst_r != src_r && op_tag == 1) {
+                            tc_lea_ri(code, cpos, dst_r, src_r, rhs_raw);
+                            emitted_direct = true;
+                        } else if (fit32 && dst_r != src_r && op_tag == 2 && rhs_raw > -2147483648) {
+                            tc_lea_ri(code, cpos, dst_r, src_r, 0 - rhs_raw);
                             emitted_direct = true;
                         } else if (fit32 && (op_tag == 1 || op_tag == 2 || op_tag == 6 || op_tag == 7 || op_tag == 8)) {
                             if (dst_r != src_r) { tc_mov_rr(code, cpos, dst_r, src_r); }
@@ -1392,4 +1415,131 @@ pub impl fn emit_native_tir_executable(
     bb_arena.deinit();
     st_arena.deinit();
     return exe_len;
+}
+
+// Phase AD: Single-function TIR mid-end + linear-scan + x86-64 codegen hook for default --backend=native
+spec fn try_emit_single_fn_tir_inner(
+    in d: ast.DeclNode,
+    in src: []const u8,
+    in param_arena: Arena(ast.ParamNode),
+    in opt_proven: bool,
+    in target_win: bool,
+    inout code: []u8,
+    inout cpos: usize,
+    inout call_patch_pos: []usize,
+    inout call_name_st: []usize,
+    inout call_name_ln: []usize,
+    inout call_patch_cnt: usize,
+) -> !bool caps(alloc);
+
+impl fn try_emit_single_fn_tir_inner(
+    in d: ast.DeclNode,
+    in src: []const u8,
+    in param_arena: Arena(ast.ParamNode),
+    in opt_proven: bool,
+    in target_win: bool,
+    inout code: []u8,
+    inout cpos: usize,
+    inout call_patch_pos: []usize,
+    inout call_name_st: []usize,
+    inout call_name_ln: []usize,
+    inout call_patch_cnt: usize,
+) -> !bool caps(alloc) {
+    if (cpos + 8192 > code.len || call_patch_cnt + 64 > call_patch_pos.len) {
+        return false;
+    }
+    let saved_cpos: usize = cpos;
+    let saved_cp: usize = call_patch_cnt;
+
+    var fn_arena: Arena(tir.TirFn) = Arena(tir.TirFn).init();
+    var loc_arena: Arena(tir.TirLocal) = Arena(tir.TirLocal).init();
+    var bb_arena: Arena(tir.TirBlock) = Arena(tir.TirBlock).init();
+    var st_arena: Arena(tir.TirStmt) = Arena(tir.TirStmt).init();
+
+    let fh: Handle(tir.TirFn) = try tir_lower.lower_single_fn_to_tir(
+        d, src, param_arena, fn_arena, loc_arena, bb_arena, st_arena,
+    );
+    let fhead: ?Handle(tir.TirFn) = fh;
+    let _tstats: tir_opt.TirOptStats = tir_opt.optimize_tir_module(
+        fhead, opt_proven, fn_arena, loc_arena, bb_arena, st_arena,
+    );
+    let bc_rc: u16 = tir_opt.verify_tir_cfg_borrows(
+        fhead, fn_arena, loc_arena, bb_arena, st_arena,
+    );
+    let fo: ?tir.TirFn = fn_arena.get(fh);
+    if (bc_rc != 0 || fo == null) {
+        fn_arena.deinit(); loc_arena.deinit(); bb_arena.deinit(); st_arena.deinit();
+        return false;
+    }
+    let f: tir.TirFn = fo.?;
+    if (f.local_count >= 240 || f.block_count >= 120) {
+        fn_arena.deinit(); loc_arena.deinit(); bb_arena.deinit(); st_arena.deinit();
+        return false;
+    }
+
+    var max_regs: usize = 5;
+    if (target_win) { max_regs = 7; }
+    var reg_of_buf: [256]i8 = [-1; 256];
+    var reg_of_s: []i8 = reg_of_buf[0..256];
+    let reg_of_cs: []const i8 = reg_of_buf[0..256];
+    var d1: u32 = 0;
+    var d2: u32 = 0;
+    var d3: u32 = 0;
+    var d4: u32 = 0;
+    var d5: u32 = 0;
+    var d6: u32 = 0;
+
+    let used_r: usize = linear_scan_fn(
+        f, max_regs, loc_arena, bb_arena, st_arena, reg_of_s, d1, d2,
+    );
+    emit_tir_fn_x64(
+        f, target_win, reg_of_cs, used_r, 0, loc_arena, bb_arena, st_arena, code, cpos,
+        call_patch_pos, call_name_st, call_name_ln, call_patch_cnt,
+        d3, d4, d5, d6,
+    );
+
+    fn_arena.deinit();
+    loc_arena.deinit();
+    bb_arena.deinit();
+    st_arena.deinit();
+
+    if (cpos <= saved_cpos) {
+        cpos = saved_cpos;
+        call_patch_cnt = saved_cp;
+        return false;
+    }
+    return true;
+}
+
+pub spec fn try_emit_single_fn_tir(
+    in d: ast.DeclNode,
+    in src: []const u8,
+    in param_arena: Arena(ast.ParamNode),
+    in opt_proven: bool,
+    in target_win: bool,
+    inout code: []u8,
+    inout cpos: usize,
+    inout call_patch_pos: []usize,
+    inout call_name_st: []usize,
+    inout call_name_ln: []usize,
+    inout call_patch_cnt: usize,
+) -> bool caps(alloc);
+
+pub impl fn try_emit_single_fn_tir(
+    in d: ast.DeclNode,
+    in src: []const u8,
+    in param_arena: Arena(ast.ParamNode),
+    in opt_proven: bool,
+    in target_win: bool,
+    inout code: []u8,
+    inout cpos: usize,
+    inout call_patch_pos: []usize,
+    inout call_name_st: []usize,
+    inout call_name_ln: []usize,
+    inout call_patch_cnt: usize,
+) -> bool caps(alloc) {
+    return try_emit_single_fn_tir_inner(
+        d, src, param_arena, opt_proven, target_win,
+        code, cpos, call_patch_pos, call_name_st, call_name_ln, call_patch_cnt,
+    ) catch false;
 }

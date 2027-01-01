@@ -5,6 +5,7 @@ import nobj = "./native_obj.jig";
 import nm2 = "./native_m2.jig";
 import x64e = "./x64_enc.jig";
 import nxe = "./native_x64_expr.jig";
+import ntir = "./native_tir_x64.jig";
 
 impl fn nx_peek(inout st: nxe.NativeState, in src: []const u8) -> lex.Token caps(pure) {
     if (st.pk_valid && st.pk_at == st.lx_idx && st.pk_end == st.end_b) {
@@ -1432,7 +1433,7 @@ pub spec fn emit_native_x64_executable(
     in param_arena: Arena(ast.ParamNode),
     in target_win: bool,
     inout out: []u8
-) -> usize caps(pure);
+) -> usize caps(alloc);
 
 pub impl fn emit_native_x64_executable(
     in head: ?Handle(ast.DeclNode),
@@ -1441,7 +1442,7 @@ pub impl fn emit_native_x64_executable(
     in param_arena: Arena(ast.ParamNode),
     in target_win: bool,
     inout out: []u8
-) -> usize caps(pure) {
+) -> usize caps(alloc) {
     return emit_native_x64_full(head, src, decl_arena, param_arena, target_win, false, out);
 }
 
@@ -1453,7 +1454,217 @@ pub spec fn emit_native_x64_full(
     in target_win: bool,
     in emit_obj: bool,
     inout out: []u8
-) -> usize caps(pure);
+) -> usize caps(alloc);
+
+// Phase AD: Strict soundness gate for auto-routing pure scalar i64 arithmetic functions to TIR
+spec fn nx_can_route_tir(
+    in st: nxe.NativeState,
+    in src: []const u8,
+    in d: ast.DeclNode,
+    in param_arena: Arena(ast.ParamNode),
+    in bsp: x64e.BodySpan,
+    in fn_cursor: usize
+) -> bool caps(pure);
+
+impl fn nx_can_route_tir(
+    in st: nxe.NativeState,
+    in src: []const u8,
+    in d: ast.DeclNode,
+    in param_arena: Arena(ast.ParamNode),
+    in bsp: x64e.BodySpan,
+    in fn_cursor: usize
+) -> bool caps(pure) {
+    if (bsp.len < 4 || bsp.len > 8192 || fn_cursor >= st.fn_cnt) { return false; }
+    if (st.cur_fn_ret_sbytes != 0 || st.m2.cur_fn_is_err || st.cur_fn_ret_u32 || st.fn_ret_f64[fn_cursor]) { return false; }
+    if (!st.fn_all_int_params[fn_cursor] || st.fn_param_cnt[fn_cursor] > 4) { return false; }
+    let fn_nm: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
+    if (diag.slices_equal(fn_nm, "main")) { return false; }
+
+    // Require explicit `-> i64` return type in function header
+    var lxh: lex.Lexer = lex.lexer_init();
+    lxh.idx = d.span.byte_start;
+    var ret_ok: bool = false;
+    while (lxh.idx < bsp.start) {
+        let th: lex.Token = lex.lexer_next(lxh, src);
+        if (th.kind == lex.TK_EOF || th.span.byte_start >= bsp.start) { break; }
+        if (th.kind == lex.TK_ARROW) {
+            let trt: lex.Token = lex.lexer_next(lxh, src);
+            if (trt.kind == lex.TK_IDENT && diag.slices_equal(src[trt.lexeme.start..(trt.lexeme.start + trt.lexeme.len)], "i64")) {
+                ret_ok = true;
+            }
+            break;
+        }
+    }
+    if (!ret_ok) { return false; }
+
+    // Collect parameter names and verify each parameter is `in ... : i64`
+    var loc_st: [64]usize = [0; 64];
+    var loc_ln: [64]usize = [0; 64];
+    var loc_cnt: usize = 0;
+    var pc: ?Handle(ast.ParamNode) = d.params;
+    while (pc != null) {
+        let po_n: ?ast.ParamNode = param_arena.get(pc.?);
+        if (po_n == null) { break; }
+        let pm: ast.ParamNode = po_n.?;
+        if (pm.mode == nxe.PASS_INOUT || loc_cnt >= 4) { return false; }
+        var lxp: lex.Lexer = lex.lexer_init();
+        lxp.idx = pm.name.start + pm.name.len;
+        let t_colp: lex.Token = lex.lexer_next(lxp, src);
+        if (t_colp.kind != lex.TK_COLON) { return false; }
+        let t_typ: lex.Token = lex.lexer_next(lxp, src);
+        if (t_typ.kind != lex.TK_IDENT || !diag.slices_equal(src[t_typ.lexeme.start..(t_typ.lexeme.start + t_typ.lexeme.len)], "i64")) {
+            return false;
+        }
+        let pnm: []const u8 = src[pm.name.start..(pm.name.start + pm.name.len)];
+        var di: usize = 0;
+        while (di < loc_cnt) {
+            if (loc_ln[di] == pm.name.len && diag.slices_equal(src[loc_st[di]..(loc_st[di] + loc_ln[di])], pnm)) { return false; }
+            di = di + 1;
+        }
+        loc_st[loc_cnt] = pm.name.start;
+        loc_ln[loc_cnt] = pm.name.len;
+        loc_cnt = loc_cnt + 1;
+        pc = pm.next;
+    }
+
+    // Token-by-token soundness scan of body
+    var lx: lex.Lexer = lex.lexer_init();
+    lx.idx = bsp.start + 1;
+    let end_b: usize = bsp.start + bsp.len - 1;
+    var in_cond: bool = false;
+    var cond_depth: usize = 0;
+    var cond_cmp_cnt: usize = 0;
+    var prev_kind: u16 = lex.TK_LBRACE;
+    var prev_unary_minus: bool = false;
+
+    while (lx.idx < end_b) {
+        let tk: lex.Token = lex.lexer_next(lx, src);
+        if (tk.kind == lex.TK_EOF || tk.span.byte_start >= end_b) { break; }
+        let k: u16 = tk.kind;
+
+        if (prev_unary_minus && k == lex.TK_LPAREN) { return false; }
+        prev_unary_minus = false;
+
+        if (k == lex.TK_KW_LET || k == lex.TK_KW_VAR) {
+            if (in_cond || loc_cnt >= 64) { return false; }
+            let nt: lex.Token = lex.lexer_next(lx, src);
+            if (nt.kind != lex.TK_IDENT) { return false; }
+            let lnm: []const u8 = src[nt.lexeme.start..(nt.lexeme.start + nt.lexeme.len)];
+            var dj: usize = 0;
+            while (dj < loc_cnt) {
+                if (loc_ln[dj] == nt.lexeme.len && diag.slices_equal(src[loc_st[dj]..(loc_st[dj] + loc_ln[dj])], lnm)) { return false; }
+                dj = dj + 1;
+            }
+            loc_st[loc_cnt] = nt.lexeme.start;
+            loc_ln[loc_cnt] = nt.lexeme.len;
+            loc_cnt = loc_cnt + 1;
+            let t2: lex.Token = lex.lexer_next(lx, src);
+            if (t2.kind == lex.TK_COLON) {
+                let tt: lex.Token = lex.lexer_next(lx, src);
+                if (tt.kind != lex.TK_IDENT || !diag.slices_equal(src[tt.lexeme.start..(tt.lexeme.start + tt.lexeme.len)], "i64")) {
+                    return false;
+                }
+                let teq: lex.Token = lex.lexer_next(lx, src);
+                if (teq.kind != lex.TK_EQ) { return false; }
+            } else if (t2.kind != lex.TK_EQ) {
+                return false;
+            }
+            prev_kind = lex.TK_EQ;
+            continue;
+        }
+
+        if (k == lex.TK_KW_IF || k == lex.TK_KW_WHILE) {
+            if (in_cond) { return false; }
+            let tlp: lex.Token = lex.lexer_next(lx, src);
+            if (tlp.kind != lex.TK_LPAREN) { return false; }
+            let sv_p: usize = lx.idx;
+            let tpk: lex.Token = lex.lexer_next(lx, src);
+            lx.idx = sv_p;
+            if (tpk.kind == lex.TK_LPAREN) { return false; }
+            in_cond = true;
+            cond_depth = 1;
+            cond_cmp_cnt = 0;
+            prev_kind = lex.TK_LPAREN;
+            continue;
+        }
+
+        if (k == lex.TK_LT || k == lex.TK_LT_EQ || k == lex.TK_GT || k == lex.TK_GT_EQ || k == lex.TK_EQ_EQ || k == lex.TK_BANG_EQ) {
+            if (!in_cond || cond_depth != 1) { return false; }
+            cond_cmp_cnt = cond_cmp_cnt + 1;
+            prev_kind = k;
+            continue;
+        }
+
+        if (k == lex.TK_LPAREN) {
+            if (in_cond) { cond_depth = cond_depth + 1; }
+            prev_kind = k;
+            continue;
+        }
+        if (k == lex.TK_RPAREN) {
+            if (in_cond) {
+                if (cond_depth == 0) { return false; }
+                cond_depth = cond_depth - 1;
+                if (cond_depth == 0) {
+                    if (cond_cmp_cnt != 1) { return false; }
+                    in_cond = false;
+                }
+            }
+            prev_kind = k;
+            continue;
+        }
+
+        if (k == lex.TK_IDENT) {
+            let sv_i: usize = lx.idx;
+            let tn: lex.Token = lex.lexer_next(lx, src);
+            lx.idx = sv_i;
+            let inm: []const u8 = src[tk.lexeme.start..(tk.lexeme.start + tk.lexeme.len)];
+            if (tn.kind == lex.TK_LPAREN) {
+                // Direct call must target a local pure-scalar i64 function in st
+                var found_fn: bool = false;
+                var fi: usize = 0;
+                while (fi < st.fn_cnt) {
+                    if (st.fn_name_lens[fi] == tk.lexeme.len && diag.slices_equal(src[st.fn_name_starts[fi]..(st.fn_name_starts[fi] + st.fn_name_lens[fi])], inm)) {
+                        if (st.fn_all_int_params[fi] && st.fn_param_cnt[fi] <= 4 && st.fn_ret_sbytes[fi] == 0 && !st.fn_ret_u32[fi] && !st.fn_ret_f64[fi] && !st.m2.fn_ret_err[fi]) {
+                            found_fn = true;
+                        }
+                        break;
+                    }
+                    fi = fi + 1;
+                }
+                if (!found_fn) { return false; }
+            } else {
+                var found_loc: bool = false;
+                var li: usize = 0;
+                while (li < loc_cnt) {
+                    if (loc_ln[li] == tk.lexeme.len && diag.slices_equal(src[loc_st[li]..(loc_st[li] + loc_ln[li])], inm)) {
+                        found_loc = true;
+                        break;
+                    }
+                    li = li + 1;
+                }
+                if (!found_loc) { return false; }
+            }
+            prev_kind = k;
+            continue;
+        }
+
+        if (k == lex.TK_MINUS) {
+            if (prev_kind != lex.TK_IDENT && prev_kind != lex.TK_INT_LIT && prev_kind != lex.TK_RPAREN) {
+                prev_unary_minus = true;
+            }
+            prev_kind = k;
+            continue;
+        }
+
+        if (k == lex.TK_KW_RETURN || k == lex.TK_INT_LIT || k == lex.TK_LBRACE || k == lex.TK_RBRACE || k == lex.TK_SEMICOLON || k == lex.TK_COMMA || k == lex.TK_EQ || k == lex.TK_PLUS || k == lex.TK_STAR || k == lex.TK_SLASH || k == lex.TK_PERCENT || k == lex.TK_PLUS_PCT || k == lex.TK_MINUS_PCT || k == lex.TK_STAR_PCT || k == lex.TK_AMP || k == lex.TK_PIPE || k == lex.TK_CARET || k == lex.TK_LT_LT || k == lex.TK_GT_GT) {
+            prev_kind = k;
+            continue;
+        }
+        return false;
+    }
+    if (in_cond) { return false; }
+    return true;
+}
 
 
 // Phase Y #9: Loop-depth-weighted register rebalancing after prescan
@@ -1775,7 +1986,7 @@ pub impl fn emit_native_x64_full(
     in target_win: bool,
     in emit_obj: bool,
     inout out: []u8
-) -> usize caps(pure) {
+) -> usize caps(alloc) {
     var empty_lx0: lex.Lexer = lex.lexer_init();
     let empty_tk0: lex.Token = lex.lexer_next(empty_lx0, "");
     var st: nxe.NativeState = nxe.NativeState {
@@ -1940,6 +2151,22 @@ pub impl fn emit_native_x64_full(
             st.cur_fn_name_len = d.name.len;
             st.cur_fn_tco_params = 999;
             let bsp: x64e.BodySpan = x64e.find_body_span(src, d.span.byte_start);
+            // Phase AD: Auto-route pure scalar i64 arithmetic functions through TIR mid-end pipeline
+            if (nx_can_route_tir(st, src, d, param_arena, bsp, fn_cursor)) {
+                var tir_code_s: []u8 = st.code[0..524288];
+                var tir_cp_pos: []usize = st.call_patch_pos[0..4096];
+                var tir_cp_st: []usize = st.call_name_starts[0..4096];
+                var tir_cp_ln: []usize = st.call_name_lens[0..4096];
+                if (ntir.try_emit_single_fn_tir(
+                    d, src, param_arena, true, st.target_win,
+                    tir_code_s, st.code_len,
+                    tir_cp_pos, tir_cp_st, tir_cp_ln, st.call_reloc_cnt,
+                )) {
+                    fn_cursor = fn_cursor + 1;
+                    cur = d.next;
+                    continue;
+                }
+            }
             if (st.cur_fn_ret_sbytes == 0 && !st.m2.cur_fn_is_err && !diag.slices_equal(fn_nm, "main")) {
                 st.cur_fn_is_leaf = nx_scan_is_leaf(st, src, bsp);
                 if (st.cur_fn_is_leaf && fn_cursor < st.fn_cnt && st.fn_param_cnt[fn_cursor] <= 2) {
@@ -2222,7 +2449,7 @@ pub spec fn emit_native_x64_mod_obj(
     in target_win: bool,
     inout m2_pre: nm2.M2Meta,
     inout out: []u8
-) -> usize caps(pure);
+) -> usize caps(alloc);
 
 pub impl fn emit_native_x64_mod_obj(
     in head: ?Handle(ast.DeclNode),
@@ -2234,7 +2461,7 @@ pub impl fn emit_native_x64_mod_obj(
     in target_win: bool,
     inout m2_pre: nm2.M2Meta,
     inout out: []u8
-) -> usize caps(pure) {
+) -> usize caps(alloc) {
     var empty_lx1: lex.Lexer = lex.lexer_init();
     let empty_tk1: lex.Token = lex.lexer_next(empty_lx1, "");
     var st: nxe.NativeState = nxe.NativeState {
@@ -2302,6 +2529,22 @@ pub impl fn emit_native_x64_mod_obj(
             st.var_cnt = 0; st.var_gen = st.var_gen + 1; st.used_regs = 0; st.used_leaf_regs = 0; st.used_xmm = 0; st.xmm_save_off = 0;
             st.cur_fn_is_leaf = false; st.is_frameless_leaf = false; st.frame_bytes = 608; st.break_cnt = 0; st.in_loop = false;
             let bsp: x64e.BodySpan = x64e.find_body_span(src, d.span.byte_start);
+            // Phase AD: Auto-route pure scalar i64 arithmetic functions through TIR mid-end pipeline
+            if (nx_can_route_tir(st, src, d, param_arena, bsp, fn_cursor)) {
+                var tir_code_s2: []u8 = st.code[0..524288];
+                var tir_cp_pos2: []usize = st.call_patch_pos[0..4096];
+                var tir_cp_st2: []usize = st.call_name_starts[0..4096];
+                var tir_cp_ln2: []usize = st.call_name_lens[0..4096];
+                if (ntir.try_emit_single_fn_tir(
+                    d, src, param_arena, true, st.target_win,
+                    tir_code_s2, st.code_len,
+                    tir_cp_pos2, tir_cp_st2, tir_cp_ln2, st.call_reloc_cnt,
+                )) {
+                    fn_cursor = fn_cursor + 1;
+                    cur = d.next;
+                    continue;
+                }
+            }
             if (st.cur_fn_ret_sbytes == 0 && !st.m2.cur_fn_is_err && !diag.slices_equal(fn_nm, "main")) {
                 st.cur_fn_is_leaf = nx_scan_is_leaf(st, src, bsp);
                 if (st.cur_fn_is_leaf && fn_cursor < st.fn_cnt && st.fn_param_cnt[fn_cursor] <= 2) {

@@ -887,6 +887,67 @@ impl fn lower_fn_body(
     return bhead.?;
 }
 
+// Phase AD: Single-function lowering helper (shared by module lowering & native_x64 TIR auto-routing)
+pub spec fn lower_single_fn_to_tir(
+    in d: ast.DeclNode,
+    in src: []const u8,
+    in param_arena: Arena(ast.ParamNode),
+    inout fn_arena: Arena(tir.TirFn),
+    inout local_arena: Arena(tir.TirLocal),
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+) -> !Handle(tir.TirFn) caps(alloc);
+
+pub impl fn lower_single_fn_to_tir(
+    in d: ast.DeclNode,
+    in src: []const u8,
+    in param_arena: Arena(ast.ParamNode),
+    inout fn_arena: Arena(tir.TirFn),
+    inout local_arena: Arena(tir.TirLocal),
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+) -> !Handle(tir.TirFn) caps(alloc) {
+    var lhead: ?Handle(tir.TirLocal) = null;
+    var ltail: ?Handle(tir.TirLocal) = null;
+    var lid: u32 = 1;
+
+    var pcur: ?Handle(ast.ParamNode) = d.params;
+    while (pcur != null) {
+        let ph: Handle(ast.ParamNode) = pcur.?;
+        let p_opt: ?ast.ParamNode = param_arena.get(ph);
+        if (p_opt == null) { break; }
+        let pm: ast.ParamNode = p_opt.?;
+        let lh: Handle(tir.TirLocal) = try local_arena.alloc(
+            tir.tir_local_make(lid, pm.name, 7, pm.mode, true, false, null),
+        );
+        if (lhead == null) {
+            lhead = lh;
+            ltail = lh;
+        } else {
+            let th: Handle(tir.TirLocal) = ltail.?;
+            let prev_o: ?tir.TirLocal = local_arena.get(th);
+            if (prev_o != null) {
+                let pv: tir.TirLocal = prev_o.?;
+                let _ok: bool = local_arena.set(th, tir.tir_local_make(pv.id, pv.name, pv.ty_id, pv.pass_mode, pv.is_param, pv.is_linear, lh));
+            }
+            ltail = lh;
+        }
+        lid = lid + 1;
+        pcur = pm.next;
+    }
+
+    var bb_cnt: u32 = 1;
+    let entry_bb: Handle(tir.TirBlock) = try lower_fn_body(
+        src, d.span.byte_start, lid, lhead, ltail, local_arena, block_arena, stmt_arena, bb_cnt,
+    );
+    let fn_name_s: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
+    let is_main: bool = diag.slices_equal(fn_name_s, "main");
+    let fh: Handle(tir.TirFn) = try fn_arena.alloc(
+        tir.tir_fn_make(d.name, 7, 0, false, is_main, lhead, entry_bb, lid, bb_cnt, d.span, null),
+    );
+    return fh;
+}
+
 // Full lowering entry point (produces complete TirBlock + TirStmt CFG)
 pub spec fn lower_module_to_tir_full(
     in decl_head: ?Handle(ast.DeclNode),
@@ -919,43 +980,8 @@ pub impl fn lower_module_to_tir_full(
         if (d_opt == null) { break; }
         let d: ast.DeclNode = d_opt.?;
         if (d.kind == DECL_IMPL_FN) {
-            var lhead: ?Handle(tir.TirLocal) = null;
-            var ltail: ?Handle(tir.TirLocal) = null;
-            var lid: u32 = 1;
-
-            var pcur: ?Handle(ast.ParamNode) = d.params;
-            while (pcur != null) {
-                let ph: Handle(ast.ParamNode) = pcur.?;
-                let p_opt: ?ast.ParamNode = param_arena.get(ph);
-                if (p_opt == null) { break; }
-                let pm: ast.ParamNode = p_opt.?;
-                let lh: Handle(tir.TirLocal) = try local_arena.alloc(
-                    tir.tir_local_make(lid, pm.name, 7, pm.mode, true, false, null),
-                );
-                if (lhead == null) {
-                    lhead = lh;
-                    ltail = lh;
-                } else {
-                    let th: Handle(tir.TirLocal) = ltail.?;
-                    let prev_o: ?tir.TirLocal = local_arena.get(th);
-                    if (prev_o != null) {
-                        let pv: tir.TirLocal = prev_o.?;
-                        let _ok: bool = local_arena.set(th, tir.tir_local_make(pv.id, pv.name, pv.ty_id, pv.pass_mode, pv.is_param, pv.is_linear, lh));
-                    }
-                    ltail = lh;
-                }
-                lid = lid + 1;
-                pcur = pm.next;
-            }
-
-            var bb_cnt: u32 = 1;
-            let entry_bb: Handle(tir.TirBlock) = try lower_fn_body(
-                src, d.span.byte_start, lid, lhead, ltail, local_arena, block_arena, stmt_arena, bb_cnt,
-            );
-            let fn_name_s: []const u8 = src[d.name.start..(d.name.start + d.name.len)];
-            let is_main: bool = diag.slices_equal(fn_name_s, "main");
-            let fh: Handle(tir.TirFn) = try fn_arena.alloc(
-                tir.tir_fn_make(d.name, 7, 0, false, is_main, lhead, entry_bb, lid, bb_cnt, d.span, null),
+            let fh: Handle(tir.TirFn) = try lower_single_fn_to_tir(
+                d, src, param_arena, fn_arena, local_arena, block_arena, stmt_arena,
             );
             if (fhead == null) {
                 fhead = fh;
