@@ -18,6 +18,8 @@ extern fn jig_os_proc_spawn2(in prog: []const u8, in arg1: []const u8, in out_fd
 extern fn jig_os_proc_close_fd(in fd: i32) -> void caps(io.proc, unsafe_ffi);
 extern fn jig_os_proc_wait(in pid: i32, in stdin_fd: i32, in stdout_fd: i32, in stderr_fd: i32) -> i32 caps(io.proc, unsafe_ffi);
 extern fn jig_os_time_ms() -> i64 caps(io.fs, unsafe_ffi);
+extern fn jig_os_file_stat(in path: []const u8, inout out_meta: []u64) -> i32 caps(io.fs, unsafe_ffi);
+extern fn jig_os_copy_file(in src: []const u8, in dst: []const u8) -> i32 caps(io.fs, unsafe_ffi);
 
 
 const MAX_EXP_POOL: usize = 65536;
@@ -624,13 +626,113 @@ impl fn serialize_ce_snap(
 
 
 
-spec fn pe_cache_copy_file(in src_p: []const u8, in dst_p: []const u8) -> bool caps(io.fs);
-impl fn pe_cache_copy_file(in src_p: []const u8, in dst_p: []const u8) -> bool caps(io.fs) {
+spec fn pe_cache_copy_file(in src_p: []const u8, in dst_p: []const u8) -> bool caps(io.fs, unsafe_ffi);
+impl fn pe_cache_copy_file(in src_p: []const u8, in dst_p: []const u8) -> bool caps(io.fs, unsafe_ffi) {
+    if (jig_os_copy_file(src_p, dst_p) != 0) { return true; }
     var buf: [2621440]u8 = [0; 2621440];
     var bs: []u8 = buf[0..2621440];
     let nr: i64 = fs.fs_read_into(src_p, bs);
     if (nr <= 512) { return false; }
     return fs.fs_write_file_str(dst_p, buf[0..@as(usize, nr)]);
+}
+
+spec fn stat_idx_try_hit(in entry_path: []const u8, in self_exe: []const u8, in out_path: []const u8, in run_sema: bool) -> i64 caps(io.fs, unsafe_ffi);
+impl fn stat_idx_try_hit(in entry_path: []const u8, in self_exe: []const u8, in out_path: []const u8, in run_sema: bool) -> i64 caps(io.fs, unsafe_ffi) {
+    if (self_exe.len == 0) { return 0; }
+    var idx_p: [128]u8 = [0; 128];
+    var idx_ps: []u8 = idx_p[0..128];
+    var idx_pl: usize = 0;
+    let eh: u64 = fnv64_mix(14695981039346656037, entry_path);
+    let _i1: bool = diag.append_slice(idx_ps, idx_pl, ".jig-cache/sidx_");
+    append_hex64(idx_ps, idx_pl, eh);
+    let _i2: bool = diag.append_slice(idx_ps, idx_pl, ".bin");
+    var sbuf: [32768]u8 = [0; 32768];
+    var ss: []u8 = sbuf[0..32768];
+    let nr: i64 = fs.fs_read_into(idx_p[0..idx_pl], ss);
+    if (nr < 24) { return 0; }
+    let slen: usize = @as(usize, nr);
+    let sb: []const u8 = sbuf[0..slen];
+    if (snap_rd32(0, sb) != 0x4A535431) { return 0; }
+    var want_f: u32 = 0;
+    if (run_sema) { want_f = 1; }
+    if (snap_rd32(4, sb) != want_f) { return 0; }
+    let topo_c: usize = @as(usize, snap_rd32(8, sb));
+    let ecnt: usize = @as(usize, snap_rd32(12, sb));
+    let prog_fp: u64 = snap_rd64(16, sb);
+    if (ecnt < 2 || ecnt > 258 || topo_c == 0) { return 0; }
+    var pos: usize = 24;
+    var ei: usize = 0;
+    var meta: [2]u64 = [0; 2];
+    var ms: []u64 = meta[0..2];
+    while (ei < ecnt) {
+        if (pos + 20 > slen) { return 0; }
+        let mt: u64 = snap_rd64(pos, sb);
+        let sz: u64 = snap_rd64(pos + 8, sb);
+        let pl: usize = @as(usize, snap_rd32(pos + 16, sb));
+        pos = pos + 20;
+        if (pl == 0 || pos + pl > slen) { return 0; }
+        let fp_sl: []const u8 = sb[pos..(pos + pl)];
+        if (ei == 0 && !diag.slices_equal(fp_sl, self_exe)) { return 0; }
+        if (jig_os_file_stat(fp_sl, ms) == 0) { return 0; }
+        if (meta[0] != mt || meta[1] != sz) { return 0; }
+        pos = pos + pl;
+        ei = ei + 1;
+    }
+    var pe_p: [128]u8 = [0; 128];
+    var pe_ps: []u8 = pe_p[0..128];
+    var pe_pl: usize = 0;
+    let _p1: bool = diag.append_slice(pe_ps, pe_pl, ".jig-cache/pe_");
+    append_hex64(pe_ps, pe_pl, prog_fp);
+    let _p2: bool = diag.append_slice(pe_ps, pe_pl, ".exe");
+    if (jig_os_copy_file(pe_p[0..pe_pl], out_path) != 0) {
+        return @as(i64, topo_c);
+    }
+    return 0;
+}
+
+spec fn stat_idx_write(in entry_path: []const u8, in self_exe: []const u8, in mg: mod_graph.ModuleGraph, in run_sema: bool, in prog_fp: u64) -> void caps(io.fs, unsafe_ffi);
+impl fn stat_idx_write(in entry_path: []const u8, in self_exe: []const u8, in mg: mod_graph.ModuleGraph, in run_sema: bool, in prog_fp: u64) -> void caps(io.fs, unsafe_ffi) {
+    if (self_exe.len == 0 || mg.topo_count == 0) { return; }
+    var sbuf: [32768]u8 = [0; 32768];
+    var ss: []u8 = sbuf[0..32768];
+    var pos: usize = 0;
+    snap_put_u32(ss, pos, 0x4A535431);
+    var fval: u32 = 0;
+    if (run_sema) { fval = 1; }
+    snap_put_u32(ss, pos, fval);
+    snap_put_u32(ss, pos, @as(u32, mg.topo_count));
+    snap_put_u32(ss, pos, @as(u32, 1 + mg.topo_count));
+    snap_put_u64(ss, pos, prog_fp);
+    var meta: [2]u64 = [0; 2];
+    var ms: []u64 = meta[0..2];
+    if (jig_os_file_stat(self_exe, ms) == 0) { return; }
+    if (pos + 20 + self_exe.len > 32768) { return; }
+    snap_put_u64(ss, pos, meta[0]);
+    snap_put_u64(ss, pos, meta[1]);
+    snap_put_u32(ss, pos, @as(u32, self_exe.len));
+    var k0: usize = 0;
+    while (k0 < self_exe.len) { sbuf[pos] = self_exe[k0]; pos = pos + 1; k0 = k0 + 1; }
+    var ti: usize = 0;
+    while (ti < mg.topo_count) {
+        let mi: usize = mg.topo_order[ti];
+        let mp: []const u8 = mg.path_buf[mg.mod_path_st[mi]..(mg.mod_path_st[mi] + mg.mod_path_ln[mi])];
+        if (jig_os_file_stat(mp, ms) == 0) { return; }
+        if (pos + 20 + mp.len > 32768) { return; }
+        snap_put_u64(ss, pos, meta[0]);
+        snap_put_u64(ss, pos, meta[1]);
+        snap_put_u32(ss, pos, @as(u32, mp.len));
+        var k1: usize = 0;
+        while (k1 < mp.len) { sbuf[pos] = mp[k1]; pos = pos + 1; k1 = k1 + 1; }
+        ti = ti + 1;
+    }
+    var idx_p: [128]u8 = [0; 128];
+    var idx_ps: []u8 = idx_p[0..128];
+    var idx_pl: usize = 0;
+    let eh: u64 = fnv64_mix(14695981039346656037, entry_path);
+    let _i1: bool = diag.append_slice(idx_ps, idx_pl, ".jig-cache/sidx_");
+    append_hex64(idx_ps, idx_pl, eh);
+    let _i2: bool = diag.append_slice(idx_ps, idx_pl, ".bin");
+    let _ws: bool = fs.fs_write_file_str(idx_p[0..idx_pl], sbuf[0..pos]);
 }
 
 spec fn pe_cache_hash_file(in path: []const u8) -> u64 caps(io.fs);
@@ -675,6 +777,17 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
     let shard_idx: usize = @as(usize, (flags_and_jobs >> 16) & 255);
     var t0_ms: i64 = 0;
     if (show_timings && shard_idx == 0) { t0_ms = jig_os_time_ms(); }
+    if (use_cache && shard_idx == 0 && target_win && !emit_obj_only) {
+        let fast_mods: i64 = stat_idx_try_hit(entry_path, self_exe, out_path, run_sema);
+        if (fast_mods > 0) {
+            if (show_timings) {
+                let t_fh: i64 = jig_os_time_ms();
+                print_timings_json(0, t_fh - t0_ms, 0, 0, t_fh - t0_ms, @as(usize, fast_mods), true);
+            }
+            return fast_mods;
+        }
+    }
+    var saved_prog_fp: u64 = 0;
     var mg: mod_graph.ModuleGraph = mod_graph.graph_init();
     let ok_g: bool = mod_graph.load_module_graph(mg, entry_path);
     if (!ok_g || mg.mod_count == 0) {
@@ -865,12 +978,14 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
             ti0 = ti0 + 1;
         }
         // Whole-program PE32+ fast-path: zero lexing, zero DCE, zero worker spawning, zero relink
+        saved_prog_fp = prog_fp;
         if (use_cache && shard_idx == 0 && target_win && !emit_obj_only) {
             let _mk0: bool = fs.fs_mkdir(".jig-cache");
             let _pc1: bool = diag.append_slice(pe_cache_ps, pe_cache_pl, ".jig-cache/pe_");
             append_hex64(pe_cache_ps, pe_cache_pl, prog_fp);
             let _pc2: bool = diag.append_slice(pe_cache_ps, pe_cache_pl, ".exe");
             if (pe_cache_copy_file(pe_cache_p[0..pe_cache_pl], out_path)) {
+                stat_idx_write(entry_path, self_exe, mg, run_sema, prog_fp);
                 if (show_timings) {
                     let t_hit: i64 = jig_os_time_ms();
                     print_timings_json(t_graph_ms - t0_ms, t_hit - t_graph_ms, 0, 0, t_hit - t0_ms, mg.topo_count, true);
@@ -1372,6 +1487,9 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         }
         if (use_cache && pe_cache_pl > 0) {
             let _wpc: bool = pe_cache_copy_file(out_path, pe_cache_p[0..pe_cache_pl]);
+            if (_wpc && saved_prog_fp != 0) {
+                stat_idx_write(entry_path, self_exe, mg, run_sema, saved_prog_fp);
+            }
         }
         if (show_timings) {
             let t_end_ms: i64 = jig_os_time_ms();
