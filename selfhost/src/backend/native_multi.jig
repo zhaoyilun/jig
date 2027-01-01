@@ -623,6 +623,24 @@ impl fn serialize_ce_snap(
 
 
 
+spec fn pe_cache_copy_file(in src_p: []const u8, in dst_p: []const u8) -> bool caps(io.fs);
+impl fn pe_cache_copy_file(in src_p: []const u8, in dst_p: []const u8) -> bool caps(io.fs) {
+    var buf: [2621440]u8 = [0; 2621440];
+    var bs: []u8 = buf[0..2621440];
+    let nr: i64 = fs.fs_read_into(src_p, bs);
+    if (nr <= 512) { return false; }
+    return fs.fs_write_file_str(dst_p, buf[0..@as(usize, nr)]);
+}
+
+spec fn pe_cache_hash_file(in path: []const u8) -> u64 caps(io.fs);
+impl fn pe_cache_hash_file(in path: []const u8) -> u64 caps(io.fs) {
+    var buf: [2621440]u8 = [0; 2621440];
+    var bs: []u8 = buf[0..2621440];
+    let nr: i64 = fs.fs_read_into(path, bs);
+    if (nr <= 0) { return fnv64_mix(14695981039346656037, path); }
+    return fnv64_mix(14695981039346656037, buf[0..@as(usize, nr)]);
+}
+
 pub spec fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in self_exe: []const u8, in flags_and_jobs: u64) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi);
 pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in self_exe: []const u8, in flags_and_jobs: u64) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi) {
     let emit_obj_only: bool = (flags_and_jobs & 1) != 0;
@@ -645,6 +663,14 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
     var src_s: []u8 = src_buf[0..524288];
     var obj_buf: [524288]u8 = [0; 524288];
     var obj_s: []u8 = obj_buf[0..524288];
+    // Phase P #1/#3: Contiguous in-memory source pool (eliminates 2nd disk read of all modules)
+    var src_pool: [2097152]u8 = [0; 2097152];
+    var mod_src_off: [256]usize = [0; 256];
+    var mod_src_len: [256]usize = [0; 256];
+    var src_pool_pos: usize = 0;
+    var pe_cache_p: [128]u8 = [0; 128];
+    var pe_cache_ps: []u8 = pe_cache_p[0..128];
+    var pe_cache_pl: usize = 0;
 
     var snap_p: [560]u8 = [0; 560];
     var snap_ps: []u8 = snap_p[0..560];
@@ -767,21 +793,71 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
     }
 
     if (!loaded_snap) {
-        // Pass 1: collect pub const & pub enum exports across all modules + source sizes/hashes
+        // Phase P #1/#3: Read all module sources ONCE into src_pool, hash, and check whole-PE cache BEFORE lexing
+        var prog_fp: u64 = 5778506035428479045;
+        if (run_sema) { prog_fp = (prog_fp ^ 1) * 1099511628211; }
+        prog_fp = (prog_fp ^ @as(u64, mg.topo_count)) * 1099511628211;
+        if (use_cache && shard_idx == 0 && target_win && !emit_obj_only && self_exe.len > 0) {
+            let sh_exe: u64 = pe_cache_hash_file(self_exe);
+            prog_fp = (prog_fp ^ sh_exe) * 1099511628211;
+        }
         var ti0: usize = 0;
         while (ti0 < mg.topo_count) {
             let mi0: usize = mg.topo_order[ti0];
             let mp0: []const u8 = mg.path_buf[mg.mod_path_st[mi0]..(mg.mod_path_st[mi0] + mg.mod_path_ln[mi0])];
-            let nr0: i64 = fs.fs_read_into(mp0, src_s);
-            if (nr0 > 0) {
-                let sz0: usize = @as(usize, nr0);
-                if (mi0 < 256) {
+            var sz0: usize = 0;
+            if (mi0 < 256 && src_pool_pos + 524288 <= 2097152) {
+                var p_rem: []u8 = src_pool[src_pool_pos..2097152];
+                let nr0p: i64 = fs.fs_read_into(mp0, p_rem);
+                if (nr0p > 0) {
+                    sz0 = @as(usize, nr0p);
+                    mod_src_off[mi0] = src_pool_pos;
+                    mod_src_len[mi0] = sz0;
+                    src_pool_pos = src_pool_pos + sz0;
                     ce.mod_sz[mi0] = sz0;
-                    ce.mod_hash[mi0] = fnv64_mix(14695981039346656037, src_buf[0..sz0]);
+                    ce.mod_hash[mi0] = fnv64_mix(14695981039346656037, src_pool[mod_src_off[mi0]..(mod_src_off[mi0] + sz0)]);
+                    prog_fp = fnv64_mix(prog_fp, mp0);
+                    prog_fp = (prog_fp ^ ce.mod_hash[mi0]) * 1099511628211;
                 }
-                scan_module_exports(ce, mg, mi0, src_buf[0..sz0]);
+            } else {
+                let nr0: i64 = fs.fs_read_into(mp0, src_s);
+                if (nr0 > 0) {
+                    sz0 = @as(usize, nr0);
+                    if (mi0 < 256) {
+                        ce.mod_sz[mi0] = sz0;
+                        ce.mod_hash[mi0] = fnv64_mix(14695981039346656037, src_buf[0..sz0]);
+                        prog_fp = fnv64_mix(prog_fp, mp0);
+                        prog_fp = (prog_fp ^ ce.mod_hash[mi0]) * 1099511628211;
+                    }
+                }
             }
             ti0 = ti0 + 1;
+        }
+        // Whole-program PE32+ fast-path: zero lexing, zero DCE, zero worker spawning, zero relink
+        if (use_cache && shard_idx == 0 && target_win && !emit_obj_only) {
+            let _mk0: bool = fs.fs_mkdir(".jig-cache");
+            let _pc1: bool = diag.append_slice(pe_cache_ps, pe_cache_pl, ".jig-cache/pe_");
+            append_hex64(pe_cache_ps, pe_cache_pl, prog_fp);
+            let _pc2: bool = diag.append_slice(pe_cache_ps, pe_cache_pl, ".exe");
+            if (pe_cache_copy_file(pe_cache_p[0..pe_cache_pl], out_path)) {
+                return @as(i64, mg.topo_count);
+            }
+        }
+        // Pass 1b: collect pub const/enum/struct/fn exports directly from in-memory src_pool
+        var ti0b: usize = 0;
+        while (ti0b < mg.topo_count) {
+            let mi0b: usize = mg.topo_order[ti0b];
+            if (mi0b < 256 && mod_src_len[mi0b] > 0) {
+                let off0b: usize = mod_src_off[mi0b];
+                scan_module_exports(ce, mg, mi0b, src_pool[off0b..(off0b + mod_src_len[mi0b])]);
+            } else {
+                let mp0b: []const u8 = mg.path_buf[mg.mod_path_st[mi0b]..(mg.mod_path_st[mi0b] + mg.mod_path_ln[mi0b])];
+                let nr0b: i64 = fs.fs_read_into(mp0b, src_s);
+                if (nr0b > 0) {
+                    scan_module_exports(ce, mg, mi0b, src_buf[0..@as(usize, nr0b)]);
+                }
+            }
+            ti0b = ti0b + 1;
         }
         if (!ce.ok) {
             println_str("L3_EXPORT_TABLE_OVERFLOW");
@@ -861,11 +937,27 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         ce_fp = (ce_fp ^ @as(u64, ce.f_cnt)) * 1099511628211;
     }
 
-    // Phase J #12 + Phase K #2/#3: LPT parallel scheduling + parent export/DCE snapshot
+    // Phase J #12 + Phase K #2/#3 + Phase P #2: Critical-path-capped adaptive LPT parallel scheduling
     var eff_jobs: usize = jobs;
     if (eff_jobs < 1) { eff_jobs = 1; }
     if (eff_jobs > 8) { eff_jobs = 8; }
     if (mg.topo_count < 8) { eff_jobs = 1; }
+    if (eff_jobs > 1) {
+        var tot_sz_p: usize = 0;
+        var max_sz_p: usize = 0;
+        var spi_p: usize = 0;
+        while (spi_p < mg.topo_count && spi_p < 256) {
+            let msz_p: usize = ce.mod_sz[mg.topo_order[spi_p]];
+            tot_sz_p = tot_sz_p + msz_p;
+            if (msz_p > max_sz_p) { max_sz_p = msz_p; }
+            spi_p = spi_p + 1;
+        }
+        if (max_sz_p > 0) {
+            var ideal_j: usize = (tot_sz_p + max_sz_p - 1) / max_sz_p;
+            if (ideal_j < 1) { ideal_j = 1; }
+            if (eff_jobs > ideal_j) { eff_jobs = ideal_j; }
+        }
+    }
     let is_parallel_parent: bool = (eff_jobs > 1 && shard_idx == 0 && self_exe.len > 0);
 
     // Deterministic LPT (Longest-Processing-Time) greedy bin packing by source size descending
@@ -1004,11 +1096,17 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         }
 
         if (olen == 0) {
-        let nr: i64 = fs.fs_read_into(mpath, src_s);
-        if (nr <= 0) {
-            return -2;
+        var msrc: []const u8 = src_buf[0..0];
+        if (mid < 256 && mod_src_len[mid] > 0) {
+            let off_m: usize = mod_src_off[mid];
+            msrc = src_pool[off_m..(off_m + mod_src_len[mid])];
+        } else {
+            let nr: i64 = fs.fs_read_into(mpath, src_s);
+            if (nr <= 0) {
+                return -2;
+            }
+            msrc = src_buf[0..@as(usize, nr)];
         }
-        let msrc: []const u8 = src_buf[0..@as(usize, nr)];
 
         var decl_arena: Arena(ast.DeclNode) = Arena(ast.DeclNode).init();
         var types_arena: Arena(ast.TypeNode) = Arena(ast.TypeNode).init();
@@ -1231,6 +1329,9 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         if (pe_sz <= 0) {
             println_str("L3_PE_LINK_FAIL");
             return pe_sz;
+        }
+        if (use_cache && pe_cache_pl > 0) {
+            let _wpc: bool = pe_cache_copy_file(out_path, pe_cache_p[0..pe_cache_pl]);
         }
         return @as(i64, mg.topo_count);
     }
