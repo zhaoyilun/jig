@@ -68,6 +68,8 @@ struct CrossExports {
     f_cnt: usize,
     edge_to_h: [32768]u64,
     edge_cnt: usize,
+    mod_sz: [256]usize,
+    mod_hash: [256]u64,
 }
 
 spec fn ce_init() -> CrossExports caps(pure);
@@ -83,6 +85,7 @@ impl fn ce_init() -> CrossExports caps(pure) {
         .f_mod = [0; 2048], .f_st = [0; 2048], .f_ln = [0; 2048], .f_inout = [0; 2048], .f_arity = [255; 2048],
         .f_hash = [0; 2048], .f_ebase = [0; 2048], .f_ecnt = [0; 2048], .f_alive = [false; 2048], .f_cnt = 0,
         .edge_to_h = [0; 32768], .edge_cnt = 0,
+        .mod_sz = [0; 256], .mod_hash = [0; 256],
     };
 }
 
@@ -485,6 +488,141 @@ impl fn append_hex64(inout buf: []u8, inout pos: usize, in v: u64) -> void caps(
     }
 }
 
+spec fn snap_put_u32(inout b: []u8, inout p: usize, in v: u32) -> void caps(pure);
+impl fn snap_put_u32(inout b: []u8, inout p: usize, in v: u32) -> void caps(pure) {
+    let idx: usize = p;
+    if (idx + 4 <= b.len) {
+        b[idx] = @as(u8, v & 255);
+        b[idx + 1] = @as(u8, (v >> 8) & 255);
+        b[idx + 2] = @as(u8, (v >> 16) & 255);
+        b[idx + 3] = @as(u8, (v >> 24) & 255);
+        p = idx + 4;
+    }
+}
+
+spec fn snap_put_u64(inout b: []u8, inout p: usize, in v: u64) -> void caps(pure);
+impl fn snap_put_u64(inout b: []u8, inout p: usize, in v: u64) -> void caps(pure) {
+    let idx: usize = p;
+    if (idx + 8 <= b.len) {
+        b[idx] = @as(u8, v & 255);
+        b[idx + 1] = @as(u8, (v >> 8) & 255);
+        b[idx + 2] = @as(u8, (v >> 16) & 255);
+        b[idx + 3] = @as(u8, (v >> 24) & 255);
+        b[idx + 4] = @as(u8, (v >> 32) & 255);
+        b[idx + 5] = @as(u8, (v >> 40) & 255);
+        b[idx + 6] = @as(u8, (v >> 48) & 255);
+        b[idx + 7] = @as(u8, (v >> 56) & 255);
+        p = idx + 8;
+    }
+}
+
+spec fn snap_rd32(in idx: usize, in b: []const u8) -> u32 caps(pure);
+impl fn snap_rd32(in idx: usize, in b: []const u8) -> u32 caps(pure) {
+    if (idx + 4 > b.len) { return 0; }
+    let b0: u32 = @as(u32, b[idx]);
+    let b1: u32 = @as(u32, b[idx + 1]);
+    let b2: u32 = @as(u32, b[idx + 2]);
+    let b3: u32 = @as(u32, b[idx + 3]);
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+spec fn snap_rd64(in idx: usize, in b: []const u8) -> u64 caps(pure);
+impl fn snap_rd64(in idx: usize, in b: []const u8) -> u64 caps(pure) {
+    if (idx + 8 > b.len) { return 0; }
+    let b0: u64 = @as(u64, b[idx]);
+    let b1: u64 = @as(u64, b[idx + 1]);
+    let b2: u64 = @as(u64, b[idx + 2]);
+    let b3: u64 = @as(u64, b[idx + 3]);
+    let b4: u64 = @as(u64, b[idx + 4]);
+    let b5: u64 = @as(u64, b[idx + 5]);
+    let b6: u64 = @as(u64, b[idx + 6]);
+    let b7: u64 = @as(u64, b[idx + 7]);
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) | (b7 << 56);
+}
+
+spec fn serialize_ce_snap(
+    inout ce: CrossExports,
+    in mcnt: usize,
+    inout buf: []u8,
+) -> usize caps(pure);
+impl fn serialize_ce_snap(
+    inout ce: CrossExports,
+    in mcnt: usize,
+    inout buf: []u8,
+) -> usize caps(pure) {
+    var p: usize = 0;
+    // Magic "CES1"
+    snap_put_u32(buf, p, 827540803);
+    snap_put_u32(buf, p, @as(u32, mcnt));
+    var mi: usize = 0;
+    while (mi < mcnt && mi < 256) {
+        snap_put_u32(buf, p, @as(u32, ce.mod_sz[mi]));
+        snap_put_u64(buf, p, ce.mod_hash[mi]);
+        mi = mi + 1;
+    }
+    snap_put_u32(buf, p, @as(u32, ce.pool_len));
+    if (p + ce.pool_len > buf.len) { return 0; }
+    var pi: usize = 0;
+    while (pi < ce.pool_len) { buf[p] = ce.pool[pi]; p = p + 1; pi = pi + 1; }
+    snap_put_u32(buf, p, @as(u32, ce.c_cnt));
+    var ci: usize = 0;
+    while (ci < ce.c_cnt) {
+        snap_put_u32(buf, p, @as(u32, ce.c_mod[ci]));
+        snap_put_u32(buf, p, @as(u32, ce.c_st[ci]));
+        snap_put_u32(buf, p, @as(u32, ce.c_ln[ci]));
+        snap_put_u64(buf, p, @as(u64, ce.c_val[ci]));
+        ci = ci + 1;
+    }
+    snap_put_u32(buf, p, @as(u32, ce.e_cnt));
+    var ei: usize = 0;
+    while (ei < ce.e_cnt) {
+        snap_put_u32(buf, p, @as(u32, ce.e_mod[ei]));
+        snap_put_u32(buf, p, @as(u32, ce.e_est[ei]));
+        snap_put_u32(buf, p, @as(u32, ce.e_eln[ei]));
+        snap_put_u32(buf, p, @as(u32, ce.e_vst[ei]));
+        snap_put_u32(buf, p, @as(u32, ce.e_vln[ei]));
+        snap_put_u64(buf, p, @as(u64, ce.e_val[ei]));
+        ei = ei + 1;
+    }
+    snap_put_u32(buf, p, @as(u32, ce.s_cnt));
+    var si: usize = 0;
+    while (si < ce.s_cnt) {
+        snap_put_u32(buf, p, @as(u32, ce.s_mod[si]));
+        snap_put_u32(buf, p, @as(u32, ce.s_st[si]));
+        snap_put_u32(buf, p, @as(u32, ce.s_ln[si]));
+        snap_put_u32(buf, p, @as(u32, ce.s_fbase[si]));
+        snap_put_u32(buf, p, @as(u32, ce.s_fcnt[si]));
+        snap_put_u32(buf, p, @as(u32, ce.s_bytes[si]));
+        si = si + 1;
+    }
+    snap_put_u32(buf, p, @as(u32, ce.sf_cnt));
+    var sfi: usize = 0;
+    while (sfi < ce.sf_cnt) {
+        snap_put_u32(buf, p, @as(u32, ce.sf_st[sfi]));
+        snap_put_u32(buf, p, @as(u32, ce.sf_ln[sfi]));
+        snap_put_u32(buf, p, @as(u32, ce.sf_kind[sfi]));
+        snap_put_u32(buf, p, @as(u32, ce.sf_size[sfi]));
+        snap_put_u32(buf, p, @as(u32, ce.sf_sub[sfi]));
+        sfi = sfi + 1;
+    }
+    snap_put_u32(buf, p, @as(u32, ce.f_cnt));
+    var fi: usize = 0;
+    while (fi < ce.f_cnt) {
+        snap_put_u32(buf, p, @as(u32, ce.f_mod[fi]));
+        snap_put_u32(buf, p, @as(u32, ce.f_st[fi]));
+        snap_put_u32(buf, p, @as(u32, ce.f_ln[fi]));
+        snap_put_u32(buf, p, ce.f_inout[fi]);
+        var ar_al: u32 = @as(u32, ce.f_arity[fi]);
+        if (ce.f_alive[fi]) { ar_al = ar_al | 256; }
+        snap_put_u32(buf, p, ar_al);
+        snap_put_u64(buf, p, ce.f_hash[fi]);
+        fi = fi + 1;
+    }
+    return p;
+}
+
+
+
 pub spec fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in self_exe: []const u8, in flags_and_jobs: u64) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi);
 pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []const u8, in self_exe: []const u8, in flags_and_jobs: u64) -> !i64 caps(io.fs, io.stdout, proc.spawn, alloc, unsafe_ffi) {
     let emit_obj_only: bool = (flags_and_jobs & 1) != 0;
@@ -505,68 +643,199 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
     var ce: CrossExports = ce_init();
     var src_buf: [524288]u8 = [0; 524288];
     var src_s: []u8 = src_buf[0..524288];
+    var obj_buf: [524288]u8 = [0; 524288];
+    var obj_s: []u8 = obj_buf[0..524288];
 
-    // Pass 1: collect pub const & pub enum exports across all modules
-    var ti0: usize = 0;
-    while (ti0 < mg.topo_count) {
-        let mi0: usize = mg.topo_order[ti0];
-        let mp0: []const u8 = mg.path_buf[mg.mod_path_st[mi0]..(mg.mod_path_st[mi0] + mg.mod_path_ln[mi0])];
-        let nr0: i64 = fs.fs_read_into(mp0, src_s);
-        if (nr0 > 0) {
-            scan_module_exports(ce, mg, mi0, src_buf[0..@as(usize, nr0)]);
-        }
-        ti0 = ti0 + 1;
-    }
-    if (!ce.ok) {
-        println_str("L3_EXPORT_TABLE_OVERFLOW");
-        println_i64(ce.err_code);
-        return ce.err_code;
-    }
+    var snap_p: [560]u8 = [0; 560];
+    var snap_ps: []u8 = snap_p[0..560];
+    var snap_pl: usize = 0;
+    let _sn1: bool = diag.append_slice(snap_ps, snap_pl, out_path);
+    let _sn2: bool = diag.append_slice(snap_ps, snap_pl, ".cesnap");
 
-    // Phase G #4: Whole-program function-level dead code elimination (reachability from entry main)
-    if (ce.edge_cnt >= 32768 || emit_obj_only) {
-        var fai: usize = 0;
-        while (fai < ce.f_cnt) { ce.f_alive[fai] = true; fai = fai + 1; }
-    } else {
-        let main_h: u64 = fnv64_mix(14695981039346656037, "main");
-        var has_root: bool = false;
-        var fri: usize = 0;
-        while (fri < ce.f_cnt) {
-            if (ce.f_mod[fri] == 0 && ce.f_hash[fri] == main_h) {
-                ce.f_alive[fri] = true;
-                has_root = true;
-            }
-            fri = fri + 1;
-        }
-        if (!has_root) {
-            var fai2: usize = 0;
-            while (fai2 < ce.f_cnt) { ce.f_alive[fai2] = true; fai2 = fai2 + 1; }
-        } else {
-            var fn_scanned: [2048]bool = [false; 2048];
-            var cg_chg: bool = true;
-            while (cg_chg) {
-                cg_chg = false;
-                var fi_r: usize = 0;
-                while (fi_r < ce.f_cnt) {
-                    if (ce.f_alive[fi_r] && !fn_scanned[fi_r]) {
-                        fn_scanned[fi_r] = true;
-                        let eb: usize = ce.f_ebase[fi_r];
-                        let ee: usize = eb + ce.f_ecnt[fi_r];
-                        var ei_r: usize = eb;
-                        while (ei_r < ee) {
-                            let th: u64 = ce.edge_to_h[ei_r];
-                            var fj_r: usize = 0;
-                            while (fj_r < ce.f_cnt) {
-                                if (!ce.f_alive[fj_r] && ce.f_hash[fj_r] == th) {
-                                    ce.f_alive[fj_r] = true;
-                                    cg_chg = true;
-                                }
-                                fj_r = fj_r + 1;
-                            }
-                            ei_r = ei_r + 1;
-                        }
+    // Phase K #3: Workers load parent CE+DCE snapshot directly to avoid re-scanning all modules
+    var loaded_snap: bool = false;
+    if (shard_idx > 0) {
+        let snr: i64 = fs.fs_read_into(snap_p[0..snap_pl], obj_s);
+        if (snr > 16) {
+            let slen: usize = @as(usize, snr);
+            let sbuf: []const u8 = obj_buf[0..slen];
+            var sp: usize = 0;
+            let magic: u32 = snap_rd32(sp, sbuf);
+            sp = sp + 4;
+            let mcnt_s: usize = @as(usize, snap_rd32(sp, sbuf));
+            sp = sp + 4;
+            if (magic == 827540803 && mcnt_s == mg.topo_count && mcnt_s <= 256) {
+                var ok_s: bool = true;
+                var mi_s: usize = 0;
+                while (mi_s < mcnt_s) {
+                    ce.mod_sz[mi_s] = @as(usize, snap_rd32(sp, sbuf));
+                    ce.mod_hash[mi_s] = snap_rd64(sp + 4, sbuf);
+                    sp = sp + 12;
+                    mi_s = mi_s + 1;
+                }
+                ce.pool_len = @as(usize, snap_rd32(sp, sbuf));
+                sp = sp + 4;
+                if (ce.pool_len > MAX_EXP_POOL || sp + ce.pool_len > slen) { ok_s = false; }
+                if (ok_s) {
+                    var pi_s: usize = 0;
+                    while (pi_s < ce.pool_len) { ce.pool[pi_s] = obj_buf[sp]; sp = sp + 1; pi_s = pi_s + 1; }
+                    ce.c_cnt = @as(usize, snap_rd32(sp, sbuf));
+                    sp = sp + 4;
+                    if (ce.c_cnt > MAX_EXP_CONSTS) { ok_s = false; }
+                }
+                if (ok_s) {
+                    var ci_s: usize = 0;
+                    while (ci_s < ce.c_cnt) {
+                        ce.c_mod[ci_s] = @as(usize, snap_rd32(sp, sbuf));
+                        ce.c_st[ci_s] = @as(usize, snap_rd32(sp + 4, sbuf));
+                        ce.c_ln[ci_s] = @as(usize, snap_rd32(sp + 8, sbuf));
+                        ce.c_val[ci_s] = @as(i64, snap_rd64(sp + 12, sbuf));
+                        sp = sp + 20;
+                        ci_s = ci_s + 1;
                     }
-                    fi_r = fi_r + 1;
+                    ce.e_cnt = @as(usize, snap_rd32(sp, sbuf));
+                    sp = sp + 4;
+                    if (ce.e_cnt > MAX_EXP_VARS) { ok_s = false; }
+                }
+                if (ok_s) {
+                    var ei_s: usize = 0;
+                    while (ei_s < ce.e_cnt) {
+                        ce.e_mod[ei_s] = @as(usize, snap_rd32(sp, sbuf));
+                        ce.e_est[ei_s] = @as(usize, snap_rd32(sp + 4, sbuf));
+                        ce.e_eln[ei_s] = @as(usize, snap_rd32(sp + 8, sbuf));
+                        ce.e_vst[ei_s] = @as(usize, snap_rd32(sp + 12, sbuf));
+                        ce.e_vln[ei_s] = @as(usize, snap_rd32(sp + 16, sbuf));
+                        ce.e_val[ei_s] = @as(i64, snap_rd64(sp + 20, sbuf));
+                        sp = sp + 28;
+                        ei_s = ei_s + 1;
+                    }
+                    ce.s_cnt = @as(usize, snap_rd32(sp, sbuf));
+                    sp = sp + 4;
+                    if (ce.s_cnt > MAX_EXP_STRUCTS) { ok_s = false; }
+                }
+                if (ok_s) {
+                    var si_s: usize = 0;
+                    while (si_s < ce.s_cnt) {
+                        ce.s_mod[si_s] = @as(usize, snap_rd32(sp, sbuf));
+                        ce.s_st[si_s] = @as(usize, snap_rd32(sp + 4, sbuf));
+                        ce.s_ln[si_s] = @as(usize, snap_rd32(sp + 8, sbuf));
+                        ce.s_fbase[si_s] = @as(usize, snap_rd32(sp + 12, sbuf));
+                        ce.s_fcnt[si_s] = @as(usize, snap_rd32(sp + 16, sbuf));
+                        ce.s_bytes[si_s] = @as(usize, snap_rd32(sp + 20, sbuf));
+                        sp = sp + 24;
+                        si_s = si_s + 1;
+                    }
+                    ce.sf_cnt = @as(usize, snap_rd32(sp, sbuf));
+                    sp = sp + 4;
+                    if (ce.sf_cnt > MAX_EXP_SFIELDS) { ok_s = false; }
+                }
+                if (ok_s) {
+                    var sfi_s: usize = 0;
+                    while (sfi_s < ce.sf_cnt) {
+                        ce.sf_st[sfi_s] = @as(usize, snap_rd32(sp, sbuf));
+                        ce.sf_ln[sfi_s] = @as(usize, snap_rd32(sp + 4, sbuf));
+                        ce.sf_kind[sfi_s] = @as(u8, snap_rd32(sp + 8, sbuf));
+                        ce.sf_size[sfi_s] = @as(usize, snap_rd32(sp + 12, sbuf));
+                        let sf_sub_raw: u32 = snap_rd32(sp + 16, sbuf);
+                        if (sf_sub_raw == 4294967295) { ce.sf_sub[sfi_s] = -1; }
+                        else { ce.sf_sub[sfi_s] = @as(i32, sf_sub_raw); }
+                        sp = sp + 20;
+                        sfi_s = sfi_s + 1;
+                    }
+                    ce.f_cnt = @as(usize, snap_rd32(sp, sbuf));
+                    sp = sp + 4;
+                    if (ce.f_cnt > MAX_EXP_FNS) { ok_s = false; }
+                }
+                if (ok_s) {
+                    var fi_s: usize = 0;
+                    while (fi_s < ce.f_cnt) {
+                        ce.f_mod[fi_s] = @as(usize, snap_rd32(sp, sbuf));
+                        ce.f_st[fi_s] = @as(usize, snap_rd32(sp + 4, sbuf));
+                        ce.f_ln[fi_s] = @as(usize, snap_rd32(sp + 8, sbuf));
+                        ce.f_inout[fi_s] = snap_rd32(sp + 12, sbuf);
+                        let ar_al: u32 = snap_rd32(sp + 16, sbuf);
+                        ce.f_arity[fi_s] = @as(u8, ar_al & 255);
+                        ce.f_alive[fi_s] = (ar_al & 256) != 0;
+                        ce.f_hash[fi_s] = snap_rd64(sp + 20, sbuf);
+                        sp = sp + 28;
+                        fi_s = fi_s + 1;
+                    }
+                    loaded_snap = true;
+                }
+            }
+        }
+    }
+
+    if (!loaded_snap) {
+        // Pass 1: collect pub const & pub enum exports across all modules + source sizes/hashes
+        var ti0: usize = 0;
+        while (ti0 < mg.topo_count) {
+            let mi0: usize = mg.topo_order[ti0];
+            let mp0: []const u8 = mg.path_buf[mg.mod_path_st[mi0]..(mg.mod_path_st[mi0] + mg.mod_path_ln[mi0])];
+            let nr0: i64 = fs.fs_read_into(mp0, src_s);
+            if (nr0 > 0) {
+                let sz0: usize = @as(usize, nr0);
+                if (mi0 < 256) {
+                    ce.mod_sz[mi0] = sz0;
+                    ce.mod_hash[mi0] = fnv64_mix(14695981039346656037, src_buf[0..sz0]);
+                }
+                scan_module_exports(ce, mg, mi0, src_buf[0..sz0]);
+            }
+            ti0 = ti0 + 1;
+        }
+        if (!ce.ok) {
+            println_str("L3_EXPORT_TABLE_OVERFLOW");
+            println_i64(ce.err_code);
+            return ce.err_code;
+        }
+
+        // Phase G #4 + Phase K #2: O(F+E) Hash-indexed BFS whole-program function-level DCE
+        if (ce.edge_cnt >= 32768 || emit_obj_only) {
+            var fai: usize = 0;
+            while (fai < ce.f_cnt) { ce.f_alive[fai] = true; fai = fai + 1; }
+        } else {
+            let main_h: u64 = fnv64_mix(14695981039346656037, "main");
+            var fn_ht_head: [4096]i32 = [-1; 4096];
+            var fn_ht_next: [2048]i32 = [-1; 2048];
+            var bfs_q: [2048]usize = [0; 2048];
+            var q_hd: usize = 0;
+            var q_tl: usize = 0;
+            var fri: usize = 0;
+            while (fri < ce.f_cnt) {
+                let bkt: usize = @as(usize, ce.f_hash[fri] & 4095);
+                fn_ht_next[fri] = fn_ht_head[bkt];
+                fn_ht_head[bkt] = @as(i32, fri);
+                if (ce.f_mod[fri] == 0 && ce.f_hash[fri] == main_h) {
+                    ce.f_alive[fri] = true;
+                    bfs_q[q_tl] = fri;
+                    q_tl = q_tl + 1;
+                }
+                fri = fri + 1;
+            }
+            if (q_tl == 0) {
+                var fai2: usize = 0;
+                while (fai2 < ce.f_cnt) { ce.f_alive[fai2] = true; fai2 = fai2 + 1; }
+            } else {
+                while (q_hd < q_tl) {
+                    let fi_r: usize = bfs_q[q_hd];
+                    q_hd = q_hd + 1;
+                    let eb: usize = ce.f_ebase[fi_r];
+                    let ee: usize = eb + ce.f_ecnt[fi_r];
+                    var ei_r: usize = eb;
+                    while (ei_r < ee) {
+                        let th: u64 = ce.edge_to_h[ei_r];
+                        var cur_f: i32 = fn_ht_head[@as(usize, th & 4095)];
+                        while (cur_f >= 0) {
+                            let fj_r: usize = @as(usize, cur_f);
+                            if (!ce.f_alive[fj_r] && ce.f_hash[fj_r] == th) {
+                                ce.f_alive[fj_r] = true;
+                                bfs_q[q_tl] = fj_r;
+                                q_tl = q_tl + 1;
+                            }
+                            cur_f = fn_ht_next[fj_r];
+                        }
+                        ei_r = ei_r + 1;
+                    }
                 }
             }
         }
@@ -583,8 +852,6 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
     let _l4: bool = diag.append_slice(ld_s, ld_len, out_path);
     let _l5: bool = diag.append_slice(ld_s, ld_len, "\" \"$CRT1\" \"$CRTI\"");
 
-    var obj_buf: [524288]u8 = [0; 524288];
-    var obj_s: []u8 = obj_buf[0..524288];
     if (use_cache) { let _mk: bool = fs.fs_mkdir(".jig-cache"); }
     var ce_fp: u64 = 14695981039346656037;
     if (use_cache) {
@@ -594,17 +861,63 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         ce_fp = (ce_fp ^ @as(u64, ce.f_cnt)) * 1099511628211;
     }
 
-    // Phase J #12: Multi-core parallel module compilation via interleaved worker processes
+    // Phase J #12 + Phase K #2/#3: LPT parallel scheduling + parent export/DCE snapshot
     var eff_jobs: usize = jobs;
     if (eff_jobs < 1) { eff_jobs = 1; }
     if (eff_jobs > 8) { eff_jobs = 8; }
     if (mg.topo_count < 8) { eff_jobs = 1; }
     let is_parallel_parent: bool = (eff_jobs > 1 && shard_idx == 0 && self_exe.len > 0);
+
+    // Deterministic LPT (Longest-Processing-Time) greedy bin packing by source size descending
+    var mod_shard: [256]usize = [0; 256];
+    if (eff_jobs > 1) {
+        var lpt_ord: [256]usize = [0; 256];
+        var oi: usize = 0;
+        while (oi < mg.topo_count && oi < 256) {
+            lpt_ord[oi] = oi;
+            oi = oi + 1;
+        }
+        // Insertion sort descending by source size (tie-break: smaller topo index first)
+        var si_l: usize = 1;
+        while (si_l < mg.topo_count && si_l < 256) {
+            let key_ti: usize = lpt_ord[si_l];
+            let key_sz: usize = ce.mod_sz[mg.topo_order[key_ti]];
+            var sj_l: usize = si_l;
+            while (sj_l > 0) {
+                let prev_ti: usize = lpt_ord[sj_l - 1];
+                let prev_sz: usize = ce.mod_sz[mg.topo_order[prev_ti]];
+                if (prev_sz >= key_sz) { break; }
+                lpt_ord[sj_l] = prev_ti;
+                sj_l = sj_l - 1;
+            }
+            lpt_ord[sj_l] = key_ti;
+            si_l = si_l + 1;
+        }
+        var bin_load: [8]usize = [0; 8];
+        var bi_l: usize = 0;
+        while (bi_l < mg.topo_count && bi_l < 256) {
+            let cur_ti: usize = lpt_ord[bi_l];
+            var best_s: usize = 0;
+            var bs_i: usize = 1;
+            while (bs_i < eff_jobs) {
+                if (bin_load[bs_i] < bin_load[best_s]) { best_s = bs_i; }
+                bs_i = bs_i + 1;
+            }
+            mod_shard[cur_ti] = best_s;
+            bin_load[best_s] = bin_load[best_s] + ce.mod_sz[mg.topo_order[cur_ti]] + 1024;
+            bi_l = bi_l + 1;
+        }
+    }
+
     var w_pid: [8]i32 = [-1; 8];
     var w_in: [8]i32 = [-1; 8];
     var w_out: [8]i32 = [-1; 8];
     var w_err: [8]i32 = [-1; 8];
     if (is_parallel_parent) {
+        let snap_len: usize = serialize_ce_snap(ce, mg.topo_count, obj_s);
+        if (snap_len > 16) {
+            let _wsn: bool = fs.fs_write_file_str(snap_p[0..snap_pl], obj_buf[0..snap_len]);
+        }
         var wi: usize = 1;
         while (wi < eff_jobs) {
             var wa_buf: [1024]u8 = [0; 1024];
@@ -636,7 +949,7 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
     var ti: usize = 0;
     while (ti < mg.topo_count) {
         let mid: usize = mg.topo_order[ti];
-        if (eff_jobs > 1 && (ti % eff_jobs) != shard_idx) {
+        if (eff_jobs > 1 && mod_shard[ti] != shard_idx) {
             var obj_pskip: [560]u8 = [0; 560];
             var obj_pskip_s: []u8 = obj_pskip[0..560];
             var obj_pskip_l: usize = 0;
@@ -652,6 +965,45 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
             continue;
         }
         let mpath: []const u8 = mg.path_buf[mg.mod_path_st[mid]..(mg.mod_path_st[mid] + mg.mod_path_ln[mid])];
+
+        var mpfx_b: [64]u8 = [0; 64];
+        var mpfx_s: []u8 = mpfx_b[0..64];
+        var mpfx_len: usize = 0;
+        let _mp: bool = mod_graph.append_mod_prefix(mg, mid, mpfx_s, mpfx_len);
+        let _mp2: bool = diag.append_slice(mpfx_s, mpfx_len, "_");
+
+        let is_entry: bool = (mid == 0);
+        var dead_fp: u64 = 14695981039346656037;
+        var dfi0: usize = 0;
+        while (dfi0 < ce.f_cnt) {
+            if (ce.f_mod[dfi0] == mid && !ce.f_alive[dfi0]) {
+                dead_fp = (dead_fp ^ ce.f_hash[dfi0]) * 1099511628211;
+            }
+            dfi0 = dfi0 + 1;
+        }
+
+        // Phase K #1: Early incremental cache lookup BEFORE file re-read, parse, sema, and M2Meta build
+        var cache_p: [128]u8 = [0; 128];
+        var cache_ps: []u8 = cache_p[0..128];
+        var cache_pl: usize = 0;
+        var olen: usize = 0;
+        if (use_cache && mid < 256) {
+            var mh: u64 = ce_fp ^ dead_fp;
+            if (target_win) { mh = (mh ^ 1) * 1099511628211; }
+            if (is_entry) { mh = (mh ^ 2) * 1099511628211; }
+            if (run_sema) { mh = (mh ^ 4) * 1099511628211; }
+            mh = fnv64_mix(mh, mpfx_b[0..mpfx_len]);
+            mh = (mh ^ ce.mod_hash[mid]) * 1099511628211;
+            let _c1: bool = diag.append_slice(cache_ps, cache_pl, ".jig-cache/m_");
+            append_hex64(cache_ps, cache_pl, mh);
+            let _c2: bool = diag.append_slice(cache_ps, cache_pl, ".obj");
+            let cnr: i64 = fs.fs_read_into(cache_p[0..cache_pl], obj_s);
+            if (cnr > 100) {
+                olen = @as(usize, cnr);
+            }
+        }
+
+        if (olen == 0) {
         let nr: i64 = fs.fs_read_into(mpath, src_s);
         if (nr <= 0) {
             return -2;
@@ -687,13 +1039,11 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
 
         // Build M2Meta with imports + imported consts/enums
         var m2_pre: nm2.M2Meta = nm2.m2_init();
-        var dead_fp: u64 = 14695981039346656037;
         var dfi: usize = 0;
         while (dfi < ce.f_cnt) {
             if (ce.f_mod[dfi] == mid && !ce.f_alive[dfi]) {
                 let dfn: []const u8 = ce.pool[ce.f_st[dfi]..(ce.f_st[dfi] + ce.f_ln[dfi])];
                 nm2.m2_add_dead_fn(m2_pre, dfn);
-                dead_fp = (dead_fp ^ ce.f_hash[dfi]) * 1099511628211;
             }
             dfi = dfi + 1;
         }
@@ -819,38 +1169,11 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
             ei = ei + 1;
         }
 
-        var mpfx_b: [64]u8 = [0; 64];
-        var mpfx_s: []u8 = mpfx_b[0..64];
-        var mpfx_len: usize = 0;
-        let _mp: bool = mod_graph.append_mod_prefix(mg, mid, mpfx_s, mpfx_len);
-        let _mp2: bool = diag.append_slice(mpfx_s, mpfx_len, "_");
-
-        let is_entry: bool = (mid == 0);
-        var cache_p: [128]u8 = [0; 128];
-        var cache_ps: []u8 = cache_p[0..128];
-        var cache_pl: usize = 0;
-        var olen: usize = 0;
-        if (use_cache) {
-            var mh: u64 = ce_fp ^ dead_fp;
-            if (target_win) { mh = (mh ^ 1) * 1099511628211; }
-            if (is_entry) { mh = (mh ^ 2) * 1099511628211; }
-            mh = fnv64_mix(mh, mpfx_b[0..mpfx_len]);
-            mh = fnv64_mix(mh, msrc);
-            let _c1: bool = diag.append_slice(cache_ps, cache_pl, ".jig-cache/m_");
-            append_hex64(cache_ps, cache_pl, mh);
-            let _c2: bool = diag.append_slice(cache_ps, cache_pl, ".obj");
-            let cnr: i64 = fs.fs_read_into(cache_p[0..cache_pl], obj_s);
-            if (cnr > 100) {
-                olen = @as(usize, cnr);
-            }
-        }
-        if (olen == 0) {
-            olen = be_native.emit_native_x64_mod_obj(
-                head, msrc, decl_arena, param_arena, mpfx_b[0..mpfx_len], is_entry, target_win, m2_pre, obj_s,
-            );
-            if (olen > 0 && use_cache) {
-                let _wrc: bool = fs.fs_write_file_str(cache_p[0..cache_pl], obj_buf[0..olen]);
-            }
+        olen = be_native.emit_native_x64_mod_obj(
+            head, msrc, decl_arena, param_arena, mpfx_b[0..mpfx_len], is_entry, target_win, m2_pre, obj_s,
+        );
+        if (olen > 0 && use_cache && cache_pl > 0) {
+            let _wrc: bool = fs.fs_write_file_str(cache_p[0..cache_pl], obj_buf[0..olen]);
         }
 
         decl_arena.deinit();
@@ -862,6 +1185,7 @@ pub impl fn emit_program_native_multi(in entry_path: []const u8, in out_path: []
         field_arena.deinit();
         var_arena.deinit();
         method_arena.deinit();
+        }
 
         if (olen == 0) {
             print_str("L3_MOD_FAIL: ");
