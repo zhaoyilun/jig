@@ -4045,6 +4045,157 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
         while (nx_peek(st, src).kind == lex.TK_KW_INVARIANT) { nx_skip_to_semi(st, src); }
 
         if (cond_lx_en >= cond_lx_st && (cond_lx_en - cond_lx_st) <= 96) {
+            // Phase Q #6: Bounded 4x unrolling for simple counted loops `while (i < n) { ...; i = i + 1; }`
+            var did_u4_jexit2: bool = false;
+            var j_exit2_u4: usize = 0;
+            let body_lx_st_u4: usize = st.lx_idx;
+            if (nx_peek(st, src).kind == lex.TK_LBRACE) {
+                var lx_c: lex.Lexer = lex.lexer_init();
+                lx_c.idx = cond_lx_st;
+                let ct1: lex.Token = lex.lexer_next(lx_c, src);
+                let ct2: lex.Token = lex.lexer_next(lx_c, src);
+                let ct3: lex.Token = lex.lexer_next(lx_c, src);
+                let ct4: lex.Token = lex.lexer_next(lx_c, src);
+                if (ct1.kind == lex.TK_IDENT && ct2.kind == lex.TK_LT && ct3.kind == lex.TK_IDENT && ct4.kind == lex.TK_RPAREN) {
+                    let vi_u4: i64 = nx_find_var(st, src, ct1.lexeme.start, ct1.lexeme.len);
+                    let vn_u4: i64 = nx_find_var(st, src, ct3.lexeme.start, ct3.lexeme.len);
+                    if (vi_u4 >= 0 && vn_u4 >= 0 && vi_u4 != vn_u4) {
+                        let uvi_u4: usize = @as(usize, vi_u4);
+                        let uvn_u4: usize = @as(usize, vn_u4);
+                        let ri_u4: i8 = st.var_reg[uvi_u4];
+                        let rn_u4: i8 = st.var_reg[uvn_u4];
+                        if (ri_u4 >= 0 && ri_u4 <= 9 && rn_u4 >= 0 && rn_u4 <= 9 &&
+                            !st.var_is_ref[uvi_u4] && !st.var_is_ref[uvn_u4] &&
+                            st.var_kind[uvi_u4] == VK_INT && st.var_kind[uvn_u4] == VK_INT) {
+                            let i_nm: []const u8 = src[ct1.lexeme.start..(ct1.lexeme.start + ct1.lexeme.len)];
+                            let n_nm: []const u8 = src[ct3.lexeme.start..(ct3.lexeme.start + ct3.lexeme.len)];
+                            var lx_b: lex.Lexer = lex.lexer_init();
+                            lx_b.idx = body_lx_st_u4;
+                            let lb_tk: lex.Token = lex.lexer_next(lx_b, src);
+                            let body_inner_st: usize = lx_b.idx;
+                            var ok_u4: bool = (lb_tk.kind == lex.TK_LBRACE);
+                            var inc_cnt: usize = 0;
+                            var inc_stmt_st: usize = 0;
+                            var inc_stmt_end: usize = 0;
+                            var i_used_other: bool = false;
+                            var body_rbrace_st: usize = 0;
+                            var prev_was_ident: bool = false;
+                            var prev_id_st: usize = 0;
+                            var prev_id_ln: usize = 0;
+                            while (ok_u4 && lx_b.idx < st.end_b && (lx_b.idx - body_lx_st_u4) <= 320) {
+                                let bt_pos: usize = lx_b.idx;
+                                let bt: lex.Token = lex.lexer_next(lx_b, src);
+                                if (bt.kind == lex.TK_EOF) { ok_u4 = false; break; }
+                                if (bt.kind == lex.TK_RBRACE) { body_rbrace_st = bt.lexeme.start; break; }
+                                if (bt.kind == lex.TK_LBRACE || bt.kind == lex.TK_KW_WHILE || bt.kind == lex.TK_KW_IF ||
+                                    bt.kind == lex.TK_KW_ELSE || bt.kind == lex.TK_KW_BREAK || bt.kind == lex.TK_KW_CONTINUE ||
+                                    bt.kind == lex.TK_KW_RETURN || bt.kind == lex.TK_KW_VAR || bt.kind == lex.TK_KW_LET ||
+                                    bt.kind == lex.TK_KW_TRY || bt.kind == lex.TK_KW_MATCH || bt.kind == lex.TK_KW_ASSERT ||
+                                    bt.kind == lex.TK_KW_FOR || bt.kind == lex.TK_KW_CATCH) {
+                                    ok_u4 = false; break;
+                                }
+                                if (bt.kind == lex.TK_LPAREN && prev_was_ident) { ok_u4 = false; break; }
+                                if (bt.kind == lex.TK_EQ && prev_was_ident) {
+                                    let pid_s: []const u8 = src[prev_id_st..(prev_id_st + prev_id_ln)];
+                                    if (prev_id_ln == n_nm.len && diag.slices_equal(pid_s, n_nm)) {
+                                        ok_u4 = false; break;
+                                    }
+                                    if (prev_id_ln == i_nm.len && diag.slices_equal(pid_s, i_nm)) {
+                                        let it1: lex.Token = lex.lexer_next(lx_b, src);
+                                        let it2: lex.Token = lex.lexer_next(lx_b, src);
+                                        let it3: lex.Token = lex.lexer_next(lx_b, src);
+                                        let it4: lex.Token = lex.lexer_next(lx_b, src);
+                                        if (it1.kind == lex.TK_IDENT && it1.lexeme.len == i_nm.len &&
+                                            diag.slices_equal(src[it1.lexeme.start..(it1.lexeme.start + it1.lexeme.len)], i_nm) &&
+                                            (it2.kind == lex.TK_PLUS || it2.kind == lex.TK_PLUS_PCT) &&
+                                            it3.kind == lex.TK_INT_LIT && it3.lexeme.len == 1 && src[it3.lexeme.start] == 49 &&
+                                            it4.kind == lex.TK_SEMICOLON) {
+                                            inc_cnt = inc_cnt + 1;
+                                            inc_stmt_st = prev_id_st;
+                                            inc_stmt_end = lx_b.idx;
+                                            prev_was_ident = false;
+                                            continue;
+                                        } else {
+                                            ok_u4 = false; break;
+                                        }
+                                    }
+                                }
+                                if (prev_was_ident) {
+                                    let pid_s2: []const u8 = src[prev_id_st..(prev_id_st + prev_id_ln)];
+                                    if (prev_id_ln == i_nm.len && diag.slices_equal(pid_s2, i_nm)) {
+                                        i_used_other = true;
+                                    }
+                                }
+                                if (bt.kind == lex.TK_IDENT) {
+                                    prev_was_ident = true;
+                                    prev_id_st = bt.lexeme.start;
+                                    prev_id_ln = bt.lexeme.len;
+                                } else {
+                                    prev_was_ident = false;
+                                }
+                                let _unused_pos: usize = bt_pos;
+                            }
+                            if (ok_u4 && body_rbrace_st > body_inner_st && inc_cnt == 1 && inc_stmt_st > body_inner_st) {
+                                // Verify inc_stmt is the final statement before '}'
+                                var lx_chk: lex.Lexer = lex.lexer_init();
+                                lx_chk.idx = inc_stmt_end;
+                                let aft_inc: lex.Token = lex.lexer_next(lx_chk, src);
+                                if (aft_inc.kind == lex.TK_RBRACE) {
+                                    let rnh_u4: u8 = em_reg_hw(rn_u4);
+                                    let cmp_rex_u4: u8 = 0x48 | ((rnh_u4 >> 3) << 2);
+                                    let cmp_mod_u4: u8 = 0xC0 | ((rnh_u4 & 7) << 3);
+                                    // Entry guard: if (i + 3 >= n) goto tail_guard
+                                    em_mov_rax_from_reg(st, ri_u4);
+                                    em4(st, 0x48, 0x83, 0xC0, 3);
+                                    em3(st, cmp_rex_u4, 0x39, cmp_mod_u4);
+                                    em2(st, 0x0F, 0x8D);
+                                    let j_tail_u4: usize = st.code_len;
+                                    em_i32_le(st, 0);
+
+                                    em_align16(st);
+                                    let u4_body_off: usize = st.code_len;
+                                    if (u4_body_off > st.last_label_pos) { st.last_label_pos = u4_body_off; }
+                                    var stop_off_u4: usize = body_rbrace_st;
+                                    if (!i_used_other) { stop_off_u4 = inc_stmt_st; }
+                                    var ui4: usize = 0;
+                                    while (ui4 < 4) {
+                                        st.lx_idx = body_inner_st;
+                                        st.pk_valid = false;
+                                        while (st.lx_idx < stop_off_u4) {
+                                            let pk_u4: lex.Token = nx_peek(st, src);
+                                            if (pk_u4.kind == lex.TK_EOF || pk_u4.kind == lex.TK_RBRACE || pk_u4.lexeme.start >= stop_off_u4) { break; }
+                                            nx_stmt(st, src);
+                                        }
+                                        ui4 = ui4 + 1;
+                                    }
+                                    if (!i_used_other) {
+                                        let rih_u4: u8 = em_reg_hw(ri_u4);
+                                        em4(st, 0x48 | (rih_u4 >> 3), 0x83, @as(u8, 0xC0 | (rih_u4 & 7)), 4);
+                                    }
+                                    // Bottom-tested back-edge: if (i + 3 < n) goto u4_body_off
+                                    em_mov_rax_from_reg(st, ri_u4);
+                                    em4(st, 0x48, 0x83, 0xC0, 3);
+                                    em3(st, cmp_rex_u4, 0x39, cmp_mod_u4);
+                                    em_jcc_back(st, 0x8C, u4_body_off);
+
+                                    let tail_guard_u4: usize = st.code_len;
+                                    patch_rel32_to(st, j_tail_u4, tail_guard_u4);
+                                    if (tail_guard_u4 > st.last_label_pos) { st.last_label_pos = tail_guard_u4; }
+                                    // Skip tail loop if i >= n
+                                    em_rr_op(st, 0x39, ri_u4, rn_u4);
+                                    em2(st, 0x0F, 0x8D);
+                                    j_exit2_u4 = st.code_len;
+                                    em_i32_le(st, 0);
+                                    did_u4_jexit2 = true;
+
+                                    st.lx_idx = body_lx_st_u4;
+                                    st.pk_valid = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             em_align16(st);
             let body_off: usize = st.code_len;
             if (body_off > st.last_label_pos) { st.last_label_pos = body_off; }
@@ -4065,6 +4216,9 @@ impl fn nx_stmt(inout st: NativeState, in src: []const u8) -> void caps(pure) {
             nx_emit_cond_jtrue_back(st, src, body_off);
             st.lx_idx = sv_after_body;
             st.pk_valid = false;
+            if (did_u4_jexit2) {
+                patch_rel32_to(st, j_exit2_u4, st.code_len);
+            }
         } else {
             st.loop_hdr_off = hdr_off;
             st.loop_inv = false;
