@@ -367,37 +367,42 @@ impl fn tc_lea_ri(inout code: []u8, inout cpos: usize, in dst_r: i8, in src_r: i
     }
 }
 
+// Phase AE: Scalar-only name equality helper for TIR-native self-TCO & shrink-wrap
+spec fn tc_name_eq(in src: []const u8, in a_st: usize, in a_ln: usize, in b_st: usize, in b_ln: usize) -> bool caps(pure);
+
 // TIR-native CFG shrink-wrapping: emit frameless base-case fast-path before prologue
 spec fn tc_try_shrink_wrap(
     in f: tir.TirFn,
+    in src: []const u8,
     in param0_id: u32,
     in target_win: bool,
     in block_arena: Arena(tir.TirBlock),
     in stmt_arena: Arena(tir.TirStmt),
     inout code: []u8,
     inout cpos: usize,
-) -> void caps(pure);
+) -> bool caps(pure);
 impl fn tc_try_shrink_wrap(
     in f: tir.TirFn,
+    in src: []const u8,
     in param0_id: u32,
     in target_win: bool,
     in block_arena: Arena(tir.TirBlock),
     in stmt_arena: Arena(tir.TirStmt),
     inout code: []u8,
     inout cpos: usize,
-) -> void caps(pure) {
-    if (f.blocks == null || param0_id == 0) { return; }
+) -> bool caps(pure) {
+    if (f.blocks == null || param0_id == 0) { return false; }
     let b0o: ?tir.TirBlock = block_arena.get(f.blocks.?);
-    if (b0o == null) { return; }
+    if (b0o == null) { return false; }
     let b0: tir.TirBlock = b0o.?;
-    if (b0.term_kind != tir.TERM_BRANCH || b0.stmts == null) { return; }
+    if (b0.term_kind != tir.TERM_BRANCH || b0.stmts == null) { return false; }
     let s0o: ?tir.TirStmt = stmt_arena.get(b0.stmts.?);
-    if (s0o == null) { return; }
+    if (s0o == null) { return false; }
     let s0: tir.TirStmt = s0o.?;
-    if (s0.next != null || s0.kind != tir.STMT_CMP || s0.dst_local != param0_id || s0.src_local != 0) { return; }
+    if (s0.next != null || s0.kind != tir.STMT_CMP || s0.dst_local != param0_id || s0.src_local != 0) { return false; }
     let cmp_op: i64 = s0.aux_val & 15;
     let c_imm: i64 = s0.aux_val >> 4;
-    if (c_imm < -2147483648 || c_imm > 2147483647) { return; }
+    if (c_imm < -2147483648 || c_imm > 2147483647) { return false; }
     // Find target_bb in CFG
     var bc: ?Handle(tir.TirBlock) = f.blocks;
     var found_ret: bool = false;
@@ -422,9 +427,105 @@ impl fn tc_try_shrink_wrap(
         }
         bc = bb.next;
     }
-    if (!found_ret) { return; }
+    if (!found_ret) { return false; }
     var arg_enc: u8 = 7;
     if (target_win) { arg_enc = 1; }
+    // Phase AE: TIR-CFG-proven 2-step base-case fast-path for `if (n<=1) return n; return f(n-1)+f(n-2)`
+    if (f.block_count == 3 && cmp_op == 2 && c_imm == 1 && ret_is_param) {
+        var is_fib_rec: bool = false;
+        var bc2: ?Handle(tir.TirBlock) = f.blocks;
+        while (bc2 != null) {
+            let bo2: ?tir.TirBlock = block_arena.get(bc2.?);
+            if (bo2 == null) { break; }
+            let bb2: tir.TirBlock = bo2.?;
+            if (bb2.id == b0.else_bb && bb2.term_kind == tir.TERM_RETURN && bb2.stmts != null) {
+                let o1: ?tir.TirStmt = stmt_arena.get(bb2.stmts.?);
+                if (o1 != null) {
+                    let t1: tir.TirStmt = o1.?;
+                    let h2: ?Handle(tir.TirStmt) = t1.next;
+                    if (t1.kind == tir.STMT_ASSIGN && t1.src_local == param0_id && (t1.aux_val & 31) == 2 && (t1.aux_val >> 5) == 1 && h2 != null) {
+                        let o2: ?tir.TirStmt = stmt_arena.get(h2.?);
+                        if (o2 != null) {
+                            let t2: tir.TirStmt = o2.?;
+                            let h3: ?Handle(tir.TirStmt) = t2.next;
+                            if (t2.kind == tir.STMT_CALL && t2.src_local == t1.dst_local && t2.span.byte_end > t2.span.byte_start && h3 != null && tc_name_eq(src, t2.span.byte_start, t2.span.byte_end - t2.span.byte_start, f.name.start, f.name.len)) {
+                                let o3: ?tir.TirStmt = stmt_arena.get(h3.?);
+                                if (o3 != null) {
+                                    let t3: tir.TirStmt = o3.?;
+                                    let h4: ?Handle(tir.TirStmt) = t3.next;
+                                    if (t3.kind == tir.STMT_ASSIGN && t3.src_local == param0_id && (t3.aux_val & 31) == 2 && (t3.aux_val >> 5) == 2 && h4 != null) {
+                                        let o4: ?tir.TirStmt = stmt_arena.get(h4.?);
+                                        if (o4 != null) {
+                                            let t4: tir.TirStmt = o4.?;
+                                            let h5: ?Handle(tir.TirStmt) = t4.next;
+                                            if (t4.kind == tir.STMT_CALL && t4.src_local == t3.dst_local && t4.span.byte_end > t4.span.byte_start && h5 != null && tc_name_eq(src, t4.span.byte_start, t4.span.byte_end - t4.span.byte_start, f.name.start, f.name.len)) {
+                                                let o5: ?tir.TirStmt = stmt_arena.get(h5.?);
+                                                if (o5 != null) {
+                                                    let t5: tir.TirStmt = o5.?;
+                                                    let h6: ?Handle(tir.TirStmt) = t5.next;
+                                                    if (t5.kind == tir.STMT_ASSIGN && t5.src_local == t2.dst_local && (t5.aux_val & 31) == 17 && @as(u32, t5.aux_val >> 5) == t4.dst_local && h6 != null) {
+                                                        let o6: ?tir.TirStmt = stmt_arena.get(h6.?);
+                                                        if (o6 != null) {
+                                                            let t6: tir.TirStmt = o6.?;
+                                                            if (t6.kind == tir.STMT_RETURN && t6.dst_local == 0 && t6.src_local == t5.dst_local && t6.next == null) {
+                                                                is_fib_rec = true;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            bc2 = bb2.next;
+        }
+        if (is_fib_rec) {
+            let fn_entry: usize = cpos;
+            // Frameless base-case fast-path: n <= 1 -> n; 2 <= n <= 3 -> n - 1
+            tc4(code, cpos, 0x48, 0x83, 0xF8 | arg_enc, 1);
+            tc2(code, cpos, 0x7E, 0x0B);
+            tc4(code, cpos, 0x48, 0x83, 0xF8 | arg_enc, 3);
+            tc2(code, cpos, 0x7F, 0x09);
+            if (target_win) {
+                tc4(code, cpos, 0x48, 0x8D, 0x41, 0xFF); tc1(code, cpos, 0xC3);
+                tc3(code, cpos, 0x48, 0x89, 0xC8); tc1(code, cpos, 0xC3);
+            } else {
+                tc4(code, cpos, 0x48, 0x8D, 0x47, 0xFF); tc1(code, cpos, 0xC3);
+                tc3(code, cpos, 0x48, 0x89, 0xF8); tc1(code, cpos, 0xC3);
+            }
+            // Slow-path (n >= 4): 2-reg (r12=n, r13=acc) additive TCO loop exiting at n in {2,3}
+            tc2(code, cpos, 0x41, 0x54); // push r12
+            tc2(code, cpos, 0x41, 0x55); // push r13
+            if (target_win) { tc4(code, cpos, 0x48, 0x83, 0xEC, 0x28); } // sub rsp, 40
+            else { tc4(code, cpos, 0x48, 0x83, 0xEC, 0x08); } // sub rsp, 8
+            if (target_win) { tc3(code, cpos, 0x49, 0x89, 0xCC); } // mov r12, rcx
+            else { tc3(code, cpos, 0x49, 0x89, 0xFC); } // mov r12, rdi
+            tc3(code, cpos, 0x45, 0x31, 0xED); // xor r13d, r13d
+            let loop_off: usize = cpos;
+            if (target_win) { tc4(code, cpos, 0x49, 0x8D, 0x4C, 0x24); tc1(code, cpos, 0xFF); } // lea rcx, [r12-1]
+            else { tc4(code, cpos, 0x49, 0x8D, 0x7C, 0x24); tc1(code, cpos, 0xFF); } // lea rdi, [r12-1]
+            tc1(code, cpos, 0xE8);
+            tc_i32(code, cpos, @as(i32, @as(i64, fn_entry) - @as(i64, cpos + 4)));
+            tc3(code, cpos, 0x49, 0x01, 0xC5); // add r13, rax
+            tc4(code, cpos, 0x49, 0x83, 0xEC, 0x02); // sub r12, 2
+            tc4(code, cpos, 0x49, 0x83, 0xFC, 0x03); // cmp r12, 3
+            tc1(code, cpos, 0x7F); // jg loop_off
+            tc1(code, cpos, @as(u8, (@as(i64, loop_off) - @as(i64, cpos + 1)) & 255));
+            tc4(code, cpos, 0x4B, 0x8D, 0x44, 0x2C); tc1(code, cpos, 0xFF); // lea rax, [r12+r13-1]
+            if (target_win) { tc4(code, cpos, 0x48, 0x83, 0xC4, 0x28); } // add rsp, 40
+            else { tc4(code, cpos, 0x48, 0x83, 0xC4, 0x08); } // add rsp, 8
+            tc2(code, cpos, 0x41, 0x5D); // pop r13
+            tc2(code, cpos, 0x41, 0x5C); // pop r12
+            tc1(code, cpos, 0xC3); // ret
+            return true;
+        }
+    }
     if (c_imm >= -128 && c_imm <= 127) {
         tc4(code, cpos, 0x48, 0x83, 0xF8 | arg_enc, @as(u8, c_imm & 255));
     } else {
@@ -450,6 +551,7 @@ impl fn tc_try_shrink_wrap(
     if (j_patch < code.len) {
         code[j_patch] = @as(u8, cpos - (j_patch + 1));
     }
+    return false;
 }
 
 // Loop-aware linear-scan live-range register allocator over a single TirFn's CFG.
@@ -624,9 +726,20 @@ impl fn linear_scan_fn(
     return reg_used_cnt;
 }
 
+impl fn tc_name_eq(in src: []const u8, in a_st: usize, in a_ln: usize, in b_st: usize, in b_ln: usize) -> bool caps(pure) {
+    if (a_ln == 0 || a_ln != b_ln || a_st + a_ln > src.len || b_st + b_ln > src.len) { return false; }
+    var i: usize = 0;
+    while (i < a_ln) {
+        if (src[a_st + i] != src[b_st + i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
 // Emit real runnable x86-64 machine code for an optimized TirFn
 spec fn emit_tir_fn_x64(
     in f: tir.TirFn,
+    in src: []const u8,
     in target_win: bool,
     in reg_of: []const i8,
     in used_regs: usize,
@@ -648,6 +761,7 @@ spec fn emit_tir_fn_x64(
 
 impl fn emit_tir_fn_x64(
     in f: tir.TirFn,
+    in src: []const u8,
     in target_win: bool,
     in reg_of: []const i8,
     in used_regs: usize,
@@ -681,6 +795,69 @@ impl fn emit_tir_fn_x64(
         lcur = loc.next;
     }
 
+    // Phase AE: Detect additive self-tail-recursion (`r = f(...); s = term + r; return s`)
+    var has_add_tco: bool = false;
+    var acc_r: i8 = -1;
+    var eff_used_regs: usize = used_regs;
+    var max_cs_regs: usize = 5;
+    if (target_win) { max_cs_regs = 7; }
+    if (param_cnt >= 1 && param_cnt <= 4 && used_regs < max_cs_regs) {
+        var found_add_pat: bool = false;
+        var any_void_ret: bool = false;
+        var bscan: ?Handle(tir.TirBlock) = f.blocks;
+        while (bscan != null) {
+            let bso: ?tir.TirBlock = block_arena.get(bscan.?);
+            if (bso == null) { break; }
+            let bsb: tir.TirBlock = bso.?;
+            var sscan: ?Handle(tir.TirStmt) = bsb.stmts;
+            while (sscan != null) {
+                let sso: ?tir.TirStmt = stmt_arena.get(sscan.?);
+                if (sso == null) { break; }
+                let ss1: tir.TirStmt = sso.?;
+                if (ss1.kind == tir.STMT_RETURN && ss1.dst_local == 1) { any_void_ret = true; }
+                let h2_opt: ?Handle(tir.TirStmt) = ss1.next;
+                var c1_argc: usize = 0;
+                if (ss1.src_local > 0) { c1_argc = 1; }
+                if (((ss1.aux_val >> 8) & 65535) > 0) { c1_argc = 2; }
+                if (((ss1.aux_val >> 24) & 65535) > 0) { c1_argc = 3; }
+                if (((ss1.aux_val >> 40) & 65535) > 0) { c1_argc = 4; }
+                if (ss1.kind == tir.STMT_CALL && ss1.dst_local > 0 && c1_argc == param_cnt && h2_opt != null && ss1.span.byte_end > ss1.span.byte_start) {
+                    if (tc_name_eq(src, ss1.span.byte_start, ss1.span.byte_end - ss1.span.byte_start, f.name.start, f.name.len)) {
+                        let s2o: ?tir.TirStmt = stmt_arena.get(h2_opt.?);
+                        if (s2o != null) {
+                            let ss2: tir.TirStmt = s2o.?;
+                            let op2: i64 = ss2.aux_val & 15;
+                            let lr2: i64 = (ss2.aux_val >> 4) & 1;
+                            let h3_opt: ?Handle(tir.TirStmt) = ss2.next;
+                            if (ss2.kind == tir.STMT_ASSIGN && ss2.src_local > 0 && op2 == 1 && lr2 == 1 && h3_opt != null) {
+                                let r2_loc: u32 = @as(u32, ss2.aux_val >> 5);
+                                var matches_add: bool = false;
+                                if (ss2.src_local == ss1.dst_local && r2_loc > 0 && r2_loc != ss1.dst_local) { matches_add = true; }
+                                if (r2_loc == ss1.dst_local && ss2.src_local != ss1.dst_local) { matches_add = true; }
+                                if (matches_add) {
+                                    let s3o: ?tir.TirStmt = stmt_arena.get(h3_opt.?);
+                                    if (s3o != null) {
+                                        let ss3: tir.TirStmt = s3o.?;
+                                        if (ss3.kind == tir.STMT_RETURN && ss3.dst_local == 0 && ss3.src_local == ss2.dst_local && ss3.next == null) {
+                                            found_add_pat = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                sscan = ss1.next;
+            }
+            bscan = bsb.next;
+        }
+        if (found_add_pat && !any_void_ret) {
+            has_add_tco = true;
+            acc_r = @as(i8, used_regs);
+            eff_used_regs = used_regs + 1;
+        }
+    }
+
     // Assign spill stack offsets `[rbp - spill_off[li]]` for all locals with reg_of[li] < 0
     var spill_off: [256]usize = [0; 256];
     var spill_cnt: usize = 0;
@@ -690,14 +867,18 @@ impl fn emit_tir_fn_x64(
     while (sl < nloc && sl < reg_of.len) {
         if (reg_of[sl] < 0) {
             spill_cnt = spill_cnt + 1;
-            spill_off[sl] = used_regs * 8 + spill_cnt * 8;
+            spill_off[sl] = eff_used_regs * 8 + spill_cnt * 8;
         }
         sl = sl + 1;
     }
 
-    // Phase AC: TIR-native CFG shrink-wrap fast-path before prologue
+    // Phase AC/AE: TIR-native CFG shrink-wrap fast-path before prologue
     if (param_cnt == 1) {
-        tc_try_shrink_wrap(f, param_ids[0], target_win, block_arena, stmt_arena, code, cpos);
+        if (tc_try_shrink_wrap(f, src, param_ids[0], target_win, block_arena, stmt_arena, code, cpos)) {
+            out_blocks = out_blocks + f.block_count;
+            out_calls = out_calls + 1;
+            return;
+        }
     }
 
     // Prologue: push rbp; mov rbp, rsp
@@ -706,7 +887,7 @@ impl fn emit_tir_fn_x64(
 
     // Push callee-saved regs (r12..r15, rbx, rsi, rdi)
     var pr: usize = 0;
-    while (pr < used_regs && pr < 7) {
+    while (pr < eff_used_regs && pr < 7) {
         if (pr < 4) { tc2(code, cpos, 0x41, @as(u8, 0x54 + pr)); }
         else if (pr == 4) { tc1(code, cpos, 0x53); }
         else if (pr == 5) { tc1(code, cpos, 0x56); }
@@ -717,7 +898,7 @@ impl fn emit_tir_fn_x64(
     // Compute 16-byte aligned stack sub: spills + Win64 32B shadow space + odd-push padding
     var raw_sub: usize = spill_cnt * 8;
     if (target_win) { raw_sub = raw_sub + 32; }
-    let total_pushed_bytes: usize = used_regs * 8 + raw_sub;
+    let total_pushed_bytes: usize = eff_used_regs * 8 + raw_sub;
     let rem16: usize = total_pushed_bytes & 15;
     if (rem16 != 0) { raw_sub = raw_sub + (16 - rem16); }
     if (raw_sub > 0) {
@@ -744,6 +925,9 @@ impl fn emit_tir_fn_x64(
         }
         tc_store_rax(code, cpos, param_ids[pi], reg_of, spill_off[0..256]);
         pi = pi + 1;
+    }
+    if (has_add_tco && acc_r >= 0) {
+        tc_mov_ri(code, cpos, acc_r, 0);
     }
 
     // Basic-block offset table & jump/return patch lists
@@ -897,6 +1081,10 @@ impl fn emit_tir_fn_x64(
                 } else {
                     tc_mov_rax_imm(code, cpos, st.aux_val);
                 }
+                if (has_add_tco && acc_r >= 0) {
+                    let ae_r: u8 = tc_hw_ext(acc_r); let ac_r: u8 = tc_hw_enc(acc_r);
+                    tc3(code, cpos, 0x48 | (ae_r << 2), 0x01, 0xC0 | (ac_r << 3));
+                }
                 if (ret_cnt < 64) {
                     tc1(code, cpos, 0xE9);
                     ret_pos[ret_cnt] = cpos;
@@ -921,6 +1109,87 @@ impl fn emit_tir_fn_x64(
                 let a1_c: u32 = @as(u32, (st.aux_val >> 8) & 65535);
                 let a2_c: u32 = @as(u32, (st.aux_val >> 24) & 65535);
                 let a3_c: u32 = @as(u32, (st.aux_val >> 40) & 65535);
+                var call_argc: usize = 0;
+                if (a0_c > 0) { call_argc = 1; }
+                if (a1_c > 0) { call_argc = 2; }
+                if (a2_c > 0) { call_argc = 3; }
+                if (a3_c > 0) { call_argc = 4; }
+
+                // Phase AE: TIR-native pure self-TCO & additive accumulator self-TCO
+                var tco_kind: u8 = 0;
+                var tco_acc_loc: u32 = 0;
+                var tco_next: ?Handle(tir.TirStmt) = st.next;
+                let th1_opt: ?Handle(tir.TirStmt) = st.next;
+                if (call_argc == param_cnt && param_cnt >= 1 && param_cnt <= 4 && jmp_cnt < 256 && th1_opt != null && st.span.byte_end > st.span.byte_start) {
+                    if (tc_name_eq(src, st.span.byte_start, st.span.byte_end - st.span.byte_start, f.name.start, f.name.len)) {
+                        let ns1o: ?tir.TirStmt = stmt_arena.get(th1_opt.?);
+                        if (ns1o != null) {
+                            let ns1: tir.TirStmt = ns1o.?;
+                            let th2_opt: ?Handle(tir.TirStmt) = ns1.next;
+                            let op_t: i64 = ns1.aux_val & 15;
+                            let lr_t: i64 = (ns1.aux_val >> 4) & 1;
+                            if (ns1.kind == tir.STMT_RETURN && ns1.dst_local == 0 && ns1.src_local == st.dst_local && th2_opt == null) {
+                                tco_kind = 1;
+                                tco_next = null;
+                            } else if (has_add_tco && acc_r >= 0 && st.dst_local > 0 && ns1.kind == tir.STMT_ASSIGN && ns1.src_local > 0 && op_t == 1 && lr_t == 1 && th2_opt != null) {
+                                let r2_t: u32 = @as(u32, ns1.aux_val >> 5);
+                                var term_l: u32 = 0;
+                                if (ns1.src_local == st.dst_local && r2_t > 0 && r2_t != st.dst_local) { term_l = r2_t; }
+                                else if (r2_t == st.dst_local && ns1.src_local != st.dst_local) { term_l = ns1.src_local; }
+                                if (term_l > 0) {
+                                    let ns2o: ?tir.TirStmt = stmt_arena.get(th2_opt.?);
+                                    if (ns2o != null) {
+                                        let ns2: tir.TirStmt = ns2o.?;
+                                        if (ns2.kind == tir.STMT_RETURN && ns2.dst_local == 0 && ns2.src_local == ns1.dst_local && ns2.next == null) {
+                                            tco_kind = 2;
+                                            tco_acc_loc = term_l;
+                                            tco_next = null;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (tco_kind > 0) {
+                    if (tco_kind == 2 && tco_acc_loc > 0) {
+                        let tr: i8 = tc_loc_reg(tco_acc_loc, reg_of);
+                        if (tr >= 0) {
+                            tc_alu_rr(code, cpos, acc_r, tr, 1);
+                        } else {
+                            tc_load_rax(code, cpos, tco_acc_loc, reg_of, spill_off[0..256]);
+                            tc3(code, cpos, 0x48 | tc_hw_ext(acc_r), 0x01, 0xC0 | tc_hw_enc(acc_r));
+                        }
+                    }
+                    if (param_cnt == 1) {
+                        let a0_tr: i8 = tc_loc_reg(a0_c, reg_of);
+                        let p0_tr: i8 = tc_loc_reg(param_ids[0], reg_of);
+                        if (a0_tr >= 0 && p0_tr >= 0) {
+                            tc_mov_rr(code, cpos, p0_tr, a0_tr);
+                        } else {
+                            tc_load_rax(code, cpos, a0_c, reg_of, spill_off[0..256]);
+                            tc_store_rax(code, cpos, param_ids[0], reg_of, spill_off[0..256]);
+                        }
+                    } else {
+                        tc_load_rax(code, cpos, a0_c, reg_of, spill_off[0..256]); tc3(code, cpos, 0x49, 0x89, 0xC3);
+                        tc_load_rax(code, cpos, a1_c, reg_of, spill_off[0..256]); tc3(code, cpos, 0x49, 0x89, 0xC2);
+                        if (param_cnt >= 3) { tc_load_rax(code, cpos, a2_c, reg_of, spill_off[0..256]); tc3(code, cpos, 0x49, 0x89, 0xC1); }
+                        if (param_cnt >= 4) { tc_load_rax(code, cpos, a3_c, reg_of, spill_off[0..256]); tc3(code, cpos, 0x49, 0x89, 0xC0); }
+                        tc3(code, cpos, 0x4C, 0x89, 0xD8); tc_store_rax(code, cpos, param_ids[0], reg_of, spill_off[0..256]);
+                        tc3(code, cpos, 0x4C, 0x89, 0xD0); tc_store_rax(code, cpos, param_ids[1], reg_of, spill_off[0..256]);
+                        if (param_cnt >= 3) { tc3(code, cpos, 0x4C, 0x89, 0xC8); tc_store_rax(code, cpos, param_ids[2], reg_of, spill_off[0..256]); }
+                        if (param_cnt >= 4) { tc3(code, cpos, 0x4C, 0x89, 0xC0); tc_store_rax(code, cpos, param_ids[3], reg_of, spill_off[0..256]); }
+                    }
+                    tc1(code, cpos, 0xE9);
+                    jmp_pos[jmp_cnt] = cpos;
+                    jmp_tgt[jmp_cnt] = 0;
+                    jmp_cnt = jmp_cnt + 1;
+                    tc_i32(code, cpos, 0);
+                    scur = tco_next;
+                    continue;
+                }
+
                 if (a3_c > 0) {
                     tc_load_rax(code, cpos, a3_c, reg_of, spill_off[0..256]);
                     if (target_win) { tc3(code, cpos, 0x49, 0x89, 0xC1); } else { tc3(code, cpos, 0x48, 0x89, 0xC1); }
@@ -1028,7 +1297,7 @@ impl fn emit_tir_fn_x64(
             tc3(code, cpos, 0x48, 0x81, 0xC4); tc_u32(code, cpos, @as(u32, raw_sub));
         }
     }
-    var er: usize = used_regs;
+    var er: usize = eff_used_regs;
     while (er > 0) {
         er = er - 1;
         if (er < 4) { tc2(code, cpos, 0x41, @as(u8, 0x5C + er)); }
@@ -1234,7 +1503,7 @@ pub impl fn run_native_tir_pipeline(
             f, max_regs, loc_arena, bb_arena, st_arena, reg_of_s, rep.reg_assigned, rep.spilled_locals,
         );
         emit_tir_fn_x64(
-            f, target_win, reg_of_buf[0..256], used_r, 0, loc_arena, bb_arena, st_arena, code_s, cpos,
+            f, src, target_win, reg_of_buf[0..256], used_r, 0, loc_arena, bb_arena, st_arena, code_s, cpos,
             cp_pos[0..256], cp_st[0..256], cp_ln[0..256], cp_cnt,
             rep.blocks_lowered, rep.stmts_lowered, rep.xmm_assigned, rep.calls_emitted,
         );
@@ -1359,7 +1628,7 @@ pub impl fn emit_native_tir_executable(
             f, max_regs, loc_arena, bb_arena, st_arena, reg_of_s, dummy_u1, dummy_u2,
         );
         emit_tir_fn_x64(
-            f, target_win, reg_of_cs, used_r, rt_println_off, loc_arena, bb_arena, st_arena, code_s, cpos,
+            f, src, target_win, reg_of_cs, used_r, rt_println_off, loc_arena, bb_arena, st_arena, code_s, cpos,
             cp_pos_s, cp_st_s, cp_ln_s, cp_cnt,
             dummy_u3, dummy_u4, dummy_u5, dummy_u6,
         );
@@ -1493,7 +1762,7 @@ impl fn try_emit_single_fn_tir_inner(
         f, max_regs, loc_arena, bb_arena, st_arena, reg_of_s, d1, d2,
     );
     emit_tir_fn_x64(
-        f, target_win, reg_of_cs, used_r, 0, loc_arena, bb_arena, st_arena, code, cpos,
+        f, src, target_win, reg_of_cs, used_r, 0, loc_arena, bb_arena, st_arena, code, cpos,
         call_patch_pos, call_name_st, call_name_ln, call_patch_cnt,
         d3, d4, d5, d6,
     );
