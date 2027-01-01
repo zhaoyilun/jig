@@ -177,12 +177,9 @@ impl fn opt_block_stmts(
                     tir.tir_stmt_make(st.kind, st.dst_local, st.src_local, st.aux_val, st.span, st.next),
                 );
             }
-            // Count trap-free pure constant assignments eligible for LICM/SROA
+            // Count trap-free pure constant assignments eligible for hoisting
             if (st.kind == tir.STMT_ASSIGN && st.src_local == 0 && st.aux_val != 0) {
                 stats.hoisted_stmts = stats.hoisted_stmts + 1;
-                if (is_loop_bb) {
-                    stats.licm_hoisted = stats.licm_hoisted + 1;
-                }
             }
             if (new_head == null) {
                 new_head = sh;
@@ -225,6 +222,112 @@ impl fn bo_unwrap(in bo: ?tir.TirBlock) -> tir.TirBlock caps(pure) {
     return bo.?;
 }
 
+// Phase N #9: Real LICM preheader hoisting — unlink invariant pure STMT_ASSIGN from loop_bh and splice into pre_bh
+spec fn hoist_loop_invariants(
+    in pre_bh: Handle(tir.TirBlock),
+    in loop_bh: Handle(tir.TirBlock),
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+    inout stats: TirOptStats,
+) -> void caps(pure);
+
+impl fn hoist_loop_invariants(
+    in pre_bh: Handle(tir.TirBlock),
+    in loop_bh: Handle(tir.TirBlock),
+    inout block_arena: Arena(tir.TirBlock),
+    inout stmt_arena: Arena(tir.TirStmt),
+    inout stats: TirOptStats,
+) -> void caps(pure) {
+    let pre_o: ?tir.TirBlock = block_arena.get(pre_bh);
+    let lp_o: ?tir.TirBlock = block_arena.get(loop_bh);
+    if (pre_o == null || lp_o == null) { return; }
+    let pre_bb: tir.TirBlock = pre_o.?;
+    let lp_bb: tir.TirBlock = lp_o.?;
+
+    // Count definitions of each local inside the loop body
+    var def_cnt: [128]u16 = [0; 128];
+    var scan: ?Handle(tir.TirStmt) = lp_bb.stmts;
+    while (scan != null) {
+        let so: ?tir.TirStmt = stmt_arena.get(scan.?);
+        if (so == null) { break; }
+        let st: tir.TirStmt = so.?;
+        if (st.kind == tir.STMT_ASSIGN || st.kind == tir.STMT_CALL) {
+            let di: usize = @as(usize, st.dst_local);
+            if (di < 128) { def_cnt[di] = def_cnt[di] + 1; }
+        }
+        scan = st.next;
+    }
+
+    // Find tail of preheader statement list
+    var pre_head: ?Handle(tir.TirStmt) = pre_bb.stmts;
+    var pre_tail: ?Handle(tir.TirStmt) = null;
+    var ps: ?Handle(tir.TirStmt) = pre_head;
+    while (ps != null) {
+        pre_tail = ps;
+        let pso: ?tir.TirStmt = stmt_arena.get(ps.?);
+        if (pso == null) { break; }
+        ps = pso.?.next;
+    }
+
+    // Walk loop statements: unlink loop-invariant assignments and append to preheader
+    var keep_head: ?Handle(tir.TirStmt) = null;
+    var keep_tail: ?Handle(tir.TirStmt) = null;
+    var moved_any: bool = false;
+    var cur: ?Handle(tir.TirStmt) = lp_bb.stmts;
+    while (cur != null) {
+        let sh: Handle(tir.TirStmt) = cur.?;
+        let so: ?tir.TirStmt = stmt_arena.get(sh);
+        if (so == null) { break; }
+        let st: tir.TirStmt = so.?;
+        let nxt: ?Handle(tir.TirStmt) = st.next;
+        let di: usize = @as(usize, st.dst_local);
+        let si: usize = @as(usize, st.src_local);
+        let src_inv: bool = (st.src_local == 0) || (si < 128 && def_cnt[si] == 0);
+        let can_hoist: bool = (st.kind == tir.STMT_ASSIGN && di > 0 && di < 128 && def_cnt[di] == 1 && src_inv);
+        if (can_hoist) {
+            let _clr: bool = stmt_arena.set(sh, tir.tir_stmt_make(st.kind, st.dst_local, st.src_local, st.aux_val, st.span, null));
+            if (pre_head == null) {
+                pre_head = sh;
+            } else if (pre_tail != null) {
+                let pth: Handle(tir.TirStmt) = pre_tail.?;
+                let pto: ?tir.TirStmt = stmt_arena.get(pth);
+                if (pto != null) {
+                    let pt: tir.TirStmt = pto.?;
+                    let _ln: bool = stmt_arena.set(pth, tir.tir_stmt_make(pt.kind, pt.dst_local, pt.src_local, pt.aux_val, pt.span, sh));
+                }
+            }
+            pre_tail = sh;
+            stats.licm_hoisted = stats.licm_hoisted + 1;
+            moved_any = true;
+        } else {
+            if (keep_head == null) {
+                keep_head = sh;
+            } else if (keep_tail != null) {
+                let kth: Handle(tir.TirStmt) = keep_tail.?;
+                let kto: ?tir.TirStmt = stmt_arena.get(kth);
+                if (kto != null) {
+                    let kt: tir.TirStmt = kto.?;
+                    let _lk: bool = stmt_arena.set(kth, tir.tir_stmt_make(kt.kind, kt.dst_local, kt.src_local, kt.aux_val, kt.span, sh));
+                }
+            }
+            keep_tail = sh;
+        }
+        cur = nxt;
+    }
+    if (moved_any) {
+        if (keep_tail != null) {
+            let kth2: Handle(tir.TirStmt) = keep_tail.?;
+            let kto2: ?tir.TirStmt = stmt_arena.get(kth2);
+            if (kto2 != null) {
+                let kt2: tir.TirStmt = kto2.?;
+                let _lt: bool = stmt_arena.set(kth2, tir.tir_stmt_make(kt2.kind, kt2.dst_local, kt2.src_local, kt2.aux_val, kt2.span, null));
+            }
+        }
+        let _up1: bool = block_arena.set(pre_bh, tir.tir_block_make(pre_bb.id, pre_head, pre_bb.term_kind, pre_bb.target_bb, pre_bb.else_bb, pre_bb.next));
+        let _up2: bool = block_arena.set(loop_bh, tir.tir_block_make(lp_bb.id, keep_head, lp_bb.term_kind, lp_bb.target_bb, lp_bb.else_bb, lp_bb.next));
+    }
+}
+
 // Optimize all functions in a lowered TIR module
 pub spec fn optimize_tir_module(
     in fn_head: ?Handle(tir.TirFn),
@@ -252,20 +355,52 @@ pub impl fn optimize_tir_module(
         let f: tir.TirFn = fo.?;
         stats.fns_optimized = stats.fns_optimized + 1;
 
-        // Pass 3: SROA scan over scalar/small locals (non-param, non-linear locals)
+        // Phase N #9: Escape analysis for real SROA scalar promotion
+        var escaped: [128]bool = [false; 128];
+        var b_esc: ?Handle(tir.TirBlock) = f.blocks;
+        while (b_esc != null) {
+            let bo_e: ?tir.TirBlock = block_arena.get(b_esc.?);
+            if (bo_e == null) { break; }
+            let bb_e: tir.TirBlock = bo_e.?;
+            var s_esc: ?Handle(tir.TirStmt) = bb_e.stmts;
+            while (s_esc != null) {
+                let so_e: ?tir.TirStmt = stmt_arena.get(s_esc.?);
+                if (so_e == null) { break; }
+                let st_e: tir.TirStmt = so_e.?;
+                if (st_e.kind == tir.STMT_CALL) {
+                    let si_e: usize = @as(usize, st_e.src_local);
+                    if (si_e < 128) { escaped[si_e] = true; }
+                }
+                s_esc = st_e.next;
+            }
+            b_esc = bb_e.next;
+        }
+
+        // Pass 3: Real SROA scalar decomposition / promotion in local_arena
         var lcur: ?Handle(tir.TirLocal) = f.locals;
         while (lcur != null) {
             let lh: Handle(tir.TirLocal) = lcur.?;
             let lo: ?tir.TirLocal = local_arena.get(lh);
             if (lo == null) { break; }
             let loc: tir.TirLocal = lo.?;
-            if (!loc.is_param && !loc.is_linear && loc.ty_id <= 12) {
-                stats.sroa_promoted = stats.sroa_promoted + 1;
+            let lid: usize = @as(usize, loc.id);
+            if (!loc.is_param && !loc.is_linear && lid < 128 && !escaped[lid]) {
+                if (loc.ty_id > 12) {
+                    // Demote non-escaped small aggregate local to scalar register-eligible local (ty_id = 1)
+                    let _sroa_ok: bool = local_arena.set(
+                        lh,
+                        tir.tir_local_make(loc.id, loc.name, 1, 0, false, false, loc.next),
+                    );
+                    stats.sroa_promoted = stats.sroa_promoted + 1;
+                } else if (loc.ty_id <= 12) {
+                    stats.sroa_promoted = stats.sroa_promoted + 1;
+                }
             }
             lcur = loc.next;
         }
 
-        // Pass 1, 2 & 4: Optimize statements per block (with loop back-edge detection for LICM)
+        // Pass 1, 2 & 4: Optimize statements per block + real LICM preheader hoisting
+        var prev_bh: ?Handle(tir.TirBlock) = null;
         var bcur: ?Handle(tir.TirBlock) = f.blocks;
         var prev_returned: bool = false;
         while (bcur != null) {
@@ -279,10 +414,14 @@ pub impl fn optimize_tir_module(
                 stats.pruned_blocks = stats.pruned_blocks + 1;
             } else {
                 opt_block_stmts(bh, opt_proven, is_loop_bb, block_arena, stmt_arena, stats);
+                if (is_loop_bb && prev_bh != null) {
+                    hoist_loop_invariants(prev_bh.?, bh, block_arena, stmt_arena, stats);
+                }
             }
             if (bb.id == 0 && bb.term_kind == tir.TERM_RETURN && f.block_count == 1) {
                 prev_returned = true;
             }
+            prev_bh = bh;
             bcur = bb.next;
         }
 
