@@ -63,7 +63,7 @@ impl fn opt_block_stmts(
 ) -> void caps(pure) {
     let bb_o: ?tir.TirBlock = block_arena.get(bb_h);
     if (bb_o == null) { return; }
-    let bb: tir.TirBlock = bo_unwrap(bb_o);
+    let bb: tir.TirBlock = bb_o.?;
 
     var is_const: [128]bool = [false; 128];
     var const_val: [128]i64 = [0; 128];

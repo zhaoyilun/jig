@@ -783,6 +783,18 @@ pub impl fn link_elf64_to_exec(in base_path: []const u8, in topo_order: []const 
     var nm_b: [256]u8 = [0; 256];
     var nm_s: []u8 = nm_b[0..256];
 
+    // Phase Z #12: Linux ELF64 parity — cross-module .rodata dedup + dual-hash Safe ICF + JIG2 symbol table
+    var ro_dup: [256]bool = [false; 256];
+    var ro_h1: [256]u64 = [0; 256];
+    var ro_h2: [256]u64 = [0; 256];
+    var icf_h1: [1024]u64 = [0; 1024];
+    var icf_h2: [1024]u64 = [0; 1024];
+    var icf_len: [1024]u32 = [0; 1024];
+    var icf_rva: [1024]usize = [0; 1024];
+    var icf_cnt: usize = 0;
+    var mod_f_offs: [256]usize = [0; 256];
+    var mod_f_syms: [256]usize = [0; 256];
+
     var cur_text: usize = 0;
     var cur_rdata: usize = 0;
     var ti: usize = 0;
@@ -797,36 +809,130 @@ pub impl fn link_elf64_to_exec(in base_path: []const u8, in topo_order: []const 
         let h2: usize = shdr_off + 128;
         let h3: usize = shdr_off + 192;
         let h4: usize = shdr_off + 256;
+        let h6: usize = shdr_off + 384;
+        let t_off_p1: usize = @as(usize, nlrt.rd_u64(ob, h1 + 24));
         let code_len: usize = @as(usize, nlrt.rd_u64(ob, h1 + 32));
+        let r_off_p1: usize = @as(usize, nlrt.rd_u64(ob, h2 + 24));
         let ro_len: usize = @as(usize, nlrt.rd_u64(ob, h2 + 32));
         let sym_off: usize = @as(usize, nlrt.rd_u64(ob, h3 + 24));
         let sym_sz: usize = @as(usize, nlrt.rd_u64(ob, h3 + 32));
         let str_off: usize = @as(usize, nlrt.rd_u64(ob, h4 + 24));
+        let rela_off_p1: usize = @as(usize, nlrt.rd_u64(ob, h6 + 24));
+        let rela_cnt_p1: usize = @as(usize, nlrt.rd_u64(ob, h6 + 32)) / 24;
 
         ls.mod_text_off[ti] = cur_text;
         ls.mod_text_len[ti] = code_len;
-        ls.mod_rdata_off[ti] = cur_rdata;
         ls.mod_rdata_len[ti] = ro_len;
+        var found_ro_dup: bool = false;
+        if (ro_len > 0) {
+            var rh1: u64 = 14695981039346656037;
+            var rh2: u64 = 5381;
+            var rhi: usize = 0;
+            while (rhi < ro_len) {
+                let bv: u64 = @as(u64, ob[r_off_p1 + rhi]);
+                rh1 = (rh1 ^ bv) * 1099511628211;
+                rh2 = ((rh2 << 5) + rh2) ^ bv;
+                rhi = rhi + 1;
+            }
+            ro_h1[ti] = rh1;
+            ro_h2[ti] = rh2;
+            var pj: usize = 0;
+            while (pj < ti) {
+                if (!ro_dup[pj] && ls.mod_rdata_len[pj] == ro_len && ro_h1[pj] == rh1 && ro_h2[pj] == rh2) {
+                    ls.mod_rdata_off[ti] = ls.mod_rdata_off[pj];
+                    ro_dup[ti] = true;
+                    found_ro_dup = true;
+                    break;
+                }
+                pj = pj + 1;
+            }
+        }
+        if (!found_ro_dup) {
+            ls.mod_rdata_off[ti] = cur_rdata;
+        }
 
         let nsyms: usize = sym_sz / 24;
+        var mf_cnt: usize = 0;
         var si: usize = 3;
         while (si < nsyms) {
             let so: usize = sym_off + si * 24;
             let shndx: u16 = nlrt.rd_u16(ob, so + 6);
             if (shndx == 1) {
-                let noff: usize = str_off + @as(usize, nlrt.rd_u32(ob, so + 0));
-                var nl: usize = 0;
-                while (noff + nl < ob.len && ob[noff + nl] != 0 && nl < 256) {
-                    nm_b[nl] = ob[noff + nl];
-                    nl = nl + 1;
-                }
                 let val: usize = @as(usize, nlrt.rd_u64(ob, so + 8));
-                nlrt.ls_add_sym(ls, nm_b[0..nl], cur_text + val);
+                if (mf_cnt < 256 && val < code_len) {
+                    var ins: usize = mf_cnt;
+                    while (ins > 0 && mod_f_offs[ins - 1] > val) {
+                        mod_f_offs[ins] = mod_f_offs[ins - 1];
+                        mod_f_syms[ins] = mod_f_syms[ins - 1];
+                        ins = ins - 1;
+                    }
+                    mod_f_offs[ins] = val;
+                    mod_f_syms[ins] = si;
+                    mf_cnt = mf_cnt + 1;
+                } else {
+                    let noff: usize = str_off + @as(usize, nlrt.rd_u32(ob, so + 0));
+                    var nl: usize = 0;
+                    while (noff + nl < ob.len && ob[noff + nl] != 0 && nl < 256) { nm_b[nl] = ob[noff + nl]; nl = nl + 1; }
+                    nlrt.ls_add_sym(ls, nm_b[0..nl], cur_text + val);
+                }
             }
             si = si + 1;
         }
+        var fi: usize = 0;
+        while (fi < mf_cnt) {
+            let f_off: usize = mod_f_offs[fi];
+            var f_end_off: usize = code_len;
+            if (fi + 1 < mf_cnt) { f_end_off = mod_f_offs[fi + 1]; }
+            let flen: usize = f_end_off - f_off;
+            var sym_target: usize = cur_text + f_off;
+            if (flen >= 8 && flen <= 512) {
+                var has_rel: bool = false;
+                var rci: usize = 0;
+                while (rci < rela_cnt_p1) {
+                    let rp: usize = @as(usize, nlrt.rd_u64(ob, rela_off_p1 + rci * 24));
+                    if (rp >= f_off && rp < f_end_off) { has_rel = true; break; }
+                    rci = rci + 1;
+                }
+                if (!has_rel) {
+                    var fh1: u64 = 14695981039346656037;
+                    var fh2: u64 = 5381;
+                    var fbi: usize = 0;
+                    while (fbi < flen) {
+                        let bv: u64 = @as(u64, ob[t_off_p1 + f_off + fbi]);
+                        fh1 = (fh1 ^ bv) * 1099511628211;
+                        fh2 = ((fh2 << 5) + fh2) ^ bv;
+                        fbi = fbi + 1;
+                    }
+                    var matched_icf: bool = false;
+                    var ki: usize = 0;
+                    while (ki < icf_cnt) {
+                        if (icf_h1[ki] == fh1 && icf_h2[ki] == fh2 && @as(usize, icf_len[ki]) == flen) {
+                            sym_target = icf_rva[ki];
+                            matched_icf = true;
+                            break;
+                        }
+                        ki = ki + 1;
+                    }
+                    if (!matched_icf && icf_cnt < 1024) {
+                        icf_h1[icf_cnt] = fh1;
+                        icf_h2[icf_cnt] = fh2;
+                        icf_len[icf_cnt] = @as(u32, flen);
+                        icf_rva[icf_cnt] = sym_target;
+                        icf_cnt = icf_cnt + 1;
+                    }
+                }
+            }
+            let so_f: usize = sym_off + mod_f_syms[fi] * 24;
+            let noff_f: usize = str_off + @as(usize, nlrt.rd_u32(ob, so_f + 0));
+            var nl_f: usize = 0;
+            while (noff_f + nl_f < ob.len && ob[noff_f + nl_f] != 0 && nl_f < 256) { nm_b[nl_f] = ob[noff_f + nl_f]; nl_f = nl_f + 1; }
+            nlrt.ls_add_sym(ls, nm_b[0..nl_f], sym_target);
+            fi = fi + 1;
+        }
         cur_text = nobj.align_up(cur_text + code_len, 16);
-        cur_rdata = nobj.align_up(cur_rdata + ro_len, 8);
+        if (!found_ro_dup) {
+            cur_rdata = nobj.align_up(cur_rdata + ro_len, 8);
+        }
         ti = ti + 1;
     }
 
@@ -837,13 +943,21 @@ pub impl fn link_elf64_to_exec(in base_path: []const u8, in topo_order: []const 
     let main_off: i64 = nlrt.ls_find_sym(ls, "main");
     if (main_off < 0) { return -21; }
 
-    // Static ELF64 layout (2 PT_LOAD segments: RX .text+.rodata at 0x400000, RW .bss at next page)
+    // Compute JIG2 symbol table size appended at end of .rodata inside RX PT_LOAD
+    let jig2_ro_off: usize = nobj.align_up(cur_rdata, 8);
+    var jig2_str_len: usize = 0;
+    var jsi0: usize = 0;
+    while (jsi0 < ls.sym_cnt) { jig2_str_len = jig2_str_len + ls.sym_ln[jsi0] + 1; jsi0 = jsi0 + 1; }
+    let jig2_sz: usize = 16 + ls.sym_cnt * 12 + jig2_str_len;
+    let total_ro_len: usize = nobj.align_up(jig2_ro_off + jig2_sz, 8);
+
+    // Static ELF64 layout (2 PT_LOAD segments: RX .text+.rodata+JIG2 at 0x400000, RW .bss at next page)
     let base_va: usize = 0x400000;
     let text_file_off: usize = 0x1000;
     let text_va: usize = base_va + text_file_off;
     let ro_file_off: usize = nobj.align_up(text_file_off + total_text_len, 16);
     let ro_va: usize = base_va + ro_file_off;
-    let total_file_size: usize = ro_file_off + cur_rdata;
+    let total_file_size: usize = ro_file_off + total_ro_len;
     let data_va: usize = nobj.align_up(base_va + total_file_size, 0x1000);
 
     var out_buf: [2097152]u8 = [0; 2097152];
@@ -892,9 +1006,11 @@ pub impl fn link_elf64_to_exec(in base_path: []const u8, in topo_order: []const 
         let dst_t: usize = text_file_off + ls.mod_text_off[ti];
         var ci: usize = 0;
         while (ci < code_len) { out_buf[dst_t + ci] = ob[t_off + ci]; ci = ci + 1; }
-        let dst_r: usize = ro_file_off + ls.mod_rdata_off[ti];
-        var ri: usize = 0;
-        while (ri < ro_len) { out_buf[dst_r + ri] = ob[r_off + ri]; ri = ri + 1; }
+        if (!ro_dup[ti]) {
+            let dst_r: usize = ro_file_off + ls.mod_rdata_off[ti];
+            var ri: usize = 0;
+            while (ri < ro_len) { out_buf[dst_r + ri] = ob[r_off + ri]; ri = ri + 1; }
+        }
 
         var rli: usize = 0;
         while (rli < rela_cnt) {
@@ -923,6 +1039,55 @@ pub impl fn link_elf64_to_exec(in base_path: []const u8, in topo_order: []const 
             rli = rli + 1;
         }
         ti = ti + 1;
+    }
+
+    // Phase Z #12: Emit RVA-sorted JIG2 symbol table inside ELF64 .rodata
+    var e_order: [4096]u16 = [0; 4096];
+    var e_cnt: usize = ls.sym_cnt;
+    if (e_cnt > 4096) { e_cnt = 4096; }
+    var eoi: usize = 0;
+    while (eoi < e_cnt) { e_order[eoi] = @as(u16, eoi); eoi = eoi + 1; }
+    var esi: usize = 1;
+    while (esi < e_cnt) {
+        let key_idx: u16 = e_order[esi];
+        let key_off: usize = ls.sym_off[@as(usize, key_idx)];
+        var esj: usize = esi;
+        while (esj > 0 && ls.sym_off[@as(usize, e_order[esj - 1])] > key_off) {
+            e_order[esj] = e_order[esj - 1];
+            esj = esj - 1;
+        }
+        e_order[esj] = key_idx;
+        esi = esi + 1;
+    }
+    let j2_pos: usize = ro_file_off + jig2_ro_off;
+    if (j2_pos + jig2_sz <= 2097152) {
+        out_buf[j2_pos + 0] = 74; out_buf[j2_pos + 1] = 73; out_buf[j2_pos + 2] = 71; out_buf[j2_pos + 3] = 50;
+        nobj.wr_u32(out_s, j2_pos + 4, @as(u32, e_cnt));
+        nobj.wr_u32(out_s, j2_pos + 8, @as(u32, text_va));
+        nobj.wr_u32(out_s, j2_pos + 12, @as(u32, total_text_len));
+        let j2_tbl: usize = j2_pos + 16;
+        let j2_str: usize = j2_tbl + e_cnt * 12;
+        var j2_scur: usize = 0;
+        var j2i: usize = 0;
+        while (j2i < e_cnt) {
+            let idx_s: usize = @as(usize, e_order[j2i]);
+            let s_rva: u32 = @as(u32, text_va + ls.sym_off[idx_s]);
+            var e_rva: u32 = @as(u32, text_va + total_text_len);
+            if (j2i + 1 < e_cnt) {
+                let nxt_rva: u32 = @as(u32, text_va + ls.sym_off[@as(usize, e_order[j2i + 1])]);
+                if (nxt_rva > s_rva) { e_rva = nxt_rva; }
+            }
+            nobj.wr_u32(out_s, j2_tbl + j2i * 12 + 0, s_rva);
+            nobj.wr_u32(out_s, j2_tbl + j2i * 12 + 4, e_rva);
+            nobj.wr_u32(out_s, j2_tbl + j2i * 12 + 8, @as(u32, j2_scur));
+            let sst_e: usize = ls.sym_st[idx_s];
+            let sln_e: usize = ls.sym_ln[idx_s];
+            var k_j2: usize = 0;
+            while (k_j2 < sln_e) { out_buf[j2_str + j2_scur + k_j2] = ls.sym_pool[sst_e + k_j2]; k_j2 = k_j2 + 1; }
+            out_buf[j2_str + j2_scur + sln_e] = 0;
+            j2_scur = j2_scur + sln_e + 1;
+            j2i = j2i + 1;
+        }
     }
 
     // ELF64 Header (64B) + 2 Program Headers (112B)
@@ -1024,7 +1189,7 @@ pub impl fn link_elf64_to_exec(in base_path: []const u8, in topo_order: []const 
         nobj.wr_u64(out_s, s2o + 8, 2); // SHF_ALLOC
         nobj.wr_u64(out_s, s2o + 16, @as(u64, ro_va));
         nobj.wr_u64(out_s, s2o + 24, @as(u64, ro_file_off));
-        nobj.wr_u64(out_s, s2o + 32, @as(u64, cur_rdata));
+        nobj.wr_u64(out_s, s2o + 32, @as(u64, total_ro_len));
         nobj.wr_u64(out_s, s2o + 48, 16);
         // Section 3: .symtab (name off 15)
         let s3o: usize = shdr_off + 3 * 64;

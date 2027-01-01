@@ -1,4 +1,4 @@
-// Self-Hosted Jig Compiler — AST to TIR Lowering Pass (Spec 19 §2, Phase 2 Full Body Lowering)
+// Self-Hosted Jig Compiler — AST to TIR Lowering Pass (Spec 19 §2, Phase Z Real 3-Address-Code Lowering)
 // Lowers parsed AST declarations & function bodies in strict insertion order into
 // Arena-backed TirFn / TirLocal / TirBlock / TirStmt CFGs.
 
@@ -9,38 +9,157 @@ import tir = "./tir.jig";
 
 const DECL_IMPL_FN: u8 = 1;
 
-// Append a TirStmt to a block's statement linked list
-spec fn append_tir_stmt(
-    inout head: ?Handle(tir.TirStmt),
-    inout tail: ?Handle(tir.TirStmt),
-    in sh: Handle(tir.TirStmt),
-    inout stmt_arena: Arena(tir.TirStmt),
-) -> void caps(pure);
-
-impl fn append_tir_stmt(
-    inout head: ?Handle(tir.TirStmt),
-    inout tail: ?Handle(tir.TirStmt),
-    in sh: Handle(tir.TirStmt),
-    inout stmt_arena: Arena(tir.TirStmt),
-) -> void caps(pure) {
-    if (head == null) {
-        head = sh;
-        tail = sh;
-        return;
+// Phase Z #11: Helper to parse decimal integer literal into i64
+spec fn tir_parse_i64(in src: []const u8, in start: usize, in len: usize) -> i64 caps(pure);
+impl fn tir_parse_i64(in src: []const u8, in start: usize, in len: usize) -> i64 caps(pure) {
+    var acc: i64 = 0;
+    var i: usize = 0;
+    while (i < len && start + i < src.len) {
+        let c: u8 = src[start + i];
+        if (c >= 48 && c <= 57) {
+            acc = acc * 10 + @as(i64, c - 48);
+        }
+        i = i + 1;
     }
-    let th: Handle(tir.TirStmt) = tail.?;
-    let po: ?tir.TirStmt = stmt_arena.get(th);
-    if (po != null) {
-        let pv: tir.TirStmt = po.?;
-        let _ok: bool = stmt_arena.set(
-            th,
-            tir.tir_stmt_make(pv.kind, pv.dst_local, pv.src_local, pv.aux_val, pv.span, sh),
-        );
-    }
-    tail = sh;
+    return acc;
 }
 
-// Lower function body tokens into structured TirStmt + TirBlock CFG
+// Phase Z #11: Look up local variable ID by name slice (returns 0 if not found)
+spec fn tir_find_local(
+    in src: []const u8,
+    in lhead: ?Handle(tir.TirLocal),
+    in local_arena: Arena(tir.TirLocal),
+    in st: usize,
+    in ln: usize,
+) -> u32 caps(pure);
+impl fn tir_find_local(
+    in src: []const u8,
+    in lhead: ?Handle(tir.TirLocal),
+    in local_arena: Arena(tir.TirLocal),
+    in st: usize,
+    in ln: usize,
+) -> u32 caps(pure) {
+    let target: []const u8 = src[st..(st + ln)];
+    var cur: ?Handle(tir.TirLocal) = lhead;
+    while (cur != null) {
+        let lo: ?tir.TirLocal = local_arena.get(cur.?);
+        if (lo == null) { break; }
+        let lv: tir.TirLocal = lo.?;
+        if (lv.name.len == ln && diag.slices_equal(src[lv.name.start..(lv.name.start + lv.name.len)], target)) {
+            return lv.id;
+        }
+        cur = lv.next;
+    }
+    return 0;
+}
+
+// Phase Z #11: Parse RHS expression after `=` into (out_kind, out_src, out_aux, out_need_div)
+spec fn parse_rhs_3ac(
+    in src: []const u8,
+    inout lx: lex.Lexer,
+    in lhead: ?Handle(tir.TirLocal),
+    in local_arena: Arena(tir.TirLocal),
+    inout out_kind: u8,
+    inout out_src: u32,
+    inout out_aux: i64,
+    inout out_need_div: bool,
+) -> void caps(pure);
+impl fn parse_rhs_3ac(
+    in src: []const u8,
+    inout lx: lex.Lexer,
+    in lhead: ?Handle(tir.TirLocal),
+    in local_arena: Arena(tir.TirLocal),
+    inout out_kind: u8,
+    inout out_src: u32,
+    inout out_aux: i64,
+    inout out_need_div: bool,
+) -> void caps(pure) {
+    out_kind = tir.STMT_ASSIGN;
+    out_src = 0;
+    out_aux = 1;
+    out_need_div = false;
+    var neg: bool = false;
+    var t1: lex.Token = lex.lexer_next(lx, src);
+    if (t1.kind == lex.TK_MINUS) {
+        neg = true;
+        t1 = lex.lexer_next(lx, src);
+    }
+    if (t1.kind == lex.TK_INT_LIT) {
+        var v1: i64 = tir_parse_i64(src, t1.lexeme.start, t1.lexeme.len);
+        if (neg) { v1 = 0 - v1; }
+        let save1: usize = lx.idx;
+        let t2: lex.Token = lex.lexer_next(lx, src);
+        if (t2.kind == lex.TK_PLUS || t2.kind == lex.TK_MINUS || t2.kind == lex.TK_STAR) {
+            let t3: lex.Token = lex.lexer_next(lx, src);
+            if (t3.kind == lex.TK_INT_LIT) {
+                let v2: i64 = tir_parse_i64(src, t3.lexeme.start, t3.lexeme.len);
+                if (t2.kind == lex.TK_PLUS) { v1 = v1 + v2; }
+                else if (t2.kind == lex.TK_MINUS) { v1 = v1 - v2; }
+                else { v1 = v1 * v2; }
+            } else {
+                lx.idx = save1;
+            }
+        } else {
+            lx.idx = save1;
+        }
+        out_aux = v1;
+        return;
+    }
+    if (t1.kind == lex.TK_IDENT) {
+        let sid: u32 = tir_find_local(src, lhead, local_arena, t1.lexeme.start, t1.lexeme.len);
+        let save2: usize = lx.idx;
+        let t2: lex.Token = lex.lexer_next(lx, src);
+        if (t2.kind == lex.TK_LPAREN) {
+            var arg_id: u32 = 0;
+            let ta: lex.Token = lex.lexer_next(lx, src);
+            if (ta.kind == lex.TK_IDENT) {
+                arg_id = tir_find_local(src, lhead, local_arena, ta.lexeme.start, ta.lexeme.len);
+            }
+            if (ta.kind != lex.TK_RPAREN) {
+                var pdepth: usize = 1;
+                while (lx.idx < src.len && pdepth > 0) {
+                    let tp: lex.Token = lex.lexer_next(lx, src);
+                    if (tp.kind == lex.TK_EOF) { break; }
+                    if (tp.kind == lex.TK_LPAREN) { pdepth = pdepth + 1; }
+                    else if (tp.kind == lex.TK_RPAREN) { pdepth = pdepth - 1; }
+                }
+            }
+            out_kind = tir.STMT_CALL;
+            out_src = arg_id;
+            out_aux = 0;
+            return;
+        }
+        if (sid > 0 && (t2.kind == lex.TK_PLUS || t2.kind == lex.TK_MINUS || t2.kind == lex.TK_STAR || t2.kind == lex.TK_SLASH || t2.kind == lex.TK_PERCENT)) {
+            if (t2.kind == lex.TK_SLASH || t2.kind == lex.TK_PERCENT) { out_need_div = true; }
+            let t3: lex.Token = lex.lexer_next(lx, src);
+            var aux_enc: i64 = 1;
+            var op_tag: i64 = 1;
+            if (t2.kind == lex.TK_MINUS) { op_tag = 2; }
+            else if (t2.kind == lex.TK_STAR) { op_tag = 3; }
+            else if (t2.kind == lex.TK_SLASH) { op_tag = 4; }
+            else if (t2.kind == lex.TK_PERCENT) { op_tag = 5; }
+            if (t3.kind == lex.TK_INT_LIT) {
+                let imm: i64 = tir_parse_i64(src, t3.lexeme.start, t3.lexeme.len);
+                aux_enc = imm * 8 + op_tag;
+                if (aux_enc == 0) { aux_enc = op_tag; }
+            } else if (t3.kind == lex.TK_IDENT) {
+                let sid2: u32 = tir_find_local(src, lhead, local_arena, t3.lexeme.start, t3.lexeme.len);
+                aux_enc = @as(i64, sid2) * 16 + op_tag;
+            }
+            out_src = sid;
+            out_aux = aux_enc;
+            return;
+        }
+        lx.idx = save2;
+        if (sid > 0) {
+            out_src = sid;
+            out_aux = 0;
+            return;
+        }
+    }
+}
+
+// Lower function body tokens into structured 3-address-code TirStmt + TirBlock CFG
 spec fn lower_fn_body(
     in src: []const u8,
     in fn_start: usize,
@@ -80,12 +199,43 @@ impl fn lower_fn_body(
     var cur_bb_id: u32 = 0;
     var cur_term: u8 = tir.TERM_RETURN;
     var depth: usize = 1;
+    var loop_hdr_at_depth: [32]i32 = [-1; 32];
+    var pending_while: bool = false;
 
     while (lx.idx < src.len && depth > 0) {
         let tk: lex.Token = lex.lexer_next(lx, src);
         if (tk.kind == lex.TK_EOF) { break; }
-        if (tk.kind == lex.TK_LBRACE) { depth = depth + 1; continue; }
-        if (tk.kind == lex.TK_RBRACE) { depth = depth - 1; continue; }
+        if (tk.kind == lex.TK_LBRACE) {
+            if (pending_while && depth < 32) {
+                loop_hdr_at_depth[depth] = @as(i32, cur_bb_id);
+                pending_while = false;
+            }
+            depth = depth + 1;
+            continue;
+        }
+        if (tk.kind == lex.TK_RBRACE) {
+            depth = depth - 1;
+            if (depth < 32 && loop_hdr_at_depth[depth] >= 0) {
+                let hdr_bb: u32 = @as(u32, loop_hdr_at_depth[depth]);
+                loop_hdr_at_depth[depth] = -1;
+                let bbh_w: Handle(tir.TirBlock) = try block_arena.alloc(
+                    tir.tir_block_make(cur_bb_id, shead, tir.TERM_BRANCH, hdr_bb, cur_bb_id + 1, null),
+                );
+                if (bhead == null) { bhead = bbh_w; btail = bbh_w; } else {
+                    let bth_w: Handle(tir.TirBlock) = btail.?;
+                    let pbo_w: ?tir.TirBlock = block_arena.get(bth_w);
+                    if (pbo_w != null) {
+                        let pb_w: tir.TirBlock = pbo_w.?;
+                        let _okw: bool = block_arena.set(bth_w, tir.tir_block_make(pb_w.id, pb_w.stmts, pb_w.term_kind, pb_w.target_bb, pb_w.else_bb, bbh_w));
+                    }
+                    btail = bbh_w;
+                }
+                cur_bb_id = cur_bb_id + 1;
+                shead = null;
+                stail = null;
+            }
+            continue;
+        }
 
         if (tk.kind == lex.TK_KW_LET || tk.kind == lex.TK_KW_VAR) {
             let nt: lex.Token = lex.lexer_next(lx, src);
@@ -105,42 +255,130 @@ impl fn lower_fn_body(
                     }
                     ltail = lh;
                 }
-                let sh: Handle(tir.TirStmt) = try stmt_arena.alloc(
-                    tir.tir_stmt_make(tir.STMT_ASSIGN, lid, 0, 1, nt.span, null),
-                );
-                append_tir_stmt(shead, stail, sh, stmt_arena);
+                var found_eq: bool = false;
+                while (lx.idx < src.len) {
+                    let tq: lex.Token = lex.lexer_next(lx, src);
+                    if (tq.kind == lex.TK_EOF || tq.kind == lex.TK_SEMI) { break; }
+                    if (tq.kind == lex.TK_EQ) { found_eq = true; break; }
+                }
+                var sk: u8 = tir.STMT_ASSIGN;
+                var ss: u32 = 0;
+                var sa: i64 = 0;
+                var ndiv: bool = false;
+                if (found_eq) {
+                    parse_rhs_3ac(src, lx, lhead, local_arena, sk, ss, sa, ndiv);
+                }
+                if (ndiv) {
+                    let sh_d: Handle(tir.TirStmt) = try stmt_arena.alloc(tir.tir_stmt_make(tir.STMT_CHECK_DIV, 0, 0, 1, nt.span, null));
+                    if (shead == null) { shead = sh_d; stail = sh_d; } else {
+                        let th_d: Handle(tir.TirStmt) = stail.?;
+                        let po_d: ?tir.TirStmt = stmt_arena.get(th_d);
+                        if (po_d != null) { let pv_d: tir.TirStmt = po_d.?; let _okd: bool = stmt_arena.set(th_d, tir.tir_stmt_make(pv_d.kind, pv_d.dst_local, pv_d.src_local, pv_d.aux_val, pv_d.span, sh_d)); }
+                        stail = sh_d;
+                    }
+                }
+                let sh: Handle(tir.TirStmt) = try stmt_arena.alloc(tir.tir_stmt_make(sk, lid, ss, sa, nt.span, null));
+                if (shead == null) { shead = sh; stail = sh; } else {
+                    let th_s: Handle(tir.TirStmt) = stail.?;
+                    let po_s: ?tir.TirStmt = stmt_arena.get(th_s);
+                    if (po_s != null) { let pv_s: tir.TirStmt = po_s.?; let _oks: bool = stmt_arena.set(th_s, tir.tir_stmt_make(pv_s.kind, pv_s.dst_local, pv_s.src_local, pv_s.aux_val, pv_s.span, sh)); }
+                    stail = sh;
+                }
                 lid = lid + 1;
             }
-        } else if (tk.kind == lex.TK_KW_IF || tk.kind == lex.TK_KW_WHILE) {
-            // Split basic block on control-flow branch/loop
-            let bbh: Handle(tir.TirBlock) = try block_arena.alloc(
-                tir.tir_block_make(cur_bb_id, shead, tir.TERM_BRANCH, cur_bb_id + 1, cur_bb_id + 2, null),
+        } else if (tk.kind == lex.TK_KW_WHILE) {
+            let bbh_p: Handle(tir.TirBlock) = try block_arena.alloc(
+                tir.tir_block_make(cur_bb_id, shead, tir.TERM_GOTO, cur_bb_id + 1, 0, null),
             );
-            if (bhead == null) {
-                bhead = bbh;
-                btail = bbh;
-            } else {
-                let bth: Handle(tir.TirBlock) = btail.?;
-                let pbo: ?tir.TirBlock = block_arena.get(bth);
-                if (pbo != null) {
-                    let pb: tir.TirBlock = pbo.?;
-                    let _okb: bool = block_arena.set(bth, tir.tir_block_make(pb.id, pb.stmts, pb.term_kind, pb.target_bb, pb.else_bb, bbh));
+            if (bhead == null) { bhead = bbh_p; btail = bbh_p; } else {
+                let bth_p: Handle(tir.TirBlock) = btail.?;
+                let pbo_p: ?tir.TirBlock = block_arena.get(bth_p);
+                if (pbo_p != null) {
+                    let pb_p: tir.TirBlock = pbo_p.?;
+                    let _okp: bool = block_arena.set(bth_p, tir.tir_block_make(pb_p.id, pb_p.stmts, pb_p.term_kind, pb_p.target_bb, pb_p.else_bb, bbh_p));
                 }
-                btail = bbh;
+                btail = bbh_p;
             }
             cur_bb_id = cur_bb_id + 1;
             shead = null;
             stail = null;
+            pending_while = true;
+        } else if (tk.kind == lex.TK_KW_IF) {
+            let bbh_i: Handle(tir.TirBlock) = try block_arena.alloc(
+                tir.tir_block_make(cur_bb_id, shead, tir.TERM_BRANCH, cur_bb_id + 1, cur_bb_id + 2, null),
+            );
+            if (bhead == null) { bhead = bbh_i; btail = bbh_i; } else {
+                let bth_i: Handle(tir.TirBlock) = btail.?;
+                let pbo_i: ?tir.TirBlock = block_arena.get(bth_i);
+                if (pbo_i != null) {
+                    let pb_i: tir.TirBlock = pbo_i.?;
+                    let _oki: bool = block_arena.set(bth_i, tir.tir_block_make(pb_i.id, pb_i.stmts, pb_i.term_kind, pb_i.target_bb, pb_i.else_bb, bbh_i));
+                }
+                btail = bbh_i;
+            }
+            cur_bb_id = cur_bb_id + 1;
+            shead = null;
+            stail = null;
+        } else if (tk.kind == lex.TK_IDENT) {
+            let save_id: usize = lx.idx;
+            let tn: lex.Token = lex.lexer_next(lx, src);
+            if (tn.kind == lex.TK_EQ) {
+                let dst_id: u32 = tir_find_local(src, lhead, local_arena, tk.lexeme.start, tk.lexeme.len);
+                if (dst_id > 0) {
+                    var sk2: u8 = tir.STMT_ASSIGN;
+                    var ss2: u32 = 0;
+                    var sa2: i64 = 0;
+                    var ndiv2: bool = false;
+                    parse_rhs_3ac(src, lx, lhead, local_arena, sk2, ss2, sa2, ndiv2);
+                    if (ndiv2) {
+                        let sh_d2: Handle(tir.TirStmt) = try stmt_arena.alloc(tir.tir_stmt_make(tir.STMT_CHECK_DIV, 0, 0, 1, tk.span, null));
+                        if (shead == null) { shead = sh_d2; stail = sh_d2; } else {
+                            let th_d2: Handle(tir.TirStmt) = stail.?;
+                            let po_d2: ?tir.TirStmt = stmt_arena.get(th_d2);
+                            if (po_d2 != null) { let pv_d2: tir.TirStmt = po_d2.?; let _okd2: bool = stmt_arena.set(th_d2, tir.tir_stmt_make(pv_d2.kind, pv_d2.dst_local, pv_d2.src_local, pv_d2.aux_val, pv_d2.span, sh_d2)); }
+                            stail = sh_d2;
+                        }
+                    }
+                    let sh2: Handle(tir.TirStmt) = try stmt_arena.alloc(tir.tir_stmt_make(sk2, dst_id, ss2, sa2, tk.span, null));
+                    if (shead == null) { shead = sh2; stail = sh2; } else {
+                        let th_s2: Handle(tir.TirStmt) = stail.?;
+                        let po_s2: ?tir.TirStmt = stmt_arena.get(th_s2);
+                        if (po_s2 != null) { let pv_s2: tir.TirStmt = po_s2.?; let _oks2: bool = stmt_arena.set(th_s2, tir.tir_stmt_make(pv_s2.kind, pv_s2.dst_local, pv_s2.src_local, pv_s2.aux_val, pv_s2.span, sh2)); }
+                        stail = sh2;
+                    }
+                }
+            } else if (tn.kind == lex.TK_LPAREN) {
+                var arg_id: u32 = 0;
+                let ta: lex.Token = lex.lexer_next(lx, src);
+                if (ta.kind == lex.TK_IDENT) {
+                    arg_id = tir_find_local(src, lhead, local_arena, ta.lexeme.start, ta.lexeme.len);
+                }
+                let sh_c2: Handle(tir.TirStmt) = try stmt_arena.alloc(tir.tir_stmt_make(tir.STMT_CALL, 0, arg_id, 0, tk.span, null));
+                if (shead == null) { shead = sh_c2; stail = sh_c2; } else {
+                    let th_c2: Handle(tir.TirStmt) = stail.?;
+                    let po_c2: ?tir.TirStmt = stmt_arena.get(th_c2);
+                    if (po_c2 != null) { let pv_c2: tir.TirStmt = po_c2.?; let _okc2: bool = stmt_arena.set(th_c2, tir.tir_stmt_make(pv_c2.kind, pv_c2.dst_local, pv_c2.src_local, pv_c2.aux_val, pv_c2.span, sh_c2)); }
+                    stail = sh_c2;
+                }
+            } else {
+                lx.idx = save_id;
+            }
         } else if (tk.kind == lex.TK_SLASH || tk.kind == lex.TK_PERCENT) {
-            let sh_div: Handle(tir.TirStmt) = try stmt_arena.alloc(
-                tir.tir_stmt_make(tir.STMT_CHECK_DIV, 0, 0, 1, tk.span, null),
-            );
-            append_tir_stmt(shead, stail, sh_div, stmt_arena);
+            let sh_div: Handle(tir.TirStmt) = try stmt_arena.alloc(tir.tir_stmt_make(tir.STMT_CHECK_DIV, 0, 0, 1, tk.span, null));
+            if (shead == null) { shead = sh_div; stail = sh_div; } else {
+                let th_dv: Handle(tir.TirStmt) = stail.?;
+                let po_dv: ?tir.TirStmt = stmt_arena.get(th_dv);
+                if (po_dv != null) { let pv_dv: tir.TirStmt = po_dv.?; let _okdv: bool = stmt_arena.set(th_dv, tir.tir_stmt_make(pv_dv.kind, pv_dv.dst_local, pv_dv.src_local, pv_dv.aux_val, pv_dv.span, sh_div)); }
+                stail = sh_div;
+            }
         } else if (tk.kind == lex.TK_LBRACKET) {
-            let sh_bnd: Handle(tir.TirStmt) = try stmt_arena.alloc(
-                tir.tir_stmt_make(tir.STMT_CHECK_BOUNDS, 0, 0, 1, tk.span, null),
-            );
-            append_tir_stmt(shead, stail, sh_bnd, stmt_arena);
+            let sh_bnd: Handle(tir.TirStmt) = try stmt_arena.alloc(tir.tir_stmt_make(tir.STMT_CHECK_BOUNDS, 0, 0, 1, tk.span, null));
+            if (shead == null) { shead = sh_bnd; stail = sh_bnd; } else {
+                let th_bn: Handle(tir.TirStmt) = stail.?;
+                let po_bn: ?tir.TirStmt = stmt_arena.get(th_bn);
+                if (po_bn != null) { let pv_bn: tir.TirStmt = po_bn.?; let _okbn: bool = stmt_arena.set(th_bn, tir.tir_stmt_make(pv_bn.kind, pv_bn.dst_local, pv_bn.src_local, pv_bn.aux_val, pv_bn.span, sh_bnd)); }
+                stail = sh_bnd;
+            }
         } else if (tk.kind == lex.TK_KW_RETURN) {
             cur_term = tir.TERM_RETURN;
         }
@@ -197,7 +435,7 @@ pub impl fn lower_module_to_tir_full(
         if (d.kind == DECL_IMPL_FN) {
             var lhead: ?Handle(tir.TirLocal) = null;
             var ltail: ?Handle(tir.TirLocal) = null;
-            var lid: u32 = 0;
+            var lid: u32 = 1;
 
             var pcur: ?Handle(ast.ParamNode) = d.params;
             while (pcur != null) {
