@@ -244,6 +244,199 @@ impl fn tc_store_rax(
     }
 }
 
+// Phase AC: Hardware register encoding helpers for direct reg-to-reg / reg-imm x86-64 emission
+spec fn tc_hw_ext(in r: i8) -> u8 caps(pure);
+impl fn tc_hw_ext(in r: i8) -> u8 caps(pure) {
+    if (r >= 0 && r < 4) { return 1; }
+    if (r >= 7 && r <= 9) { return 1; }
+    return 0;
+}
+spec fn tc_hw_enc(in r: i8) -> u8 caps(pure);
+impl fn tc_hw_enc(in r: i8) -> u8 caps(pure) {
+    if (r >= 0 && r < 4) { return @as(u8, 4 + @as(usize, r)); }
+    if (r == 4) { return 3; }
+    if (r == 5) { return 6; }
+    if (r == 6) { return 7; }
+    if (r >= 7 && r <= 9) { return @as(u8, @as(usize, r - 7)); }
+    return 0;
+}
+spec fn tc_loc_reg(in loc_id: u32, in reg_of: []const i8) -> i8 caps(pure);
+impl fn tc_loc_reg(in loc_id: u32, in reg_of: []const i8) -> i8 caps(pure) {
+    let li: usize = @as(usize, loc_id);
+    if (li == 0 || li >= reg_of.len) { return -1; }
+    return reg_of[li];
+}
+spec fn tc_mov_rr(inout code: []u8, inout cpos: usize, in dst_r: i8, in src_r: i8) -> void caps(pure);
+impl fn tc_mov_rr(inout code: []u8, inout cpos: usize, in dst_r: i8, in src_r: i8) -> void caps(pure) {
+    if (dst_r == src_r) { return; }
+    let de: u8 = tc_hw_ext(dst_r); let dc: u8 = tc_hw_enc(dst_r);
+    let se: u8 = tc_hw_ext(src_r); let sc: u8 = tc_hw_enc(src_r);
+    let rex: u8 = 0x48 | (se << 2) | de;
+    let modrm: u8 = 0xC0 | (sc << 3) | dc;
+    tc3(code, cpos, rex, 0x89, modrm);
+}
+spec fn tc_mov_ri(inout code: []u8, inout cpos: usize, in dst_r: i8, in v: i64) -> void caps(pure);
+impl fn tc_mov_ri(inout code: []u8, inout cpos: usize, in dst_r: i8, in v: i64) -> void caps(pure) {
+    let de: u8 = tc_hw_ext(dst_r); let dc: u8 = tc_hw_enc(dst_r);
+    if (v == 0) {
+        if (de != 0) { tc1(code, cpos, 0x45); }
+        tc2(code, cpos, 0x31, 0xC0 | (dc << 3) | dc);
+    } else if (v > 0 && v <= 2147483647) {
+        if (de != 0) { tc1(code, cpos, 0x41); }
+        tc1(code, cpos, 0xB8 + dc); tc_u32(code, cpos, @as(u32, v));
+    } else if (v >= -2147483648 && v < 0) {
+        tc3(code, cpos, 0x48 | de, 0xC7, 0xC0 | dc); tc_i32(code, cpos, @as(i32, v));
+    } else {
+        tc2(code, cpos, 0x48 | de, 0xB8 + dc); tc_i64(code, cpos, v);
+    }
+}
+spec fn tc_imul_rri(inout code: []u8, inout cpos: usize, in dst_r: i8, in src_r: i8, in v: i64) -> void caps(pure);
+impl fn tc_imul_rri(inout code: []u8, inout cpos: usize, in dst_r: i8, in src_r: i8, in v: i64) -> void caps(pure) {
+    let de: u8 = tc_hw_ext(dst_r); let dc: u8 = tc_hw_enc(dst_r);
+    let se: u8 = tc_hw_ext(src_r); let sc: u8 = tc_hw_enc(src_r);
+    let rex: u8 = 0x48 | (de << 2) | se;
+    let modrm: u8 = 0xC0 | (dc << 3) | sc;
+    if (v >= -128 && v <= 127) {
+        tc4(code, cpos, rex, 0x6B, modrm, @as(u8, v & 255));
+    } else {
+        tc3(code, cpos, rex, 0x69, modrm); tc_i32(code, cpos, @as(i32, v));
+    }
+}
+spec fn tc_alu_ri(inout code: []u8, inout cpos: usize, in dst_r: i8, in op_tag: i64, in v: i64) -> void caps(pure);
+impl fn tc_alu_ri(inout code: []u8, inout cpos: usize, in dst_r: i8, in op_tag: i64, in v: i64) -> void caps(pure) {
+    let de: u8 = tc_hw_ext(dst_r); let dc: u8 = tc_hw_enc(dst_r);
+    var slash: u8 = 0;
+    if (op_tag == 1) { slash = 0; }
+    else if (op_tag == 2) { slash = 5; }
+    else if (op_tag == 6) { slash = 4; }
+    else if (op_tag == 7) { slash = 1; }
+    else if (op_tag == 8) { slash = 6; }
+    let rex: u8 = 0x48 | de;
+    let modrm: u8 = 0xC0 | (slash << 3) | dc;
+    if (v >= -128 && v <= 127) {
+        tc4(code, cpos, rex, 0x83, modrm, @as(u8, v & 255));
+    } else {
+        tc3(code, cpos, rex, 0x81, modrm); tc_i32(code, cpos, @as(i32, v));
+    }
+}
+spec fn tc_alu_rr(inout code: []u8, inout cpos: usize, in dst_r: i8, in rhs_r: i8, in op_tag: i64) -> void caps(pure);
+impl fn tc_alu_rr(inout code: []u8, inout cpos: usize, in dst_r: i8, in rhs_r: i8, in op_tag: i64) -> void caps(pure) {
+    let de: u8 = tc_hw_ext(dst_r); let dc: u8 = tc_hw_enc(dst_r);
+    let re: u8 = tc_hw_ext(rhs_r); let rc: u8 = tc_hw_enc(rhs_r);
+    if (op_tag == 3) {
+        let rex: u8 = 0x48 | (de << 2) | re;
+        tc4(code, cpos, rex, 0x0F, 0xAF, 0xC0 | (dc << 3) | rc);
+        return;
+    }
+    var opc: u8 = 0x01;
+    if (op_tag == 2) { opc = 0x29; }
+    else if (op_tag == 6) { opc = 0x21; }
+    else if (op_tag == 7) { opc = 0x09; }
+    else if (op_tag == 8) { opc = 0x31; }
+    let rex: u8 = 0x48 | (re << 2) | de;
+    tc3(code, cpos, rex, opc, 0xC0 | (rc << 3) | dc);
+}
+spec fn tc_cmp_rr(inout code: []u8, inout cpos: usize, in lhs_r: i8, in rhs_r: i8) -> void caps(pure);
+impl fn tc_cmp_rr(inout code: []u8, inout cpos: usize, in lhs_r: i8, in rhs_r: i8) -> void caps(pure) {
+    let le: u8 = tc_hw_ext(lhs_r); let lc: u8 = tc_hw_enc(lhs_r);
+    let re: u8 = tc_hw_ext(rhs_r); let rc: u8 = tc_hw_enc(rhs_r);
+    tc3(code, cpos, 0x48 | (re << 2) | le, 0x39, 0xC0 | (rc << 3) | lc);
+}
+spec fn tc_cmp_ri(inout code: []u8, inout cpos: usize, in lhs_r: i8, in v: i64) -> void caps(pure);
+impl fn tc_cmp_ri(inout code: []u8, inout cpos: usize, in lhs_r: i8, in v: i64) -> void caps(pure) {
+    let le: u8 = tc_hw_ext(lhs_r); let lc: u8 = tc_hw_enc(lhs_r);
+    if (v >= -128 && v <= 127) {
+        tc4(code, cpos, 0x48 | le, 0x83, 0xF8 | lc, @as(u8, v & 255));
+    } else {
+        tc3(code, cpos, 0x48 | le, 0x81, 0xF8 | lc); tc_i32(code, cpos, @as(i32, v));
+    }
+}
+
+// TIR-native CFG shrink-wrapping: emit frameless base-case fast-path before prologue
+spec fn tc_try_shrink_wrap(
+    in f: tir.TirFn,
+    in param0_id: u32,
+    in target_win: bool,
+    in block_arena: Arena(tir.TirBlock),
+    in stmt_arena: Arena(tir.TirStmt),
+    inout code: []u8,
+    inout cpos: usize,
+) -> void caps(pure);
+impl fn tc_try_shrink_wrap(
+    in f: tir.TirFn,
+    in param0_id: u32,
+    in target_win: bool,
+    in block_arena: Arena(tir.TirBlock),
+    in stmt_arena: Arena(tir.TirStmt),
+    inout code: []u8,
+    inout cpos: usize,
+) -> void caps(pure) {
+    if (f.blocks == null || param0_id == 0) { return; }
+    let b0o: ?tir.TirBlock = block_arena.get(f.blocks.?);
+    if (b0o == null) { return; }
+    let b0: tir.TirBlock = b0o.?;
+    if (b0.term_kind != tir.TERM_BRANCH || b0.stmts == null) { return; }
+    let s0o: ?tir.TirStmt = stmt_arena.get(b0.stmts.?);
+    if (s0o == null) { return; }
+    let s0: tir.TirStmt = s0o.?;
+    if (s0.next != null || s0.kind != tir.STMT_CMP || s0.dst_local != param0_id || s0.src_local != 0) { return; }
+    let cmp_op: i64 = s0.aux_val & 15;
+    let c_imm: i64 = s0.aux_val >> 4;
+    if (c_imm < -2147483648 || c_imm > 2147483647) { return; }
+    // Find target_bb in CFG
+    var bc: ?Handle(tir.TirBlock) = f.blocks;
+    var found_ret: bool = false;
+    var ret_is_param: bool = false;
+    var ret_imm: i64 = 0;
+    while (bc != null) {
+        let bo: ?tir.TirBlock = block_arena.get(bc.?);
+        if (bo == null) { break; }
+        let bb: tir.TirBlock = bo.?;
+        if (bb.id == b0.target_bb) {
+            if (bb.stmts != null) {
+                let sro: ?tir.TirStmt = stmt_arena.get(bb.stmts.?);
+                if (sro != null) {
+                    let sr: tir.TirStmt = sro.?;
+                    if (sr.next == null && sr.kind == tir.STMT_RETURN && sr.dst_local == 0) {
+                        if (sr.src_local == param0_id) { found_ret = true; ret_is_param = true; }
+                        else if (sr.src_local == 0) { found_ret = true; ret_is_param = false; ret_imm = sr.aux_val; }
+                    }
+                }
+            }
+            break;
+        }
+        bc = bb.next;
+    }
+    if (!found_ret) { return; }
+    var arg_enc: u8 = 7;
+    if (target_win) { arg_enc = 1; }
+    if (c_imm >= -128 && c_imm <= 127) {
+        tc4(code, cpos, 0x48, 0x83, 0xF8 | arg_enc, @as(u8, c_imm & 255));
+    } else {
+        tc3(code, cpos, 0x48, 0x81, 0xF8 | arg_enc); tc_i32(code, cpos, @as(i32, c_imm));
+    }
+    var inv_cc8: u8 = 0x74;
+    if (cmp_op == 1) { inv_cc8 = 0x7D; }
+    else if (cmp_op == 2) { inv_cc8 = 0x7F; }
+    else if (cmp_op == 3) { inv_cc8 = 0x75; }
+    else if (cmp_op == 4) { inv_cc8 = 0x74; }
+    else if (cmp_op == 5) { inv_cc8 = 0x7E; }
+    else if (cmp_op == 6) { inv_cc8 = 0x7C; }
+    tc1(code, cpos, inv_cc8);
+    let j_patch: usize = cpos;
+    tc1(code, cpos, 0);
+    if (ret_is_param) {
+        if (target_win) { tc3(code, cpos, 0x48, 0x89, 0xC8); }
+        else { tc3(code, cpos, 0x48, 0x89, 0xF8); }
+    } else {
+        tc_mov_rax_imm(code, cpos, ret_imm);
+    }
+    tc1(code, cpos, 0xC3);
+    if (j_patch < code.len) {
+        code[j_patch] = @as(u8, cpos - (j_patch + 1));
+    }
+}
+
 // Loop-aware linear-scan live-range register allocator over a single TirFn's CFG.
 spec fn linear_scan_fn(
     in f: tir.TirFn,
@@ -485,6 +678,11 @@ impl fn emit_tir_fn_x64(
         sl = sl + 1;
     }
 
+    // Phase AC: TIR-native CFG shrink-wrap fast-path before prologue
+    if (param_cnt == 1) {
+        tc_try_shrink_wrap(f, param_ids[0], target_win, block_arena, stmt_arena, code, cpos);
+    }
+
     // Prologue: push rbp; mov rbp, rsp
     tc1(code, cpos, 0x55);
     tc3(code, cpos, 0x48, 0x89, 0xE5);
@@ -557,62 +755,113 @@ impl fn emit_tir_fn_x64(
             out_stmts = out_stmts + 1;
 
             if (st.kind == tir.STMT_ASSIGN) {
+                let dst_r: i8 = tc_loc_reg(st.dst_local, reg_of);
                 if (st.src_local == 0) {
-                    tc_mov_rax_imm(code, cpos, st.aux_val);
-                    tc_store_rax(code, cpos, st.dst_local, reg_of, spill_off[0..256]);
+                    if (dst_r >= 0) {
+                        tc_mov_ri(code, cpos, dst_r, st.aux_val);
+                    } else {
+                        tc_mov_rax_imm(code, cpos, st.aux_val);
+                        tc_store_rax(code, cpos, st.dst_local, reg_of, spill_off[0..256]);
+                    }
                 } else if (st.aux_val == 0) {
                     if (st.dst_local != st.src_local) {
-                        tc_load_rax(code, cpos, st.src_local, reg_of, spill_off[0..256]);
-                        tc_store_rax(code, cpos, st.dst_local, reg_of, spill_off[0..256]);
+                        let src_r: i8 = tc_loc_reg(st.src_local, reg_of);
+                        if (dst_r >= 0 && src_r >= 0) {
+                            tc_mov_rr(code, cpos, dst_r, src_r);
+                        } else {
+                            tc_load_rax(code, cpos, st.src_local, reg_of, spill_off[0..256]);
+                            tc_store_rax(code, cpos, st.dst_local, reg_of, spill_off[0..256]);
+                        }
                     }
                 } else {
                     let op_tag: i64 = st.aux_val & 15;
                     let is_loc_rhs: bool = ((st.aux_val >> 4) & 1) == 1;
                     let rhs_raw: i64 = st.aux_val >> 5;
-                    tc_load_rax(code, cpos, st.src_local, reg_of, spill_off[0..256]);
+                    let src_r: i8 = tc_loc_reg(st.src_local, reg_of);
                     let fit32: bool = !is_loc_rhs && (rhs_raw >= -2147483648 && rhs_raw <= 2147483647);
-                    if (op_tag == 1 && fit32) {
-                        tc2(code, cpos, 0x48, 0x05); tc_i32(code, cpos, @as(i32, rhs_raw));
-                    } else if (op_tag == 2 && fit32) {
-                        tc2(code, cpos, 0x48, 0x2D); tc_i32(code, cpos, @as(i32, rhs_raw));
-                    } else if (op_tag == 3 && fit32) {
-                        tc3(code, cpos, 0x48, 0x69, 0xC0); tc_i32(code, cpos, @as(i32, rhs_raw));
-                    } else if (op_tag == 6 && fit32) {
-                        tc2(code, cpos, 0x48, 0x25); tc_i32(code, cpos, @as(i32, rhs_raw));
-                    } else if (op_tag == 7 && fit32) {
-                        tc2(code, cpos, 0x48, 0x0D); tc_i32(code, cpos, @as(i32, rhs_raw));
-                    } else if (op_tag == 8 && fit32) {
-                        tc2(code, cpos, 0x48, 0x35); tc_i32(code, cpos, @as(i32, rhs_raw));
-                    } else {
-                        if (is_loc_rhs) {
-                            tc_load_rcx(code, cpos, @as(u32, rhs_raw), reg_of, spill_off[0..256]);
-                        } else {
-                            tc_mov_rcx_imm(code, cpos, rhs_raw);
+                    var emitted_direct: bool = false;
+                    if (dst_r >= 0 && src_r >= 0) {
+                        if (fit32 && op_tag == 3) {
+                            tc_imul_rri(code, cpos, dst_r, src_r, rhs_raw);
+                            emitted_direct = true;
+                        } else if (fit32 && (op_tag == 1 || op_tag == 2 || op_tag == 6 || op_tag == 7 || op_tag == 8)) {
+                            if (dst_r != src_r) { tc_mov_rr(code, cpos, dst_r, src_r); }
+                            tc_alu_ri(code, cpos, dst_r, op_tag, rhs_raw);
+                            emitted_direct = true;
+                        } else if (is_loc_rhs && (op_tag == 1 || op_tag == 2 || op_tag == 3 || op_tag == 6 || op_tag == 7 || op_tag == 8)) {
+                            let rhs_r: i8 = tc_loc_reg(@as(u32, rhs_raw), reg_of);
+                            if (rhs_r >= 0) {
+                                if (dst_r == src_r) {
+                                    tc_alu_rr(code, cpos, dst_r, rhs_r, op_tag);
+                                    emitted_direct = true;
+                                } else if (dst_r != rhs_r) {
+                                    tc_mov_rr(code, cpos, dst_r, src_r);
+                                    tc_alu_rr(code, cpos, dst_r, rhs_r, op_tag);
+                                    emitted_direct = true;
+                                } else if (op_tag != 2) {
+                                    tc_alu_rr(code, cpos, dst_r, src_r, op_tag);
+                                    emitted_direct = true;
+                                }
+                            }
                         }
-                        if (op_tag == 1) { tc3(code, cpos, 0x48, 0x01, 0xC8); }
-                        else if (op_tag == 2) { tc3(code, cpos, 0x48, 0x29, 0xC8); }
-                        else if (op_tag == 3) { tc4(code, cpos, 0x48, 0x0F, 0xAF, 0xC1); }
-                        else if (op_tag == 4) { tc2(code, cpos, 0x48, 0x99); tc3(code, cpos, 0x48, 0xF7, 0xF9); }
-                        else if (op_tag == 5) { tc2(code, cpos, 0x48, 0x99); tc3(code, cpos, 0x48, 0xF7, 0xF9); tc3(code, cpos, 0x48, 0x89, 0xD0); }
-                        else if (op_tag == 6) { tc3(code, cpos, 0x48, 0x21, 0xC8); }
-                        else if (op_tag == 7) { tc3(code, cpos, 0x48, 0x09, 0xC8); }
-                        else if (op_tag == 8) { tc3(code, cpos, 0x48, 0x31, 0xC8); }
-                        else if (op_tag == 9) { tc3(code, cpos, 0x48, 0xD3, 0xE0); }
-                        else if (op_tag == 10) { tc3(code, cpos, 0x48, 0xD3, 0xF8); }
                     }
-                    tc_store_rax(code, cpos, st.dst_local, reg_of, spill_off[0..256]);
+                    if (!emitted_direct) {
+                        tc_load_rax(code, cpos, st.src_local, reg_of, spill_off[0..256]);
+                        if (op_tag == 1 && fit32) {
+                            tc2(code, cpos, 0x48, 0x05); tc_i32(code, cpos, @as(i32, rhs_raw));
+                        } else if (op_tag == 2 && fit32) {
+                            tc2(code, cpos, 0x48, 0x2D); tc_i32(code, cpos, @as(i32, rhs_raw));
+                        } else if (op_tag == 3 && fit32) {
+                            tc3(code, cpos, 0x48, 0x69, 0xC0); tc_i32(code, cpos, @as(i32, rhs_raw));
+                        } else if (op_tag == 6 && fit32) {
+                            tc2(code, cpos, 0x48, 0x25); tc_i32(code, cpos, @as(i32, rhs_raw));
+                        } else if (op_tag == 7 && fit32) {
+                            tc2(code, cpos, 0x48, 0x0D); tc_i32(code, cpos, @as(i32, rhs_raw));
+                        } else if (op_tag == 8 && fit32) {
+                            tc2(code, cpos, 0x48, 0x35); tc_i32(code, cpos, @as(i32, rhs_raw));
+                        } else {
+                            if (is_loc_rhs) {
+                                tc_load_rcx(code, cpos, @as(u32, rhs_raw), reg_of, spill_off[0..256]);
+                            } else {
+                                tc_mov_rcx_imm(code, cpos, rhs_raw);
+                            }
+                            if (op_tag == 1) { tc3(code, cpos, 0x48, 0x01, 0xC8); }
+                            else if (op_tag == 2) { tc3(code, cpos, 0x48, 0x29, 0xC8); }
+                            else if (op_tag == 3) { tc4(code, cpos, 0x48, 0x0F, 0xAF, 0xC1); }
+                            else if (op_tag == 4) { tc2(code, cpos, 0x48, 0x99); tc3(code, cpos, 0x48, 0xF7, 0xF9); }
+                            else if (op_tag == 5) { tc2(code, cpos, 0x48, 0x99); tc3(code, cpos, 0x48, 0xF7, 0xF9); tc3(code, cpos, 0x48, 0x89, 0xD0); }
+                            else if (op_tag == 6) { tc3(code, cpos, 0x48, 0x21, 0xC8); }
+                            else if (op_tag == 7) { tc3(code, cpos, 0x48, 0x09, 0xC8); }
+                            else if (op_tag == 8) { tc3(code, cpos, 0x48, 0x31, 0xC8); }
+                            else if (op_tag == 9) { tc3(code, cpos, 0x48, 0xD3, 0xE0); }
+                            else if (op_tag == 10) { tc3(code, cpos, 0x48, 0xD3, 0xF8); }
+                        }
+                        tc_store_rax(code, cpos, st.dst_local, reg_of, spill_off[0..256]);
+                    }
                 }
             } else if (st.kind == tir.STMT_CMP) {
                 last_cmp_op = st.aux_val & 15;
-                tc_load_rax(code, cpos, st.dst_local, reg_of, spill_off[0..256]);
+                let lhs_r: i8 = tc_loc_reg(st.dst_local, reg_of);
                 if (st.src_local > 0) {
-                    tc_load_rcx(code, cpos, st.src_local, reg_of, spill_off[0..256]);
-                    tc3(code, cpos, 0x48, 0x39, 0xC8);
+                    let rhs_r: i8 = tc_loc_reg(st.src_local, reg_of);
+                    if (lhs_r >= 0 && rhs_r >= 0) {
+                        tc_cmp_rr(code, cpos, lhs_r, rhs_r);
+                    } else {
+                        tc_load_rax(code, cpos, st.dst_local, reg_of, spill_off[0..256]);
+                        tc_load_rcx(code, cpos, st.src_local, reg_of, spill_off[0..256]);
+                        tc3(code, cpos, 0x48, 0x39, 0xC8);
+                    }
                 } else {
                     let c_imm: i64 = st.aux_val >> 4;
                     if (c_imm >= -2147483648 && c_imm <= 2147483647) {
-                        tc2(code, cpos, 0x48, 0x3D); tc_i32(code, cpos, @as(i32, c_imm));
+                        if (lhs_r >= 0) {
+                            tc_cmp_ri(code, cpos, lhs_r, c_imm);
+                        } else {
+                            tc_load_rax(code, cpos, st.dst_local, reg_of, spill_off[0..256]);
+                            tc2(code, cpos, 0x48, 0x3D); tc_i32(code, cpos, @as(i32, c_imm));
+                        }
                     } else {
+                        tc_load_rax(code, cpos, st.dst_local, reg_of, spill_off[0..256]);
                         tc_mov_rcx_imm(code, cpos, c_imm);
                         tc3(code, cpos, 0x48, 0x39, 0xC8);
                     }
@@ -662,8 +911,15 @@ impl fn emit_tir_fn_x64(
                     if (target_win) { tc3(code, cpos, 0x48, 0x89, 0xC2); } else { tc3(code, cpos, 0x48, 0x89, 0xC6); }
                 }
                 if (a0_c > 0) {
-                    tc_load_rax(code, cpos, a0_c, reg_of, spill_off[0..256]);
-                    if (target_win) { tc3(code, cpos, 0x48, 0x89, 0xC1); } else { tc3(code, cpos, 0x48, 0x89, 0xC7); }
+                    let a0_r: i8 = tc_loc_reg(a0_c, reg_of);
+                    if (a0_r >= 0) {
+                        let ae: u8 = tc_hw_ext(a0_r); let ac: u8 = tc_hw_enc(a0_r);
+                        if (target_win) { tc3(code, cpos, 0x48 | (ae << 2), 0x89, 0xC1 | (ac << 3)); }
+                        else { tc3(code, cpos, 0x48 | (ae << 2), 0x89, 0xC7 | (ac << 3)); }
+                    } else {
+                        tc_load_rax(code, cpos, a0_c, reg_of, spill_off[0..256]);
+                        if (target_win) { tc3(code, cpos, 0x48, 0x89, 0xC1); } else { tc3(code, cpos, 0x48, 0x89, 0xC7); }
+                    }
                 }
                 tc1(code, cpos, 0xE8);
                 if (call_patch_cnt < call_patch_pos.len && st.span.byte_end > st.span.byte_start) {
